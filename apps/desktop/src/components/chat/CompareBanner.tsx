@@ -1,19 +1,68 @@
 import { withRiskConfirm } from "@/lib/riskGate";
-import { compareGroup, comparePeer, isWorkerCompare, type AgentSession } from "@locus/shared";
+import {
+  compareGroup,
+  comparePeer,
+  isSampleSession,
+  isWorkerCompare,
+  type AgentSession,
+} from "@locus/shared";
 import { useStore } from "@/state/store";
 import { pickCompareWinner } from "@/lib/compare";
 import { sessionNeedsYou } from "@/lib/mobileShell";
 import { api } from "@/lib/api";
 import { askAlert } from "@/lib/dialog";
 import { showUndoNotice } from "@/lib/notice";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { WorkersBoard, type WorkersBoardView } from "@/components/workers/WorkersBoard";
+
+const RACE_SHOWN_KEY = "locus.sampleRaceShown";
+
+/** A sample race whose racers have all answered and stopped: time to pick a winner. */
+export function sampleRaceFinished(parent: AgentSession, members: AgentSession[]): boolean {
+  return (
+    parent.compare?.role === "parent" &&
+    isSampleSession(parent) &&
+    members.length >= 2 &&
+    members.every(
+      (row) =>
+        row.status !== "running" &&
+        row.status !== "provisioning" &&
+        row.messages.some((m) => m.role === "assistant"),
+    )
+  );
+}
+
+function raceShown(id: string): boolean {
+  try {
+    return (JSON.parse(window.localStorage.getItem(RACE_SHOWN_KEY) ?? "[]") as string[]).includes(
+      id,
+    );
+  } catch {
+    return false;
+  }
+}
+
+function markRaceShown(id: string) {
+  try {
+    const seen = JSON.parse(window.localStorage.getItem(RACE_SHOWN_KEY) ?? "[]") as string[];
+    window.localStorage.setItem(RACE_SHOWN_KEY, JSON.stringify([...seen, id].slice(-20)));
+  } catch {
+    /* private mode: Compare may open again next time */
+  }
+}
 
 export function CompareBanner({ session }: { session: AgentSession }) {
   const { state, dispatch } = useStore();
   const members = compareGroup(session, state.sessions);
   const peer = comparePeer(session, state.sessions);
   const [boardView, setBoardView] = useState<WorkersBoardView | null>(null);
+  const raceDone = sampleRaceFinished(session, members);
+  // A sample race ends where the point of it is: Compare, once, when the last racer stops.
+  useEffect(() => {
+    if (!raceDone || raceShown(session.id)) return;
+    markRaceShown(session.id);
+    setBoardView("compare");
+  }, [raceDone, session.id]);
   const board = boardView ? (
     <WorkersBoard session={session} initialView={boardView} onClose={() => setBoardView(null)} />
   ) : null;
@@ -68,7 +117,9 @@ export function CompareBanner({ session }: { session: AgentSession }) {
     if (session.compare?.role === "parent") {
       return (
         <div className="compare-banner" role="group" aria-label="Parallel workers">
-          <span className="compare-label">Workers</span>
+          <span className="compare-label">
+            {isSampleSession(session) ? (raceDone ? "Race finished" : "Racing") : "Workers"}
+          </span>
           {members.map((member) => (
             <button
               key={member.id}

@@ -10,6 +10,7 @@ import { PRODUCT_MODE_LABELS } from "@/lib/productMode";
 import { Select } from "@/components/layout/Select";
 import { QemuInstallStatus } from "./SettingsCards";
 import { SampleTaskButton } from "./SampleTaskButton";
+import { SetupPhoneStep } from "./SetupPhoneStep";
 import { sampleTaskReady } from "@/lib/sampleTask";
 
 export function SetupWizard() {
@@ -339,6 +340,7 @@ export function SetupWizard() {
             </button>
           </div>
         </li>
+        <SetupPhoneStep />
       </ol>
       <details className="setup-later">
         <summary>Optional runtime setup</summary>

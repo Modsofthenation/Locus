@@ -249,6 +249,8 @@ export type WorkspaceOpen = {
   path: string;
   line?: number;
   follow?: boolean;
+  /** Open an HTML file in its Browser preview instead of the source. */
+  view?: "browser";
   at: number;
 };
 

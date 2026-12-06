@@ -1,5 +1,6 @@
 import type { Hono } from "hono";
 import {
+  exportSlackReviewTrace,
   gifLookupAllowed,
   parseSlackPostAs,
   slackMediaResponseHeaders,
@@ -11,6 +12,9 @@ import type { SlackGateway } from "../slack/slackGateway.js";
 import type { SlackOauth } from "../slack/slackOauth.js";
 import type { SlackReviewerService } from "../slack/slackReviewer.js";
 import { errorMessage } from "./sessionJson.js";
+import { registerSlackBenchmarkRoutes } from "./slackBenchmarkRoutes.js";
+import { registerSlackReviewerOpsRoutes } from "./slackReviewerOpsRoutes.js";
+import { registerSlackTuneRoutes } from "./slackTuneRoutes.js";
 
 export function registerSlackRoutes(
   app: Hono,
@@ -45,6 +49,26 @@ export function registerSlackRoutes(
   app.get("/api/slack/reviewers/traces/:traceId", async (c) => {
     const trace = reviewers ? await reviewers.trace(c.req.param("traceId")) : undefined;
     return trace ? c.json(trace) : c.json({ error: "No trace for that run" }, 404);
+  });
+
+  /**
+   * One run's trace as a file to save: `?format=markdown` (default) or `json`. Sent as an
+   * attachment, so a browser saves it rather than showing it.
+   */
+  app.get("/api/slack/reviewers/traces/:traceId/export", async (c) => {
+    const raw = c.req.query("format") ?? "markdown";
+    const format = raw === "md" ? "markdown" : raw;
+    if (format !== "markdown" && format !== "json") {
+      return c.json({ error: "format must be markdown or json" }, 400);
+    }
+    const trace = reviewers ? await reviewers.trace(c.req.param("traceId")) : undefined;
+    if (!trace) return c.json({ error: "No trace for that run" }, 404);
+    const file = exportSlackReviewTrace(trace, format);
+    return c.body(file.contents, 200, {
+      "Content-Type": `${file.mime}; charset=utf-8`,
+      "Content-Disposition": `attachment; filename="${file.filename}"`,
+      "Cache-Control": "no-store",
+    });
   });
 
   app.post("/api/slack/reviewers/:id/run", async (c) => {
@@ -84,38 +108,74 @@ export function registerSlackRoutes(
     }
   });
 
-  /** A reviewer's accuracy over the last `days` days (default 30, at most 90). */
+  /**
+   * A reviewer's accuracy over the last `days` days (default 30, at most 90), with `tuning`: its
+   * auto-tune mode, structured hints, change log and what auto-tune would do next.
+   */
   app.get("/api/slack/reviewers/:id/stats", async (c) => {
     if (!reviewers) return c.json({ error: "Slack reviewers are not running" }, 503);
     const raw = Number(c.req.query("days") ?? 30);
     const days = Number.isFinite(raw) ? Math.min(90, Math.max(1, Math.round(raw))) : 30;
-    return c.json(await reviewers.reviewerStats(c.req.param("id"), days));
+    const id = c.req.param("id");
+    const stats = await reviewers.reviewerStats(id, days);
+    const tuning = await reviewers.tuner.tuning(id).catch(() => undefined);
+    return c.json(tuning ? { ...stats, tuning } : stats);
   });
 
-  /** Findings a reviewer remembers as dismissed, by repo (`host/owner/repo`). */
-  app.get("/api/slack/reviewers/:id/notes", async (c) =>
-    c.json(reviewers ? await reviewers.repoNotes(c.req.param("id")) : {}),
+  /** Messages that tagged a reviewer and what it did with each, newest first. */
+  app.get("/api/slack/reviewers/:id/mentions", async (c) =>
+    c.json(reviewers ? await reviewers.mentions(c.req.param("id")) : []),
   );
 
   /**
+   * Findings a reviewer remembers as dismissed, by repo (`host/owner/repo`), and, under `fixes`
+   * and `misses` when there are any, the findings it remembers as fixed and people's comments its
+   * reviews missed, by repo. Repo keys always hold a `/`, so these can't clash with one.
+   */
+  app.get("/api/slack/reviewers/:id/notes", async (c) => {
+    if (!reviewers) return c.json({});
+    const id = c.req.param("id");
+    const fixes = await reviewers.repoFixes(id);
+    const misses = await reviewers.repoMisses(id);
+    return c.json({
+      ...(await reviewers.repoNotes(id)),
+      ...(Object.keys(fixes).length ? { fixes } : {}),
+      ...(Object.keys(misses).length ? { misses } : {}),
+    });
+  });
+
+  /**
    * Forget remembered dismissals: `{ repo, index }` one note, `{ repo }` a repo's, `{}` all of a
-   * reviewer's. Returns `{ removed }`.
+   * reviewer's. With `"fixes": true`, the same for remembered fixes, and with `"misses": true` for
+   * remembered misses. Returns `{ removed }`.
    */
   app.post("/api/slack/reviewers/:id/notes/forget", async (c) => {
     if (!reviewers) return c.json({ error: "Slack reviewers are not running" }, 503);
-    const body = (await c.req.json().catch(() => ({}))) as { repo?: unknown; index?: unknown };
+    const body = (await c.req.json().catch(() => ({}))) as {
+      repo?: unknown;
+      index?: unknown;
+      fixes?: unknown;
+      misses?: unknown;
+    };
     const repo = typeof body.repo === "string" && body.repo.trim() ? body.repo.trim() : undefined;
     const index =
       typeof body.index === "number" && Number.isInteger(body.index) && body.index >= 0
         ? body.index
         : undefined;
     if (index !== undefined && !repo) return c.json({ error: "repo is required with index" }, 400);
-    return c.json({ removed: await reviewers.forgetRepoNotes(c.req.param("id"), repo, index) });
+    const forget =
+      body.misses === true
+        ? reviewers.forgetRepoMisses(c.req.param("id"), repo, index)
+        : body.fixes === true
+          ? reviewers.forgetRepoFixes(c.req.param("id"), repo, index)
+          : reviewers.forgetRepoNotes(c.req.param("id"), repo, index);
+    return c.json({ removed: await forget });
   });
 
   /**
-   * Open a PR adding a repo's remembered dismissals to its REVIEW.md (`{ repo }`, a
-   * `host/owner/repo` key). Returns `{ url, number, branch, notes }`. GitHub and GitLab only.
+   * Open a PR adding a repo's remembered dismissals and misses to its REVIEW.md (`{ repo }`, a
+   * `host/owner/repo` key). Returns `{ url, number, branch, notes, misses }`. GitHub, GitLab,
+   * Bitbucket, Gitea and Forgejo.
    */
   app.post("/api/slack/reviewers/:id/notes/propose", async (c) => {
     if (!reviewers) return c.json({ error: "Slack reviewers are not running" }, 503);
@@ -128,6 +188,10 @@ export function registerSlackRoutes(
       return c.json({ error: errorMessage(err) }, 400);
     }
   });
+
+  registerSlackBenchmarkRoutes(app, reviewers);
+  registerSlackReviewerOpsRoutes(app, reviewers);
+  registerSlackTuneRoutes(app, reviewers);
 
   app.post("/api/slack/oauth/start", async (c) => {
     try {

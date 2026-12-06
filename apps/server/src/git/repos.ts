@@ -18,6 +18,8 @@ import {
   forgesWithTokens,
   formatFixPrompt,
   formatCiFixPrompt,
+  formatSlackFixFindings,
+  type SlackFixFinding,
   isFailingCheckStatus,
   type CiFailureReport,
   formatReviewPrompt,
@@ -873,7 +875,14 @@ export class RepoService {
   async startFixSession(
     id: string,
     number: number,
-    opts: { ci?: CiFixRequest } = {},
+    opts: {
+      ci?: CiFixRequest;
+      /**
+       * Review findings to fix ("fix #2" in a Slack review thread). The prompt names only these;
+       * pushing still waits for the session's approval.
+       */
+      findings?: SlackFixFinding[];
+    } = {},
   ): Promise<{ session: Awaited<ReturnType<SessionService["create"]>> }> {
     const repo = await this.require(id);
     const pull = await this.getPull(id, number, opts.ci ? { fresh: true } : {});
@@ -905,6 +914,7 @@ export class RepoService {
       verdict,
       loadpath,
       ci,
+      ...(opts.findings?.length ? { findings: formatSlackFixFindings(opts.findings) } : {}),
     });
     const bound = findBoundAgent(sessions, { repoId: repo.id, pullNumber: number });
     if (bound) {

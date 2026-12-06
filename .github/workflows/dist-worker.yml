@@ -1,0 +1,107 @@
+name: Publish cloud workers
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+concurrency:
+  group: publish-cloud-worker-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Publish Linux x86 worker image
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version="$(node -p 'require("./package.json").version')"
+          test "$GITHUB_REF_NAME" = "v$version"
+          image="ghcr.io/${GITHUB_REPOSITORY,,}/worker:$GITHUB_REF_NAME"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker build --platform linux/amd64 -f images/worker/Dockerfile \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --tag "$image" .
+          docker push "$image"
+
+  e2b:
+    if: startsWith(github.ref, 'refs/tags/v') && vars.LOCUS_PUBLISH_E2B == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+      - name: Check for an existing release manifest and required credentials
+        id: release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          E2B_RELEASE_API_KEY: ${{ secrets.E2B_RELEASE_API_KEY }}
+          E2B_SMOKE_API_KEY: ${{ secrets.E2B_SMOKE_API_KEY }}
+        run: |
+          if gh release download "$GITHUB_REF_NAME" --pattern e2b-worker.json --dir "$RUNNER_TEMP" 2>/dev/null; then
+            echo "existing=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ -z "$E2B_RELEASE_API_KEY" || -z "$E2B_SMOKE_API_KEY" || "$E2B_RELEASE_API_KEY" == "$E2B_SMOKE_API_KEY" ]]; then
+            echo "::error::Set E2B_RELEASE_API_KEY and E2B_SMOKE_API_KEY from separate E2B projects."
+            exit 1
+          fi
+      - name: Build and publish the release template
+        if: steps.release.outputs.existing != 'true'
+        env:
+          E2B_RELEASE_API_KEY: ${{ secrets.E2B_RELEASE_API_KEY }}
+          E2B_RELEASE_HOURLY_USD: ${{ vars.E2B_RELEASE_HOURLY_USD }}
+          E2B_RELEASE_RATE_VERIFIED_ON: ${{ vars.E2B_RELEASE_RATE_VERIFIED_ON }}
+        run: |
+          node apps/desktop/scripts/bundle-worker.mjs "$RUNNER_TEMP/locus-worker.mjs"
+          npx --no-install tsx scripts/publish-e2b-worker.mts \
+            "$RUNNER_TEMP/locus-worker.mjs" "$RUNNER_TEMP/e2b-worker.json"
+      - name: Smoke test from a separate E2B project
+        if: steps.release.outputs.existing != 'true'
+        env:
+          LOCUS_SANDBOX_LIVE_SMOKE: I_ACCEPT_PROVIDER_CHARGES
+          LOCUS_SANDBOX_SMOKE_PROVIDER: e2b
+          LOCUS_SANDBOX_SMOKE_API_KEY: ${{ secrets.E2B_SMOKE_API_KEY }}
+          LOCUS_SANDBOX_SMOKE_HOURLY_USD: ${{ vars.E2B_SMOKE_HOURLY_USD }}
+          LOCUS_SANDBOX_SMOKE_LIMIT_USD: ${{ vars.E2B_SMOKE_LIMIT_USD }}
+        run: |
+          export LOCUS_SANDBOX_SMOKE_TEMPLATE="$(jq -er .template "$RUNNER_TEMP/e2b-worker.json")"
+          export LOCUS_SANDBOX_SMOKE_EXTERNAL_E2B_TEMPLATE_ID="$(jq -er .templateId "$RUNNER_TEMP/e2b-worker.json")"
+          export LOCUS_SANDBOX_SMOKE_DATA_DIR="$RUNNER_TEMP/e2b-smoke"
+          mkdir -p "$LOCUS_SANDBOX_SMOKE_DATA_DIR"
+          npm run test --workspace=@locus/server -- src/session/sandboxLive.test.ts
+      - name: Keep the smoke journal when provider cleanup needs investigation
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2b-smoke-journal
+          path: ${{ runner.temp }}/e2b-smoke/compute-sandboxes-smoke.json
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Attach the verified manifest to the release
+        if: steps.release.outputs.existing != 'true'
+        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        with:
+          files: ${{ runner.temp }}/e2b-worker.json
+          fail_on_unmatched_files: true
+          generate_release_notes: false

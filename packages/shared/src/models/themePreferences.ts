@@ -7,6 +7,7 @@ import {
 } from "./customTheme.js";
 import type { LocusConfig } from "./config.js";
 import { isThemeId, themeOption } from "./theme.js";
+import { normalizeThemeOverlays, type ThemeOverlay } from "./themeOverlay.js";
 
 const WORKSPACE_KEY = /^(project|repo):[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/;
 const MAX_WORKSPACE_ACCENTS = 256;
@@ -29,6 +30,8 @@ export interface ThemePreferences {
   schedule?: ThemeScheduleSlot[];
   /** A whole theme per project or repository; wins over everything else there. */
   workspaceThemes?: Record<string, ThemeRef>;
+  /** Small patches over the active theme, switched on by context (branch, agent state, ...). */
+  overlays?: ThemeOverlay[];
 }
 
 /** Whether a theme can stand in for `scheme` (its own scheme, or adaptive). */
@@ -108,6 +111,10 @@ export function normalizeThemePreferences(
       if (entries.length === MAX_WORKSPACE_ACCENTS) break;
     }
     if (entries.length) out.workspaceAccents = Object.fromEntries(entries);
+  }
+  if (input.overlays !== undefined) {
+    const overlays = normalizeThemeOverlays(input.overlays);
+    if (overlays.length) out.overlays = overlays;
   }
   return Object.keys(out).length ? out : undefined;
 }

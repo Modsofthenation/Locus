@@ -454,6 +454,8 @@ export interface ChatMessage {
   steer?: boolean;
   /** Keep in the model transcript, but do not render in the operator chat. */
   hidden?: boolean;
+  /** Hidden harness nudge this message carries (`verify`, `red_verify`, …), for evals. */
+  nudge?: string;
   /** Operator-visible compact boundary. Filtered out of the model prompt. */
   compact?: CompactNotice;
   /** Model reasoning for the operator chat. Not sent back to the model. */

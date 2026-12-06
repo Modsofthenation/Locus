@@ -1,3 +1,6 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { AiProvider } from "@locus/shared";
 import type { CursorCliSpawnRequest } from "@locus/providers";
@@ -5,10 +8,13 @@ import { ReviewSandboxError, reviewCliKind, reviewCliSpawner } from "./reviewSan
 
 const codex = { kind: "codex-cli", baseUrl: "codex-cli://local" } as AiProvider;
 const api = { kind: "anthropic", baseUrl: "https://api.anthropic.com" } as AiProvider;
+// A writable home: with a loopback resolver (systemd-resolved, as on GitHub runners) the wrap
+// writes a sandbox resolv.conf under locusHome.
+const home = mkdtempSync(join(tmpdir(), "locus-review-sandbox-"));
 const base = {
   workspace: "/tmp/locus-oneshot-1",
-  locusHome: "/home/op/.locus",
-  home: "/home/op",
+  locusHome: join(home, ".locus"),
+  home,
   platform: "linux" as const,
 };
 const req: CursorCliSpawnRequest = {
@@ -46,11 +52,11 @@ describe("reviewCliSpawner", () => {
     const { command, args } = seen[0]!;
     expect(command).toBe("pasta");
     const tmpfs = args.flatMap((arg, i) => (arg === "--tmpfs" ? [args[i + 1]] : []));
-    expect(tmpfs).toEqual(["/home/op", "/tmp", "/run/user/1000"]);
+    expect(tmpfs).toEqual([home, "/tmp", "/run/user/1000"]);
     expect(args).toEqual(
-      expect.arrayContaining(["--bind-try", "/home/op/.codex", "/home/op/.codex"]),
+      expect.arrayContaining(["--bind-try", join(home, ".codex"), join(home, ".codex")]),
     );
-    expect(args).not.toContain("/home/op/.claude");
+    expect(args).not.toContain(join(home, ".claude"));
     expect(args.slice(args.indexOf("--bind"), args.indexOf("--bind") + 3)).toEqual([
       "--bind",
       base.workspace,

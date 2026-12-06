@@ -174,3 +174,118 @@ export function summarizeSlackReviewTrace(trace: Pick<SlackReviewTrace, "steps">
   }
   return { thinking, tools, refused };
 }
+
+/** Formats a trace can be exported in. */
+export type SlackReviewTraceExportFormat = "markdown" | "json";
+
+/** A file name for an exported trace: `slack-review-acme-api-7-20261130-0312.md`. */
+export function slackReviewTraceFilename(
+  trace: Pick<SlackReviewTrace, "pr" | "kind" | "startedAt">,
+  format: SlackReviewTraceExportFormat,
+): string {
+  const slug =
+    trace.pr
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 80) || "run";
+  const at = Date.parse(trace.startedAt);
+  const stamp = Number.isNaN(at)
+    ? ""
+    : `-${new Date(at).toISOString().slice(0, 16).replace(/[-:]/g, "").replace("T", "-")}`;
+  return `slack-${trace.kind}-${slug}${stamp}.${format === "json" ? "json" : "md"}`;
+}
+
+/** A fence longer than any backtick run in `text`, so the content can't close it early. */
+function fence(text: string, lang = ""): string {
+  const longest = Math.max(2, ...[...text.matchAll(/`+/g)].map((match) => match[0].length));
+  const bar = "`".repeat(longest + 1);
+  return `${bar}${lang}\n${text}\n${bar}`;
+}
+
+/** Pretty-print a tool call's JSON arguments, or leave them as they are when they aren't JSON. */
+function prettyArgs(args: string): { text: string; lang: string } {
+  try {
+    return { text: JSON.stringify(JSON.parse(args), null, 2), lang: "json" };
+  } catch {
+    return { text: args, lang: "" };
+  }
+}
+
+/**
+ * A trace as a Markdown document: a header with the run's PR, model, timing and counts, then each
+ * step in order (prompt, reasoning, tool calls with arguments and output, notes, reply). Step text
+ * is fenced, so model output can't turn into headings or links.
+ */
+export function formatSlackReviewTraceMarkdown(trace: SlackReviewTrace): string {
+  const counts = summarizeSlackReviewTrace(trace);
+  const lines: string[] = [
+    `# ${trace.kind === "answer" ? "Answer" : "Review"} trace: ${trace.pr}`,
+    "",
+    `- Trace: \`${trace.id}\``,
+    `- Reviewer: \`${trace.reviewerId}\``,
+  ];
+  if (trace.model) lines.push(`- Model: ${trace.model}`);
+  lines.push(`- Started: ${trace.startedAt}`);
+  if (trace.finishedAt) {
+    const ms = Date.parse(trace.finishedAt) - Date.parse(trace.startedAt);
+    const took = Number.isFinite(ms) && ms >= 0 ? ` (${Math.round(ms / 100) / 10}s)` : "";
+    lines.push(`- Finished: ${trace.finishedAt}${took}`);
+  } else {
+    lines.push("- Finished: still running when exported");
+  }
+  lines.push(
+    `- Steps: ${trace.steps.length} · tool calls: ${counts.tools}${counts.refused ? ` (${counts.refused} refused)` : ""} · reasoning blocks: ${counts.thinking}`,
+  );
+  if (trace.truncated) lines.push("- Trimmed: some steps or text were dropped to fit the limits");
+  if (!trace.steps.length) lines.push("", "_Nothing traced._");
+  trace.steps.forEach((step, i) => {
+    const n = i + 1;
+    lines.push("");
+    switch (step.kind) {
+      case "prompt":
+        lines.push(`## ${n}. Prompt · ${step.at}`, "", fence(step.text));
+        break;
+      case "thinking":
+        lines.push(`## ${n}. Thinking · ${step.at}`, "", fence(step.text));
+        break;
+      case "text":
+        lines.push(`## ${n}. Reply · ${step.at}`, "", fence(step.text));
+        break;
+      case "note":
+        lines.push(`## ${n}. Note · ${step.at}`, "", fence(step.text));
+        break;
+      case "tool": {
+        const state = step.refused ? " (refused)" : step.output === undefined ? " (running)" : "";
+        lines.push(`## ${n}. Tool: \`${step.tool.replace(/`/g, "'")}\`${state} · ${step.at}`);
+        if (step.args) {
+          const args = prettyArgs(step.args);
+          lines.push("", "Arguments:", "", fence(args.text, args.lang));
+        }
+        if (step.output !== undefined) {
+          lines.push("", "Output:", "", fence(step.output || "(empty)"));
+        }
+        break;
+      }
+    }
+  });
+  return `${lines.join("\n")}\n`;
+}
+
+/** A trace in `format`, with the file name and MIME type to save it under. */
+export function exportSlackReviewTrace(
+  trace: SlackReviewTrace,
+  format: SlackReviewTraceExportFormat,
+): { contents: string; filename: string; mime: string } {
+  return format === "json"
+    ? {
+        contents: `${JSON.stringify(trace, null, 2)}\n`,
+        filename: slackReviewTraceFilename(trace, "json"),
+        mime: "application/json",
+      }
+    : {
+        contents: formatSlackReviewTraceMarkdown(trace),
+        filename: slackReviewTraceFilename(trace, "markdown"),
+        mime: "text/markdown",
+      };
+}

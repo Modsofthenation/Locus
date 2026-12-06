@@ -37,6 +37,8 @@ import {
   MAX_THEME_BACKDROP_BYTES,
   THEME_OPTIONS,
   THEME_STYLES,
+  CUSTOM_THEME_CONTRAST_LEVELS,
+  themeColorVisionIssues,
   deriveThemePalette,
   fixThemeReadability,
   paletteFromPixels,
@@ -83,6 +85,7 @@ const CSS_VAR_FOR: Record<CustomThemeColorKey, string> = {
   danger: "--danger",
   ok: "--ok",
   warn: "--warn",
+  info: "--info",
 };
 
 /** Reads a built-in or generated theme's colours from the live CSS. */
@@ -294,6 +297,17 @@ export function CustomThemeEditor(props: {
   const [effectPreset, setEffectPreset] = useState("");
   const backdropRequest = useRef(0);
   const issues = themeReadabilityIssues(t);
+  const visionIssues = t.accessibility?.colorBlindSafe ? [] : themeColorVisionIssues(t);
+  const patchAccess = (next: Partial<NonNullable<CustomTheme["accessibility"]>>) => {
+    const merged = { ...t.accessibility, ...next };
+    const clean = Object.fromEntries(
+      Object.entries(merged).filter(([, v]) => v !== undefined && v !== false),
+    );
+    // Stricter settings repair the palette straight away so the preview shows the result.
+    props.onChange(
+      fixThemeReadability({ ...t, accessibility: Object.keys(clean).length ? clean : undefined }),
+    );
+  };
   const [componentKey, setComponentKey] = useState<CustomThemeComponentKey>("modal");
   const codeColors = resolveCodeColors(t.colors, t.extraColors ?? {}, t.scheme, t.code);
   const patchCode = (next: Partial<CustomThemeCode>) =>
@@ -697,7 +711,13 @@ export function CustomThemeEditor(props: {
             {issues.length} colour {issues.length === 1 ? "pair is" : "pairs are"} hard to read:{" "}
             {issues
               .slice(0, 4)
-              .map((row) => `${row.where} ${row.ratio.toFixed(1)}:1`)
+              .map((row) =>
+                row.kind === "apca"
+                  ? `${row.where} Lc ${Math.round(row.ratio)}`
+                  : row.kind === "color-vision"
+                    ? `${row.where} too alike`
+                    : `${row.where} ${row.ratio.toFixed(1)}:1`,
+              )
               .join(", ")}
             {issues.length > 4 ? "…" : ""}
           </p>
@@ -715,6 +735,42 @@ export function CustomThemeEditor(props: {
           {t.adaptive ? " in both light and dark" : ""}.
         </p>
       )}
+
+      <h4 className="theme-editor-section">Accessibility</h4>
+      <div className="theme-editor-grid">
+        <EnumField
+          id="theme-editor-contrast-level"
+          label="Contrast"
+          value={t.accessibility?.contrast}
+          options={CUSTOM_THEME_CONTRAST_LEVELS}
+          names={{ standard: "Standard (AA)", more: "More (AAA)", max: "Maximum" }}
+          onChange={(contrast) => patchAccess({ contrast })}
+        />
+        <div className="field theme-editor-field">
+          <ToggleField
+            id="theme-editor-colorblind"
+            label="Colour-blind safe"
+            on={t.accessibility?.colorBlindSafe === true}
+            onChange={(on) => patchAccess({ colorBlindSafe: on })}
+          />
+          <ToggleField
+            id="theme-editor-apca"
+            label="Also check APCA"
+            on={t.accessibility?.apca === true}
+            onChange={(on) => patchAccess({ apca: on })}
+          />
+        </div>
+      </div>
+      {visionIssues.length ? (
+        <p className="theme-editor-hint" data-testid="theme-editor-vision">
+          Hard to tell apart with colour blindness:{" "}
+          {visionIssues.map((row) => row.where).join(", ")}. Turn on Colour-blind safe to separate
+          them.
+        </p>
+      ) : null}
+      <p className="theme-editor-hint">
+        The system &ldquo;more contrast&rdquo; setting always gets a stronger version of this theme.
+      </p>
 
       {props.renderedIssues?.length ? (
         <section

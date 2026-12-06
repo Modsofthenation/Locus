@@ -5,7 +5,7 @@ import {
   THEME_FAMILY_ORDER,
   THEME_OPTIONS,
   THEME_STYLES,
-  FEATURED_THEME_IDS,
+  RECOMMENDED_THEME_IDS,
   customThemeFromInput,
   customThemeSwatches,
   defaultCustomThemeColors,
@@ -271,20 +271,15 @@ export function AppearanceSettings(props: {
     matchesQuery(row, query),
   );
   const totalThemes = THEME_OPTIONS.length + customThemes.length + Number(Boolean(editing?.isNew));
-  const recents = loadThemeRecents()
-    .filter((id) => id !== selected)
-    .slice(0, 3);
   const itemFor = (id: string): ThemeCardItem | undefined => {
     const custom = findCustomTheme(id, pageThemes);
     if (custom) return customItem(custom);
     const opt = THEME_OPTIONS.find((row) => row.id === id);
     return opt ? builtinItem(opt) : undefined;
   };
-  const featuredIds = [
-    selected,
-    ...FEATURED_THEME_IDS.filter((id) => id !== selected),
-    ...recents.filter((id) => id !== selected && !(FEATURED_THEME_IDS as string[]).includes(id)),
-  ];
+  // The current theme always leads, so a pick from Browse all stays visible here.
+  const featuredIds = [selected, ...RECOMMENDED_THEME_IDS.filter((id) => id !== selected)];
+  // Any filter or search shows the full list; only the plain "All" view is trimmed.
   const featuredMode = filter === "all" && !seeAll && !searching;
   const shown = featuredMode
     ? featuredIds
@@ -433,10 +428,17 @@ export function AppearanceSettings(props: {
     )
       return;
     const used = new Set(takenIds());
-    const variants = pack.variants.map((theme) => {
+    const renamed = new Map<string, string>();
+    const fresh = pack.variants.map((theme) => {
       const id = used.has(theme.id) ? newCustomThemeId(theme.name, used) : theme.id;
       used.add(id);
+      if (id !== theme.id) renamed.set(theme.id, id);
       return { ...theme, id };
+    });
+    // Variants built on another variant of the pack follow it to its new id.
+    const variants = fresh.map((theme) => {
+      const base = theme.extends ? renamed.get(theme.extends) : undefined;
+      return base ? { ...theme, extends: base } : theme;
     });
     props.onCustomThemes([...customThemes, ...variants]);
     setPack(null);
@@ -473,7 +475,7 @@ export function AppearanceSettings(props: {
   const resultsTitle = searching
     ? `Results for “${query.trim()}”`
     : featuredMode
-      ? "Featured"
+      ? "Recommended"
       : filter === "all"
         ? "All themes"
         : themeFamilyLabel(filter);
@@ -699,7 +701,7 @@ export function AppearanceSettings(props: {
               <strong>{resultsTitle}</strong>
               <span className="theme-filter-count">
                 {featuredMode
-                  ? "Ember, Midnight, Paper, Contrast and your recent picks"
+                  ? "Readable defaults and your current theme"
                   : `${items.length} ${items.length === 1 ? "theme" : "themes"}`}
               </span>
             </p>
@@ -709,8 +711,9 @@ export function AppearanceSettings(props: {
                 className="btn small ghost"
                 onClick={() => setSeeAll((open) => !open)}
                 aria-expanded={seeAll}
+                data-testid="theme-browse-all"
               >
-                {seeAll ? "Show featured" : `See all ${items.length} themes`}
+                {seeAll ? "Show recommended" : `Browse all ${items.length} themes`}
               </button>
             ) : null}
             {searching ? (

@@ -90,6 +90,29 @@ export function registerConfigRoutes(
     }
   });
 
+  app.post("/api/vault/rotate-key", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { confirm?: string };
+    if (body.confirm !== "ROTATE") {
+      return c.json({ error: "Confirm ROTATE to replace the master key" }, 400);
+    }
+    try {
+      const result = await opts.store.rotateMasterKey();
+      opts.sessions.audit.record({
+        type: "policy",
+        actor: "operator",
+        decision: "changed",
+        summary: "Rotated the vault master key",
+        data: { source: result.source, files: result.files },
+      });
+      return c.json({ ok: true, ...result });
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "Master key rotation failed" },
+        400,
+      );
+    }
+  });
+
   app.put("/api/config", async (c) => {
     const body = (await c.req.json()) as LocusConfig;
     const current = await opts.store.loadConfig();

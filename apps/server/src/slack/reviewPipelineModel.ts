@@ -1,0 +1,588 @@
+/**
+ * Review stages around the model: the clone (and what is read from it when the forge couldn't
+ * say), trusted analyzers, suggested reviewers and the specialist gate, the model passes (main
+ * pass or parts, then specialist passes), and settling and verifying the findings.
+ */
+import {
+  buildSlackReviewAnalyzers,
+  buildSlackReviewSystem,
+  estimateUsd,
+  formatSlackAnalyzerHits,
+  formatSlackDependencyNote,
+  formatSlackRereviewProgress,
+  formatSlackReviewUsage,
+  formatSlackProveNote,
+  formatSlackVerifyNote,
+  isTransientReviewError,
+  mergeSlackForcedFindings,
+  mergeSlackReviewResults,
+  redactSlackSecrets,
+  slackDependencyFindings,
+  slackSecretFindings,
+  parseSlackReviewResult,
+  resolveUsageRates,
+  settleSlackReview,
+  slackFindingsToVerify,
+  slackFindingWhere,
+  slackAddedLines,
+  slackDiagnosticsAsHits,
+  slackReviewAnalyzersOn,
+  slackReviewCommentCap,
+  slackSpecialistGate,
+  type CompactDiff,
+  type SlackAnalyzerHit,
+  type SlackPriorFinding,
+  type SlackReviewProveRecord,
+  type SlackReviewResult,
+  type SlackReviewRun,
+  type SlackReviewVerification,
+  type TokenUsage,
+} from "@locus/shared";
+import { cliSandboxEnv } from "@locus/shared/cliSandbox";
+import { runReviewAnalyzers } from "./reviewAnalyzers.js";
+import { cloneReviewCheckout, type ReviewCheckout } from "./reviewCheckout.js";
+import { ReviewSandboxError } from "./reviewSandbox.js";
+import { runReviewModel, verifyReviewFindings } from "./reviewModel.js";
+import { proveReviewFindings } from "./reviewProve.js";
+import {
+  mergeSpecialistResults,
+  runSpecialistPasses,
+  type SpecialistRun,
+} from "./reviewSpecialists.js";
+import { suggestReviewersFor } from "./reviewerSuggest.js";
+import {
+  addUsage,
+  errorText,
+  guidelinesFromCheckout,
+  modelCallFailure,
+  verifySourcesFromCheckout,
+} from "./reviewerHelpers.js";
+import { nestedGuidelinesFromCheckout, repoConfigFromCheckout } from "./reviewerRepoContext.js";
+import { applyProductionStrictness, productionUsageBit } from "./reviewerProduction.js";
+import {
+  finishReview,
+  resolveRunSettings,
+  sayPartDone,
+  unreactWorking,
+  type ReviewAnnounced,
+  type ReviewModelRan,
+  type ReviewPipelineContext,
+  type ReviewPrepared,
+  type ReviewSettled,
+  type ReviewStage,
+} from "./reviewRun.js";
+import {
+  buildPathPrompts,
+  buildReviewUser,
+  firstReviewUser,
+  planDiff,
+} from "./reviewPipelinePlan.js";
+
+/**
+ * Clone the PR head so the model can check the change against the code around it, read the repo
+ * file and guidelines from it when the forge couldn't, and run the operator's analyzers over it.
+ * Then start what runs alongside the model: suggested reviewers, and the specialist gate.
+ */
+export async function prepareReviewCheckout(
+  ctx: ReviewPipelineContext,
+  run: ReviewAnnounced,
+): Promise<ReviewPrepared> {
+  const { job, pr, pull, account, config, pick, checkoutMode, changedPaths, trace } = run;
+  // Clone the PR head so the model can check the change against the code around it. A failed
+  // clone is not a failed review: it falls back to the diff and says so in the usage line.
+  let checkout: ReviewCheckout | undefined;
+  let checkoutNote = "";
+  if (checkoutMode) {
+    try {
+      checkout = await (ctx.deps.checkout ?? cloneReviewCheckout)({
+        parentDir: ctx.checkoutsDir(),
+        account,
+        pr,
+        headSha: pull.headSha,
+        headRef: pull.headRef,
+        historyDepth: run.reviewer.historyDepth,
+        // Language servers back the symbol tools and `diagnostics` for an API model only.
+        ...(run.reviewer.languageServers && !pick.cli
+          ? {
+              languageServers: {
+                changed: slackAddedLines(pull.files),
+                locusHome: ctx.store.dataDir,
+                env: ctx.deps.cliSandbox?.env ?? cliSandboxEnv(config.advanced?.cliSandbox),
+                ...(ctx.deps.cliSandbox?.detect ? { detect: ctx.deps.cliSandbox.detect } : {}),
+              },
+            }
+          : {}),
+      });
+      // Bitbucket Cloud reports a short hash: a checkout that starts with it is the same commit.
+      if (checkout.sha && pull.headSha && !checkout.sha.startsWith(pull.headSha)) {
+        checkoutNote = `checked out ${checkout.sha.slice(0, 7)}, not ${pull.headSha.slice(0, 7)}`;
+      }
+    } catch (err) {
+      checkoutNote = `diff only, clone failed: ${errorText(err).slice(0, 120)}`;
+      run.system = buildSlackReviewSystem(run.reviewer, config.skills);
+    }
+  }
+  if (job.reviewer.repoConfig && !run.repoFile && checkout && !pick.cli) {
+    // Same rule as the guidelines below: the forge couldn't read it, so take the clone's copy
+    // unless the PR changes it. It can only narrow the review, so the diff is planned again.
+    run.repoFile = await repoConfigFromCheckout(checkout.dir, new Set(changedPaths));
+    if (run.repoFile) {
+      const before = run.effective.notes;
+      run.effective = resolveRunSettings(run);
+      for (const note of run.effective.notes) if (!before.includes(note)) trace?.note(note);
+      // Strict-on-hot holds for the run whatever the repo file says.
+      applyProductionStrictness(run, run.production, {
+        requestFloor: Boolean(job.options?.minSeverity),
+      });
+      run.pathPrompts = buildPathPrompts(run);
+      const replanned = planDiff(run, { ...run.budget, ignorePaths: run.reviewer.ignorePaths });
+      if (replanned.diff.reviewed.length) ({ diff: run.diff, parts: run.parts } = replanned);
+      run.user = firstReviewUser(run);
+    }
+  }
+  if (run.reviewer.repoGuidelines && !run.guidelineFiles.length && checkout && !pick.cli) {
+    // The forge couldn't read them: take the ones this PR doesn't touch from the clone, which
+    // match the base branch. A CLI agent reads the clone itself, and its prompt is already
+    // sized to fit its command line.
+    const changed = new Set(pull.files.map((row) => row.path));
+    run.guidelineFiles = [
+      ...(await guidelinesFromCheckout(checkout.dir, changed, run.reviewer.guidelineFiles)),
+      ...(await nestedGuidelinesFromCheckout(checkout.dir, changed, changedPaths)),
+    ];
+    if (run.guidelineFiles.length) run.user = firstReviewUser(run);
+  }
+
+  // Trusted analyzers (operator rules only) over the changed files in the clone, sandboxed. An
+  // API model only: a CLI agent's prompt is already sized to fit its command line.
+  let analyzerHits: SlackAnalyzerHit[] = [];
+  let analyzerNote = "";
+  if (checkout && !pick.cli && slackReviewAnalyzersOn(run.reviewer.analyzers)) {
+    const removed = new Set(run.diff.ignored);
+    const ran = await (ctx.deps.analyzers ?? runReviewAnalyzers)({
+      analyzers: run.reviewer.analyzers,
+      dir: checkout.dir,
+      files: pull.files
+        .filter((row) => row.status !== "removed" && !removed.has(row.path))
+        .map((row) => row.path),
+      locusHome: ctx.store.dataDir,
+      env: ctx.deps.cliSandbox?.env ?? cliSandboxEnv(config.advanced?.cliSandbox),
+      ...(ctx.deps.cliSandbox?.detect ? { detect: ctx.deps.cliSandbox.detect } : {}),
+    }).catch((err: unknown) => ({
+      hits: [] as SlackAnalyzerHit[],
+      notes: [`Analyzers failed: ${errorText(err)}`],
+      skipped: undefined,
+    }));
+    for (const note of ran.notes) trace?.note(note);
+    analyzerHits = ran.hits;
+    analyzerNote = ran.skipped ?? "";
+    run.analyzersSection = buildSlackReviewAnalyzers(
+      formatSlackAnalyzerHits(ran.hits, { commentable: run.diff.commentable }),
+    );
+    if (run.analyzersSection) run.user = firstReviewUser(run);
+  }
+  const reviewer = run.reviewer;
+  // --- Suggested reviewers (suggestReviewers): CODEOWNERS and recent authors, read while the
+  // model runs. Never fails the review.
+  const suggesting = suggestReviewersFor({
+    reviewer,
+    forge: ctx.forge,
+    account,
+    pr,
+    baseRef: pull.baseRef,
+    changedPaths,
+    ...(pull.author ? { author: pull.author } : {}),
+    ...(checkout ? { checkout } : {}),
+  }).catch(() => ({ reviewers: [], note: "" }));
+  // --- Specialist passes (specialistPasses) on large or risky PRs; never with split parts.
+  const specialistGate = slackSpecialistGate(reviewer, run.incremental?.files ?? pull.files);
+  let specialistNote = "";
+  if (specialistGate.run && run.parts.length) {
+    specialistNote = "specialist passes skipped: reviewed in parts";
+    trace?.note("Specialist passes skipped: the PR is reviewed in parts");
+  } else if (reviewer.specialistPasses && !specialistGate.run) {
+    trace?.note(`Specialist passes not run: ${specialistGate.reason}`);
+  }
+  // --- end specialist gate
+  return Object.assign(run, {
+    checkout,
+    checkoutNote,
+    analyzerHits,
+    analyzerNote,
+    suggesting,
+    specialistGate,
+    specialistNote,
+  });
+}
+
+/**
+ * The model passes: the whole diff or each part (posting what each part found), then the
+ * specialist passes. Usage counts against the daily budget whatever happens; a failed call ends
+ * the review (retryable when the error usually passes). Ends with the usage line.
+ */
+export async function runReviewPasses(
+  ctx: ReviewPipelineContext,
+  run: ReviewPrepared,
+): Promise<ReviewStage<ReviewModelRan>> {
+  const { job, config, pick, checkout, checkoutNote, trace, parts, modelLabel } = run;
+  const { analyzerNote, specialistGate, specialistNote, repoFile, dismissed, anchorOf } = run;
+  const reviewer = run.reviewer;
+  const system = run.system;
+  const user = run.user;
+  // A split PR is several reviews in one: each part may keep the reviewer's comment cap.
+  const capReviewer = {
+    ...reviewer,
+    maxComments: slackReviewCommentCap(reviewer.maxComments, parts.length),
+  };
+  // Path rules with their own floor apply it to findings on their files.
+  const minSeverityFor = (path: string) => run.effective.minSeverityFor(path);
+  const partSettle = (text: string, shown: CompactDiff) =>
+    settleSlackReview(parseSlackReviewResult(text), shown, run.reviewer, {
+      dismissed,
+      anchorOf,
+      minSeverityFor,
+    });
+  const started = ctx.now();
+  const texts: string[] = [];
+  let lookups = 0;
+  let capped = false;
+  let specialists: SpecialistRun | undefined;
+  /**
+   * The clone stays until `verifyFindings` and `proveFindings` are done with it, and goes on
+   * every path after.
+   */
+  let keepCheckout = false;
+  let released = false;
+  const releaseCheckout = async () => {
+    if (released) return;
+    released = true;
+    await checkout?.dispose().catch(() => undefined);
+  };
+  const usage: TokenUsage & { cacheWriteTokens?: number } = { inputTokens: 0, outputTokens: 0 };
+  try {
+    const users = parts.length ? parts.map((_part, i) => buildReviewUser(run, i)) : [user];
+    if (checkoutNote) trace?.note(checkoutNote);
+    for (const [index, partUser] of users.entries()) {
+      if (users.length > 1) trace?.note(`Part ${index + 1} of ${users.length}`);
+      trace?.prompt(partUser);
+      const out = await runReviewModel(ctx.complete, {
+        reviewer,
+        pick,
+        system,
+        user: partUser,
+        checkout,
+        usage,
+        trace,
+      });
+      texts.push(out.text);
+      lookups += out.lookups;
+      capped = capped || out.capped;
+      if (users.length > 1) await sayPartDone(ctx, job, index, parts, out.text, partSettle);
+    }
+    if (specialistGate.run && !parts.length) {
+      specialists = await runSpecialistPasses(ctx.complete, {
+        reviewer,
+        pick,
+        passes: specialistGate.passes,
+        system,
+        user,
+        checkout,
+        usage,
+        trace,
+        now: () => ctx.now(),
+      });
+      lookups += specialists.lookups;
+      capped = capped || specialists.readCapped;
+    }
+    keepCheckout = (reviewer.verifyFindings || reviewer.proveFindings.enabled) && Boolean(checkout);
+  } catch (err) {
+    await unreactWorking(ctx, job);
+    const message = errorText(err);
+    // No CLI sandbox won't pass on a retry, whatever words its reason uses ("network").
+    const noSandbox = err instanceof ReviewSandboxError;
+    const reason = modelCallFailure(err);
+    trace?.note(`Failed: ${reason}`);
+    // A rate limit or quota error is when the provider's usage matters most.
+    const providerUsage = (await ctx.quota.line(pick.provider, config)) ?? "";
+    await ctx.say(job, "failed", { reason, model: modelLabel, providerUsage });
+    return {
+      done: await finishReview(ctx, run, {
+        outcome: "failed",
+        reason,
+        model: modelLabel,
+        usage,
+        ...(isTransientReviewError(message) && !job.retry && !noSandbox ? { retryable: true } : {}),
+      }),
+    };
+  } finally {
+    if (!keepCheckout) await releaseCheckout();
+    await ctx.deps.budgets
+      ?.record(
+        { id: `slack-reviewer:${reviewer.id}`, providerId: pick.provider.id, model: pick.model },
+        usage,
+        config,
+      )
+      .catch(() => undefined);
+  }
+  const usd = estimateUsd(usage, resolveUsageRates(pick.provider, pick.model));
+  const notes = [
+    checkoutNote,
+    analyzerNote,
+    run.crossRepoUsage,
+    checkout?.languageServerNote?.() ?? "",
+    capped ? `stopped reading at the $${reviewer.maxCostUsd.toFixed(2)} cost cap` : "",
+    job.reviewer.repoConfig && repoFile?.error ? `review config ignored: ${repoFile.error}` : "",
+    specialists?.note ?? specialistNote,
+    productionUsageBit(run.production, run.production.strict),
+  ].filter(Boolean);
+  // Read after the model call, so it includes this review's spend where the vendor is quick.
+  const providerUsage = (await ctx.quota.line(pick.provider, config)) ?? "";
+  const ran = Object.assign(run, {
+    capReviewer,
+    minSeverityFor,
+    specialists,
+    texts,
+    usage,
+    usd,
+    notes,
+    providerUsage,
+    usageLine: "",
+    releaseCheckout,
+  });
+  const usageLineNow = () =>
+    formatSlackReviewUsage({
+      model: modelLabel,
+      ...usage,
+      usd: ran.usd,
+      elapsedMs: ctx.now() - started,
+      ...(checkout && !pick.cli ? { lookups } : {}),
+      ...(notes.length ? { note: notes.join(" · ") } : {}),
+      providerUsage,
+    });
+  const withUsage = Object.assign(ran, { usageLineNow });
+  withUsage.usageLine = usageLineNow();
+  return { run: withUsage };
+}
+
+/**
+ * Merge the passes, settle the findings (floor, confidence, cap, inline vs general), note which
+ * earlier findings were fixed, and give serious and uncertain findings a second look before they
+ * are posted. A reply that doesn't parse ends the review. The clone goes at the end.
+ */
+export async function settleReviewFindings(
+  ctx: ReviewPipelineContext,
+  run: ReviewModelRan,
+): Promise<ReviewStage<ReviewSettled>> {
+  const { job, pr, pull, config, pick, checkout, trace, modelLabel, texts, specialists } = run;
+  const { diff, capReviewer, dismissed, anchorOf, minSeverityFor, priorFindings } = run;
+  const { usage, notes, providerUsage, releaseCheckout, analyzerHits } = run;
+  const reviewer = run.reviewer;
+  let settled: ReturnType<typeof settleSlackReview>;
+  let triage: SlackReviewResult["triage"];
+  let progress = "";
+  let resolvedPrior: SlackPriorFinding[] = [];
+  let specialistRecord: SlackReviewRun["specialists"];
+  try {
+    const mergedPasses = mergeSpecialistResults(
+      mergeSlackReviewResults(texts.map((text): SlackReviewResult => parseSlackReviewResult(text))),
+      specialists,
+      trace,
+    );
+    const parsed = withModelFreeFindings(mergedPasses.result, run);
+    specialistRecord = mergedPasses.record;
+    triage = parsed.triage;
+    settled = settleSlackReview(parsed, diff, capReviewer, {
+      dismissed,
+      anchorOf,
+      minSeverityFor,
+    });
+    resolvedPrior = (parsed.previous ?? [])
+      .filter((row) => row.resolved)
+      .flatMap((row) => (priorFindings[row.id - 1] ? [priorFindings[row.id - 1]!] : []));
+    progress = formatSlackRereviewProgress(priorFindings.length, parsed.previous);
+  } catch (err) {
+    await releaseCheckout();
+    await unreactWorking(ctx, job);
+    const reason = errorText(err);
+    await ctx.say(job, "failed", {
+      reason,
+      model: modelLabel,
+      usage: run.usageLine,
+      providerUsage,
+    });
+    return {
+      done: await finishReview(ctx, run, {
+        outcome: "failed",
+        reason,
+        model: modelLabel,
+        usage,
+        usd: run.usd,
+      }),
+    };
+  }
+  const forcedNote = formatSlackDependencyNote(run.checks.dependencySummary);
+  if (forcedNote) notes.push(forcedNote);
+  if (run.checks.secretHits.length) {
+    notes.push(
+      `secret scan: ${run.checks.secretHits.length} credential${run.checks.secretHits.length === 1 ? "" : "s"}`,
+    );
+  }
+  if (forcedNote || run.checks.secretHits.length) run.usageLine = run.usageLineNow();
+  if (settled.findings.length) {
+    trace?.note(
+      `Findings: ${settled.findings
+        .map(
+          (row) =>
+            `#${row.id} ${row.severity}/${row.confidence ?? "medium"}${row.category ? ` ${row.category}` : ""} ${slackFindingWhere(row)}`,
+        )
+        .join("; ")}`,
+    );
+  }
+
+  // Second look at serious and uncertain findings before they are posted. Never fails the review.
+  let verification: SlackReviewVerification | undefined;
+  const toVerify = reviewer.verifyFindings
+    ? slackFindingsToVerify(settled.findings, reviewer.verifyScope)
+    : [];
+  if (toVerify.length) {
+    const usd = run.usd;
+    if (reviewer.maxCostUsd > 0 && usd !== undefined && usd >= reviewer.maxCostUsd) {
+      notes.push("not verified: at the cost cap");
+    } else {
+      const sources = checkout
+        ? await verifySourcesFromCheckout(checkout.dir, toVerify).catch(
+            () => new Map<string, string>(),
+          )
+        : new Map<string, string>();
+      // Language-server diagnostics on the changed lines: evidence beside the analyzer hits.
+      const diagnosticHits =
+        checkout?.diagnostics && reviewer.languageServers
+          ? slackDiagnosticsAsHits(await checkout.diagnostics().catch(() => []))
+          : [];
+      if (diagnosticHits.length) {
+        trace?.note(`Diagnostics on changed lines for the check: ${diagnosticHits.length}`);
+      }
+      const evidence = [...analyzerHits, ...diagnosticHits];
+      const checked = await verifyReviewFindings(
+        { complete: ctx.complete, budgets: ctx.deps.budgets },
+        {
+          reviewer,
+          config,
+          pick,
+          findings: settled.findings,
+          files: pull.files,
+          sources,
+          pull: { owner: pr.owner, repo: pr.repo, number: pr.number, title: pull.title },
+          trace,
+          checkout,
+          ...(usd !== undefined ? { spentUsd: usd } : {}),
+          ...(evidence.length ? { analyzerHits: evidence } : {}),
+        },
+      );
+      verification = checked.verification;
+      addUsage(usage, checked.usage);
+      if (checked.usd !== undefined) run.usd = (usd ?? 0) + checked.usd;
+      notes.push(
+        formatSlackVerifyNote(verification) +
+          (checked.model !== pick.model && checked.model ? ` (${checked.model})` : ""),
+      );
+      if (!verification.failed) {
+        // Numbers, inline/body split and the verdict all follow from what is left.
+        settled = settleSlackReview(
+          { verdict: settled.verdict, summary: settled.summary, comments: checked.comments },
+          diff,
+          capReviewer,
+          { anchorOf, minSeverityFor },
+        );
+      }
+    }
+    run.usageLine = run.usageLineNow();
+  }
+
+  // Try to reproduce serious bug findings with a test in a no-network container. Never fails
+  // the review; the clone is still on disk for it.
+  let proveRecord: SlackReviewProveRecord | undefined;
+  if (reviewer.proveFindings.enabled) {
+    const proved = await proveReviewFindings(
+      { complete: ctx.complete, budgets: ctx.deps.budgets },
+      {
+        reviewer,
+        config,
+        pick,
+        findings: settled.findings,
+        changedPaths: (run.incremental?.files ?? pull.files)
+          .filter((row) => row.status !== "removed" && !diff.ignored.includes(row.path))
+          .map((row) => row.path),
+        pull: { owner: pr.owner, repo: pr.repo, number: pr.number, title: pull.title },
+        trace,
+        ...(checkout ? { checkout } : {}),
+        parentDir: ctx.checkoutsDir(),
+        ...(run.usd !== undefined ? { spentUsd: run.usd } : {}),
+        ...(ctx.deps.prove ? { sandbox: ctx.deps.prove } : {}),
+      },
+    ).catch((err: unknown) => ({
+      comments: settled.findings,
+      record: {
+        tried: 0,
+        reproduced: 0,
+        notReproduced: 0,
+        inconclusive: 0,
+        skipped: `the prover failed (${errorText(err).slice(0, 120)})`,
+      } as SlackReviewProveRecord,
+      usage: { inputTokens: 0, outputTokens: 0 },
+      usd: undefined,
+    }));
+    proveRecord = proved.record;
+    addUsage(usage, proved.usage);
+    if (proved.usd !== undefined) run.usd = (run.usd ?? 0) + proved.usd;
+    const note = formatSlackProveNote(proveRecord);
+    if (note) notes.push(note);
+    if (proveRecord?.tried || proveRecord?.existingTests) {
+      // Confidence changed and existing-test findings may have joined: rank and number again.
+      settled = settleSlackReview(
+        { verdict: settled.verdict, summary: settled.summary, comments: proved.comments },
+        diff,
+        { ...capReviewer, maxComments: Math.max(capReviewer.maxComments, proved.comments.length) },
+        { anchorOf, minSeverityFor },
+      );
+    }
+    run.usageLine = run.usageLineNow();
+  }
+  await releaseCheckout();
+  return {
+    run: Object.assign(run, {
+      settled,
+      triage,
+      progress,
+      resolvedPrior,
+      specialistRecord,
+      verification,
+      proveRecord,
+    }),
+  };
+}
+
+/**
+ * Add the secret scan's blockers and the dependency check's advisories to the model's findings,
+ * and mask any secret the model quoted (it can read one from the clone).
+ */
+export function withModelFreeFindings(
+  result: SlackReviewResult,
+  run: Pick<ReviewModelRan, "checks">,
+): SlackReviewResult {
+  const { secretHits, advisories } = run.checks;
+  if (!secretHits.length && !advisories.length) return result;
+  const redact = (text: string) => redactSlackSecrets(text, secretHits);
+  const comments = result.comments.map((row) => ({
+    ...row,
+    body: redact(row.body),
+    ...(row.suggestion !== undefined ? { suggestion: redact(row.suggestion) } : {}),
+  }));
+  return {
+    ...result,
+    summary: redact(result.summary),
+    comments: mergeSlackForcedFindings(comments, [
+      ...slackSecretFindings(secretHits),
+      ...slackDependencyFindings(advisories),
+    ]),
+  };
+}

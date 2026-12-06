@@ -1,7 +1,13 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { customThemeFromInput, type AiProvider, type CustomTheme } from "@locus/shared";
+import {
+  RECOMMENDED_THEME_IDS,
+  THEME_OPTIONS,
+  customThemeFromInput,
+  type AiProvider,
+  type CustomTheme,
+} from "@locus/shared";
 import { AppearanceSettings } from "./AppearanceSettings";
 import { api } from "@/lib/api";
 
@@ -16,7 +22,7 @@ describe("AppearanceSettings", () => {
     host.remove();
   });
 
-  it("groups See all themes by family", async () => {
+  it("groups Browse all themes by family", async () => {
     host = document.createElement("div");
     document.body.appendChild(host);
     root = createRoot(host);
@@ -35,7 +41,7 @@ describe("AppearanceSettings", () => {
     });
     expect(host.querySelector("[data-testid='theme-family-dark']")).toBeNull();
     const seeAll = [...host.querySelectorAll("button")].find((btn) =>
-      btn.textContent?.startsWith("See all"),
+      btn.textContent?.startsWith("Browse all"),
     );
     expect(seeAll).toBeTruthy();
     await act(async () => {
@@ -158,6 +164,45 @@ describe("AppearanceSettings", () => {
 
   const button = (text: string) =>
     [...host.querySelectorAll("button")].find((btn) => btn.textContent?.trim() === text);
+
+  const shownThemeIds = () =>
+    [...host.querySelectorAll(".theme-thumb[data-theme]")].map((el) =>
+      el.getAttribute("data-theme"),
+    );
+
+  it("shows a short recommended set first and browses all themes on request", async () => {
+    globalThis.localStorage?.clear();
+    await mount({ customThemes: [] });
+    expect(RECOMMENDED_THEME_IDS.length).toBeGreaterThanOrEqual(6);
+    expect(RECOMMENDED_THEME_IDS.length).toBeLessThanOrEqual(8);
+    expect(host.textContent).toContain("Recommended");
+    expect(shownThemeIds()).toEqual([...RECOMMENDED_THEME_IDS]);
+    const browse = host.querySelector<HTMLButtonElement>("[data-testid='theme-browse-all']")!;
+    expect(browse.textContent).toBe(`Browse all ${THEME_OPTIONS.length} themes`);
+    expect(browse.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => browse.click());
+    expect(shownThemeIds()).toHaveLength(THEME_OPTIONS.length);
+    expect(browse.textContent).toBe("Show recommended");
+    await act(async () => browse.click());
+    expect(shownThemeIds()).toHaveLength(RECOMMENDED_THEME_IDS.length);
+  });
+
+  it("keeps the current theme visible when it is not recommended", async () => {
+    globalThis.localStorage?.clear();
+    await mount({ theme: "velvet", customThemes: [] });
+    expect(RECOMMENDED_THEME_IDS).not.toContain("velvet");
+    expect(shownThemeIds()).toEqual(["velvet", ...RECOMMENDED_THEME_IDS]);
+  });
+
+  it("shows the full list while a filter or search is active", async () => {
+    globalThis.localStorage?.clear();
+    await mount({ customThemes: [] });
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>("[data-testid='theme-filter-crafted']")!.click();
+    });
+    expect(shownThemeIds()).toContain("zenith");
+    expect(host.querySelector("[data-testid='theme-browse-all']")).toBeNull();
+  });
 
   it("lists generated themes under their own filter and applies them", async () => {
     const onSelect = vi.fn();

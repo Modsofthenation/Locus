@@ -63,6 +63,7 @@ import {
   shouldNotifyAutomationRun,
   shouldNotifyTurn,
   shouldNotifyNeedsYou,
+  windowInBackground,
   isFinishedAutomationRun,
 } from "@/lib/notify";
 import {
@@ -71,9 +72,12 @@ import {
   applyChatDensity,
   applyEditorPrefs,
   applyTheme,
+  applyThemeOverlays,
   applyWorkspaceAccent,
   configuredTheme,
+  setThemeOverlays,
   useConfiguredTheme,
+  useThemeOverlayIds,
 } from "@/lib/theme";
 import { resolveUiShell, setUiShell, type UiShell } from "@/lib/mobileShell";
 import { needsYouCount, needsYouKeys } from "@/lib/needsYou";
@@ -386,7 +390,7 @@ export function App() {
             if (
               fresh.length &&
               !event.session.automationId &&
-              shouldNotifyNeedsYou(event.session.id, selectedRef.current, document.hidden)
+              shouldNotifyNeedsYou(event.session.id, selectedRef.current, windowInBackground())
             ) {
               if (shouldMarkUnread(event.session.id, selectedRef.current)) {
                 dispatch({ type: "unread", id: event.session.id });
@@ -542,7 +546,7 @@ export function App() {
             }
             if (
               !session?.automationId &&
-              shouldNotifyTurn(event.sessionId, selectedId, document.hidden)
+              shouldNotifyTurn(event.sessionId, selectedId, windowInBackground())
             ) {
               const title = session?.title ?? "Agent";
               const doneId = event.sessionId;
@@ -817,6 +821,10 @@ export function App() {
   const appliedTheme = useConfiguredTheme(state.config, activeWorkspaceThemeKey(state));
   const workspaceAccent = activeWorkspaceAccent(state);
   useEffect(() => applyWorkspaceAccent(workspaceAccent), [workspaceAccent]);
+  const themeOverlays = state.config?.themePreferences?.overlays;
+  useEffect(() => setThemeOverlays(themeOverlays), [themeOverlays]);
+  const themeOverlayIds = useThemeOverlayIds(state, appliedTheme);
+  useEffect(() => applyThemeOverlays(themeOverlayIds), [themeOverlayIds]);
 
   useEffect(() => {
     if (state.section === "settings") {

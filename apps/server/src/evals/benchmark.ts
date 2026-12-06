@@ -40,6 +40,9 @@ import {
   type BenchmarkRun,
   type BenchmarkTarget,
   type CreateSessionInput,
+  countTranscriptNudges,
+  nudgesOffFromEnv,
+  nudgesOffList,
 } from "@locus/shared";
 import { runWorkspaceVerify } from "../core/verify.js";
 import type { JsonStore } from "../core/store.js";
@@ -274,6 +277,7 @@ export class BenchmarkService {
       results: [],
       harness,
       ...(suite ? { suite } : {}),
+      ...(nudgesOffFromEnv().size ? { nudgesOff: nudgesOffList(nudgesOffFromEnv()) } : {}),
     };
     for (const target of targets) {
       for (let attempt = 1; attempt <= repeat; attempt += 1) {
@@ -407,6 +411,7 @@ export class BenchmarkService {
         outputTokens: usage?.outputTokens,
         usd,
         toolCalls: fresh.messages.reduce((n, m) => n + (m.toolCalls?.length ?? 0), 0),
+        nudges: countTranscriptNudges(fresh.messages),
       } satisfies Partial<BenchmarkCaseResult>,
     } as const;
   }

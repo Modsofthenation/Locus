@@ -11,7 +11,10 @@ import type {
   CodexReasoningEffort,
   VisionMode,
   WorktreeAgentSpec,
+  WorkerBackend,
 } from "@locus/shared";
+import { CloudSetup } from "@/components/settings/CloudSetup";
+import { cloudSetupRuntime, type CloudSetupKind } from "@/components/settings/cloudSetupProviders";
 import {
   DEFAULT_DOCKER_IMAGE,
   WORKER_COUNT_MAX,
@@ -33,8 +36,9 @@ import {
   workerIsMetered,
   workerPlacementHint,
   workerRunsInTask,
+  workerWhereLabel,
 } from "@locus/shared";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { FormTabs, Select } from "@/components/layout/Select";
 import {
   AUTONOMY_SELECT_OPTIONS,
@@ -61,7 +65,7 @@ import { RepoField, ComposerBranchPicker } from "@/components/codebase/RepoField
 import {
   DockerImageField,
   PlacementToggle,
-  RuntimeToggle,
+  RuntimeCards,
 } from "@/components/settings/RuntimePicker";
 import { HostFolderField } from "@/components/workspace/HostFolderField";
 import { EnvironmentPicker } from "@/components/settings/EnvironmentPicker";
@@ -78,6 +82,8 @@ export function NewSessionModal() {
     preferredRuntime(prefs, state.setup?.dockerFound),
   );
   const [backendId, setBackendId] = useState("");
+  const [cloudSetupKind, setCloudSetupKind] = useState<CloudSetupKind | null>(null);
+  const cloudSetupOpen = cloudSetupKind !== null;
   const [dockerImage, setDockerImage] = useState(prefs.dockerImage ?? DEFAULT_DOCKER_IMAGE);
   const [hostDir, setHostDir] = useState(prefs.hostDir ?? "");
   const [templateId, setTemplateId] = useState("");
@@ -112,11 +118,13 @@ export function NewSessionModal() {
   /** Extra agents beyond the primary model pick; non-empty means fan-out. */
   const [parallel, setParallel] = useState<WorktreeAgentSpec[]>([]);
   const [worktree, setWorktree] = useState(false);
-  const [advancedTab, setAdvancedTab] = useState<"agent" | "tools" | "runtime">("agent");
+  const [advancedTab, setAdvancedTab] = useState<CustomizeTab>("repo");
+  /** Customize starts collapsed; it opens on Limits when a limit is already set. */
+  const [moreOpen, setMoreOpen] = useState(false);
   const [images, setImages] = useState<GoldenImage[]>([]);
   const selectedWorker = workers.find((row) => row.id === backendId);
   /** Fargate: the agent gets its own task and runs as Host inside it; no runtime choice. */
-  const cloudTask = Boolean(selectedWorker && workerRunsInTask(selectedWorker));
+  const cloudPlacement = Boolean(selectedWorker && workerRunsInTask(selectedWorker));
 
   const osTemplates = useMemo(() => templates.filter((t) => t.os === os), [templates, os]);
   const provider = providers.find((p) => p.id === providerId);
@@ -192,6 +200,8 @@ export function NewSessionModal() {
     setNetwork(policyForcedJail(state.config?.managedPolicy) ?? defaultNetworkJail());
     setNamedEnvId("");
     setBranchLock(false);
+    setMoreOpen(false);
+    setAdvancedTab("repo");
     void api
       .images()
       .then((rows) => {
@@ -223,6 +233,31 @@ export function NewSessionModal() {
     }
   }, [imageId, netDirty, state.config?.managedPolicy]);
 
+  const dockerImages = images.filter((img) => img.runtime === "docker");
+  const showWorkspaceImage = runtime === "docker" && dockerImages.length > 0 && !backendId;
+  /** A value on the Limits tab differs from its default, so keep it on screen. */
+  const advancedSet =
+    Boolean(namedEnvId) ||
+    maxUsd.trim() !== "" ||
+    (runtime !== "host" && network !== defaultNetworkJail(imageId || undefined));
+  useEffect(() => {
+    if (!advancedSet) return;
+    setMoreOpen(true);
+    setAdvancedTab("limits");
+  }, [advancedSet]);
+
+  /** Focus the task when the dialog opens; leaving cloud setup returns focus to its button. */
+  const taskRef = useRef<HTMLTextAreaElement>(null);
+  const cloudButtonRef = useRef<HTMLButtonElement>(null);
+  const wasSettingUpCloud = useRef(false);
+  useEffect(() => {
+    if (state.newOpen) taskRef.current?.focus();
+  }, [state.newOpen]);
+  useEffect(() => {
+    if (!cloudSetupOpen && wasSettingUpCloud.current) cloudButtonRef.current?.focus();
+    wasSettingUpCloud.current = cloudSetupOpen;
+  }, [cloudSetupOpen]);
+
   if (!state.newOpen) return null;
 
   function applyEnv(env?: NamedEnvironment) {
@@ -247,9 +282,10 @@ export function NewSessionModal() {
     setStartVm((applied.runtime ?? env.runtime) !== "host");
   }
 
-  const canParallel = (runtime === "host" && !backendId) || runtime === "docker";
+  const canParallel =
+    !cloudPlacement && ((runtime === "host" && !backendId) || runtime === "docker");
 
-  async function submit() {
+  async function submit(cloudWorker?: WorkerBackend) {
     setError(null);
     if (repo.trim() && !parsed) {
       setError("Enter a GitHub, GitLab, Bitbucket, Gitea, Forgejo, or Azure DevOps URL");
@@ -261,32 +297,39 @@ export function NewSessionModal() {
       diskSizeGb !== suggestion.diskSizeGb
         ? { cpuCores, memoryMb, diskSizeGb }
         : undefined;
-    const hostChat = runtime === "host";
-    const fanout = canParallel && parallel.length > 0;
+    if (busy || (cloudSetupOpen && !cloudWorker)) return;
+    const launchRuntime = cloudWorker ? cloudSetupRuntime(cloudWorker) : runtime;
+    const launchBackendId = cloudWorker?.id ?? backendId;
+    const launchHostDir = cloudWorker ? "" : hostDir;
+    const hostChat = launchRuntime === "host";
+    const fanout = !cloudWorker && canParallel && parallel.length > 0;
     if (fanout && !prompt.trim()) {
       setError("Write the task first — every agent gets the same prompt.");
       return;
     }
     const input: CreateSessionInput = {
       os:
-        (runtime === "docker" || hostChat) && (os === "windows-11" || os === "windows-10")
+        (launchRuntime === "docker" || hostChat) && (os === "windows-11" || os === "windows-10")
           ? "ubuntu"
           : os,
       templateId: templateId || osTemplates[0]?.id || (hostChat ? "host" : ""),
-      runtime,
-      dockerImage: runtime === "docker" ? parseDockerImage(dockerImage) : undefined,
+      runtime: launchRuntime,
+      dockerImage:
+        launchRuntime === "docker"
+          ? (cloudWorker?.allowedImages?.[0] ?? parseDockerImage(dockerImage))
+          : undefined,
       providerId,
       model: model || provider?.defaultModel || "",
       reasoningEffort: provider?.kind === "codex-cli" ? reasoningEffort : undefined,
-      startVm: hostChat && !backendId ? false : startVm,
-      hardware: runtime === "vm" ? override : undefined,
-      imageId: hostChat ? undefined : imageId || undefined,
+      startVm: hostChat && !launchBackendId ? false : Boolean(cloudWorker) || startVm,
+      hardware: launchRuntime === "vm" ? override : undefined,
+      imageId: hostChat || cloudWorker ? undefined : imageId || undefined,
       network: hostChat ? undefined : network,
       instructions: instructions.trim() || undefined,
       playbook: playbook.trim() || undefined,
-      vision: hostChat ? "off" : vision,
+      vision: hostChat || cloudWorker ? "off" : vision,
       webSearch: webSearch || undefined,
-      liveChrome: runtime === "host" && liveChrome ? true : undefined,
+      liveChrome: !cloudWorker && launchRuntime === "host" && liveChrome ? true : undefined,
       autonomy,
       maxUsd: maxUsd.trim() ? Number(maxUsd) : autonomy === "autonomous" ? 20 : undefined,
       allowedTools: (() => {
@@ -309,11 +352,11 @@ export function NewSessionModal() {
       extraRepoIds: extraRepoIds.length ? extraRepoIds : undefined,
       ...(branchLock && (repoId || parsed) ? { branchLock: true } : {}),
       prompt: prompt.trim() || undefined,
-      hostDir: hostChat ? hostDir.trim() || undefined : undefined,
-      ...(hostChat && !backendId && worktree && hostDir.trim() && !fanout
+      hostDir: hostChat ? launchHostDir.trim() || undefined : undefined,
+      ...(hostChat && !launchBackendId && worktree && launchHostDir.trim() && !fanout
         ? { worktree: true }
         : {}),
-      ...(backendId ? { placement: "worker" as const, backendId } : {}),
+      ...(launchBackendId ? { placement: "worker" as const, backendId: launchBackendId } : {}),
     };
     setBusy(true);
     try {
@@ -331,13 +374,16 @@ export function NewSessionModal() {
       }
       saveLastAgent({
         os: input.os,
-        runtime,
+        runtime: launchRuntime,
         dockerImage: input.dockerImage,
-        hostDir: hostChat ? hostDir.trim() || undefined : loadLastAgent().hostDir,
+        hostDir:
+          hostChat && !launchBackendId
+            ? launchHostDir.trim() || undefined
+            : loadLastAgent().hostDir,
         providerId: input.providerId,
         model: input.model,
-        placement: backendId ? "worker" : "local",
-        backendId: backendId || undefined,
+        placement: launchBackendId ? "worker" : "local",
+        backendId: launchBackendId || undefined,
       });
       dispatch({ type: "session", session });
       dispatch({ type: "select", id: session.id });
@@ -349,451 +395,643 @@ export function NewSessionModal() {
     }
   }
 
+  const defaultVision: VisionMode = runtime === "vm" ? "latest" : "off";
+  /** Which Customize tabs hold a value that differs from its default. */
+  const changed: Record<CustomizeTab, boolean> = {
+    repo: Boolean(repoId || repo.trim() || ref.trim() || extraRepoIds.length || branchLock),
+    behavior:
+      autonomy !== parseAutonomyTier(state.config?.advanced.autonomy) ||
+      Boolean(instructions.trim() || playbook.trim()),
+    tools:
+      (runtime !== "host" && vision !== defaultVision) ||
+      webSearch ||
+      liveChrome ||
+      Boolean(allowedTools.trim()),
+    machine:
+      (runtime === "vm" && hwDirty) ||
+      (runtime !== "host" && !startVm) ||
+      (showWorkspaceImage && imageId !== (latestGoldenImage(images, os, "docker")?.id ?? "")),
+    limits: advancedSet,
+  };
+  /** Host and in-task cloud agents have no machine of their own to configure. */
+  const customizeTabs = CUSTOMIZE_TABS.filter(
+    (tab) => tab.id !== "machine" || (runtime !== "host" && !cloudPlacement),
+  );
+  const activeTab = customizeTabs.some((tab) => tab.id === advancedTab) ? advancedTab : "repo";
+  const changedCount = Object.values(changed).filter(Boolean).length;
+  const fanoutCount = canParallel && parallel.length ? parallel.length + 1 : 0;
+  const submitLabel = busy
+    ? "Creating…"
+    : fanoutCount
+      ? `Start ${fanoutCount} agents`
+      : runtime === "host"
+        ? "Start chat"
+        : "Create agent";
+  const submitDisabled = busy || (runtime === "docker" && !parseDockerImage(dockerImage));
+  const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
+  const summary = [
+    cloudPlacement
+      ? selectedWorker
+        ? workerWhereLabel(selectedWorker)
+        : "Cloud"
+      : RUNTIME_SUMMARY[runtime],
+    cloudPlacement
+      ? ""
+      : runtime === "docker"
+        ? parseDockerImage(dockerImage) || dockerImage.trim()
+        : runtime === "vm"
+          ? (osTemplates.find((t) => t.id === templateId)?.name ?? os)
+          : hostDir.trim()
+            ? folderName(hostDir)
+            : "no folder",
+    model || provider?.defaultModel || "",
+  ].filter(Boolean);
+
   return (
-    <Modal titleId="new-session-title" onClose={() => dispatch({ type: "new", open: false })}>
-      <h2 id="new-session-title">New agent</h2>
-      <EnvironmentPicker
-        value={namedEnvId}
-        onChange={(_id, env) => applyEnv(env)}
-        snapshot={{
-          runtime,
-          os,
-          templateId: templateId || undefined,
-          dockerImage: runtime === "docker" ? dockerImage : undefined,
-          imageId: imageId || undefined,
-          network: runtime === "host" ? undefined : network,
-          maxUsd: parseSpendUsd(maxUsd),
-          placement: backendId ? "worker" : "local",
-          backendId: backendId || undefined,
-        }}
-      />
-      <PlacementToggle
-        workers={workers}
-        value={backendId}
-        onChange={(id) => {
-          setBackendId(id);
-          if (id) {
-            setVision("off");
-            setStartVm(true);
-            setImageId("");
-            const picked = workers.find((row) => row.id === id);
-            if (picked && workerRunsInTask(picked)) {
-              setRuntime("host");
-              setHostDir("");
-              setWorktree(false);
-            }
-          }
-        }}
-      />
-      {cloudTask ? null : (
-        <RuntimeToggle
-          value={runtime}
-          disabledRuntimes={policyAllowsHostAgents(state.config?.managedPolicy) ? [] : ["host"]}
-          onChange={(next) => {
-            setRuntime(next);
-            const nextOs =
-              next !== "vm" && (os === "windows-11" || os === "windows-10") ? "ubuntu" : os;
-            if (nextOs !== os) setOs(nextOs);
-            setVision(next === "vm" ? "latest" : "off");
-            setStartVm(next !== "host" || Boolean(backendId));
-            if (next === "host") setAllowedTools("");
-            setImageId(
-              next === "host" || backendId
-                ? ""
-                : (latestGoldenImage(images, nextOs, next === "docker" ? "docker" : "vm")?.id ??
-                    ""),
-            );
-          }}
-        />
-      )}
-      <p className="hint">
-        {backendId
-          ? workerPlacementHint(selectedWorker, runtime)
-          : runtime === "host"
-            ? "A coding agent on this machine. No VM or container — files, shell, and git run here (a security exception)."
-            : runtime === "docker"
-              ? "Daily path: Docker + locus/agent. Windows guests need a QEMU VM."
-              : "QEMU is the Windows-desktop / installer-QA path. Hardware overrides are VM-only."}
-      </p>
-      <div className="field">
-        <label>Task</label>
-        <textarea
-          value={prompt}
-          onChange={(e) => setPrompt(e.target.value)}
-          placeholder={
-            runtime === "host"
-              ? "Describe the task. Sent as the first message."
-              : runtime === "docker"
-                ? "What should this container do? Sent as the first message after the container starts."
-                : "What should this machine do? Sent as the first message after the VM starts."
-          }
-        />
-      </div>
-      {runtime === "host" && !cloudTask ? (
-        <HostFolderField value={hostDir} onChange={setHostDir} remote={Boolean(backendId)} />
-      ) : null}
-      {runtime === "docker" ? (
+    <Modal
+      titleId="new-session-title"
+      className={cloudSetupOpen ? "new-session-cloud" : "new-agent"}
+      backdropClassName={cloudSetupOpen ? "new-session-cloud-backdrop" : undefined}
+      onClose={() => dispatch({ type: "new", open: false })}
+    >
+      <h2 id="new-session-title">{cloudSetupOpen ? "Set up cloud" : "New agent"}</h2>
+      {!cloudSetupOpen ? (
         <>
-          <DockerImageField value={dockerImage} onChange={setDockerImage} />
-          {images.some((img) => img.runtime === "docker") && !backendId ? (
-            <div className="field">
-              <label>Workspace image</label>
-              <Select
-                ariaLabel="Workspace image"
-                value={imageId}
-                options={[
-                  { value: "", label: "Empty /workspace" },
-                  ...images
-                    .filter((img) => img.runtime === "docker")
-                    .map((img) => ({ value: img.id, label: img.name })),
-                ]}
-                onChange={setImageId}
-              />
-            </div>
-          ) : null}
-        </>
-      ) : runtime === "vm" ? (
-        <>
-          <OsPicker
-            templates={templates}
-            value={os}
-            onChange={(next) => {
-              setOs(next);
-              const defaults = resolveAgentDefaults(state.config, next, loadLastAgent());
-              setTemplateId(defaults.templateId);
-              setHwDirty(false);
-              setImageId(latestGoldenImage(images, next)?.id ?? "");
-            }}
-          />
-          <OsSoloHint templates={templates} os={os} />
-        </>
-      ) : null}
-      <ModelPicker
-        providers={providers}
-        providerId={providerId}
-        model={model}
-        onChange={(next) => {
-          setProviderId(next.providerId);
-          setModel(next.model);
-          setReasoningEffort(undefined);
-        }}
-      />
-      <CodexReasoningPicker
-        provider={provider}
-        model={model}
-        value={reasoningEffort}
-        onChange={setReasoningEffort}
-      />
-      {canParallel ? (
-        <details className="advanced parallel-agents" open={parallel.length > 0}>
-          <summary>
-            Run in parallel{parallel.length ? ` · ${parallel.length + 1} agents` : ""}
-          </summary>
-          <p className="hint">
-            {runtime === "host"
-              ? "Send the task to several agents at once — mix Claude Code, Codex, and any other provider. Each gets its own git worktree and branch off the folder or repo above; compare and merge on the board."
-              : "Send the task to several agents at once, each in its own container. Compare and keep one on the board."}
-          </p>
-          <AgentRows
-            providers={providers}
-            rows={parallel}
-            onChange={setParallel}
-            reserved={1}
-            taken={[providerId]}
-            max={runtime === "docker" ? WORKER_COUNT_MAX : WORKER_GROUP_MAX}
-          />
-        </details>
-      ) : null}
-      {runtime === "host" && !backendId && hostDir.trim() && parallel.length === 0 ? (
-        <label className="hint check">
-          <input
-            type="checkbox"
-            checked={worktree}
-            onChange={(e) => setWorktree(e.target.checked)}
-          />
-          Work in a new git worktree and branch (this folder stays untouched)
-        </label>
-      ) : null}
-      <details className="advanced">
-        <summary>More options</summary>
-        <p className="hint">Repo, jail, tools, and hardware. Runtime stays fixed after create.</p>
-        <FormTabs
-          ariaLabel="More options"
-          value={advancedTab}
-          onChange={setAdvancedTab}
-          tabs={[
-            { id: "agent", label: "Agent" },
-            { id: "tools", label: "Tools" },
-            { id: "runtime", label: "Runtime" },
-          ]}
-        />
-        {advancedTab === "agent" ? (
-          <>
-            <RepoField
-              repos={state.repos}
-              repoId={repoId}
-              extraRepoIds={extraRepoIds}
-              url={repo}
-              onRepoId={(id) => {
-                setRepoId(id);
-                if (!id) setBranchLock(false);
-              }}
-              onExtraRepoIds={setExtraRepoIds}
-              onUrl={(next) => {
-                setRepo(next);
-                setHwDirty(false);
-              }}
-              onRef={setRef}
-            />
-            {repoId ? (
-              <div className="field">
-                <label>Branch</label>
-                <ComposerBranchPicker
-                  repoId={repoId}
-                  value={ref}
-                  fallback={state.repos.find((row) => row.id === repoId)?.checkout.ref}
-                  onChange={setRef}
-                />
-              </div>
-            ) : (
-              <div className="field">
-                <label>Git ref (optional)</label>
-                <input value={ref} onChange={(e) => setRef(e.target.value)} placeholder="main" />
-              </div>
-            )}
-            <label className="check">
-              <input
-                type="checkbox"
-                checked={branchLock}
-                disabled={!repoId && !parsed}
-                onChange={(e) => setBranchLock(e.target.checked)}
-              />
-              Lock branch after create
+          <section className="new-agent-task">
+            <label htmlFor="new-agent-task" className="new-agent-label">
+              What should it do?
             </label>
-            {runtime === "host" ? null : (
-              <div className="field">
-                <label>{runtime === "docker" ? "Container network" : "Guest network"}</label>
-                <Select
-                  ariaLabel="Jail"
-                  value={network}
-                  disabled={Boolean(policyForcedJail(state.config?.managedPolicy))}
-                  options={JAIL_SELECT_OPTIONS}
-                  onChange={(value) => {
-                    if (!isNetworkJail(value)) return;
-                    setNetDirty(true);
-                    setNetwork(value);
-                  }}
-                />
-                {runtime === "docker" ? (
-                  <p className="hint">
-                    Restricted sets HTTP(S)_PROXY to an allowlist CONNECT proxy (on this machine, or
-                    on the worker). None uses --network none.
-                  </p>
-                ) : null}
-              </div>
-            )}
-            <div className="grid-2">
-              <div className="field">
-                <label>Autonomy</label>
-                <Select
-                  ariaLabel="Autonomy"
-                  value={autonomy}
-                  disabled={!policyAllowsAutonomous(state.config?.managedPolicy)}
-                  options={AUTONOMY_SELECT_OPTIONS}
-                  onChange={(value) => setAutonomy(parseAutonomyTier(value))}
-                />
-              </div>
-              <div className="field">
-                <label>
-                  {selectedWorker && workerIsMetered(selectedWorker)
-                    ? "Spend cap (USD, LLM + VM)"
-                    : "Spend cap (USD)"}
-                </label>
-                <input
-                  aria-label="Spend cap (USD)"
-                  type="number"
-                  min={0}
-                  step="0.01"
-                  value={maxUsd}
-                  placeholder={autonomy === "autonomous" ? "20" : "unlimited"}
-                  onChange={(e) => setMaxUsd(e.target.value)}
-                />
-              </div>
-            </div>
-            <div className="field">
-              <label>Instructions (optional)</label>
-              <textarea
-                value={instructions}
-                onChange={(e) => setInstructions(e.target.value)}
-                placeholder={
-                  runtime === "host"
-                    ? "Prefer short answers, cite sources, …"
-                    : runtime === "docker"
-                      ? "Always work in /workspace, commit on a feature branch, …"
-                      : "Always use /mnt/host, commit on a feature branch, …"
+            <textarea
+              id="new-agent-task"
+              value={prompt}
+              rows={4}
+              ref={taskRef}
+              onChange={(e) => setPrompt(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !submitDisabled) {
+                  e.preventDefault();
+                  void submit();
                 }
-              />
+              }}
+              placeholder={
+                fanoutCount
+                  ? "Describe the task. Every agent gets the same prompt."
+                  : "Fix a failing test, add a feature, review a PR…"
+              }
+            />
+            <p className="new-agent-task-foot">
+              <span>
+                {cloudPlacement || runtime === "host"
+                  ? "Optional — sent as the first message."
+                  : runtime === "docker"
+                    ? "Optional — sent once the container is up."
+                    : "Optional — sent once the VM has booted."}
+              </span>
+              <span>
+                <kbd>{isMac ? "⌘" : "Ctrl"}</kbd>
+                <kbd>↵</kbd> to start
+              </span>
+            </p>
+          </section>
+
+          <section className="new-agent-section" aria-labelledby="new-agent-where">
+            <div className="new-agent-section-head">
+              <h3 id="new-agent-where" className="new-agent-label">
+                Where it runs
+              </h3>
             </div>
-            <div className="field">
-              <label>Playbook (optional)</label>
-              <textarea
-                value={playbook}
-                onChange={(e) => setPlaybook(e.target.value)}
-                placeholder="Project SOP injected every turn — how we test, branch, and ship."
-              />
-            </div>
-          </>
-        ) : null}
-        {advancedTab === "tools" ? (
-          <>
-            {runtime === "host" ? null : (
-              <div className="field">
-                <label>Vision</label>
-                <Select
-                  ariaLabel="Vision"
-                  value={vision}
-                  options={VISION_SELECT_OPTIONS}
-                  onChange={(value) => setVision(value as VisionMode)}
-                />
-              </div>
-            )}
-            <div className="field">
-              <label>Web search</label>
-              <Select
-                ariaLabel="Web search"
-                value={webSearch ? "on" : "off"}
-                options={WEB_SEARCH_SELECT_OPTIONS}
-                onChange={(value) => setWebSearch(value === "on")}
-              />
-            </div>
-            {runtime === "host" ? (
-              <div className="field">
-                <label>Use my Chrome</label>
-                <Select
-                  ariaLabel="Use my Chrome"
-                  value={liveChrome ? "on" : "off"}
-                  disabled={!policyAllowsLiveChrome(state.config?.managedPolicy)}
-                  options={LIVE_CHROME_SELECT_OPTIONS}
-                  onChange={(value) => setLiveChrome(value === "on")}
-                />
-              </div>
-            ) : null}
-            <div className="field">
-              <label>Allowed tools (optional)</label>
-              <input
-                value={allowedTools}
-                onChange={(e) => setAllowedTools(e.target.value)}
-                placeholder={
-                  runtime === "host"
-                    ? "git_pr, git_pr_list, websearch"
-                    : runtime === "docker"
-                      ? "exec, screenshot, file_read, git_commit, git_push, git_pr"
-                      : "exec, screenshot, git_commit, git_push, git_pr"
+            <PlacementToggle
+              workers={workers}
+              value={backendId}
+              settingUpCloud={cloudSetupOpen}
+              cloudButtonRef={cloudButtonRef}
+              onSetUpCloud={() => setCloudSetupKind("e2b")}
+              onChange={(id) => {
+                setBackendId(id);
+                if (id) {
+                  setVision("off");
+                  setStartVm(true);
+                  setImageId("");
+                  const picked = workers.find((row) => row.id === id);
+                  if (picked && workerRunsInTask(picked)) {
+                    setRuntime("host");
+                    setHostDir("");
+                    setWorktree(false);
+                  }
                 }
-              />
-            </div>
-          </>
-        ) : null}
-        {advancedTab === "runtime" ? (
-          <>
-            {runtime === "vm" ? (
-              <div className="field">
-                <label>Template</label>
-                <Select
-                  ariaLabel="Template"
-                  value={templateId}
-                  options={osTemplates.map((t) => ({ value: t.id, label: t.name }))}
-                  onChange={(value) => {
-                    setTemplateId(value);
-                    setHwDirty(false);
-                  }}
-                />
-              </div>
-            ) : null}
-            {runtime === "vm" ? (
-              <div className="field">
-                <label>Golden image</label>
-                <Select
-                  ariaLabel="Golden image"
-                  value={imageId}
-                  options={[
-                    { value: "", label: "Fresh disk from ISO / cloud image" },
-                    ...images
-                      .filter((img) => img.os === os && img.runtime !== "docker")
-                      .map((img) => ({
-                        value: img.id,
-                        label:
-                          img.id === latestGoldenImage(images, os)?.id
-                            ? `${img.name} (default)`
-                            : img.name,
-                      })),
-                  ]}
-                  onChange={setImageId}
-                />
-                {images.some((img) => img.os === os && img.runtime !== "docker") ? (
-                  <p className="hint">
-                    Boots a copy of a saved disk so you skip the next OS install.
-                  </p>
-                ) : (
-                  <p className="hint">
-                    After the first VM is ready, save a golden image so the next agent skips
-                    install.
-                  </p>
-                )}
-              </div>
-            ) : null}
-            {runtime === "vm" ? (
-              <HardwareFields
-                cpuCores={cpuCores}
-                memoryMb={memoryMb}
-                diskSizeGb={diskSizeGb}
-                hint={
-                  repoProfile
-                    ? "Using a repo hardware profile. Edit to override for this agent."
-                    : "Defaults from Settings → Machines. Override for this agent if you want."
+              }}
+            />
+            {cloudPlacement ? null : (
+              <RuntimeCards
+                value={runtime}
+                disabledRuntimes={
+                  policyAllowsHostAgents(state.config?.managedPolicy) ? [] : ["host"]
                 }
+                notes={state.setup?.dockerFound === false ? { docker: "Docker not detected" } : {}}
                 onChange={(next) => {
-                  setHwDirty(true);
-                  setCpuCores(next.cpuCores);
-                  setMemoryMb(next.memoryMb);
-                  setDiskSizeGb(next.diskSizeGb);
+                  setRuntime(next);
+                  const nextOs =
+                    next !== "vm" && (os === "windows-11" || os === "windows-10") ? "ubuntu" : os;
+                  if (nextOs !== os) setOs(nextOs);
+                  setVision(next === "vm" ? "latest" : "off");
+                  setStartVm(next !== "host" || Boolean(backendId));
+                  if (next === "host") setAllowedTools("");
+                  setImageId(
+                    next === "host" || backendId
+                      ? ""
+                      : (latestGoldenImage(images, nextOs, next === "docker" ? "docker" : "vm")
+                          ?.id ?? ""),
+                  );
                 }}
               />
+            )}
+            {backendId ? (
+              <p className="hint">{workerPlacementHint(selectedWorker, runtime)}</p>
             ) : null}
-            {runtime === "host" ? null : (
-              <label className="hint check">
+            {runtime === "host" && !cloudPlacement ? (
+              <HostFolderField value={hostDir} onChange={setHostDir} remote={Boolean(backendId)} />
+            ) : null}
+            {cloudPlacement ? null : runtime === "docker" ? (
+              <DockerImageField value={dockerImage} onChange={setDockerImage} />
+            ) : runtime === "vm" ? (
+              <>
+                <OsPicker
+                  templates={templates}
+                  value={os}
+                  onChange={(next) => {
+                    setOs(next);
+                    const defaults = resolveAgentDefaults(state.config, next, loadLastAgent());
+                    setTemplateId(defaults.templateId);
+                    setHwDirty(false);
+                    setImageId(latestGoldenImage(images, next)?.id ?? "");
+                  }}
+                />
+                <OsSoloHint templates={templates} os={os} />
+              </>
+            ) : null}
+            {!cloudPlacement &&
+            runtime === "host" &&
+            !backendId &&
+            hostDir.trim() &&
+            parallel.length === 0 ? (
+              <label className="check new-agent-check">
                 <input
                   type="checkbox"
-                  checked={startVm}
-                  onChange={(e) => setStartVm(e.target.checked)}
+                  checked={worktree}
+                  onChange={(e) => setWorktree(e.target.checked)}
                 />
-                {runtime === "docker"
-                  ? "Start the container immediately"
-                  : "Start the VM immediately"}
+                <span>
+                  Work in a new git worktree and branch
+                  <small>This folder stays untouched.</small>
+                </span>
               </label>
-            )}
-          </>
-        ) : null}
-      </details>
-      {error && <p className="scrim-note is-danger">{error}</p>}
-      <div className="modal-actions">
-        <button className="btn ghost" onClick={() => dispatch({ type: "new", open: false })}>
-          Cancel
-        </button>
-        <button
-          className="btn primary"
-          disabled={busy || (runtime === "docker" && !parseDockerImage(dockerImage))}
-          onClick={() => void submit()}
-        >
-          {busy
-            ? "Creating…"
-            : canParallel && parallel.length
-              ? `Start ${parallel.length + 1} agents`
-              : runtime === "host"
-                ? "Start chat"
-                : "Create agent"}
-        </button>
-      </div>
+            ) : null}
+          </section>
+
+          <section className="new-agent-section" aria-labelledby="new-agent-model">
+            <div className="new-agent-section-head">
+              <h3 id="new-agent-model" className="new-agent-label">
+                Model
+              </h3>
+            </div>
+            <ModelPicker
+              providers={providers}
+              providerId={providerId}
+              model={model}
+              showCosts={false}
+              onChange={(next) => {
+                setProviderId(next.providerId);
+                setModel(next.model);
+                setReasoningEffort(undefined);
+              }}
+            />
+            <CodexReasoningPicker
+              provider={provider}
+              model={model}
+              value={reasoningEffort}
+              onChange={setReasoningEffort}
+            />
+            {canParallel ? (
+              <details className="new-agent-disclosure parallel-agents" open={parallel.length > 0}>
+                <summary>
+                  <span className="new-agent-disclosure-title">Run in parallel</span>
+                  <span className="new-agent-disclosure-meta">
+                    {parallel.length
+                      ? `${parallel.length + 1} agents`
+                      : "Compare several models on the same task"}
+                  </span>
+                </summary>
+                <p className="hint">
+                  {runtime === "host"
+                    ? "Each agent gets its own git worktree and branch off the folder or repo above; compare and merge on the board."
+                    : "Each agent gets its own container. Compare and keep one on the board."}
+                </p>
+                <AgentRows
+                  providers={providers}
+                  rows={parallel}
+                  onChange={setParallel}
+                  reserved={1}
+                  taken={[providerId]}
+                  max={runtime === "docker" ? WORKER_COUNT_MAX : WORKER_GROUP_MAX}
+                />
+              </details>
+            ) : null}
+          </section>
+
+          <details
+            className="new-agent-disclosure new-agent-customize"
+            data-testid="new-session-more-options"
+            open={moreOpen}
+            onToggle={(event) => setMoreOpen(event.currentTarget.open)}
+          >
+            <summary>
+              <span className="new-agent-disclosure-title">Customize</span>
+              <span className="new-agent-disclosure-meta">
+                {changedCount
+                  ? `${changedCount} ${changedCount === 1 ? "section" : "sections"} changed`
+                  : "Repository, behavior, tools, machine, limits"}
+              </span>
+            </summary>
+            <FormTabs
+              ariaLabel="Customize"
+              value={activeTab}
+              onChange={setAdvancedTab}
+              tabs={customizeTabs.map((tab) => ({ ...tab, dot: changed[tab.id] }))}
+            />
+            <div className="new-agent-tab-panel" role="tabpanel">
+              {activeTab === "repo" ? (
+                <>
+                  <RepoField
+                    repos={state.repos}
+                    repoId={repoId}
+                    extraRepoIds={extraRepoIds}
+                    url={repo}
+                    onRepoId={(id) => {
+                      setRepoId(id);
+                      if (!id) setBranchLock(false);
+                    }}
+                    onExtraRepoIds={setExtraRepoIds}
+                    onUrl={(next) => {
+                      setRepo(next);
+                      setHwDirty(false);
+                    }}
+                    onRef={setRef}
+                  />
+                  <div className="new-agent-row">
+                    {repoId ? (
+                      <div className="field">
+                        <label>Branch</label>
+                        <ComposerBranchPicker
+                          repoId={repoId}
+                          value={ref}
+                          fallback={state.repos.find((row) => row.id === repoId)?.checkout.ref}
+                          onChange={setRef}
+                        />
+                      </div>
+                    ) : (
+                      <div className="field">
+                        <label htmlFor="new-agent-ref">Git ref</label>
+                        <input
+                          id="new-agent-ref"
+                          value={ref}
+                          onChange={(e) => setRef(e.target.value)}
+                          placeholder="main"
+                        />
+                      </div>
+                    )}
+                    <label className="check new-agent-check">
+                      <input
+                        type="checkbox"
+                        checked={branchLock}
+                        disabled={!repoId && !parsed}
+                        onChange={(e) => setBranchLock(e.target.checked)}
+                      />
+                      <span>
+                        Lock branch after create
+                        <small>The agent can't switch branches.</small>
+                      </span>
+                    </label>
+                  </div>
+                </>
+              ) : null}
+              {activeTab === "behavior" ? (
+                <>
+                  <div className="field">
+                    <label>Autonomy</label>
+                    <Select
+                      ariaLabel="Autonomy"
+                      value={autonomy}
+                      disabled={!policyAllowsAutonomous(state.config?.managedPolicy)}
+                      options={AUTONOMY_SELECT_OPTIONS}
+                      onChange={(value) => setAutonomy(parseAutonomyTier(value))}
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="new-agent-instructions">Instructions</label>
+                    <textarea
+                      id="new-agent-instructions"
+                      value={instructions}
+                      onChange={(e) => setInstructions(e.target.value)}
+                      placeholder={
+                        runtime === "host"
+                          ? "Prefer short answers, cite sources, …"
+                          : runtime === "docker"
+                            ? "Always work in /workspace, commit on a feature branch, …"
+                            : "Always use /mnt/host, commit on a feature branch, …"
+                      }
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="new-agent-playbook">Playbook</label>
+                    <textarea
+                      id="new-agent-playbook"
+                      value={playbook}
+                      onChange={(e) => setPlaybook(e.target.value)}
+                      placeholder="Project SOP injected every turn — how we test, branch, and ship."
+                    />
+                  </div>
+                </>
+              ) : null}
+              {activeTab === "tools" ? (
+                <>
+                  <div className="new-agent-row">
+                    {runtime === "host" ? null : (
+                      <div className="field">
+                        <label>Vision</label>
+                        <Select
+                          ariaLabel="Vision"
+                          value={vision}
+                          options={VISION_SELECT_OPTIONS}
+                          onChange={(value) => setVision(value as VisionMode)}
+                        />
+                      </div>
+                    )}
+                    <div className="field">
+                      <label>Web search</label>
+                      <Select
+                        ariaLabel="Web search"
+                        value={webSearch ? "on" : "off"}
+                        options={WEB_SEARCH_SELECT_OPTIONS}
+                        onChange={(value) => setWebSearch(value === "on")}
+                      />
+                    </div>
+                    {runtime === "host" ? (
+                      <div className="field">
+                        <label>Use my Chrome</label>
+                        <Select
+                          ariaLabel="Use my Chrome"
+                          value={liveChrome ? "on" : "off"}
+                          disabled={!policyAllowsLiveChrome(state.config?.managedPolicy)}
+                          options={LIVE_CHROME_SELECT_OPTIONS}
+                          onChange={(value) => setLiveChrome(value === "on")}
+                        />
+                      </div>
+                    ) : null}
+                  </div>
+                  <div className="field">
+                    <label htmlFor="new-agent-tools">Allowed tools</label>
+                    <input
+                      id="new-agent-tools"
+                      value={allowedTools}
+                      onChange={(e) => setAllowedTools(e.target.value)}
+                      placeholder={
+                        runtime === "host"
+                          ? "git_pr, git_pr_list, websearch"
+                          : runtime === "docker"
+                            ? "exec, screenshot, file_read, git_commit, git_push, git_pr"
+                            : "exec, screenshot, git_commit, git_push, git_pr"
+                      }
+                    />
+                    <p className="hint">Comma-separated. Leave empty to allow every tool.</p>
+                  </div>
+                </>
+              ) : null}
+              {activeTab === "machine" ? (
+                <>
+                  {runtime === "vm" ? (
+                    <div className="new-agent-row">
+                      <div className="field">
+                        <label>Template</label>
+                        <Select
+                          ariaLabel="Template"
+                          value={templateId}
+                          options={osTemplates.map((t) => ({ value: t.id, label: t.name }))}
+                          onChange={(value) => {
+                            setTemplateId(value);
+                            setHwDirty(false);
+                          }}
+                        />
+                      </div>
+                      <div className="field">
+                        <label>Golden image</label>
+                        <Select
+                          ariaLabel="Golden image"
+                          value={imageId}
+                          options={[
+                            { value: "", label: "Fresh disk from ISO / cloud image" },
+                            ...images
+                              .filter((img) => img.os === os && img.runtime !== "docker")
+                              .map((img) => ({
+                                value: img.id,
+                                label:
+                                  img.id === latestGoldenImage(images, os)?.id
+                                    ? `${img.name} (default)`
+                                    : img.name,
+                              })),
+                          ]}
+                          onChange={setImageId}
+                        />
+                      </div>
+                    </div>
+                  ) : null}
+                  {runtime === "vm" ? (
+                    <p className="hint">
+                      {images.some((img) => img.os === os && img.runtime !== "docker")
+                        ? "A golden image boots a copy of a saved disk so you skip the OS install."
+                        : "After the first VM is ready, save a golden image so the next agent skips install."}
+                    </p>
+                  ) : null}
+                  {runtime === "vm" ? (
+                    <HardwareFields
+                      cpuCores={cpuCores}
+                      memoryMb={memoryMb}
+                      diskSizeGb={diskSizeGb}
+                      hint={
+                        repoProfile
+                          ? "Using a repo hardware profile. Edit to override for this agent."
+                          : "Defaults from Settings → Machines. Override for this agent if you want."
+                      }
+                      onChange={(next) => {
+                        setHwDirty(true);
+                        setCpuCores(next.cpuCores);
+                        setMemoryMb(next.memoryMb);
+                        setDiskSizeGb(next.diskSizeGb);
+                      }}
+                    />
+                  ) : null}
+                  {showWorkspaceImage ? (
+                    <div className="field">
+                      <label>Workspace image</label>
+                      <Select
+                        ariaLabel="Workspace image"
+                        value={imageId}
+                        options={[
+                          { value: "", label: "Empty /workspace" },
+                          ...dockerImages.map((img) => ({ value: img.id, label: img.name })),
+                        ]}
+                        onChange={setImageId}
+                      />
+                    </div>
+                  ) : null}
+                  {
+                    <label className="check new-agent-check">
+                      <input
+                        type="checkbox"
+                        checked={startVm}
+                        onChange={(e) => setStartVm(e.target.checked)}
+                      />
+                      <span>
+                        {runtime === "docker"
+                          ? "Start the container immediately"
+                          : "Start the VM immediately"}
+                        <small>Turn off to create it stopped and boot it later.</small>
+                      </span>
+                    </label>
+                  }
+                  <p className="hint">The runtime can't be changed after the agent is created.</p>
+                </>
+              ) : null}
+              {activeTab === "limits" ? (
+                <div data-testid="new-session-advanced">
+                  <EnvironmentPicker
+                    value={namedEnvId}
+                    onChange={(_id, env) => applyEnv(env)}
+                    snapshot={{
+                      runtime,
+                      os,
+                      templateId: templateId || undefined,
+                      dockerImage: runtime === "docker" ? dockerImage : undefined,
+                      imageId: imageId || undefined,
+                      network: runtime === "host" ? undefined : network,
+                      maxUsd: parseSpendUsd(maxUsd),
+                      placement: backendId ? "worker" : "local",
+                      backendId: backendId || undefined,
+                    }}
+                  />
+                  <div className="new-agent-row">
+                    {runtime === "host" ? null : (
+                      <div className="field">
+                        <label>
+                          {runtime === "docker" ? "Container network" : "Guest network"}
+                        </label>
+                        <Select
+                          ariaLabel="Jail"
+                          value={network}
+                          disabled={Boolean(policyForcedJail(state.config?.managedPolicy))}
+                          options={JAIL_SELECT_OPTIONS}
+                          onChange={(value) => {
+                            if (!isNetworkJail(value)) return;
+                            setNetDirty(true);
+                            setNetwork(value);
+                          }}
+                        />
+                      </div>
+                    )}
+                    <div className="field">
+                      <label htmlFor="new-agent-spend">
+                        {selectedWorker && workerIsMetered(selectedWorker)
+                          ? "Spend cap (USD, LLM + VM)"
+                          : "Spend cap (USD)"}
+                      </label>
+                      <input
+                        id="new-agent-spend"
+                        aria-label="Spend cap (USD)"
+                        type="number"
+                        min={0}
+                        step="0.01"
+                        value={maxUsd}
+                        placeholder={autonomy === "autonomous" ? "20" : "unlimited"}
+                        onChange={(e) => setMaxUsd(e.target.value)}
+                      />
+                    </div>
+                  </div>
+                  {runtime === "docker" ? (
+                    <p className="hint">
+                      Restricted sets HTTP(S)_PROXY to an allowlist CONNECT proxy (on this machine,
+                      or on the worker). None uses --network none.
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          </details>
+        </>
+      ) : null}
+      {error && (
+        <p className="scrim-note is-danger" role="alert">
+          {error}
+        </p>
+      )}
+      {cloudSetupKind ? (
+        <CloudSetup
+          kind={cloudSetupKind}
+          onKindChange={setCloudSetupKind}
+          stickyActions
+          onClose={() => setCloudSetupKind(null)}
+          onReady={async (worker) => {
+            setBackendId(worker.id);
+            const nextRuntime = cloudSetupRuntime(worker);
+            setRuntime(nextRuntime);
+            if (nextRuntime === "docker" && worker.allowedImages?.[0])
+              setDockerImage(worker.allowedImages[0]);
+            setHostDir("");
+            setStartVm(true);
+            setWorktree(false);
+            setImageId("");
+            setVision("off");
+            setLiveChrome(false);
+            await submit(worker);
+          }}
+        />
+      ) : (
+        <div className="modal-actions new-agent-actions">
+          <p className="new-agent-summary" aria-live="polite">
+            {summary.map((part, index) => (
+              <span key={index}>{part}</span>
+            ))}
+          </p>
+          <button className="btn ghost" onClick={() => dispatch({ type: "new", open: false })}>
+            Cancel
+          </button>
+          <button className="btn primary" disabled={submitDisabled} onClick={() => void submit()}>
+            {submitLabel}
+          </button>
+        </div>
+      )}
     </Modal>
   );
+}
+
+type CustomizeTab = "repo" | "behavior" | "tools" | "machine" | "limits";
+
+const CUSTOMIZE_TABS: ReadonlyArray<{ id: CustomizeTab; label: string }> = [
+  { id: "repo", label: "Repository" },
+  { id: "behavior", label: "Behavior" },
+  { id: "tools", label: "Tools" },
+  { id: "machine", label: "Machine" },
+  { id: "limits", label: "Limits" },
+];
+
+const RUNTIME_SUMMARY: Record<AgentRuntime, string> = {
+  docker: "Docker",
+  vm: "VM",
+  host: "This machine",
+};
+
+function folderName(path: string): string {
+  const parts = path
+    .trim()
+    .replace(/[\\/]+$/, "")
+    .split(/[\\/]/);
+  return parts[parts.length - 1] || path.trim();
 }

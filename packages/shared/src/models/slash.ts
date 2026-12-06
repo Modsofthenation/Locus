@@ -13,7 +13,8 @@ export type SlashCommandId =
   | "chrome"
   | "plan"
   | "workers"
-  | "roles";
+  | "roles"
+  | "fix-locus";
 
 export interface SlashCommand {
   id: SlashCommandId;
@@ -58,6 +59,12 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   },
   { id: "plan", name: "plan", title: "Plan", hint: "Outline steps first, then you hit Run" },
   { id: "roles", name: "roles", title: "Roles", hint: "Cycle planner → implementer → reviewer" },
+  {
+    id: "fix-locus",
+    name: "fix-locus",
+    title: "Fix in Locus",
+    hint: "Investigate this run's failure and fix Locus if the bug is in Locus",
+  },
 ];
 
 const HOST_SLASH = new Set<SlashCommandId>([
@@ -68,6 +75,7 @@ const HOST_SLASH = new Set<SlashCommandId>([
   "chrome",
   "plan",
   "roles",
+  "fix-locus",
 ]);
 
 /** Slash commands in the composer overflow, in display order. */

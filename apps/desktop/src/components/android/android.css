@@ -197,8 +197,8 @@
   padding: var(--space-2-5) var(--space-3);
   border: 1px solid color-mix(in srgb, var(--danger) 45%, transparent);
   border-radius: var(--radius-control);
-  background: color-mix(in srgb, var(--danger) 8%, transparent);
-  color: var(--danger);
+  background: var(--danger-subtle);
+  color: var(--danger-text);
   font-size: var(--type-sm);
 }
 .android-submit {
@@ -299,15 +299,15 @@
   overflow-wrap: anywhere;
 }
 .android-notice.error {
-  color: var(--danger);
-  background: color-mix(in srgb, var(--danger) 7%, transparent);
+  color: var(--danger-text);
+  background: var(--danger-subtle);
 }
 .android-setup {
   margin: var(--space-2-5) var(--space-3-5) 0;
   padding: var(--space-2) var(--space-3);
   border: 1px solid color-mix(in srgb, var(--warn) 40%, transparent);
   border-radius: var(--radius-control);
-  background: color-mix(in srgb, var(--warn) 7%, transparent);
+  background: var(--warn-subtle);
   font-size: var(--type-sm);
   overflow-wrap: anywhere;
 }

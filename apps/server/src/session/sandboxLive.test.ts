@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { SandboxComputeBackend, sandboxDrivers } from "@locus/compute";
+import { e2bProjectOwnsTemplate, SandboxComputeBackend, sandboxDrivers } from "@locus/compute";
 import { SANDBOX_WORKER_SIZE, sandboxWorkerKind, type WorkerBackend } from "@locus/shared";
 import { WorkerClient } from "@locus/worker";
 import { expect, it } from "vitest";
@@ -58,8 +58,19 @@ it.runIf(optedIn)(
       );
 
     const sessionId = randomUUID();
+    const releasedId = process.env.LOCUS_SANDBOX_SMOKE_EXTERNAL_E2B_TEMPLATE_ID;
+    if (kind === "e2b" && releasedId) {
+      const owns = await e2bProjectOwnsTemplate(releasedId, {
+        apiKey: token,
+        apiUrl: "https://api.e2b.app",
+        domain: "e2b.app",
+        requestTimeoutMs: 20_000,
+      });
+      expect(owns, "The smoke key must belong to a separate E2B project").toBe(false);
+    }
     let failure: unknown;
     try {
+      const startingAt = Date.now();
       const handle = await compute.provision({ backend, sessionId, size: SANDBOX_WORKER_SIZE });
       const worker = new WorkerClient(
         { ...backend, url: handle.url, token: handle.token },
@@ -82,6 +93,7 @@ it.runIf(optedIn)(
       });
       expect(command.ok).toBe(true);
       expect(command.output).toContain("locus-smoke");
+      console.info(`Verified and ran the first cloud shell in ${Date.now() - startingAt} ms`);
       const file = await worker.readWorkspace(guest.id, "smoke.txt");
       expect(file.content).toBe("locus-smoke");
     } catch (err) {

@@ -155,13 +155,54 @@ describe("E2B template routes", () => {
       credentialHelper: () => "/helper",
     });
     const app = new Hono();
+    const verifyComputeWorker = vi
+      .fn<SessionService["verifyComputeWorker"]>()
+      .mockResolvedValue(undefined);
     registerWorkerRoutes(app, {
       store,
-      sessions: {} as SessionService,
+      sessions: { verifyComputeWorker } as unknown as SessionService,
       templateBuilds,
     });
-    return { app, build };
+    return { app, build, store, verifyComputeWorker };
   }
+
+  it.each([
+    { kind: "e2b", template: "locus/locus-worker-v0-30-0" },
+    { kind: "daytona", template: "locus-snapshot" },
+  ])(
+    "verifies $kind before persisting it, redacts its key, and retries without duplicating it",
+    async ({ kind, template }) => {
+      const { app, store, verifyComputeWorker } = await routes();
+      const worker = {
+        id: "cloud",
+        kind,
+        name: kind,
+        token: "setup-secret",
+        hourlyUsd: 0.6,
+        maxConcurrent: 1,
+        sandbox: {
+          template,
+          maxMinutes: 15,
+          maxUsd: 0.17,
+          rateDate: new Date().toISOString().slice(0, 10),
+        },
+      };
+      const request = () =>
+        app.request("/api/workers/cloud/setup", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(worker),
+        });
+      verifyComputeWorker.mockRejectedValueOnce(new Error("Profile unavailable"));
+      expect((await request()).status).toBe(400);
+      expect((await store.loadConfig()).workers?.map((row) => row.id)).toEqual(["w1"]);
+      const response = await request();
+      expect(response.status).toBe(200);
+      expect(await response.text()).not.toContain(worker.token);
+      expect((await request()).status).toBe(200);
+      expect((await store.loadConfig()).workers?.map((row) => row.id)).toEqual(["w1", "cloud"]);
+    },
+  );
 
   it("starts a build with the vaulted key when the desktop sends a masked one", async () => {
     const { app, build } = await routes();

@@ -35,6 +35,7 @@ import {
   shouldNudgeOpsRouting,
   shouldNudgeReviewRouting,
   shouldNudgeSearchWander,
+  shouldNudgeRedVerify,
   shouldNudgeVerify,
 } from "@locus/shared";
 import { extractEmbeddedToolCalls } from "@locus/providers";
@@ -62,11 +63,15 @@ export type AfterModelObservation = {
   applyReviewVerdict?: boolean;
   reviewVerdictNudges?: number;
   calledReview?: boolean;
+  forgeUnavailable?: boolean;
   reviewRoutingNudges?: number;
   isCoding?: boolean;
   mutatedThisTurn?: boolean;
   verifiedThisTurn?: boolean;
   verifyNudges?: number;
+  /** The last test run this turn failed and nothing was edited after it. */
+  verifyFailedThisTurn?: boolean;
+  redVerifyNudges?: number;
   namedOps?: boolean;
   searchRounds?: number;
   searchWanderNudges?: number;
@@ -104,6 +109,7 @@ export type AfterModelDecision =
   | { kind: "adherenceNudge"; dropBlank: boolean }
   | { kind: "searchWander" }
   | { kind: "verifyNudge" }
+  | { kind: "redVerifyNudge" }
   | { kind: "fillEmpty" }
   | { kind: "stop" }
   | { kind: "runTools" };
@@ -139,6 +145,7 @@ export type AfterToolObservation = {
   adherenceNudges?: number;
   isReview?: boolean;
   calledReview?: boolean;
+  forgeUnavailable?: boolean;
   applyThisTurn?: boolean;
   reviewRoutingNudges?: number;
   unusedLinkedAssets?: boolean;
@@ -223,12 +230,26 @@ export function decideAfterModelRound(obs: AfterModelObservation): AfterModelDec
   }
   if (
     obs.toolCallCount === 0 &&
+    shouldNudgeRedVerify({
+      isCoding: Boolean(obs.isCoding),
+      verified: Boolean(obs.verifiedThisTurn),
+      verifyFailed: Boolean(obs.verifyFailedThisTurn),
+      nudges: obs.redVerifyNudges ?? 0,
+      planTurn: obs.planTurn,
+      stopped: obs.stopped,
+    })
+  ) {
+    return { kind: "redVerifyNudge" };
+  }
+  if (
+    obs.toolCallCount === 0 &&
     Boolean(obs.hasText) &&
     !obs.planTurn &&
     !obs.stopped &&
     shouldNudgeReviewRouting({
       isReview: Boolean(obs.isReview),
       calledReview: Boolean(obs.calledReview),
+      forgeUnavailable: obs.forgeUnavailable,
       searchRounds: obs.searchRounds ?? 0,
       nudges: obs.reviewRoutingNudges ?? 0,
       applyThisTurn: obs.applyReviewVerdict,
@@ -279,6 +300,7 @@ export function decideAfterToolRound(obs: AfterToolObservation): AfterToolDecisi
   const reviewRouting = shouldNudgeReviewRouting({
     isReview: Boolean(obs.isReview),
     calledReview: Boolean(obs.calledReview),
+    forgeUnavailable: obs.forgeUnavailable,
     searchRounds: obs.searchRounds ?? 0,
     nudges: obs.reviewRoutingNudges ?? 0,
     planTurn: obs.planTurn,
@@ -694,6 +716,7 @@ export type ParentToolChoiceInput = {
   gameUnplayableNudges?: number;
   isReview?: boolean;
   calledReview?: boolean;
+  forgeUnavailable?: boolean;
   reviewRoutingNudges?: number;
 };
 
@@ -761,6 +784,7 @@ export function parentModelToolChoice(input: ParentToolChoiceInput): "required" 
     Boolean(input.isReview) &&
     !input.planTurn &&
     !input.calledReview &&
+    !input.forgeUnavailable &&
     (input.reviewRoutingNudges ?? 0) > 0;
   if (
     input.canvasEmpty ||
@@ -821,11 +845,14 @@ export type AfterCliObservation = {
   namedOps?: boolean;
   calledOps?: boolean;
   calledReview?: boolean;
+  forgeUnavailable?: boolean;
   searchRounds?: number;
   mutatedThisTurn?: boolean;
   verifiedThisTurn?: boolean;
+  verifyFailedThisTurn?: boolean;
   searchWanderNudges?: number;
   verifyNudges?: number;
+  redVerifyNudges?: number;
   opsRoutingNudges?: number;
   reviewRoutingNudges?: number;
   selfCorrects?: number;
@@ -858,6 +885,7 @@ export type AfterCliDecision =
   | { kind: "opsRouting" }
   | { kind: "searchWander" }
   | { kind: "verifyNudge" }
+  | { kind: "redVerifyNudge" }
   | { kind: "selfCorrect"; error: string }
   | { kind: "designQualityNudge" }
   | { kind: "gameJuiceNudge" }
@@ -874,6 +902,7 @@ export function decideAfterCliRound(obs: AfterCliObservation): AfterCliDecision 
     shouldNudgeReviewRouting({
       isReview: obs.isReview && !obs.planTurn,
       calledReview: Boolean(obs.calledReview),
+      forgeUnavailable: obs.forgeUnavailable,
       searchRounds: obs.searchRounds ?? 0,
       nudges: obs.reviewRoutingNudges ?? 0,
       applyThisTurn: obs.applyThisTurn,
@@ -930,6 +959,17 @@ export function decideAfterCliRound(obs: AfterCliObservation): AfterCliDecision 
   ) {
     return { kind: "verifyNudge" };
   }
+  if (
+    shouldNudgeRedVerify({
+      isCoding: Boolean(obs.isCoding),
+      verified: Boolean(obs.verifiedThisTurn),
+      verifyFailed: Boolean(obs.verifyFailedThisTurn),
+      nudges: obs.redVerifyNudges ?? 0,
+      planTurn: obs.planTurn,
+    })
+  ) {
+    return { kind: "redVerifyNudge" };
+  }
   return { kind: "stop" };
 }
 
@@ -944,6 +984,7 @@ export type CliRoundCounters = {
   unusedLinkedAssetNudges: number;
   searchWanderNudges: number;
   verifyNudges: number;
+  redVerifyNudges: number;
   opsRoutingNudges: number;
   reviewRoutingNudges: number;
   selfCorrects: number;
@@ -989,6 +1030,8 @@ export function bumpCliCounters(
     searchWanderNudges:
       kind === "searchWander" ? counters.searchWanderNudges + 1 : counters.searchWanderNudges,
     verifyNudges: kind === "verifyNudge" ? counters.verifyNudges + 1 : counters.verifyNudges,
+    redVerifyNudges:
+      kind === "redVerifyNudge" ? counters.redVerifyNudges + 1 : counters.redVerifyNudges,
     opsRoutingNudges:
       kind === "opsRouting" ? counters.opsRoutingNudges + 1 : counters.opsRoutingNudges,
     reviewRoutingNudges:

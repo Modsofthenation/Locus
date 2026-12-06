@@ -1,20 +1,9 @@
-import { randomUUID } from "node:crypto";
 import type { AgentSession, ChatMessage } from "@locus/shared";
 import {
-  EMPTY_CANVAS_NUDGE,
-  GAME_CANVAS_RESTORE_NOTE,
-  INCOMPLETE_CANVAS_NUDGE,
   MAX_CANVAS_NUDGES,
-  SEARCH_WANDER_NUDGE,
-  VERIFY_NUDGE,
-  OPS_ROUTING_NUDGE,
-  ASSET_SCULPT_NUDGE,
-  GAME_JUICE_NUDGE,
   canvasHtmlIncomplete,
   canvasHtmlUnchanged,
   canvasLooksWiped,
-  canvasQualityNudge,
-  formatAdherenceNudge,
   gameFollowUpMissingFromCanvas,
   isAssetSession,
   isCodingLoopSession,
@@ -33,16 +22,14 @@ import {
   looksPlaceholderAsset,
   looksUnwiredAsset,
   parseReviewSessionVerdict,
-  REVIEW_ROUTING_NUDGE,
-  REVIEW_VERDICT_NUDGE,
-  selfCorrectNudge,
   shouldApplyReviewVerdict,
   turnUserPrompt,
-  unusedLinkedAssetsNudge,
   wroteAgentCanvas,
+  codingTurnVerifyFlags,
   foldCodingVerifyFlags,
   forgeToolNameFromCall,
   isReviewProgressTool,
+  sawNoRepoAttached,
 } from "@locus/shared";
 import {
   assetPlaywrightFailed,
@@ -55,8 +42,13 @@ import {
   wroteLiveCanvas,
   type CliRoundCounters,
 } from "./agentTurn.js";
-import { studioLoopNudge } from "./sessionBootNotes.js";
 import type { SessionTraceLog } from "./traces.js";
+import {
+  applyHiddenNudge,
+  cliNudgeFromDecision,
+  turnNudgeKindOff,
+  turnNudgePrompt,
+} from "./turnNudge.js";
 
 export type CliTurnContinueInput = CliRoundCounters & {
   sessionId: string;
@@ -138,6 +130,7 @@ export async function continueAfterCliRound(
     unusedLinkedAssetNudges: input.unusedLinkedAssetNudges,
     searchWanderNudges: input.searchWanderNudges,
     verifyNudges: input.verifyNudges,
+    redVerifyNudges: input.redVerifyNudges,
     opsRoutingNudges: input.opsRoutingNudges,
     reviewRoutingNudges: input.reviewRoutingNudges,
     selfCorrects: input.selfCorrects,
@@ -243,13 +236,18 @@ export async function continueAfterCliRound(
       (call) =>
         isReviewProgressTool(call.name) || isReviewProgressTool(forgeToolNameFromCall(call)),
     ),
+    forgeUnavailable: sawNoRepoAttached(toolCalls),
     searchRounds: wroteAgentCanvas(toolCalls)
       ? 0
       : toolCalls.filter((call) => isWorkspaceSearchTool(call.name, call.arguments)).length,
     mutatedThisTurn: codingFlags.mutated,
     verifiedThisTurn: codingFlags.verified,
+    // Red/green follows the whole turn: a CLI reply can carry many tool calls across rounds.
+    verifyFailedThisTurn:
+      codingFlags.verified && codingTurnVerifyFlags(input.messages).verifyFailed,
     searchWanderNudges: input.searchWanderNudges,
     verifyNudges: input.verifyNudges,
+    redVerifyNudges: input.redVerifyNudges,
     opsRoutingNudges: input.opsRoutingNudges,
     reviewRoutingNudges: input.reviewRoutingNudges,
     selfCorrects: input.selfCorrects,
@@ -273,153 +271,57 @@ export async function continueAfterCliRound(
   ) {
     ports.rememberGoodStudioCanvas(input.sessionId, canvasHtml);
   }
-  if (decision.kind === "gameWipeRestore") {
+  const nudgeCtx = {
+    isAsset,
+    isDesign: isDesignSession(live) && !isGame && !isAsset,
+    hostFallback: looksHostFallbackCanvas(canvasHtml),
+    unusedSlugs: (live.assetRefs ?? []).map((row) => row.slug),
+    adherenceDetail,
+  };
+  if (decision.kind === "gameWipeRestore" && !turnNudgeKindOff(decision.kind, nudgeCtx)) {
     await ports.restoreWipedCanvas(input.sessionId);
     const next = bumpCliCounters(counters, decision.kind);
-    if (input.traceNudges) {
-      await ports.traces.write({
-        t: ports.now(),
-        kind: "selfCorrect",
+    const mapped = turnNudgePrompt("gameWipeRestore", nudgeCtx);
+    if (input.traceNudges && mapped) {
+      await applyHiddenNudge(ports, {
         sessionId: input.sessionId,
         turnId: input.turnId,
         round: input.round,
-        name: "game_restore",
-        detail: GAME_CANVAS_RESTORE_NOTE,
-      });
-      await ports.appendMessage(input.sessionId, {
-        id: randomUUID(),
-        role: "system",
-        content: GAME_CANVAS_RESTORE_NOTE,
-        hidden: true,
-        createdAt: ports.now(),
+        name: mapped.name,
+        prompt: mapped.prompt,
       });
     }
     if (next.gameWipeNudges >= MAX_CANVAS_NUDGES) return { stop: true };
-    return keepGoing(next, await continuePrompt(GAME_CANVAS_RESTORE_NOTE), wroteThisTurn);
+    return keepGoing(next, await continuePrompt(mapped?.prompt ?? ""), wroteThisTurn);
   }
   if (decision.kind === "canvasRecovered" || decision.kind === "stop") return { stop: true };
-  const cliNudge =
-    decision.kind === "canvasNudge"
-      ? { prompt: EMPTY_CANVAS_NUDGE, name: "empty_canvas" }
-      : decision.kind === "canvasIncompleteNudge"
-        ? { prompt: INCOMPLETE_CANVAS_NUDGE, name: "incomplete_canvas" }
-        : decision.kind === "gameUnplayableNudge" ||
-            decision.kind === "gamePlaywrightNudge" ||
-            decision.kind === "gameWipeNudge" ||
-            decision.kind === "designMutateNudge"
-          ? studioLoopNudge(decision.kind, isAsset, input.designing && !isGame && !isAsset)
-          : decision.kind === "searchWander"
-            ? { prompt: SEARCH_WANDER_NUDGE, name: "search_wander" }
-            : decision.kind === "verifyNudge"
-              ? { prompt: VERIFY_NUDGE, name: "verify" }
-              : decision.kind === "opsRouting"
-                ? { prompt: OPS_ROUTING_NUDGE, name: "ops_routing" }
-                : decision.kind === "reviewRouting"
-                  ? { prompt: REVIEW_ROUTING_NUDGE, name: "review_routing" }
-                  : decision.kind === "selfCorrect"
-                    ? { prompt: selfCorrectNudge(decision.error), name: "self_correct" }
-                    : decision.kind === "designQualityNudge"
-                      ? {
-                          prompt: canvasQualityNudge(looksHostFallbackCanvas(canvasHtml)),
-                          name: "design_quality",
-                        }
-                      : decision.kind === "gameJuiceNudge"
-                        ? { prompt: GAME_JUICE_NUDGE, name: "game_juice" }
-                        : decision.kind === "assetSculptNudge"
-                          ? { prompt: ASSET_SCULPT_NUDGE, name: "asset_sculpt" }
-                          : undefined;
+  const cliNudge = cliNudgeFromDecision(decision, nudgeCtx);
   if (cliNudge) {
     if (input.traceNudges) {
-      await ports.traces.write({
-        t: ports.now(),
-        kind: "selfCorrect",
-        sessionId: input.sessionId,
-        turnId: input.turnId,
-        round: input.round,
-        name: cliNudge.name,
-        detail: cliNudge.prompt,
-      });
-      await ports.appendMessage(input.sessionId, {
-        id: randomUUID(),
-        role: "system",
-        content: cliNudge.prompt,
-        hidden: true,
-        createdAt: ports.now(),
-      });
+      if (decision.kind === "reviewVerdictNudge") {
+        await ports.traces.write({
+          t: ports.now(),
+          kind: "selfCorrect",
+          sessionId: input.sessionId,
+          turnId: input.turnId,
+          round: input.round,
+          name: cliNudge.name,
+          detail: cliNudge.prompt,
+        });
+      } else {
+        await applyHiddenNudge(ports, {
+          sessionId: input.sessionId,
+          turnId: input.turnId,
+          round: input.round,
+          name: cliNudge.name,
+          prompt: cliNudge.prompt,
+          nudge: cliNudge.nudge,
+        });
+      }
     }
     return keepGoing(
       bumpCliCounters(counters, decision.kind),
       await continuePrompt(cliNudge.prompt),
-      wroteThisTurn,
-    );
-  }
-  if (decision.kind === "adherenceNudge") {
-    const prompt = adherenceDetail ?? formatAdherenceNudge([]);
-    if (input.traceNudges) {
-      await ports.traces.write({
-        t: ports.now(),
-        kind: "selfCorrect",
-        sessionId: input.sessionId,
-        turnId: input.turnId,
-        round: input.round,
-        name: "design_adherence",
-        detail: prompt,
-      });
-      await ports.appendMessage(input.sessionId, {
-        id: randomUUID(),
-        role: "system",
-        content: prompt,
-        hidden: true,
-        createdAt: ports.now(),
-      });
-    }
-    return keepGoing(
-      bumpCliCounters(counters, decision.kind),
-      await continuePrompt(prompt),
-      wroteThisTurn,
-    );
-  }
-  if (decision.kind === "unusedLinkedAssetsNudge") {
-    const prompt = unusedLinkedAssetsNudge((live.assetRefs ?? []).map((row) => row.slug));
-    if (input.traceNudges) {
-      await ports.traces.write({
-        t: ports.now(),
-        kind: "selfCorrect",
-        sessionId: input.sessionId,
-        turnId: input.turnId,
-        round: input.round,
-        name: "unused_linked_assets",
-        detail: prompt,
-      });
-      await ports.appendMessage(input.sessionId, {
-        id: randomUUID(),
-        role: "system",
-        content: prompt,
-        hidden: true,
-        createdAt: ports.now(),
-      });
-    }
-    return keepGoing(
-      bumpCliCounters(counters, decision.kind),
-      await continuePrompt(prompt),
-      wroteThisTurn,
-    );
-  }
-  if (decision.kind === "reviewVerdictNudge") {
-    if (input.traceNudges) {
-      await ports.traces.write({
-        t: ports.now(),
-        kind: "selfCorrect",
-        sessionId: input.sessionId,
-        turnId: input.turnId,
-        round: input.round,
-        name: "review_verdict",
-        detail: REVIEW_VERDICT_NUDGE,
-      });
-    }
-    return keepGoing(
-      bumpCliCounters(counters, decision.kind),
-      await continuePrompt(REVIEW_VERDICT_NUDGE),
       wroteThisTurn,
     );
   }

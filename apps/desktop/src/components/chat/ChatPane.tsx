@@ -82,6 +82,7 @@ import {
 } from "@locus/shared";
 import { api, retryEvents } from "@/lib/api";
 import { useDailySpendHint } from "@/lib/dailySpend";
+import { runLocusFix } from "@/lib/locusFix";
 import { showErrorNotice, showNotice } from "@/lib/notice";
 import { askPrompt } from "@/lib/dialog";
 import { configForSave } from "@/lib/configPersist";
@@ -101,12 +102,13 @@ import {
 } from "@/lib/chatTurn";
 import { CHAT_RECOVERY_TIMEOUT_MS } from "@/lib/net";
 import { turnDiffByAssistantId } from "@/lib/artifacts";
-import { latestTurnOutcome, worktreeMergeParent } from "@/lib/turnOutcome";
+import { latestTurnOutcome, splitUsageText, worktreeMergeParent } from "@/lib/turnOutcome";
 import { saveLastAgent } from "@/lib/lastAgent";
 import { chatFindHits, stepChatFindIndex } from "@/lib/chatFind";
 import { isStuckToBottom, pinThreadToLatest, schedulePinThreadToLatest } from "@/lib/threadScroll";
 import { visitMarkerId } from "@/lib/chatNewMarker";
 import { openSettings, useStore } from "@/state/store";
+import { SampleRetryCard } from "./SampleRetryCard";
 import { CompareBanner } from "./CompareBanner";
 import { FeatureNudge } from "@/components/layout/FeatureNudge";
 import { ConfirmModal } from "@/components/layout/ConfirmModal";
@@ -580,6 +582,10 @@ export function ChatPane() {
       await runSlash(intent.command);
       return;
     }
+    if (intent.kind === "fix-locus") {
+      await fixLocus(intent.note);
+      return;
+    }
     if (intent.kind === "skill") {
       setPlanning(false);
       await sendChat(intent.prompt, false, intent.skillName);
@@ -728,10 +734,22 @@ export function ChatPane() {
     setPlanning(false);
   }
 
+  async function fixLocus(note?: string) {
+    if (!session) return;
+    try {
+      await runLocusFix({ sessionId: session.id, note, config: state.config, dispatch });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Could not start the Locus fix";
+      setSendError(message);
+      showNotice(message);
+    }
+  }
+
   async function runSlash(command: SlashCommand) {
     if (!session) return;
     try {
-      if (command.id === "takeover") await api.takeover(session.id);
+      if (command.id === "fix-locus") await fixLocus();
+      else if (command.id === "takeover") await api.takeover(session.id);
       else if (command.id === "handback") await api.handback(session.id);
       else if (command.id === "undo") setConfirmAction({ kind: "undo" });
       else if (command.id === "fork") {
@@ -1036,9 +1054,13 @@ export function ChatPane() {
     waitingClone ? CLONE_WAIT_STATUS : null,
     composerWorking,
     queue.length ? `${queue.length} queued` : null,
-    usageHint,
     dailySpendHint,
   ]
+    .filter(Boolean)
+    .join(" · ");
+  // Token counts stay quiet until the composer is hovered or focused; spend over $0 stays visible.
+  const usageParts = splitUsageText(usageHint);
+  const usageQuiet = [usageParts.tokens, usageParts.paid ? undefined : usageParts.cost]
     .filter(Boolean)
     .join(" · ");
 
@@ -1108,6 +1130,7 @@ export function ChatPane() {
           </span>
         </div>
       ) : null}
+      {!viewing ? <SampleRetryCard session={session} /> : null}
       {session.needsHuman?.trim() && !viewing ? (
         <div className="needs-you-banner" role="status">
           <span>Needs you — {session.needsHuman.trim()}</span>
@@ -1417,9 +1440,27 @@ export function ChatPane() {
               />
             ) : null}
             <div className="composer-shell">
-              {composerMeta ? (
+              {composerMeta || usageHint ? (
                 <div className="composer-head">
-                  <span className="composer-meta">{composerMeta}</span>
+                  <span className="composer-meta">
+                    {composerMeta}
+                    {usageHint ? (
+                      <span
+                        className="composer-usage"
+                        data-testid="composer-usage"
+                        title={usageHint}
+                        tabIndex={0}
+                      >
+                        {usageParts.paid ? `${composerMeta ? " · " : ""}${usageParts.cost}` : null}
+                        {usageQuiet ? (
+                          <span className="usage-quiet">
+                            {usageParts.paid || composerMeta ? " · " : ""}
+                            {usageQuiet}
+                          </span>
+                        ) : null}
+                      </span>
+                    ) : null}
+                  </span>
                 </div>
               ) : null}
               {canLinkAssetSessions(session.kind) && session.assetRefs?.length ? (
@@ -1723,6 +1764,12 @@ export function ChatPane() {
                     baseUrl={provider?.baseUrl}
                     canClear={canClearChat(session)}
                     onClear={() => void clearChat()}
+                    onNewChat={() => {
+                      const fork = composerOverflowCommands(sessionRuntime(session)).find(
+                        (cmd) => cmd.id === "fork",
+                      );
+                      if (fork) void runSlash(fork);
+                    }}
                   />
                 )}
                 {swarmMode || !state.brain || state.brain.empty ? null : (
@@ -1792,6 +1839,7 @@ export function ChatPane() {
                       type="button"
                       className="btn primary small composer-send"
                       disabled={!text.trim() && !files.length}
+                      data-ready={text.trim() || files.length ? "true" : undefined}
                       aria-label={turning ? "Send — steer this turn" : "Send"}
                       onClick={() => void send()}
                     >

@@ -38,6 +38,46 @@ import { withFreshForgeToken } from "../git/forgeOauth.js";
 import { loadWorkspaceEnvironment } from "../workspace/workspaceMeta.js";
 import type { BootTracker } from "./bootSteps.js";
 
+/** Boot ready checks hide Session Set peeking. */
+export type BootReadinessPorts = {
+  repoClonePending: (sessionId: string, hasRepo: boolean) => boolean;
+  cloneInflight: (sessionId: string) => boolean;
+  envOrSetupPending: (sessionId: string) => boolean;
+  markSetupPending: (sessionId: string) => void;
+  clearSetupPending: (sessionId: string) => void;
+};
+
+export function sessionBootReadiness(input: {
+  cloned: ReadonlySet<string>;
+  cloneInflight: Pick<ReadonlyMap<string, unknown>, "has">;
+  envApplied: ReadonlySet<string>;
+  bootSetupPending: Set<string>;
+}): BootReadinessPorts {
+  return {
+    repoClonePending: (sessionId, hasRepo) => hasRepo && !input.cloned.has(sessionId),
+    cloneInflight: (sessionId) => input.cloneInflight.has(sessionId),
+    envOrSetupPending: (sessionId) =>
+      input.bootSetupPending.has(sessionId) || input.envApplied.has(sessionId),
+    markSetupPending: (sessionId) => {
+      input.bootSetupPending.add(sessionId);
+    },
+    clearSetupPending: (sessionId) => {
+      input.bootSetupPending.delete(sessionId);
+    },
+  };
+}
+
+export type WorkspaceSetupPorts = {
+  landStudio: (sessionId: string) => Promise<void>;
+  applyEnv: (sessionId: string, vm: VmInstance) => Promise<void>;
+};
+
+export type GuestNetworkPorts = {
+  ensureProxy: (sessionId: string) => Promise<{ port: number }>;
+  closeProxy: (sessionId: string) => void;
+  closeIdeTunnel: (sessionId: string) => void;
+};
+
 export type MachineLifecyclePorts = {
   require: (sessionId: string) => Promise<AgentSession>;
   get: (sessionId: string) => Promise<AgentSession | undefined>;
@@ -73,15 +113,12 @@ export type MachineLifecyclePorts = {
     vmId: string,
     engine: { get(id: string): unknown; destroy(id: string): Promise<void> },
   ) => Promise<void>;
-  applyWorkspaceEnvironment: (sessionId: string, vm: VmInstance) => Promise<void>;
-  landStudioWorkspace: (sessionId: string) => Promise<void>;
+  workspaceSetup: WorkspaceSetupPorts;
   sessionForge: (
     config: { forges: GitForgeAccount[] },
     session: AgentSession,
   ) => GitForgeAccount | undefined;
-  ensureProxy: (sessionId: string) => Promise<{ port: number }>;
-  closeProxy: (sessionId: string) => void;
-  closeIdeTunnel: (sessionId: string) => void;
+  network: GuestNetworkPorts;
   /** Read on each call: `setHypervisor` swaps it and tests swap `fetchFn`. */
   hypervisor: () => Hypervisor;
   docker: () => DockerEngine;
@@ -92,11 +129,7 @@ export type MachineLifecyclePorts = {
   boots: Pick<BootTracker, "begin" | "fail" | "isRunning" | "finish" | "step">;
   /** How long a freshly provisioned compute worker may take to answer `/v1/info`. */
   computeReadyTimeoutMs: () => number;
-  /** Shared with the clone and workspace-setup paths that stay on Session. */
-  cloned: ReadonlySet<string>;
-  cloneInflight: Pick<ReadonlyMap<string, unknown>, "has">;
-  envApplied: ReadonlySet<string>;
-  bootSetupPending: Set<string>;
+  bootReadiness: BootReadinessPorts;
   store: JsonStore;
   hub: Hub;
 };
@@ -171,7 +204,7 @@ export class MachineLifecycle {
     await this.ports.boots.begin(session.id, {
       kind: "cloud",
       key: bootHistoryKey("cloud", `${backend.id}:${session.instanceSize ?? ""}`),
-      repo: Boolean(session.repo?.url) && !this.ports.cloned.has(session.id),
+      repo: this.ports.bootReadiness.repoClonePending(session.id, Boolean(session.repo?.url)),
     });
     return true;
   }
@@ -186,7 +219,7 @@ export class MachineLifecycle {
       key: docker
         ? bootHistoryKey("docker", session.dockerImage)
         : bootHistoryKey("vm", session.imageId ?? session.templateId),
-      repo: Boolean(session.repo?.url) && !this.ports.cloned.has(session.id),
+      repo: this.ports.bootReadiness.repoClonePending(session.id, Boolean(session.repo?.url)),
     });
   }
 
@@ -196,11 +229,11 @@ export class MachineLifecycle {
    */
   async maybeFinishBootSteps(sessionId: string): Promise<void> {
     if (!this.ports.boots.isRunning(sessionId)) return;
-    if (this.ports.bootSetupPending.has(sessionId) || this.ports.envApplied.has(sessionId)) return;
-    if (this.ports.cloneInflight.has(sessionId)) return;
+    if (this.ports.bootReadiness.envOrSetupPending(sessionId)) return;
+    if (this.ports.bootReadiness.cloneInflight(sessionId)) return;
     const session = await this.ports.get(sessionId);
     if (!session) return;
-    if (session.repo?.url && !this.ports.cloned.has(sessionId)) return;
+    if (this.ports.bootReadiness.repoClonePending(sessionId, Boolean(session.repo?.url))) return;
     if (sessionRuntime(session) !== "host") {
       const vm = session.vmId ? this.ports.getMachine(session.vmId) : undefined;
       if (vm?.status !== "running") return;
@@ -307,7 +340,7 @@ export class MachineLifecycle {
       type: "session.updated",
       session: await this.ports.require(sessionId),
     });
-    await this.ports.landStudioWorkspace(sessionId);
+    await this.ports.workspaceSetup.landStudio(sessionId);
 
     return client.get(vm.id) ?? vm;
   }
@@ -382,7 +415,7 @@ export class MachineLifecycle {
       type: "session.updated",
       session: await this.ports.require(sessionId),
     });
-    await this.ports.landStudioWorkspace(sessionId);
+    await this.ports.workspaceSetup.landStudio(sessionId);
     return client.get(vm.id) ?? vm;
   }
 
@@ -432,7 +465,8 @@ export class MachineLifecycle {
     const size = workerPickSize(backend, session.instanceSize);
     const quote = this.ports.compute.quote(backend, size);
     const workerTls =
-      workerRunsInTask(backend) && !sandboxWorkerKind(backend.kind)
+      !sandboxWorkerKind(backend.kind) &&
+      (workerRunsInTask(backend) || (backend.kind === "azure" && !backend.fingerprint))
         ? createSelfSignedWorkerTls()
         : undefined;
     const handle = await this.ports.compute.provision({
@@ -565,7 +599,7 @@ export class MachineLifecycle {
       type: "session.updated",
       session: await this.ports.require(sessionId),
     });
-    await this.ports.landStudioWorkspace(sessionId);
+    await this.ports.workspaceSetup.landStudio(sessionId);
     return client.get(vm.id) ?? vm;
   }
 
@@ -652,10 +686,10 @@ export class MachineLifecycle {
     }
     const jail = session.network ?? defaultNetworkJail(session.imageId);
     if (jail === "restricted") {
-      const proxy = await this.ports.ensureProxy(sessionId);
+      const proxy = await this.ports.network.ensureProxy(sessionId);
       this.docker.configureNetwork?.(vm.id, jail, proxy.port);
     } else {
-      this.ports.closeProxy(sessionId);
+      this.ports.network.closeProxy(sessionId);
       this.docker.configureNetwork?.(vm.id, jail);
     }
     await this.ports.patch(sessionId, {
@@ -683,18 +717,22 @@ export class MachineLifecycle {
     }
     const before = await this.ports.require(sessionId);
     const setupHere =
-      !isCanvasSession(before) && (!before.repo?.url || this.ports.cloned.has(sessionId));
-    if (setupHere) this.ports.bootSetupPending.add(sessionId);
+      !isCanvasSession(before) &&
+      !this.ports.bootReadiness.repoClonePending(sessionId, Boolean(before.repo?.url));
+    if (setupHere) this.ports.bootReadiness.markSetupPending(sessionId);
     try {
       vm = await this.docker.start(vm.id);
       await this.ports.keepGuestOrDestroy(sessionId, vm.id, this.docker);
       await this.ports.installGuestGitAuth(vm);
       const session = await this.ports.require(sessionId);
-      if (!isCanvasSession(session) && (!session.repo?.url || this.ports.cloned.has(sessionId))) {
-        await this.ports.applyWorkspaceEnvironment(sessionId, vm);
+      if (
+        !isCanvasSession(session) &&
+        !this.ports.bootReadiness.repoClonePending(sessionId, Boolean(session.repo?.url))
+      ) {
+        await this.ports.workspaceSetup.applyEnv(sessionId, vm);
       }
     } finally {
-      this.ports.bootSetupPending.delete(sessionId);
+      this.ports.bootReadiness.clearSetupPending(sessionId);
     }
     await this.maybeFinishBootSteps(sessionId);
     await this.ports.patch(sessionId, { vmId: vm.id, status: "provisioning", error: undefined });
@@ -754,8 +792,8 @@ export class MachineLifecycle {
     if (session.imageId) vm.imageId = session.imageId;
     const jail = session.network ?? defaultNetworkJail(session.imageId);
     let proxyPort: number | undefined;
-    if (jail === "restricted") proxyPort = (await this.ports.ensureProxy(sessionId)).port;
-    else this.ports.closeProxy(sessionId);
+    if (jail === "restricted") proxyPort = (await this.ports.network.ensureProxy(sessionId)).port;
+    else this.ports.network.closeProxy(sessionId);
     this.hypervisor.configureNetwork?.(vm.id, jailNetworking(jail, proxyPort));
     if (
       vm &&
@@ -792,8 +830,8 @@ export class MachineLifecycle {
       if (!session.vmId) return;
       const client = await this.ports.requireWorker(session);
       const vm = await client.stop(session.vmId);
-      this.ports.closeProxy(sessionId);
-      this.ports.closeIdeTunnel(sessionId);
+      this.ports.network.closeProxy(sessionId);
+      this.ports.network.closeIdeTunnel(sessionId);
       await this.ports.patch(sessionId, {
         status: "stopped",
         computeMs: sessionComputeMs(session),
@@ -806,8 +844,8 @@ export class MachineLifecycle {
     }
     if (!session.vmId) return;
     const vm = await this.ports.engine(session).stop(session.vmId);
-    this.ports.closeProxy(sessionId);
-    this.ports.closeIdeTunnel(sessionId);
+    this.ports.network.closeProxy(sessionId);
+    this.ports.network.closeIdeTunnel(sessionId);
     await this.ports.patch(sessionId, { status: "stopped" });
     await this.ports.persistVm(vm);
     this.ports.hub.broadcast({ type: "vm.updated", vm: redactVm(vm) });

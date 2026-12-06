@@ -152,7 +152,6 @@ import {
   sameWorkspaceEntries,
   withExpandedWorkspaceListings,
   workspaceEntriesForMode,
-  pruneHotWorkspaceDocs,
   WORKSPACE_FILTER_MAX_NODES,
   type WorkspaceFlatRow,
   type WorkspaceTreeNode,
@@ -217,49 +216,15 @@ import {
   editorShowMinimap,
 } from "@/lib/theme";
 import { Store } from "@/state/store";
-
-type OpenDoc = {
-  path: string;
-  content: string;
-  original: string;
-  baseline?: string;
-  kind?: "text" | "image" | "pdf";
-  htmlView?: "source" | "browser";
-  cold?: boolean;
-};
-
-function stubOpenDoc(path: string): OpenDoc {
-  if (isWorkspaceBinaryPreviewPath(path)) {
-    return {
-      path,
-      content: "",
-      original: "",
-      kind: isWorkspaceImagePath(path) ? "image" : "pdf",
-    };
-  }
-  return {
-    path,
-    content: "",
-    original: "",
-    kind: "text",
-    cold: true,
-    htmlView: defaultsToPreview(path) ? "browser" : undefined,
-  };
-}
-
-function defaultsToPreview(path: string): boolean {
-  return isWorkspaceMarkdownPath(path) || isWorkspaceSvgPath(path);
-}
-
-function previewHtmlView(
-  path: string,
-  line?: number,
-  current?: OpenDoc["htmlView"],
-): OpenDoc["htmlView"] {
-  if (!defaultsToPreview(path)) return current;
-  if (line != null && line >= 1) return "source";
-  return current ?? "browser";
-}
+import {
+  applyOpenBuffer,
+  dirtyTextDocs,
+  markDocsSaved,
+  previewHtmlView,
+  stubOpenDoc,
+  upsertOpenDoc,
+  type OpenDoc,
+} from "@/lib/editorOpenDoc";
 
 function svgPreviewSrc(markup: string): string {
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(markup)}`;
@@ -287,22 +252,6 @@ function copyMarkdownFence(event: ReactMouseEvent) {
   const text = pre?.textContent ?? "";
   if (!text) return;
   void navigator.clipboard.writeText(text).catch(() => undefined);
-}
-
-function upsertOpenDoc(
-  current: OpenDoc[],
-  next: OpenDoc,
-  activePath: string,
-  keepPath?: string,
-): OpenDoc[] {
-  const idx = current.findIndex((doc) => doc.path === next.path);
-  const docs =
-    idx < 0
-      ? [...current, next]
-      : current.map((doc, i) =>
-          i === idx ? { ...next, htmlView: next.htmlView ?? doc.htmlView } : doc,
-        );
-  return pruneHotWorkspaceDocs(docs, activePath, keepPath);
 }
 
 function wordAtOffset(text: string, offset: number): string {
@@ -661,6 +610,7 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
   openLine,
   openAt,
   follow,
+  openView,
   onOpened,
   onAskAgent,
   onFocusPath,
@@ -675,6 +625,7 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
   openLine?: number;
   openAt?: number;
   follow?: boolean;
+  openView?: "browser";
   onOpened?: () => void;
   onAskAgent?: (draft: string) => void;
   onFocusPath?: (path: string | null) => void;
@@ -1463,7 +1414,7 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
     if (!openPath) return;
     if (follow) setMode("updated");
     let cancelled = false;
-    void openFile(openPath, openLine).then(() => {
+    void openFile(openPath, openLine, false, false, openView).then(() => {
       if (cancelled) return;
       onOpened?.();
     });
@@ -1575,13 +1526,19 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
     }
   }
 
-  async function openFile(nextPath: string, line?: number, restore = false, reload = false) {
+  async function openFile(
+    nextPath: string,
+    line?: number,
+    restore = false,
+    reload = false,
+    view?: "browser",
+  ) {
     const rel = workspaceRelFromToolPath(nextPath);
     if (rel) nextPath = rel;
     const seq = (openSeq.current += 1);
     const existing = docsRef.current.find((doc) => doc.path === nextPath);
     if (existing && !existing.cold && !reload) {
-      const htmlView = previewHtmlView(nextPath, line, existing.htmlView);
+      const htmlView = view ?? previewHtmlView(nextPath, line, existing.htmlView);
       noteOpenPath(nextPath);
       setEditing(true);
       setAskRange(null);
@@ -1614,28 +1571,18 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
 
     const applyBuffer = (file: { path: string; content: string; baseline?: string }) => {
       const drafts = loadEditorDrafts(sessionId);
-      const draft = drafts[file.path];
-      const change = changeByPath.get(file.path);
-      const baseline =
-        file.baseline !== undefined
-          ? file.baseline
-          : change && change.deletions === 0
-            ? ""
-            : undefined;
-      const content =
-        !reload && typeof draft === "string" && draft !== file.content ? draft : file.content;
       setDocs((current) => {
         const open = current.find((doc) => doc.path === file.path);
         return upsertOpenDoc(
           current,
-          {
-            path: file.path,
-            content,
-            original: file.content,
-            baseline,
-            kind: "text",
-            htmlView: previewHtmlView(file.path, line, open?.htmlView),
-          },
+          applyOpenBuffer({
+            file,
+            draft: drafts[file.path],
+            reload,
+            line,
+            change: changeByPath.get(file.path),
+            currentHtmlView: view ?? open?.htmlView,
+          }),
           file.path,
           splitRef.current ? otherPath(splitRef.current) : undefined,
         );
@@ -2478,16 +2425,15 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
   }
 
   async function saveAll() {
-    const dirty = docs.filter(
-      (doc) => doc.kind !== "image" && doc.kind !== "pdf" && doc.content !== doc.original,
-    );
+    const dirty = dirtyTextDocs(docs);
     for (const doc of dirty) {
       await api.saveWorkspaceFile(sessionId, doc.path, doc.content);
     }
     if (dirty.length) {
       setDocs((current) =>
-        current.map((doc) =>
-          dirty.some((row) => row.path === doc.path) ? { ...doc, original: doc.content } : doc,
+        markDocsSaved(
+          current,
+          dirty.map((row) => row.path),
         ),
       );
       void loadGit();

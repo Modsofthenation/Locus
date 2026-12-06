@@ -23,7 +23,12 @@ export {
 
 export { SandboxComputeBackend } from "./sandbox.js";
 export { sandboxDrivers } from "./sandboxDrivers.js";
-export { E2B_WORKER_TEMPLATE_NAME, e2bTemplateBuilder, e2bWorkerTemplate } from "./e2bTemplate.js";
+export {
+  E2B_WORKER_TEMPLATE_NAME,
+  e2bProjectOwnsTemplate,
+  e2bTemplateBuilder,
+  e2bWorkerTemplate,
+} from "./e2bTemplate.js";
 export type {
   E2BTemplateBuilder,
   E2BTemplateBuildInput,

@@ -44,6 +44,7 @@ import type {
   GuestOs,
   LinkedRepo,
   LocusConfig,
+  E2BReleaseTemplate,
   E2BTemplateBuildView,
   E2BTemplateSize,
   WorkerBackend,
@@ -66,7 +67,24 @@ import type {
   SlackReviewerApiLogResponse,
   SlackReviewTrace,
   SlackRepoNote,
+  SlackRepoFix,
+  SlackRepoMiss,
+  SlackReviewerHealthReport,
+  SlackReviewerMention,
   SlackReviewerStats,
+  SlackReviewAccuracyHint,
+  SlackReviewer,
+  SlackReviewTuneEntry,
+  SlackShadowsResponse,
+  SlackAccuracyWatchResponse,
+  SlackBenchmarkBuildResult,
+  SlackBenchmarkComparison,
+  SlackBenchmarkOverride,
+  SlackBenchmarkRun,
+  SlackBenchmarkRunWithScore,
+  SlackBenchmarkSet,
+  SlackBenchmarkSetDetail,
+  SlackBenchmarkSetSummary,
   SlackSearchHit,
   GrafanaAlert,
   GrafanaBriefing,
@@ -110,6 +128,8 @@ import type {
   SwarmTeamHandoffAction,
   ProviderUsage,
   SampleTaskInput,
+  SampleTaskResult,
+  LocusFixInput,
 } from "@locus/shared";
 import { CHAT_POST_TIMEOUT_MS, HttpError, WORKSPACE_FILE_TIMEOUT_MS } from "./net";
 import {
@@ -535,6 +555,15 @@ export const api = {
       method: "POST",
       body: JSON.stringify(worker),
     }),
+  e2bReleaseTemplate: (version: string) =>
+    json<{ release: E2BReleaseTemplate | null }>(
+      `/api/workers/compute/e2b/release/${encodeURIComponent(version)}`,
+    ),
+  setupCloudWorker: (worker: WorkerBackend) =>
+    json<{ config: LocusConfig; worker: WorkerBackend }>("/api/workers/cloud/setup", {
+      method: "POST",
+      body: JSON.stringify(worker),
+    }),
   startE2BTemplateBuild: (input: {
     worker: WorkerBackend;
     size: E2BTemplateSize;
@@ -616,6 +645,11 @@ export const api = {
       docker: "mock" | "docker";
       setup: SetupStatus;
     }>("/api/reset", { method: "POST", body: JSON.stringify({ confirm: "RESET" }) }),
+  rotateMasterKey: () =>
+    json<{ ok: true; source: "file" | "safeStorage"; files: number }>("/api/vault/rotate-key", {
+      method: "POST",
+      body: JSON.stringify({ confirm: "ROTATE" }),
+    }),
   sessions: () => json<AgentSession[]>("/api/sessions"),
   session: (id: string, opts?: { timeoutMs?: number }) =>
     json<AgentSession>(
@@ -643,7 +677,9 @@ export const api = {
   createSession: (input: CreateSessionInput) =>
     json<AgentSession>("/api/sessions", { method: "POST", body: JSON.stringify(input) }),
   startSampleTask: (input: SampleTaskInput = {}) =>
-    json<AgentSession>("/api/sample-task", { method: "POST", body: JSON.stringify(input) }),
+    json<SampleTaskResult>("/api/sample-task", { method: "POST", body: JSON.stringify(input) }),
+  startLocusFix: (input: LocusFixInput) =>
+    json<AgentSession>("/api/locus-fix", { method: "POST", body: JSON.stringify(input) }),
   patchSession: (id: string, patch: PatchSessionInput) =>
     json<AgentSession>(`/api/sessions/${id}`, { method: "PATCH", body: JSON.stringify(patch) }),
   deleteSession: (id: string) => json(`/api/sessions/${id}`, { method: "DELETE" }),
@@ -2040,20 +2076,142 @@ export const api = {
     json<SlackReviewerStats>(
       `/api/slack/reviewers/${encodeURIComponent(id)}/stats?days=${encodeURIComponent(String(days))}`,
     ),
-  /** Findings a reviewer remembers as dismissed, by repo (`host/owner/repo`). */
+  /** Messages that tagged a reviewer and what it did with each, newest first. */
+  slackReviewerMentions: (id: string) =>
+    json<SlackReviewerMention[]>(`/api/slack/reviewers/${encodeURIComponent(id)}/mentions`),
+  /**
+   * Findings a reviewer remembers as dismissed, by repo (`host/owner/repo`), plus `fixes` (findings
+   * remembered as fixed) and `misses` (people's comments its reviews missed), by repo, when there
+   * are any. Split with `splitSlackRepoNotesResponse`.
+   */
   slackReviewerNotes: (id: string) =>
-    json<Record<string, SlackRepoNote[]>>(`/api/slack/reviewers/${encodeURIComponent(id)}/notes`),
-  /** Forget one remembered dismissal (`repo` + `index`), a repo's, or all of a reviewer's. */
-  slackReviewerForgetNotes: (id: string, input: { repo?: string; index?: number } = {}) =>
+    json<
+      Record<
+        string,
+        SlackRepoNote[] | Record<string, SlackRepoFix[]> | Record<string, SlackRepoMiss[]>
+      >
+    >(`/api/slack/reviewers/${encodeURIComponent(id)}/notes`),
+  /**
+   * Forget one remembered dismissal (`repo` + `index`), a repo's, or all of a reviewer's. With
+   * `fixes: true` or `misses: true`, the same for remembered fixes or misses.
+   */
+  slackReviewerForgetNotes: (
+    id: string,
+    input: { repo?: string; index?: number; fixes?: boolean; misses?: boolean } = {},
+  ) =>
     json<{ removed: number }>(`/api/slack/reviewers/${encodeURIComponent(id)}/notes/forget`, {
       method: "POST",
       body: JSON.stringify(input),
     }),
-  /** Open a PR adding a repo's remembered dismissals to its REVIEW.md. GitHub and GitLab only. */
+  /** Open a PR adding a repo's remembered dismissals and misses to its REVIEW.md. Not on Azure DevOps. */
   slackReviewerProposeNotes: (id: string, repo: string) =>
-    json<{ url: string; number: number; branch: string; notes: number }>(
+    json<{ url: string; number: number; branch: string; notes: number; misses?: number }>(
       `/api/slack/reviewers/${encodeURIComponent(id)}/notes/propose`,
       { method: "POST", body: JSON.stringify({ repo }) },
+    ),
+  /**
+   * Post a reviewer's channel digest now, whatever the time. Nothing is posted when no PR is
+   * open (`posted: false` with a `reason`).
+   */
+  slackReviewerSendDigest: (id: string) =>
+    json<{ posted: boolean; ts?: string; pulls: number; text?: string; reason?: string }>(
+      `/api/slack/reviewers/${encodeURIComponent(id)}/digest`,
+      { method: "POST" },
+    ),
+  /** Setup health check: Slack, forge, model and budget checks, each with a fix. No model call. */
+  slackReviewerHealth: (id: string) =>
+    json<SlackReviewerHealthReport>(`/api/slack/reviewers/${encodeURIComponent(id)}/health`),
+  /** A reviewer's shadows and how they compare with its live reviews over 7 and 30 days. */
+  slackReviewerShadows: (id: string) =>
+    json<SlackShadowsResponse>(`/api/slack/reviewers/${encodeURIComponent(id)}/shadows`),
+  /** Apply one Accuracy hint to the saved reviewer; returns the log entry and the settings patch. */
+  slackReviewerTuneApply: (id: string, hint: Pick<SlackReviewAccuracyHint, "kind" | "value">) =>
+    json<{ entry: SlackReviewTuneEntry; patch: Partial<SlackReviewer> }>(
+      `/api/slack/reviewers/${encodeURIComponent(id)}/tune/apply`,
+      { method: "POST", body: JSON.stringify({ kind: hint.kind, value: hint.value }) },
+    ),
+  /** Undo a logged tuning change; returns the entry and the settings patch that undid it. */
+  slackReviewerTuneRevert: (id: string, entryId: string) =>
+    json<{ entry: SlackReviewTuneEntry; patch: Partial<SlackReviewer> }>(
+      `/api/slack/reviewers/${encodeURIComponent(id)}/tune/revert`,
+      { method: "POST", body: JSON.stringify({ entryId }) },
+    ),
+  /** The reviewer's accuracy watch: its settings and recent scheduled or on-change runs. */
+  slackReviewerAccuracyWatch: (id: string) =>
+    json<SlackAccuracyWatchResponse>(
+      `/api/slack/reviewers/${encodeURIComponent(id)}/accuracy-watch`,
+    ),
+  /** A reviewer's benchmark sets with the newest run's score. */
+  slackBenchmarkSets: (id: string) =>
+    json<{ sets: SlackBenchmarkSetSummary[] }>(
+      `/api/slack/reviewers/${encodeURIComponent(id)}/benchmarks`,
+    ),
+  /** Add cases from merged PRs (`repo` + `count`, or `urls`), into `setId` or a new set. */
+  slackBenchmarkBuild: (
+    id: string,
+    input: {
+      repo?: string;
+      urls?: string[];
+      count?: number;
+      setId?: string;
+      name?: string;
+      /** Only PRs later reverted or bug-fixed on the base branch, scored on those (GitHub). */
+      bugsOnly?: boolean;
+    },
+  ) =>
+    json<SlackBenchmarkBuildResult>(
+      `/api/slack/reviewers/${encodeURIComponent(id)}/benchmarks/build`,
+      { method: "POST", body: JSON.stringify(input) },
+    ),
+  /** One set and its runs, newest first. */
+  slackBenchmarkSet: (id: string, setId: string) =>
+    json<SlackBenchmarkSetDetail>(
+      `/api/slack/reviewers/${encodeURIComponent(id)}/benchmarks/${encodeURIComponent(setId)}`,
+    ),
+  slackBenchmarkDeleteSet: (id: string, setId: string) =>
+    json<{ ok: true }>(
+      `/api/slack/reviewers/${encodeURIComponent(id)}/benchmarks/${encodeURIComponent(setId)}`,
+      { method: "DELETE" },
+    ),
+  /** Replace a case's expected findings (or base / head SHA). Returns the set. */
+  slackBenchmarkUpdateCase: (
+    id: string,
+    setId: string,
+    caseId: string,
+    patch: Partial<Pick<SlackBenchmarkSet["cases"][number], "expected" | "baseSha" | "headSha">>,
+  ) =>
+    json<SlackBenchmarkSet>(
+      `/api/slack/reviewers/${encodeURIComponent(id)}/benchmarks/${encodeURIComponent(setId)}/cases/${encodeURIComponent(caseId)}`,
+      { method: "PUT", body: JSON.stringify(patch) },
+    ),
+  slackBenchmarkDeleteCase: (id: string, setId: string, caseId: string) =>
+    json<SlackBenchmarkSet>(
+      `/api/slack/reviewers/${encodeURIComponent(id)}/benchmarks/${encodeURIComponent(setId)}/cases/${encodeURIComponent(caseId)}`,
+      { method: "DELETE" },
+    ),
+  /** Start a run, optionally with unsaved reviewer settings. Returns at once; poll the run. */
+  slackBenchmarkStart: (
+    id: string,
+    setId: string,
+    input: { override?: SlackBenchmarkOverride; maxUsd?: number; label?: string } = {},
+  ) =>
+    json<SlackBenchmarkRun>(
+      `/api/slack/reviewers/${encodeURIComponent(id)}/benchmarks/${encodeURIComponent(setId)}/runs`,
+      { method: "POST", body: JSON.stringify(input) },
+    ),
+  slackBenchmarkRun: (id: string, setId: string, runId: string) =>
+    json<SlackBenchmarkRunWithScore>(
+      `/api/slack/reviewers/${encodeURIComponent(id)}/benchmarks/${encodeURIComponent(setId)}/runs/${encodeURIComponent(runId)}`,
+    ),
+  slackBenchmarkCancel: (id: string, setId: string, runId: string) =>
+    json<SlackBenchmarkRun>(
+      `/api/slack/reviewers/${encodeURIComponent(id)}/benchmarks/${encodeURIComponent(setId)}/runs/${encodeURIComponent(runId)}/cancel`,
+      { method: "POST" },
+    ),
+  /** Run `b` against run `a` of the same set. */
+  slackBenchmarkCompare: (id: string, setId: string, a: string, b: string) =>
+    json<SlackBenchmarkComparison>(
+      `/api/slack/reviewers/${encodeURIComponent(id)}/benchmarks/${encodeURIComponent(setId)}/compare?a=${encodeURIComponent(a)}&b=${encodeURIComponent(b)}`,
     ),
   startSlackOauth: (
     input: {

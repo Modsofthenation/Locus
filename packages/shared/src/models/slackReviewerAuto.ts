@@ -124,11 +124,14 @@ export function slackPrReviewCommand(
   comments: PullComment[] | undefined,
   since: string | undefined,
   selfLogins: Array<string | undefined> = [],
-): { request?: { author?: string; createdAt: string; id: string }; newest?: string } {
+): {
+  request?: { author?: string; createdAt: string; id: string; body?: string };
+  newest?: string;
+} {
   const after = since ? Date.parse(since) : 0;
   const self = new Set(selfLogins.filter(Boolean).map((row) => row!.toLowerCase()));
   let newest: string | undefined;
-  let request: { author?: string; createdAt: string; id: string } | undefined;
+  let request: { author?: string; createdAt: string; id: string; body?: string } | undefined;
   for (const row of comments ?? []) {
     const at = Date.parse(row.createdAt);
     if (!Number.isFinite(at) || at <= after) continue;
@@ -141,6 +144,7 @@ export function slackPrReviewCommand(
         ...(row.author ? { author: row.author } : {}),
         createdAt: row.createdAt,
         id: row.id,
+        body: row.body,
       };
   }
   return { ...(request ? { request } : {}), ...(newest ? { newest } : {}) };

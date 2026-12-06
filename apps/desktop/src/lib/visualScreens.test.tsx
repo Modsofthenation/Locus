@@ -108,7 +108,7 @@ describe("visual screens contract", () => {
     expect(host.querySelector("select")).toBeNull();
     expect(host.querySelector("#new-session-title")?.textContent).toBe("New agent");
     expect(
-      host.querySelector('[aria-label="More options"], [aria-label^="More options: "]'),
+      host.querySelector('[aria-label="Customize"], [aria-label^="Customize: "]'),
     ).toBeTruthy();
     expect(host.querySelector(".ui-select")).toBeTruthy();
   });

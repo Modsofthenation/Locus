@@ -42,6 +42,18 @@ export class AzureComputeBackend implements ComputeBackend {
     return quoteCloudSize(backend, size, "Azure");
   }
 
+  async verify(backend: WorkerBackend): Promise<void> {
+    const access = await this.accessToken(backend);
+    const subscription = encodeURIComponent(backend.subscriptionId ?? "");
+    const group = encodeURIComponent(backend.resourceGroup ?? "");
+    await this.arm(
+      backend,
+      access,
+      "GET",
+      `/subscriptions/${subscription}/resourcegroups/${group}?api-version=2021-04-01`,
+    );
+  }
+
   async provision(req: ProvisionRequest): Promise<ComputeHandle> {
     const quoted = this.quote(req.backend, req.size);
     const resources = fargateResources(quoted.size);
@@ -70,7 +82,22 @@ export class AzureComputeBackend implements ComputeBackend {
             properties: {
               image,
               ports: [{ port: 7421 }],
-              environmentVariables: [{ name: "LOCUS_WORKER_TOKEN", value: token }],
+              environmentVariables: [
+                { name: "LOCUS_WORKER_TOKEN", secureValue: token },
+                ...(req.workerTls
+                  ? [
+                      {
+                        name: "LOCUS_WORKER_TLS_CERT_B64",
+                        value: Buffer.from(req.workerTls.cert).toString("base64"),
+                      },
+                      {
+                        name: "LOCUS_WORKER_TLS_KEY_B64",
+                        secureValue: Buffer.from(req.workerTls.key).toString("base64"),
+                      },
+                      { name: "LOCUS_WORKER_ALLOW_HOST", value: "1" },
+                    ]
+                  : []),
+              ],
               resources: {
                 requests: {
                   cpu: Number(resources.cpu) / 1024,
@@ -89,6 +116,7 @@ export class AzureComputeBackend implements ComputeBackend {
         id,
         url: `https://${ip}:7421`,
         token,
+        fingerprint: req.workerTls?.fingerprint,
         size: quoted.size,
       };
       this.handles.set(handle.id, handle);
@@ -98,6 +126,7 @@ export class AzureComputeBackend implements ComputeBackend {
         sessionId: req.sessionId,
         url: handle.url,
         token: handle.token,
+        fingerprint: handle.fingerprint,
         size: handle.size,
       });
       return handle;
@@ -159,6 +188,8 @@ export class AzureComputeBackend implements ComputeBackend {
     });
     const res = await this.fetchFn(url, {
       method: "POST",
+      redirect: "error",
+      signal: AbortSignal.timeout(15_000),
       headers: { "content-type": "application/x-www-form-urlencoded" },
       body,
     });
@@ -180,6 +211,8 @@ export class AzureComputeBackend implements ComputeBackend {
       : `${base}${path.startsWith("/") ? path : `/${path}`}`;
     const res = await this.fetchFn(url, {
       method,
+      redirect: "error",
+      signal: AbortSignal.timeout(15_000),
       headers: {
         authorization: `Bearer ${access}`,
         "content-type": "application/json",

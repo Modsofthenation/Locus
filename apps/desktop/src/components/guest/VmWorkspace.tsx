@@ -46,6 +46,14 @@ import {
 } from "@/components/workspace/AgentTerminalPane";
 import { WorkspaceFullscreenButton } from "@/components/workspace/WorkspaceFullscreenButton";
 import { useWorkspaceFullscreen } from "@/lib/useWorkspaceFullscreen";
+import {
+  guestStartingShowsLogs,
+  useGuestBootLogs,
+  useGuestFollowWorkspaceOpen,
+  useGuestLogsOffReset,
+  useGuestSessionReset,
+  useGuestShareFiles,
+} from "@/lib/guestShell";
 
 const VNC_STATUSES = new Set(["booting", "installing", "ready", "running", "paused"]);
 
@@ -133,9 +141,8 @@ export function VmWorkspace(props: { embedded?: boolean } = {}) {
   useEffect(() => {
     liveOff.current = false;
     ptyOff.current = false;
-    logsOff.current = false;
-    setBootLog("");
   }, [vm?.id]);
+  useGuestLogsOffReset(vm?.id, logsOff, setBootLog);
 
   useEffect(() => {
     if (liveOff.current) return;
@@ -151,49 +158,26 @@ export function VmWorkspace(props: { embedded?: boolean } = {}) {
 
   useEffect(() => {
     if (logsOff.current) return;
-    if (vm && (vm.status === "creating" || vm.status === "booting" || vm.status === "installing")) {
-      setShowLogs(true);
-    }
+    if (guestStartingShowsLogs(vm?.status)) setShowLogs(true);
   }, [vm?.id, vm?.status]);
 
-  useEffect(() => {
-    if (!showLogs || !sessionId) return;
-    let cancelled = false;
-    async function tick() {
-      if (!sessionId) return;
-      try {
-        const { text } = await api.vmLogs(sessionId);
-        if (!cancelled) setBootLog(text);
-      } catch {
-        /* ignore */
-      }
-    }
-    void tick();
-    const id = setInterval(() => void tick(), 1000);
-    return () => {
-      cancelled = true;
-      clearInterval(id);
-    };
-  }, [showLogs, sessionId]);
+  useGuestBootLogs({ sessionId, enabled: showLogs, setText: setBootLog });
 
   useEffect(() => {
     logPane.current?.scrollTo(0, logPane.current.scrollHeight);
   }, [bootLog]);
 
-  useEffect(() => {
+  useGuestSessionReset(sessionId, () => {
     setView("desktop");
     setFileCount(0);
-  }, [sessionId]);
+  });
 
   useAgentTerminalViewMode(sessionId, session?.viewMode, {
     terminal: () => setView("terminal"),
     chat: () => setView((current) => (current === "terminal" ? "desktop" : current)),
   });
 
-  useEffect(() => {
-    if (!workspaceOpen?.follow) return;
-    setView("files");
-  }, [workspaceOpen]);
+  useGuestFollowWorkspaceOpen(workspaceOpen?.follow, (view) => setView(view));
 
   useEffect(() => {
     setDismissSaveHint(false);
@@ -213,20 +197,7 @@ export function VmWorkspace(props: { embedded?: boolean } = {}) {
     };
   }, [sessionId]);
 
-  useEffect(() => {
-    let cancelled = false;
-    void api
-      .shareFiles(sessionId)
-      .then(({ files }) => {
-        if (!cancelled) setShareFiles(files);
-      })
-      .catch(() => {
-        if (!cancelled) setShareFiles([]);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [sessionId]);
+  useGuestShareFiles(sessionId, setShareFiles);
 
   useAgentCanvasOpen(canvasFocus, () => {
     setView("canvas");

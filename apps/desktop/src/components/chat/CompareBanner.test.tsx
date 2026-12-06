@@ -2,7 +2,7 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentSession } from "@locus/shared";
-import { CompareBanner } from "./CompareBanner";
+import { CompareBanner, sampleRaceFinished } from "./CompareBanner";
 import { api } from "@/lib/api";
 import { Store, initialState, type Action } from "@/state/store";
 
@@ -13,6 +13,7 @@ vi.mock("@/lib/api", () => ({
     stopVm: vi.fn(async () => ({})),
     mergeWorker: vi.fn(),
     workerDiffs: vi.fn(async () => []),
+    workerBoard: vi.fn(async () => []),
   },
 }));
 
@@ -216,5 +217,64 @@ describe("CompareBanner", () => {
       parentBtn!.click();
     });
     expect(actions.some((action) => action.type === "select" && action.id === "p1")).toBe(true);
+  });
+  describe("sample race", () => {
+    const parent: AgentSession = {
+      ...a,
+      id: "race",
+      title: "Sample race: fix the receipt",
+      compare: { groupId: "r", kind: "workers", role: "parent", memberIds: ["r1", "r2"] },
+    };
+    const racer = (id: string, done: boolean): AgentSession => ({
+      ...a,
+      id,
+      title: `Sample race: fix the receipt · ${id}`,
+      status: done ? "idle" : "running",
+      compare: {
+        groupId: "r",
+        kind: "workers",
+        role: id,
+        memberIds: ["r1", "r2"],
+        parentId: "race",
+      },
+      messages: done
+        ? [{ id: `${id}-m`, role: "assistant", content: "Fixed", createdAt: a.createdAt }]
+        : [],
+    });
+
+    it("finishes only once every racer has answered and stopped", () => {
+      expect(sampleRaceFinished(parent, [racer("r1", true), racer("r2", false)])).toBe(false);
+      expect(sampleRaceFinished(parent, [racer("r1", true), racer("r2", true)])).toBe(true);
+      expect(
+        sampleRaceFinished({ ...parent, title: "Fix login" }, [
+          racer("r1", true),
+          racer("r2", true),
+        ]),
+      ).toBe(false);
+    });
+
+    it("opens Compare once when the race finishes", () => {
+      window.localStorage.removeItem("locus.sampleRaceShown");
+      const sessions = [parent, racer("r1", true), racer("r2", true)];
+      host = document.createElement("div");
+      document.body.appendChild(host);
+      root = createRoot(host);
+      const render = () =>
+        act(() => {
+          root.render(
+            <Store.Provider value={{ state: { ...initialState, sessions }, dispatch: () => {} }}>
+              <CompareBanner session={parent} />
+            </Store.Provider>,
+          );
+        });
+      render();
+      expect(host.textContent).toContain("Race finished");
+      expect(document.body.textContent).toContain("Pick one attempt to merge");
+      // A second mount (the chat reopened) does not pop Compare again.
+      act(() => root.unmount());
+      root = createRoot(host);
+      render();
+      expect(host.textContent).not.toContain("Pick one attempt to merge");
+    });
   });
 });

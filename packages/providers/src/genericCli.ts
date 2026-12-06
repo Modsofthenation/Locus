@@ -14,6 +14,7 @@ import {
   type CursorCliSpawnRequest,
 } from "./cursorCli.js";
 import { ProviderError, type TokenUsageEvent } from "./types.js";
+import { reapCliProcess, streamCliLines } from "./cliStream.js";
 
 /**
  * Custom CLI agent adapter (provider kind `cli-agent`). One argv template plus one of four
@@ -917,7 +918,9 @@ export async function* streamGenericCli(input: {
         mcpUrl: input.mcpUrl,
         signal: input.signal,
       });
-      if (!input.signal?.aborted) await reap(handle, EXIT_GRACE_MS);
+      if (!input.signal?.aborted) {
+        await reapCliProcess(handle, EXIT_GRACE_MS, "CLI agent did not exit");
+      }
       yield { type: "done" };
       return;
     }
@@ -955,62 +958,66 @@ export async function* streamGenericCli(input: {
       if (out.type === "result" && out.text && streamedText) return { ...out, text: undefined };
       return out;
     };
-    for await (const line of handle.lines) {
-      if (input.signal?.aborted) break;
-      let events: ParsedEvent[];
-      if (cli.output === "text") {
-        events = [{ type: "text", text: `${stripAnsi(line)}\n`, partial: true }];
-      } else if (cli.output === "claude-stream-json") {
-        events = parseClaudeCodeEventsRaw(line);
-      } else {
-        events = parseGenericJsonlLine(line);
-        if (!events.length && !jsonObject(line)) stray.push(stripAnsi(line));
-      }
-      for (const event of events) {
-        sawAny = true;
-        const out = publish(event);
-        if (out) yield out;
-      }
-      if (sawTerminal && cli.output !== "text") break;
-    }
-    const done = await reap(handle, sawTerminal ? EXIT_GRACE_MS : 30_000);
-    if (input.signal?.aborted) {
-      yield { type: "done" };
-      return;
-    }
-    if (!sawAny && stray.length) {
-      // jsonl configured but the CLI printed plain text: show it rather than nothing.
-      yield { type: "text", text: `${stray.join("\n")}\n` };
-      streamedText = true;
-    }
-    if (!sawTerminal) {
-      if (done.code !== 0) {
-        const detail = clip(done.stderr) || `exit ${done.code}`;
-        yield { type: "error", message: `${label} failed: ${detail}` };
-        yield { type: "done" };
-        return;
-      }
-      if (!streamedText) {
-        const detail = clip(done.stderr);
-        yield {
-          type: "error",
-          message: detail
-            ? `${label} finished without a reply: ${detail}`
-            : `${label} finished without a reply.`,
-        };
-      } else {
-        yield { type: "result", status: "FINISHED" };
-      }
-    }
-    if (
-      !sawSession &&
-      cli.resumeArgs?.length &&
-      !cli.resumeArgs.some((a) => a.includes("{resume}"))
-    ) {
-      // resumeArgs such as `--continue` need no id; remember that a thread exists.
-      yield { type: "session", sessionId: GENERIC_CLI_CONTINUE };
-    }
-    yield { type: "done" };
+    yield* streamCliLines({
+      command: argv.command,
+      handle,
+      signal: input.signal,
+      rewriteError: (err) => spawnError(err, argv.command, label),
+      onLine: (line) => {
+        let parsed: ParsedEvent[];
+        if (cli.output === "text") {
+          parsed = [{ type: "text", text: `${stripAnsi(line)}\n`, partial: true }];
+        } else if (cli.output === "claude-stream-json") {
+          parsed = parseClaudeCodeEventsRaw(line);
+        } else {
+          parsed = parseGenericJsonlLine(line);
+          if (!parsed.length && !jsonObject(line)) stray.push(stripAnsi(line));
+        }
+        const events: GenericCliEvent[] = [];
+        for (const event of parsed) {
+          sawAny = true;
+          const out = publish(event);
+          if (out) events.push(out);
+        }
+        return { events, stop: sawTerminal && cli.output !== "text" };
+      },
+      reap: () =>
+        reapCliProcess(handle, sawTerminal ? EXIT_GRACE_MS : 30_000, "CLI agent did not exit"),
+      afterReap: (done, { sawTerminal: terminal }) => {
+        const extra: GenericCliEvent[] = [];
+        if (!sawAny && stray.length) {
+          extra.push({ type: "text", text: `${stray.join("\n")}\n` });
+          streamedText = true;
+        }
+        if (!terminal) {
+          if (done.code !== 0) {
+            const detail = clip(done.stderr) || `exit ${done.code}`;
+            extra.push({ type: "error", message: `${label} failed: ${detail}` });
+            return extra;
+          }
+          if (!streamedText) {
+            const detail = clip(done.stderr);
+            extra.push({
+              type: "error",
+              message: detail
+                ? `${label} finished without a reply: ${detail}`
+                : `${label} finished without a reply.`,
+            });
+          } else {
+            extra.push({ type: "result", status: "FINISHED" });
+          }
+        }
+        if (
+          !sawSession &&
+          cli.resumeArgs?.length &&
+          !cli.resumeArgs.some((a) => a.includes("{resume}"))
+        ) {
+          extra.push({ type: "session", sessionId: GENERIC_CLI_CONTINUE });
+        }
+        return extra;
+      },
+      doneEvent: { type: "done" },
+    });
   } catch (err) {
     throw spawnError(err, argv.command, label);
   } finally {
@@ -1094,20 +1101,6 @@ function spawnError(err: unknown, command: string, label: string): ProviderError
     );
   }
   return new ProviderError(message.trim() || `${label} failed`);
-}
-
-async function reap(
-  handle: CursorCliSpawnHandle,
-  graceMs: number,
-): Promise<{ code: number; stderr: string }> {
-  const exited = handle.wait();
-  const winner = await Promise.race([exited, delay(graceMs).then(() => "timeout" as const)]);
-  if (winner !== "timeout") return winner;
-  handle.kill?.();
-  return Promise.race([
-    exited,
-    delay(2_000).then(() => ({ code: 1, stderr: "CLI agent did not exit" })),
-  ]);
 }
 
 function withoutPartial(event: ParsedEvent): GenericCliEvent {

@@ -31,6 +31,10 @@ All tools are host-side. Large JSON is offloaded to `/workspace/.locus/tool-resu
 
 `status` and `severity` accept a name (`Investigating`, `Major`) or an incident.io id.
 
+## Slack PR reviewer
+
+A Slack PR reviewer with **Production context** on (`productionContext`, the default) lists recent incidents with this account and sends the ones created in the lookback window (default 14 days) whose name or summary names a changed file, its folder or the repo. See [slack-pr-reviewer.md](slack-pr-reviewer.md#production-context).
+
 ## Automations
 
 On webhook jobs, list `incidentio_search` (and any other `incidentio_*` names) in **Allowed MCP / integration tools**. Empty means no first-party incident.io tools on that job. See [webhook-automations.md](webhook-automations.md).

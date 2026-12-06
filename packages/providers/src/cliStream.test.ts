@@ -29,6 +29,22 @@ describe("CLI Turn stream harness", () => {
     expect(events).toEqual(["a", "b", "done"]);
   });
 
+  it("runs afterReap even when a terminal line stopped the stream", async () => {
+    const events: string[] = [];
+    for await (const event of streamCliLines({
+      command: "cursor",
+      handle: handle(["a", "b"]),
+      rewriteError: (err) => err,
+      onLine: (line) => ({ events: [line], stop: line === "b" }),
+      reap: async () => ({ code: 0, stderr: "" }),
+      afterReap: (_done, { sawTerminal }) => (sawTerminal ? ["continue"] : ["missed"]),
+      doneEvent: "done",
+    })) {
+      events.push(event);
+    }
+    expect(events).toEqual(["a", "b", "continue", "done"]);
+  });
+
   it("emits a failed-exit event when the process dies without a terminal line", async () => {
     type StreamEvent = { type: string; message?: string };
     const events: StreamEvent[] = [];

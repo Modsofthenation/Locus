@@ -83,7 +83,7 @@ export function SelectField(props: { label: ReactNode; children: ReactNode }) {
 export function FormTabs<T extends string>(props: {
   ariaLabel: string;
   value: T;
-  tabs: ReadonlyArray<{ id: T; label: string }>;
+  tabs: ReadonlyArray<{ id: T; label: string; dot?: boolean }>;
   onChange: (id: T) => void;
 }) {
   return (
@@ -98,6 +98,11 @@ export function FormTabs<T extends string>(props: {
           onClick={() => props.onChange(tab.id)}
         >
           {tab.label}
+          {tab.dot ? (
+            <span className="tab-dot" title="Changed from default">
+              <span className="sr-only"> (changed)</span>
+            </span>
+          ) : null}
         </button>
       ))}
     </div>

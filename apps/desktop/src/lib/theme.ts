@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 import {
   activeThemeRef,
   normalizeThemeHex,
@@ -15,12 +15,18 @@ import {
   webFontHref,
   findCustomTheme,
   themeOption,
+  matchThemeOverlays,
+  themeOverlayCss,
+  type AgentSession,
   type ChatDensity,
   type CustomTheme,
   type LocusConfig,
+  type ThemeOverlay,
+  type ThemeOverlayAgentState,
   type ThemeRef,
 } from "@locus/shared";
 
+import { sessionHasNeedsYou } from "@/lib/needsYou";
 import type { UiState } from "@/state/store";
 
 export const THEME_CHANGED_EVENT = "locus:theme-changed";
@@ -86,7 +92,26 @@ export { selectFixedTheme } from "@locus/shared";
 type WorkspaceState = Pick<
   UiState,
   "section" | "sessions" | "selectedId" | "selectedRepoId" | "selectedProjectId"
-> & { config: Pick<LocusConfig, "themePreferences"> | null };
+> & { config: Pick<LocusConfig, "themePreferences" | "customThemes"> | null };
+
+const SESSION_SECTIONS = ["agents", "ide", "design", "games", "assets", "android", "board"];
+
+/** The selected session, when the open section is about one. */
+function workspaceSession(state: WorkspaceState): AgentSession | undefined {
+  if (!SESSION_SECTIONS.includes(state.section)) return undefined;
+  return state.sessions.find((row) => row.id === state.selectedId);
+}
+
+/** Workspace keys that apply right now, most specific first (project, then repository). */
+export function activeWorkspaceKeys(state: WorkspaceState): string[] {
+  if (state.section === "codebase") return [`repo:${state.selectedRepoId}`];
+  if (state.section === "project") return [`project:${state.selectedProjectId}`];
+  const session = workspaceSession(state);
+  const keys: string[] = [];
+  if (session?.projectId) keys.push(`project:${session.projectId}`);
+  if (session?.repoId) keys.push(`repo:${session.repoId}`);
+  return keys;
+}
 
 /** The first workspace key (project, then repository) that has an entry in `map`. */
 function workspaceLookup<T>(
@@ -94,18 +119,8 @@ function workspaceLookup<T>(
   map?: Record<string, T>,
 ): [string, T] | undefined {
   if (!map) return undefined;
-  const hit = (key: string): [string, T] | undefined =>
-    map[key] !== undefined ? [key, map[key]!] : undefined;
-  if (state.section === "codebase") return hit(`repo:${state.selectedRepoId}`);
-  if (state.section === "project") return hit(`project:${state.selectedProjectId}`);
-  if (!["agents", "ide", "design", "games", "assets", "android", "board"].includes(state.section)) {
-    return undefined;
-  }
-  const session = state.sessions.find((row) => row.id === state.selectedId);
-  return (
-    (session?.projectId ? hit(`project:${session.projectId}`) : undefined) ??
-    (session?.repoId ? hit(`repo:${session.repoId}`) : undefined)
-  );
+  for (const key of activeWorkspaceKeys(state)) if (map[key] !== undefined) return [key, map[key]!];
+  return undefined;
 }
 
 export function activeWorkspaceAccent(state: WorkspaceState): string | undefined {
@@ -123,6 +138,55 @@ export function applyWorkspaceAccent(value?: string): void {
   root.toggleAttribute("data-workspace-accent", Boolean(accent));
   if (accent) root.style.setProperty("--workspace-accent", accent);
   else root.style.removeProperty("--workspace-accent");
+}
+
+/** Overlay state for an agent: waiting on a person beats running. */
+export function sessionOverlayState(session?: AgentSession): ThemeOverlayAgentState | undefined {
+  if (!session) return undefined;
+  if (session.status === "error") return "error";
+  if (sessionHasNeedsYou(session)) return "waiting";
+  if (session.status === "running" || session.status === "provisioning") return "running";
+  return "idle";
+}
+
+/** Light or dark, for the theme on screen (adaptive themes follow the system). */
+export function themeScheme(
+  ref: ThemeRef,
+  customThemes: readonly CustomTheme[] = customThemesPref,
+  dark = systemPrefersDark(),
+): "light" | "dark" {
+  const opt = findCustomTheme(ref, customThemes) ?? themeOption(resolveTheme(ref));
+  if (opt.adaptive) return dark ? "dark" : "light";
+  return opt.scheme;
+}
+
+/**
+ * Space-separated ids of the context overlays that apply right now: the open
+ * workspace, the selected agent's branch, state and placement, and the scheme.
+ */
+export function useThemeOverlayIds(state: WorkspaceState, theme: ThemeRef): string {
+  const dark = useSyncExternalStore(subscribeSystemTheme, systemPrefersDark, () => true);
+  const overlays = state.config?.themePreferences?.overlays;
+  const active = Boolean(overlays?.length);
+  const session = active ? workspaceSession(state) : undefined;
+  const workspace = active ? activeWorkspaceKeys(state).join(" ") : "";
+  const branch = session?.gitBranch;
+  const agentState = sessionOverlayState(session);
+  const remote = session ? session.placement === "worker" : undefined;
+  const scheme = active ? themeScheme(theme, state.config?.customThemes ?? [], dark) : "dark";
+  return useMemo(
+    () =>
+      matchThemeOverlays(overlays, {
+        workspaceKey: workspace ? workspace.split(" ") : [],
+        branch,
+        agentState,
+        remote,
+        scheme,
+      })
+        .map(({ id }) => id)
+        .join(" "),
+    [overlays, workspace, branch, agentState, remote, scheme],
+  );
 }
 
 let fontSizePref = editorFontSize(undefined);
@@ -200,9 +264,47 @@ export function setCustomThemes(themes?: readonly CustomTheme[]): void {
   if (!el) {
     el = document.createElement("style");
     el.id = CUSTOM_STYLE_ID;
-    document.head.appendChild(el);
+    const overlays = document.getElementById(OVERLAY_STYLE_ID);
+    if (overlays) document.head.insertBefore(el, overlays);
+    else document.head.appendChild(el);
   }
   el.textContent = css;
+}
+
+const OVERLAY_STYLE_ID = "locus-theme-overlays";
+let overlayCssText = "";
+
+/**
+ * Installs CSS for context overlays right after the generated-theme CSS, so an
+ * overlay wins over the theme it patches. themeOverlayCss() validates every value.
+ */
+export function setThemeOverlays(overlays?: readonly ThemeOverlay[]): void {
+  if (typeof document === "undefined") return;
+  const css = themeOverlayCss(overlays);
+  let el = document.getElementById(OVERLAY_STYLE_ID) as HTMLStyleElement | null;
+  if (!css) {
+    el?.remove();
+    overlayCssText = "";
+    return;
+  }
+  if (el && css === overlayCssText) return;
+  overlayCssText = css;
+  if (!el) {
+    el = document.createElement("style");
+    el.id = OVERLAY_STYLE_ID;
+  }
+  el.textContent = css;
+  const custom = document.getElementById(CUSTOM_STYLE_ID);
+  if (custom) custom.after(el);
+  else if (!el.isConnected) document.head.appendChild(el);
+}
+
+/** Turns overlays on by id (space-separated or a list); none clears the attribute. */
+export function applyThemeOverlays(ids: string | readonly string[]): void {
+  const root = document.documentElement;
+  const value = (typeof ids === "string" ? ids : ids.join(" ")).trim();
+  if (value) root.dataset.themeOverlay = value;
+  else delete root.dataset.themeOverlay;
 }
 
 const DRAFT_STYLE_ID = "locus-custom-theme-draft";

@@ -31,6 +31,7 @@ import {
   type PostIssueCommentInput,
   type PostReviewInput,
 } from "./forgeAdapter.js";
+import { commitBitbucketFileToNewBranch } from "./forgeCommitFile.js";
 
 function bitbucketJson<T>(
   fetchFn: ForgeFetcher,
@@ -793,5 +794,7 @@ export function createBitbucketForgeAdapter(fetchFn: ForgeFetcher): ForgeAdapter
       compareBitbucketCommits(fetchFn, account, owner, repo, base, head),
     readFile: (account, owner, repo, path, ref) =>
       readBitbucketFile(fetchFn, account, owner, repo, path, ref),
+    commitFileToNewBranch: (account, owner, repo, input) =>
+      commitBitbucketFileToNewBranch(fetchFn, account, owner, repo, input),
   };
 }

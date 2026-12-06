@@ -16,6 +16,7 @@ import { defaultGoldenName, promptGoldenName } from "@/lib/goldenName";
 import { useStore } from "@/state/store";
 import { useDeferredCollapse } from "@/lib/useDeferredCollapse";
 import { useWorkspaceFullscreen } from "@/lib/useWorkspaceFullscreen";
+import { guestStartingShowsLogs, useGuestLogsOffReset, useGuestShareFiles } from "@/lib/guestShell";
 import { dockerRuntimeLabel } from "@/lib/workspaceTree";
 import { IconChevron, IconFolder, IconPanelRight } from "@/components/layout/Icons";
 import { MenuItem, OverflowMenu } from "@/components/layout/OverflowMenu";
@@ -138,10 +139,7 @@ export function DockerWorkspace() {
     }
   }
 
-  useEffect(() => {
-    logsOff.current = false;
-    setBootLog("");
-  }, [vm?.id]);
+  useGuestLogsOffReset(vm?.id, logsOff, setBootLog);
 
   useEffect(() => {
     saveDockerTermCollapsed(termCollapsed);
@@ -155,7 +153,7 @@ export function DockerWorkspace() {
 
   useEffect(() => {
     if (logsOff.current) return;
-    if (vm && isGuestStarting(vm.status)) setTermTab("logs");
+    if (guestStartingShowsLogs(vm?.status)) setTermTab("logs");
   }, [vm?.id, vm?.status]);
 
   useEffect(() => {
@@ -193,20 +191,7 @@ export function DockerWorkspace() {
     logPane.current?.scrollTo?.(0, logPane.current.scrollHeight);
   }, [bootLog, log]);
 
-  useEffect(() => {
-    let cancelled = false;
-    void api
-      .shareFiles(sessionId)
-      .then(({ files }) => {
-        if (!cancelled) setShareFiles(files);
-      })
-      .catch(() => {
-        if (!cancelled) setShareFiles([]);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [sessionId]);
+  useGuestShareFiles(sessionId, setShareFiles);
 
   useEffect(() => {
     if (!sessionId) return;

@@ -1,4 +1,5 @@
-import { normalizeWorkerUrl, parseWorkerFingerprint } from "./worker.js";
+import { parseWorkerAllowedSizes } from "./fargate.js";
+import { normalizeWorkerUrl, parseWorkerFingerprint, type WorkerBackend } from "./worker.js";
 
 const ADD_PREFIX = "locus-worker:add";
 
@@ -71,5 +72,60 @@ function parseWorkerAddLines(raw: string): WorkerAddBlob | undefined {
     fingerprint: parseWorkerFingerprint(fields.tls ?? fields.fp ?? fields.fingerprint),
     token: fields.token || undefined,
     name: fields.name || undefined,
+  };
+}
+
+/** Imports only the non-secret fields emitted by the Fargate CloudFormation stack. */
+export function parseFargateWorkerImport(raw: string): Omit<WorkerBackend, "id"> | undefined {
+  let input: unknown;
+  try {
+    input = JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+  if (!input || typeof input !== "object") return undefined;
+  const { schema, name, region, cluster, taskDefinition, subnet, securityGroup, allowedSizes } =
+    input as Record<string, unknown>;
+  if (
+    schema !== "locus-fargate-worker/v1" ||
+    typeof name !== "string" ||
+    !name.trim() ||
+    typeof region !== "string" ||
+    !/^[a-z]{2}(?:-[a-z]+)+-\d+$/.test(region) ||
+    typeof cluster !== "string" ||
+    typeof taskDefinition !== "string" ||
+    typeof subnet !== "string" ||
+    !/^subnet-[a-f0-9]+$/.test(subnet) ||
+    typeof securityGroup !== "string" ||
+    !/^sg-[a-f0-9]+$/.test(securityGroup) ||
+    !Array.isArray(allowedSizes)
+  ) {
+    return undefined;
+  }
+  const clusterArn = /^arn:([a-z-]+):ecs:([^:]+):(\d{12}):cluster\/[\w-]+$/.exec(cluster);
+  const taskArn = /^arn:([a-z-]+):ecs:([^:]+):(\d{12}):task-definition\/[\w-]+:\d+$/.exec(
+    taskDefinition,
+  );
+  const sizes = parseWorkerAllowedSizes(allowedSizes);
+  if (
+    !clusterArn ||
+    !taskArn ||
+    clusterArn[2] !== region ||
+    clusterArn.slice(1, 4).join(":") !== taskArn.slice(1, 4).join(":") ||
+    !sizes?.length
+  ) {
+    return undefined;
+  }
+  return {
+    kind: "fargate",
+    name: name.trim(),
+    url: "",
+    region,
+    cluster,
+    taskDefinition,
+    subnet,
+    securityGroup,
+    fargatePublicIp: true,
+    allowedSizes: sizes,
   };
 }

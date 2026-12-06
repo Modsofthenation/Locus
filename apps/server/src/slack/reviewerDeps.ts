@@ -3,13 +3,16 @@
  * context it hands the thread-watching, auto-review and answer modules so they can reach its
  * queue and Slack posts without the class.
  */
+import type { lookupOsvAdvisories } from "./reviewDeps.js";
 import type {
   AiProvider,
   DailyBudgetStatus,
   ProviderUsage,
   GitForgeAccount,
+  LinkedRepo,
   LocusConfig,
   ParsedPullUrl,
+  SlackFixFinding,
   SlackReviewer,
   SlackReviewerStatusTemplates,
   TokenUsage,
@@ -21,10 +24,14 @@ import type { ForgeClient } from "../git/forge.js";
 import type { SlackGateway } from "./slackGateway.js";
 import type { ReviewCheckout, ReviewCheckoutInput } from "./reviewCheckout.js";
 import type { ReviewSandboxOptions } from "./reviewSandbox.js";
+import type { ReviewAnalyzerInput, ReviewAnalyzerResult } from "./reviewAnalyzers.js";
+import type { ReviewProveSandboxFactory } from "./reviewProve.js";
+import type { CrossRepoGrep } from "./reviewerCrossRepo.js";
 import type { ReviewJob, AnswerJob, StateFile } from "./reviewerState.js";
 
 export type SlackReviewerSlack = Pick<SlackGateway, "peekHistory" | "replies" | "post" | "react"> &
-  Partial<Pick<SlackGateway, "onChannelMessage">>;
+  /** `status` and `reviewerProbe` are only for the setup health check. */
+  Partial<Pick<SlackGateway, "onChannelMessage" | "onReviewerAction" | "status" | "reviewerProbe">>;
 /**
  * Everything but `getPull` and `postReview` is optional: without them a review uses the whole
  * diff, no repo guidelines from the forge, no linked issues, no CI logs, and leaves fixed
@@ -35,12 +42,15 @@ export type SlackReviewerForge = Pick<ForgeClient, "getPull" | "postReview"> &
     Pick<
       ForgeClient,
       | "compareCommits"
+      | "listCommits"
       | "readFile"
       | "getIssue"
       | "ciReport"
       | "resolveReviewThreads"
       | "listPulls"
       | "listRepos"
+      | "reviewCommentReactions"
+      | "reviewHistory"
     >
   > &
   /** Only for "Propose as REVIEW.md": branch, commit and open a PR. */
@@ -85,6 +95,8 @@ export interface SlackReviewerDeps {
   checkout?: (input: ReviewCheckoutInput) => Promise<ReviewCheckout>;
   /** How often a watched thread's PR is checked for merged or closed. Default 10 min. */
   pullStatePollMs?: number;
+  /** How often the PR of a thread with a fix loop is checked for the agent's push. Default 2 min. */
+  fixLoopPollMs?: number;
   /** Wait before the one automatic retry of a review that failed on a passing error. Default 30 s. */
   retryDelayMs?: number;
   /** Sleep, for the retry wait. Tests swap this. */
@@ -93,6 +105,27 @@ export interface SlackReviewerDeps {
   autoReviewPollMs?: number;
   /** CLI sandbox probe, env and spawner for the default `complete`. Tests swap this. */
   cliSandbox?: ReviewSandboxOptions;
+  /** 0 ≤ n < 1, for shadow `sampleRate`. Defaults to `Math.random`. Tests swap this. */
+  random?: () => number;
+  /** Linked repos (Settings → Repos), for their review prompt. Defaults to the store's. */
+  linkedRepos?: () => Promise<LinkedRepo[]>;
+  /**
+   * Start (or reuse) a fix agent on a linked repo's PR with picked findings ("fix #2"): the repos
+   * service's `startFixSession`. Without it, fix requests get a reply saying fixing isn't set up.
+   */
+  startFix?: (
+    repoId: string,
+    number: number,
+    opts: { findings: SlackFixFinding[] },
+  ) => Promise<{ session: { id: string; title: string } }>;
+  /** Run the operator's Semgrep / ast-grep over a clone (`analyzers`). Tests swap this. */
+  analyzers?: (input: ReviewAnalyzerInput) => Promise<ReviewAnalyzerResult>;
+  /** Look up the versions a PR adds in OSV (`dependencyAdvisories`). Tests swap this. */
+  osv?: typeof lookupOsvAdvisories;
+  /** The no-network container `proveFindings` runs tests in. Defaults to Docker. Tests swap this. */
+  prove?: ReviewProveSandboxFactory;
+  /** Fetch another linked repo and `git grep` it (`crossRepoImpact`). Tests swap this. */
+  crossRepoGrep?: CrossRepoGrep;
 }
 
 /**
@@ -120,9 +153,17 @@ export interface SlackReviewerContext {
     template: keyof SlackReviewerStatusTemplates,
     vars: Record<string, string | number | undefined>,
     prefix?: string,
+    /** Block Kit for the rendered text (the final reply's buttons); text only when undefined. */
+    blocksFor?: (text: string) => unknown[] | undefined,
   ): Promise<string | undefined>;
   postText(job: ReviewJob, text: string): Promise<string | undefined>;
   postToChannel(reviewer: SlackReviewer, text: string): Promise<string | undefined>;
+  /** A reply in a thread of the reviewer's channel (`threadTs` may be a post with no thread yet). */
+  postInThread(
+    reviewer: SlackReviewer,
+    threadTs: string,
+    text: string,
+  ): Promise<string | undefined>;
   readPull(
     pr: ParsedPullUrl,
   ): Promise<Awaited<ReturnType<SlackReviewerForge["getPull"]>> | undefined>;
@@ -133,4 +174,6 @@ export interface SlackReviewerContext {
     pr: Pick<ParsedPullUrl, "host" | "repoUrl">,
   ): Promise<GitForgeAccount>;
   loadState(): Promise<StateFile>;
+  /** Save the state file (after `loadState` and a change outside the poll loop). */
+  saveState(): Promise<void>;
 }

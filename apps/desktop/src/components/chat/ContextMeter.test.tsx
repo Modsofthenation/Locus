@@ -257,7 +257,7 @@ describe("ContextMeter", () => {
       />,
     );
     const chip = host.querySelector("[aria-label='Context usage']") as HTMLButtonElement;
-    expect(chip.textContent).toMatch(/100% context/);
+    expect(chip.textContent).toMatch(/Context 100% full/);
     chip.getBoundingClientRect = () => rect({ top: 400, left: 200, width: 120, height: 24 });
     act(() => {
       chip.click();
@@ -363,5 +363,55 @@ describe("ContextMeter", () => {
       clear.click();
     });
     expect(onClear).toHaveBeenCalled();
+  });
+
+  function meter(used: number, onNewChat?: () => void) {
+    render(
+      <ContextMeter
+        session={{
+          model: "grok-4",
+          context: {
+            window: 100_000,
+            used,
+            reserved: 0,
+            charsPerToken: 4,
+            measured: true,
+            parts: [{ id: "conversation", label: "Conversation", tokens: used }],
+          },
+        }}
+        onNewChat={onNewChat}
+      />,
+    );
+  }
+
+  it("stays quiet below 80% and offers no new chat", () => {
+    const onNewChat = vi.fn();
+    meter(15_000, onNewChat);
+    expect(host.querySelector("[data-testid='context-meter-label']")?.textContent).toBe(
+      "15% context",
+    );
+    expect(host.querySelector(".context-meter.nearly-full")).toBeNull();
+    expect(host.querySelector("[data-testid='context-new-chat']")).toBeNull();
+  });
+
+  it("warns when context is at least 80% full and offers a new chat", () => {
+    const onNewChat = vi.fn();
+    meter(86_000, onNewChat);
+    expect(host.querySelector("[data-testid='context-meter-label']")?.textContent).toBe(
+      "Context 86% full",
+    );
+    expect(host.querySelector(".context-meter.nearly-full.warn")).toBeTruthy();
+    const fresh = host.querySelector("[data-testid='context-new-chat']") as HTMLButtonElement;
+    expect(fresh.textContent).toBe("New chat");
+    act(() => {
+      fresh.click();
+    });
+    expect(onNewChat).toHaveBeenCalledTimes(1);
+  });
+
+  it("warns without an action button when no new-chat action is wired", () => {
+    meter(92_000);
+    expect(host.querySelector(".context-meter.nearly-full.hot")).toBeTruthy();
+    expect(host.querySelector("[data-testid='context-new-chat']")).toBeNull();
   });
 });

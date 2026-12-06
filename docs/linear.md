@@ -34,3 +34,7 @@ All tools are host-side GraphQL calls to `https://api.linear.app/graphql`. Large
 ## Automations
 
 On webhook jobs, list `linear_search` (and any other `linear_*` names) in **Allowed MCP / integration tools**. Empty means no first-party Linear tools on that job. See [webhook-automations.md](webhook-automations.md).
+
+## Slack PR reviewer
+
+A Slack PR reviewer with **Read the Jira or Linear tickets the PR names** on (`ticketContext`, the default) reads tickets like `WEB-88` from the PR title, branch or description with this account, and checks the change against them. Jira is tried first when both are set up. See [slack-pr-reviewer.md](slack-pr-reviewer.md#review-context).

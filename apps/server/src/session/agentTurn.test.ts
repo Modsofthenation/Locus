@@ -214,6 +214,47 @@ describe("decideAfterModelRound", () => {
     ).toEqual({ kind: "stop" });
   });
 
+  it("pushes back when a coding agent stops with red tests", () => {
+    const red = {
+      ...modelBase,
+      hasText: true,
+      isCoding: true,
+      mutatedThisTurn: true,
+      verifiedThisTurn: true,
+      verifyFailedThisTurn: true,
+    };
+    expect(decideAfterModelRound(red)).toEqual({ kind: "redVerifyNudge" });
+    expect(decideAfterModelRound({ ...red, redVerifyNudges: 1 })).toEqual({
+      kind: "redVerifyNudge",
+    });
+    expect(decideAfterModelRound({ ...red, redVerifyNudges: 2 })).toEqual({ kind: "stop" });
+    expect(decideAfterModelRound({ ...red, verifyFailedThisTurn: false })).toEqual({
+      kind: "stop",
+    });
+    expect(decideAfterModelRound({ ...red, planTurn: true })).toEqual({ kind: "stop" });
+    // Still calling tools: keep running them.
+    expect(decideAfterModelRound({ ...red, toolCallCount: 1 })).toEqual({ kind: "runTools" });
+    expect(
+      decideAfterCliRound({
+        ...cliBase,
+        isCoding: true,
+        mutatedThisTurn: true,
+        verifiedThisTurn: true,
+        verifyFailedThisTurn: true,
+      }),
+    ).toEqual({ kind: "redVerifyNudge" });
+    expect(
+      decideAfterCliRound({
+        ...cliBase,
+        isCoding: true,
+        mutatedThisTurn: true,
+        verifiedThisTurn: true,
+        verifyFailedThisTurn: true,
+        redVerifyNudges: 2,
+      }),
+    ).toEqual({ kind: "stop" });
+  });
+
   it("nudges coding agents that stop after edits without tests", () => {
     expect(
       decideAfterModelRound({
@@ -2042,6 +2083,7 @@ describe("bumpCliCounters", () => {
     unusedLinkedAssetNudges: 0,
     searchWanderNudges: 0,
     verifyNudges: 0,
+    redVerifyNudges: 0,
     opsRoutingNudges: 0,
     reviewRoutingNudges: 0,
     selfCorrects: 0,

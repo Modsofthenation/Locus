@@ -33,7 +33,7 @@ afterEach(() => {
 });
 
 describe("TurnOutcomeCard", () => {
-  it("shows tokens, cost and time for the turn", () => {
+  it("shows spend over $0 and keeps tokens and time as hover detail", () => {
     const el = render(
       <TurnOutcomeCard
         sessionId="s1"
@@ -43,9 +43,30 @@ describe("TurnOutcomeCard", () => {
         onContinue={() => undefined}
       />,
     );
-    expect(el.querySelector("[data-testid=turn-outcome-usage]")?.textContent).toBe(
-      "2,200 in · 80 out · $0.01 · 1m 15s",
+    const usage = el.querySelector("[data-testid=turn-outcome-usage]") as HTMLElement;
+    expect(usage.getAttribute("title")).toBe("2,200 in · 80 out · $0.01 · 1m 15s");
+    expect(el.querySelector("[data-testid=turn-outcome-cost]")?.textContent).toBe("$0.01");
+    const detail = el.querySelector("[data-testid=turn-outcome-usage-detail]") as HTMLElement;
+    expect(detail.classList.contains("usage-quiet")).toBe(true);
+    expect(detail.textContent).toBe(" · 2,200 in · 80 out · 1m 15s");
+  });
+
+  it("hides a $0 usage line until hover or focus", () => {
+    const el = render(
+      <TurnOutcomeCard
+        sessionId="s1"
+        outcome={outcome}
+        usageText="76,111 in · 285 out · $0"
+        onOpenPath={() => undefined}
+        onContinue={() => undefined}
+      />,
     );
+    expect(el.querySelector("[data-testid=turn-outcome-cost]")).toBeNull();
+    const detail = el.querySelector("[data-testid=turn-outcome-usage-detail]") as HTMLElement;
+    expect(detail.classList.contains("usage-quiet")).toBe(true);
+    expect(detail.textContent).toBe("76,111 in · 285 out · $0 · 1m 15s");
+    // The headline stays visible outside the quiet span.
+    expect(el.querySelector(".turn-outcome-title")?.closest(".usage-quiet")).toBeNull();
   });
 
   it("offers Merge only when given a merge action, and reports failures", async () => {

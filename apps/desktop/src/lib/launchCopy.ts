@@ -4,7 +4,7 @@
  */
 export const NEW_AGENT_COPY = {
   heading: "What should the agent do?",
-  lead: "Choose how it runs, then the folder it can touch.",
+  lead: "Describe the task, then choose where it runs and what it can touch.",
   placeholder: "Describe the task…",
   /** VM runtime with several guest OSes on offer. */
   placeholderPickOs: "Describe the task, then pick an OS…",

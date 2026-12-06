@@ -409,6 +409,19 @@ export function isSlackMetadataError(error: string | undefined): boolean {
   return Boolean(error && /metadata|^invalid_arguments$/i.test(error));
 }
 
+/** What `probeChannel` found for one token. */
+export interface SlackTokenProbe {
+  /** Granted scopes, when Slack reported them. */
+  scopes?: string[];
+  /** Whether the token's identity is in the channel, when Slack could tell. */
+  member?: boolean;
+  /** Why a call failed (`not_in_channel`, `channel_not_found`, `invalid_auth`, …). */
+  error?: string;
+}
+
+/** Mock tokens (dev and tests) report every scope the reviewer checks. */
+const SLACK_MOCK_SCOPES = ["chat:write", "reactions:write", "users:read", "channels:history"];
+
 export function formatSlackApiError(
   body: { error?: string; needed?: string },
   fallback: string,
@@ -459,6 +472,58 @@ export class SlackApi {
       throw formatSlackApiError(body, "Slack auth.test failed");
     }
     return { userId: body.user_id, teamId: body.team_id, userName: body.user, teamName: body.team };
+  }
+
+  /**
+   * For the reviewer health check: the scopes granted to the user or bot token (`x-oauth-scopes`
+   * on `auth.test`), and whether that identity is a member of `channelId` (`conversations.info`).
+   * Never throws: a failed call comes back as `error`.
+   */
+  async probeChannel(
+    account: IntegrationAccount,
+    channelId: string,
+    as: SlackPostAs,
+  ): Promise<SlackTokenProbe> {
+    const token = as === "bot" ? account.token?.trim() : account.userToken?.trim();
+    if (!token) return { error: as === "bot" ? "no bot token" : "not signed in" };
+    if (isMockSlackToken(token)) {
+      return { scopes: [...SLACK_MOCK_SCOPES], member: true };
+    }
+    const base = slackApiBase(account);
+    let scopes: string[] | undefined;
+    try {
+      const res = await this.fetchFn(joinUrl(base, "/auth.test"), {
+        method: "POST",
+        headers: { ...bearer(token), "Content-Type": "application/x-www-form-urlencoded" },
+        body: "",
+      });
+      const header = res.headers.get("x-oauth-scopes");
+      scopes = header
+        ? header
+            .split(",")
+            .map((row) => row.trim())
+            .filter(Boolean)
+        : undefined;
+      const body = (await this.read(res)) as { ok?: boolean; error?: string };
+      if (body.ok === false) return { ...(scopes ? { scopes } : {}), error: body.error ?? "auth" };
+    } catch (err) {
+      return { error: err instanceof Error ? err.message : String(err) };
+    }
+    try {
+      const info = (await this.get(
+        joinUrl(base, `/conversations.info?channel=${encodeURIComponent(channelId)}`),
+        token,
+      )) as { ok?: boolean; error?: string; channel?: { is_member?: boolean } };
+      if (info.ok === false) {
+        return { ...(scopes ? { scopes } : {}), error: info.error ?? "conversations.info failed" };
+      }
+      return { ...(scopes ? { scopes } : {}), member: info.channel?.is_member === true };
+    } catch (err) {
+      return {
+        ...(scopes ? { scopes } : {}),
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
   }
 
   async listConversations(account: IntegrationAccount): Promise<SlackConversation[]> {

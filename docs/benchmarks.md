@@ -4,6 +4,14 @@ Locus can run the same coding tasks against several models as real, autonomous H
 
 Settings → Benchmark, `locus bench …` (alias `locus eval …`) and `/api/benchmarks` are one runner.
 
+## Core loop eval (keyless)
+
+The benchmark measures models. `apps/server/src/evals/coreLoop.eval.test.ts` measures Locus itself, with no key, so a failure there is a Locus regression whatever the model does.
+
+It fans the bundled sample task (one failing `node --test`) out to three Host attempts, each in its own git worktree and each driven by a scripted engine: one fixes the bug, one makes a wrong fix, one changes nothing. Then it takes the operator path: Board → Verify (Locus re-runs each attempt's tests) → Rank (evidence order, since no judge model is configured) → Merge the top attempt → Discard the rest. It checks that the fix ranks first, that the base checkout passes its tests after the merge, and that the discarded worktrees and branches are gone.
+
+Each stage (`fanout`, `turns`, `board`, `verify`, `rank`, `merge`, `discard`) is timed. Generous ceilings catch hangs and order-of-magnitude slowdowns, not jitter. It runs in `npm test` on every pull request, and nightly in `harness-smoke.yml`, which uploads `core-loop-report.json` (stage timings, verify and rank results) and writes the timings to the run summary. Set `LOCUS_CORE_LOOP_REPORT=<file>` to write the report locally.
+
 ## Cases
 
 There are two kinds of case.
@@ -105,6 +113,16 @@ Every run carries a **harness version**: `<Locus version>[+<git sha7>].<hash8>`.
 - `locus bench history` / `GET /api/benchmarks/history`: pass rate, cost per case, median time and run count per (provider, model, harness version).
 - `locus bench compare <before> <after>` / `GET /api/benchmarks/compare?a=&b=`: per case, `fixed`, `broke`, `added`, `removed` (and, with `--all`, `still-passing` / `still-failing`). With repeats, a case counts as passing at ≥ 50% of its attempts. Two single-model runs on different models are compared case by case.
 - Settings → Benchmark shows the same history table and a two-run compare.
+
+### Measuring nudges
+
+The agent loop injects hidden **nudges** when an agent is about to stop early or wander: `verify` (edited without running tests), `red_verify` (stopping while the last test run failed), `search_wander`, `self_correct`, `review_routing`, `ops_routing`, `review_verdict`, and the Design/Games/Assets canvas notes. Each one is a guess about what helps, so the benchmark records them:
+
+- Every case result has `nudges`, the hidden nudges the agent got by name (`{ "verify": 1, "red_verify": 2 }`).
+- Each target in a run's `summary` has `nudges`: per nudge, the cases it fired in, how many of those passed, and how many times it fired.
+- `turn.end` trace events carry the per-turn counters as `args.nudges`.
+
+To measure what a nudge is worth, switch it off and run the same suite: `LOCUS_NUDGES_OFF=verify,search_wander` (comma or space separated, case-insensitive; `all` switches every nudge off). A switched-off nudge behaves as if it did not exist: the turn stops, or the loop goes on to the next model round. The run records `nudgesOff`, and its harness version gets a different hash so `locus bench history` keeps it apart from normal runs (a normal run's hash is unchanged). Compare the two runs with `locus bench compare`. Claude Code and Codex CLI nudges are sent as the next prompt rather than a hidden message, so they are switched off the same way but not counted in `nudges`.
 
 ## CI
 

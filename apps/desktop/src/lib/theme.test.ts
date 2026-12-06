@@ -9,9 +9,18 @@ import {
   customThemeFromInput,
   tokenThemesCss,
 } from "@locus/shared";
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
 import { describe, expect, it } from "vitest";
-import type { AgentSession } from "@locus/shared";
+import type { AgentSession, ThemeOverlay } from "@locus/shared";
 import {
+  activeWorkspaceKeys,
+  applyThemeOverlays,
+  sessionOverlayState,
+  setCustomThemes,
+  setThemeOverlays,
+  themeScheme,
+  useThemeOverlayIds,
   activeWorkspaceAccent,
   activeWorkspaceThemeKey,
   configuredTheme,
@@ -422,5 +431,81 @@ describe("applyChatDensity", () => {
     expect(css).toMatch(
       /\[data-chat-density="dense"\] \{\n {2}--density-space: 0\.75;\n {2}--density-type: 0\.93;/,
     );
+  });
+});
+
+describe("context overlays", () => {
+  const overlays: ThemeOverlay[] = [
+    { id: "main", name: "Main", when: { branch: "main" }, patch: { stripe: "#e5484d" } },
+    { id: "busy", name: "Busy", when: { agentState: ["running"] }, patch: { frame: "#3366ff" } },
+    { id: "web", name: "Web", when: { workspace: "repo:two" }, patch: { accent: "#22aa88" } },
+    { id: "light", name: "Light", when: { scheme: "light" }, patch: { accent: "#000000" } },
+  ];
+
+  it("installs overlay CSS after generated themes and sets the attribute", () => {
+    setThemeOverlays(overlays);
+    setCustomThemes([]);
+    const style = document.getElementById("locus-theme-overlays")!;
+    expect(style.textContent).toContain('html[data-theme][data-theme-overlay~="main"] .topbar');
+    const custom = document.getElementById("locus-custom-themes")!;
+    expect(custom.compareDocumentPosition(style) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    applyThemeOverlays(["main", "busy"]);
+    expect(document.documentElement.dataset.themeOverlay).toBe("main busy");
+    applyThemeOverlays("");
+    expect(document.documentElement.hasAttribute("data-theme-overlay")).toBe(false);
+    setThemeOverlays([]);
+    expect(document.getElementById("locus-theme-overlays")).toBeNull();
+  });
+
+  it("maps session status to an agent state and themes to a scheme", () => {
+    const session = (over: Partial<AgentSession>) =>
+      ({ id: "s", status: "idle", messages: [], ...over }) as AgentSession;
+    expect(sessionOverlayState(undefined)).toBeUndefined();
+    expect(sessionOverlayState(session({ status: "running" }))).toBe("running");
+    expect(sessionOverlayState(session({ status: "provisioning" }))).toBe("running");
+    expect(sessionOverlayState(session({ status: "error" }))).toBe("error");
+    expect(sessionOverlayState(session({ status: "stopped" }))).toBe("idle");
+    expect(sessionOverlayState(session({ status: "running", needsHuman: "Pick one" }))).toBe(
+      "waiting",
+    );
+    expect(themeScheme("paper", [], true)).toBe("light");
+    expect(themeScheme("ember", [], false)).toBe("dark");
+    expect(themeScheme("riptide", [], false)).toBe("light");
+    expect(themeScheme("riptide", [], true)).toBe("dark");
+  });
+
+  it("matches the selected agent's workspace, branch and state", () => {
+    const sessions = [
+      {
+        id: "chat",
+        projectId: "one",
+        repoId: "two",
+        gitBranch: "main",
+        status: "running",
+        messages: [],
+      },
+    ] as unknown as AgentSession[];
+    const state = {
+      config: { themePreferences: { overlays } },
+      sessions,
+      selectedId: "chat",
+      selectedRepoId: null,
+      selectedProjectId: null,
+      section: "agents" as const,
+    };
+    expect(activeWorkspaceKeys(state)).toEqual(["project:one", "repo:two"]);
+    let ids = "";
+    function Probe({ section }: { section: "agents" | "settings" }) {
+      ids = useThemeOverlayIds({ ...state, section }, "ember");
+      return null;
+    }
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    act(() => root.render(createElement(Probe, { section: "agents" })));
+    expect(ids).toBe("main busy web");
+    act(() => root.render(createElement(Probe, { section: "settings" })));
+    expect(ids).toBe("");
+    act(() => root.unmount());
   });
 });

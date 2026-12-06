@@ -110,7 +110,12 @@ describe("@locus review on the PR", () => {
       { id: "4", body: "looks fine", author: "carol", createdAt: at(5) },
     ];
     const found = slackPrReviewCommand(comments, at(0), ["Locus-Bot"]);
-    expect(found.request).toEqual({ author: "bob", createdAt: at(1), id: "1" });
+    expect(found.request).toEqual({
+      author: "bob",
+      createdAt: at(1),
+      id: "1",
+      body: "@locus review",
+    });
     expect(found.newest).toBe(at(5));
     expect(slackPrReviewCommand(comments, at(2), ["locus-bot"]).request).toBeUndefined();
   });

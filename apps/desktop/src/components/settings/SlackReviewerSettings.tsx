@@ -1,14 +1,6 @@
-import { Fragment, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  clampSlackReviewerCost,
-  clampSlackReviewerNumber,
-  DEFAULT_REVIEW_IGNORE_GLOBS,
-  formatSlackAuthorMapText,
-  parseSlackAuthorMapText,
-  DEFAULT_SLACK_REVIEWER_STATUS,
   hasUsableKey,
-  renderSlackReviewerStatus,
-  SLACK_REVIEWER_LIMITS,
   SLACK_REVIEWER_PROMPT_MAX,
   supportsPromptCompletion,
   isPromptCliProvider,
@@ -16,128 +8,78 @@ import {
   enabledSkills,
   estimateTokens,
   resolveSlackReviewerSkills,
-  slackReactionNameOrEmpty,
-  parseSlackReactionNames,
-  slackReviewReactionPresetOf,
-  SLACK_REVIEW_REACTION_PRESETS,
-  SLACK_REVIEW_REACTION_PRESET_IDS,
-  type SlackReviewReactionMap,
-  parseSlackPathPrompts,
-  parseSlackRequesters,
-  slackReviewProposeSupported,
-  resolveForgeAccount,
-  parseSlackRepoNotesKey,
-  SLACK_REVIEWER_PATH_PROMPT_MAX,
-  SLACK_REVIEWER_PATH_PROMPTS_MAX,
   type GitForgeAccount,
-  type SlackReviewerPathPrompt,
   type AgentSkill,
   type AgentSession,
   type AiProvider,
   type IntegrationAccount,
   type SlackConversation,
   type SlackMember,
-  type SlackRepoNote,
   type SlackReviewer,
   type SlackReviewerFeedback,
   type SlackReviewerStats,
-  type SlackReviewerForgeMode,
-  type SlackReviewerNumberField,
-  type SlackReviewerStatusTemplates,
-  type SlackReviewOutcome,
   type SlackReviewActive,
   type SlackReviewRun,
-  type SlackReviewSeverity,
+  slackFindingTags,
+  slackFindingWhere,
   type SlackReviewThread,
   type SlackReviewerPollStatus,
+  type SlackReviewerPreset,
+  type SlackReviewerToday,
+  type DailyBudgetStatus,
+  SLACK_REVIEWER_PRESETS,
+  SLACK_REVIEWER_PRESET_INFO,
   type SlackReviewerPolling,
   type SlackStatus,
 } from "@locus/shared";
 import { api } from "@/lib/api";
 import { isActiveSession } from "@/lib/dashboard";
 import { sessionHasNeedsYou } from "@/lib/needsYou";
-import { formatAgo } from "@/lib/timeAgo";
 import { IconChevron } from "@/components/layout/Icons";
 import { Select, type SelectOption } from "@/components/layout/Select";
 import { BusyButton, InlineError } from "@/components/layout/Skeleton";
 import { EmptyHint } from "@/components/layout/EmptyHero";
 import { ModelPicker } from "./ModelPicker";
-import { SlackUserMultiSelect } from "./SlackUserMultiSelect";
-import { SlackReviewerAccuracy, SlackReviewerVerifyFields } from "./SlackReviewerAccuracy";
+import { SlackReviewerAccuracy } from "./SlackReviewerAccuracy";
+import { SlackReviewerBenchmark } from "./SlackReviewerBenchmark";
+import {
+  SlackReviewerDigestFields,
+  SlackReviewerHealth,
+  SlackReviewerPresetPicker,
+} from "./SlackReviewerOps";
+import { SlackReviewerShadows } from "./SlackReviewerShadows";
 import { SlackReviewTraceToggle } from "./SlackReviewTraceView";
 import { SlackReviewerLiveLogs } from "./SlackReviewerLiveLogs";
 import { SlackReviewerPollingSettings } from "./SlackReviewerPollingSettings";
+import { Ago, MetaLine, OpenChatButton, PrLink, SlackReviewRunRow } from "./SlackReviewRunRow";
 import {
-  SLACK_PREVIEW_PR,
-  SlackReviewerPreview,
-  slackPreviewHtml,
-  slackPreviewVars,
-} from "./SlackReviewerPreview";
+  ReviewerInsights,
+  ReviewersSummary,
+  type ReviewerInsightData,
+  type ReviewerMissing,
+} from "./SlackReviewerInsights";
 import { HowItWorks, SettingsSwitch, SettingsToggleRow } from "./SettingsBits";
+import { FORGE_MODE_OPTIONS, SlackReviewerPostingSection } from "./SlackReviewerPostingSection";
+import { SlackReviewerTriggersSection } from "./SlackReviewerTriggersSection";
+import { SlackReviewerPerRepoSection } from "./SlackReviewerPerRepoSection";
+import { SlackReviewerExecutionSection } from "./SlackReviewerExecutionSection";
+import { SlackReviewerContextSection } from "./SlackReviewerContextSection";
+import { SlackReviewerThreadSection } from "./SlackReviewerThreadSection";
+import { SlackReviewerBudgetSection } from "./SlackReviewerBudgetSection";
+import {
+  SlackReviewerPreviewSection,
+  SlackReviewerStatusSection,
+} from "./SlackReviewerMessagesSection";
 
 type Patch = Partial<SlackReviewer> | ((row: SlackReviewer) => SlackReviewer);
-
-const FORGE_MODE_OPTIONS: SelectOption<SlackReviewerForgeMode>[] = [
-  {
-    value: "comment",
-    label: "Comment only",
-    hint: "A COMMENT review with inline findings. Never approves.",
-  },
-  {
-    value: "verdict",
-    label: "Approve or request changes",
-    hint: "APPROVE when nothing blocking, REQUEST_CHANGES on a blocker or major.",
-  },
-  { value: "none", label: "Slack only", hint: "Nothing is posted to the PR." },
-];
-
-const SEVERITY_OPTIONS: SelectOption<SlackReviewSeverity>[] = [
-  { value: "blocker", label: "Blockers only" },
-  { value: "major", label: "Major and up" },
-  { value: "minor", label: "Minor and up" },
-  { value: "nit", label: "Everything, including nits" },
-];
-
-const STATUS_LABELS: Record<keyof SlackReviewerStatusTemplates, string> = {
-  started: "Started",
-  commented: "Left comments",
-  approved: "Approved",
-  changesRequested: "Requested changes",
-  clean: "No issues",
-  failed: "Failed",
-  skipped: "Skipped",
-  queued: "Queued",
-  dismissed: "Dismissed a finding",
-  partDone: "Finished one part of a large PR",
-};
-
-const STATUS_PLACEHOLDERS =
-  "{pr} {url} {title} {author} {sha} {model} {provider} {files} {tokens} {checkout} {comments} {summary} {findings} {progress} {usage} {reason} {ahead} {dismissed} {part}";
 
 /** How often the run lists refresh while something is queued or running (same as Home). */
 export const ACTIVE_REFRESH_MS = 5_000;
 /** How often the run lists refresh when nothing is queued or running. */
 export const IDLE_REFRESH_MS = 30_000;
 
-const OUTCOME_LABELS: Record<SlackReviewOutcome, string> = {
-  approved: "Approved",
-  commented: "Commented",
-  changesRequested: "Changes requested",
-  clean: "No issues",
-  skipped: "Skipped",
-  failed: "Failed",
-  answered: "Answered a question",
-};
-
 export const SLACK_REVIEWER_PROMPT_PLACEHOLDER =
   "e.g. This is a TypeScript API on Postgres. Focus on missing auth checks, SQL built from strings, unhandled promise rejections, and migrations that lock large tables. Ignore formatting and naming.";
-
-function lines(value: string): string[] {
-  return value
-    .split(/[\n,]/)
-    .map((row) => row.trim())
-    .filter(Boolean);
-}
 
 /** API providers plus local CLI agents; Cursor Cloud can't answer a single prompt. */
 function promptProviders(providers: AiProvider[]): AiProvider[] {
@@ -209,7 +151,8 @@ export function SlackReviewerSettings(props: {
   skills: AgentSkill[];
   expanded: string | null;
   onToggleExpand: (id: string) => void;
-  onAdd: () => void;
+  /** Add a reviewer, optionally starting from a preset. */
+  onAdd: (preset?: SlackReviewerPreset) => void;
   onPatch: (index: number, patch: Patch) => void;
   onRemove: (index: number) => void;
   /** Flush the Settings draft so a manual run uses what is on screen. */
@@ -240,6 +183,8 @@ export function SlackReviewerSettings(props: {
   const [active, setActive] = useState<SlackReviewActive[]>([]);
   const [threads, setThreads] = useState<SlackReviewThread[]>([]);
   const [pollStatus, setPollStatus] = useState<Record<string, SlackReviewerPollStatus>>({});
+  const [today, setToday] = useState<Record<string, SlackReviewerToday>>({});
+  const [budget, setBudget] = useState<DailyBudgetStatus | null>(null);
   const [runsError, setRunsError] = useState<string | null>(null);
 
   const loadRuns = useCallback(async () => {
@@ -251,9 +196,16 @@ export function SlackReviewerSettings(props: {
       setActive(result.active ?? []);
       setThreads(result.threads ?? []);
       setPollStatus(result.polling ?? {});
+      setToday(result.today ?? {});
       setRunsError(null);
     } catch (err) {
       setRunsError(err instanceof Error ? err.message : "Could not load recent reviews");
+    }
+    // Today's spend and the daily cap, for the spend gauges. Optional: the gauges hide without it.
+    try {
+      if (typeof api.budgets === "function") setBudget((await api.budgets()).status ?? null);
+    } catch {
+      setBudget(null);
     }
   }, []);
 
@@ -302,6 +254,36 @@ export function SlackReviewerSettings(props: {
   }, [busy, loadRuns]);
 
   const reviewerName = (id: string) => props.reviewers.find((row) => row.id === id)?.name;
+
+  // Per-reviewer insight data: newest run, what is queued or running, and the stats window.
+  const insights = useMemo(() => {
+    const out: Record<string, ReviewerInsightData> = {};
+    for (const row of props.reviewers) {
+      out[row.id] = {
+        stats: stats[row.id],
+        feedback: feedback[row.id],
+        today: today[row.id],
+        active: active.filter((item) => item.reviewerId === row.id),
+        lastRun: runs.find((run) => run.reviewerId === row.id && !run.dryRun),
+        poll: pollStatus[row.id],
+      };
+    }
+    return out;
+  }, [props.reviewers, stats, feedback, today, active, runs, pollStatus]);
+  const missingFor = (row: SlackReviewer): ReviewerMissing | undefined =>
+    !row.channelId
+      ? "channel"
+      : !previewReviewerModel(row, props.providers, slackAccount)
+        ? "model"
+        : undefined;
+  const focusReviewer = (id: string) => {
+    if (props.expanded !== id) props.onToggleExpand(id);
+    window.requestAnimationFrame(() =>
+      document
+        .querySelector(`[data-testid="slack-reviewer-${CSS.escape(id)}"]`)
+        ?.scrollIntoView?.({ block: "start", behavior: "smooth" }),
+    );
+  };
   const showSlackActivity = Boolean(
     props.reviewers.length || runs.length || active.length || threads.length,
   );
@@ -340,7 +322,7 @@ export function SlackReviewerSettings(props: {
             type="button"
             className="btn primary small"
             data-testid="slack-reviewer-add"
-            onClick={props.onAdd}
+            onClick={() => props.onAdd()}
           >
             Add reviewer
           </button>
@@ -383,12 +365,51 @@ export function SlackReviewerSettings(props: {
           </div>
         ) : null}
 
-        {props.reviewers.length === 0 ? (
-          <EmptyHint
-            title="No reviewers yet."
-            lead="Add one, pick a channel, and write what it should look for."
-            testId="slack-reviewers-empty"
+        {props.reviewers.length > 1 ? (
+          <ReviewersSummary
+            rows={props.reviewers.map((row) => {
+              const missing = missingFor(row);
+              return {
+                id: row.id,
+                name: row.name || "PR reviewer",
+                enabled: row.enabled,
+                on: row.enabled && !missing,
+                missing,
+                data: insights[row.id]!,
+              };
+            })}
+            budget={budget}
+            onFocus={focusReviewer}
           />
+        ) : null}
+
+        {props.reviewers.length === 0 ? (
+          <>
+            <EmptyHint
+              title="No reviewers yet."
+              lead="Add one, pick a channel, and write what it should look for. Or start from a preset."
+              testId="slack-reviewers-empty"
+            />
+            <div
+              className="slack-reviewer-start-presets"
+              role="group"
+              aria-label="Start from a preset"
+              data-testid="slack-reviewers-start-presets"
+            >
+              {SLACK_REVIEWER_PRESETS.map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  className="slack-reviewer-start-preset"
+                  data-testid={`slack-reviewer-start-${preset}`}
+                  onClick={() => props.onAdd(preset)}
+                >
+                  <strong>{SLACK_REVIEWER_PRESET_INFO[preset].label}</strong>
+                  <span>{SLACK_REVIEWER_PRESET_INFO[preset].description}</span>
+                </button>
+              ))}
+            </div>
+          </>
         ) : (
           props.reviewers.map((reviewer, i) => (
             <SlackReviewerCard
@@ -407,6 +428,10 @@ export function SlackReviewerSettings(props: {
               members={members}
               feedback={feedback[reviewer.id]}
               stats={stats[reviewer.id]}
+              insight={insights[reviewer.id]!}
+              budget={budget}
+              runs={runs}
+              onOpenChat={props.onOpenChat}
               expanded={props.expanded === reviewer.id}
               onToggleExpand={() => props.onToggleExpand(reviewer.id)}
               onPatch={(patch) => props.onPatch(i, patch)}
@@ -589,428 +614,37 @@ export function SlackReviewerSettings(props: {
   );
 }
 
-/** A PR link styled with the theme, not the browser's default blue. */
-function PrLink(props: { url: string; pr: string }) {
-  return (
-    <a className="slack-reviewer-pr-link" href={props.url} target="_blank" rel="noreferrer">
-      {props.pr}
-    </a>
-  );
-}
+const CARD_TABS = [
+  ["overview", "Overview"],
+  ["setup", "Setup"],
+  ["behaviour", "Behaviour"],
+  ["advanced", "Advanced"],
+] as const;
+type CardTab = (typeof CARD_TABS)[number][0];
 
-/** "4m ago" with the full local date and time as a tooltip. */
-function Ago(props: { iso: string; prefix?: string }) {
-  const t = Date.parse(props.iso);
-  return (
-    <time
-      dateTime={props.iso}
-      title={Number.isNaN(t) ? undefined : new Date(t).toLocaleString()}
-      data-testid="slack-reviewer-ago"
-    >
-      {props.prefix}
-      {formatAgo(props.iso)}
-    </time>
-  );
-}
-
-/** Muted "a · b · c" line; empty parts are dropped. */
-function MetaLine(props: { parts: ReactNode[]; className?: string }) {
-  const parts = props.parts.filter((part) => part !== undefined && part !== null && part !== "");
-  if (!parts.length) return null;
-  return (
-    <span className={`meta${props.className ? ` ${props.className}` : ""}`}>
-      {parts.map((part, i) => (
-        <Fragment key={i}>
-          {i ? " · " : null}
-          {part}
-        </Fragment>
-      ))}
-    </span>
-  );
-}
-
-/** Opens a review's Slack thread in the Slack pane. Hidden for runs with no thread (dry runs). */
-function OpenChatButton(props: {
-  channelId?: string;
-  threadTs?: string;
-  onOpenChat?: (channelId: string, threadTs: string) => void;
-}) {
-  const { channelId, threadTs, onOpenChat } = props;
-  if (!channelId || !threadTs || !onOpenChat) return null;
-  return (
-    <button
-      type="button"
-      className="btn small ghost slack-reviewer-open-chat"
-      data-testid="slack-reviewer-open-chat"
-      onClick={() => onOpenChat(channelId, threadTs)}
-    >
-      Open chat
-    </button>
-  );
-}
-
-function SlackReviewRunRow(props: {
-  run: SlackReviewRun;
-  reviewerName?: string;
-  onOpenChat?: (channelId: string, threadTs: string) => void;
-}) {
-  const { run } = props;
-  const approx = run.usage?.estimated ? "~" : "";
-  const tokens = run.usage
-    ? `${approx}${run.usage.inputTokens.toLocaleString("en-US")} in${run.usage.cachedInputTokens ? ` (${run.usage.cachedInputTokens.toLocaleString("en-US")} cached)` : ""} / ${approx}${run.usage.outputTokens.toLocaleString("en-US")} out${run.usage.estimated ? " (estimated)" : ""}`
-    : undefined;
-  const cost =
-    run.usd !== undefined
-      ? `~$${run.usd < 0.01 ? run.usd.toFixed(4) : run.usd.toFixed(2)}`
-      : undefined;
-  return (
-    <li className={`slack-reviewer-run slack-reviewer-run-rich ${run.outcome}`}>
-      <div className="slack-reviewer-run-main">
-        <div className="slack-reviewer-run-primary">
-          <span className={`slack-reviewer-outcome ${run.outcome}`}>
-            {OUTCOME_LABELS[run.outcome]}
-          </span>
-          <PrLink url={run.url} pr={run.pr} />
-          <MetaLine
-            className="slack-reviewer-run-result"
-            parts={[
-              props.reviewerName,
-              run.comments !== undefined
-                ? `${run.comments} comment${run.comments === 1 ? "" : "s"}`
-                : undefined,
-              run.votes && (run.votes.up || run.votes.down)
-                ? `👍 ${run.votes.up} · 👎 ${run.votes.down}`
-                : undefined,
-              run.dryRun ? "dry run" : undefined,
-              run.reason,
-            ]}
-          />
-        </div>
-        <MetaLine
-          className="slack-reviewer-run-secondary"
-          parts={[run.model, tokens, cost, <Ago key="at" iso={run.at} />]}
-        />
-      </div>
-      <OpenChatButton
-        channelId={run.channelId}
-        threadTs={run.threadTs}
-        onOpenChat={props.onOpenChat}
-      />
-      <SlackReviewTraceToggle traceId={run.traceId} />
-    </li>
-  );
-}
-
-function NumberField(props: {
-  label: string;
-  field: SlackReviewerNumberField;
-  value: number;
-  hint?: ReactNode;
-  disabled?: boolean;
-  onCommit: (value: number) => void;
-}) {
-  const [text, setText] = useState(String(props.value));
-  useEffect(() => setText(String(props.value)), [props.value]);
-  const [min, max] = SLACK_REVIEWER_LIMITS[props.field];
-  const commit = () => {
-    const next = clampSlackReviewerNumber(props.field, text);
-    setText(String(next));
-    if (next !== props.value) props.onCommit(next);
-  };
-  return (
-    <div className="field">
-      <label htmlFor={`reviewer-${props.field}`}>{props.label}</label>
-      <input
-        id={`reviewer-${props.field}`}
-        type="number"
-        inputMode="numeric"
-        min={min}
-        max={max}
-        value={text}
-        disabled={props.disabled}
-        onChange={(e) => setText(e.target.value)}
-        onBlur={commit}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") commit();
-        }}
-      />
-      {props.hint ? <span className="hint">{props.hint}</span> : null}
-    </div>
-  );
-}
-
-function ListField(props: {
-  label: string;
-  value: string[];
-  placeholder: string;
-  hint?: ReactNode;
-  testId?: string;
-  onCommit: (value: string[]) => void;
-}) {
-  const [text, setText] = useState(props.value.join("\n"));
-  useEffect(() => setText(props.value.join("\n")), [props.value]);
-  return (
-    <div className="field">
-      <label>{props.label}</label>
-      <textarea
-        rows={3}
-        spellCheck={false}
-        value={text}
-        placeholder={props.placeholder}
-        data-testid={props.testId}
-        onChange={(e) => setText(e.target.value)}
-        onBlur={() => {
-          const next = lines(text);
-          if (next.join("\n") !== props.value.join("\n")) props.onCommit(next);
-        }}
-      />
-      {props.hint ? <span className="hint">{props.hint}</span> : null}
-    </div>
-  );
-}
+/** Runs listed on a reviewer's Overview tab. */
+const RECENT_RUNS_ON_CARD = 5;
 
 /**
- * `pathPrompts`: one glob + instructions per row, add / remove. Rows missing a glob or text stay on
- * screen while being typed but are not saved until both are filled.
+ * One tab's content. Every panel stays mounted (hidden when not selected), so a section keeps
+ * its open disclosures and unsaved field text while you switch tabs.
  */
-function PathPromptsField(props: {
+function CardPanel(props: {
   reviewerId: string;
-  value: SlackReviewerPathPrompt[];
-  onCommit: (value: SlackReviewerPathPrompt[]) => void;
+  id: CardTab;
+  active: CardTab;
+  children: ReactNode;
 }) {
-  const [rows, setRows] = useState<SlackReviewerPathPrompt[]>(props.value);
-  const saved = JSON.stringify(props.value);
-  useEffect(() => {
-    // Saved elsewhere (another tab, a reload): show it, unless it is what these rows already save.
-    setRows((current) =>
-      JSON.stringify(parseSlackPathPrompts(current)) === saved ? current : props.value,
-    );
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [saved]);
-  const commit = (next: SlackReviewerPathPrompt[]) => {
-    const parsed = parseSlackPathPrompts(next);
-    if (JSON.stringify(parsed) !== saved) props.onCommit(parsed);
-  };
-  const update = (index: number, patch: Partial<SlackReviewerPathPrompt>) =>
-    setRows((list) => list.map((row, i) => (i === index ? { ...row, ...patch } : row)));
-  const tokens = estimateTokens(
-    parseSlackPathPrompts(rows)
-      .map((row) => row.prompt)
-      .join("\n\n"),
-  );
   return (
-    <div className="field" data-testid={`slack-reviewer-path-prompts-${props.reviewerId}`}>
-      <label>Instructions per path</label>
-      {rows.map((row, index) => (
-        <div key={index} className="slack-reviewer-path-prompt">
-          <input
-            type="text"
-            spellCheck={false}
-            aria-label={`Path glob ${index + 1}`}
-            placeholder="migrations/**"
-            value={row.glob}
-            data-testid={`slack-reviewer-path-glob-${index}`}
-            onChange={(e) => update(index, { glob: e.target.value })}
-            onBlur={() => commit(rows)}
-          />
-          <textarea
-            rows={2}
-            aria-label={`Instructions for path ${index + 1}`}
-            placeholder="Check every migration can run on a live table without a long lock, and has a down step."
-            maxLength={SLACK_REVIEWER_PATH_PROMPT_MAX}
-            value={row.prompt}
-            data-testid={`slack-reviewer-path-prompt-${index}`}
-            onChange={(e) => update(index, { prompt: e.target.value })}
-            onBlur={() => commit(rows)}
-          />
-          <button
-            type="button"
-            className="btn small ghost"
-            onClick={() => {
-              const next = rows.filter((_, i) => i !== index);
-              setRows(next);
-              commit(next);
-            }}
-          >
-            Remove
-          </button>
-        </div>
-      ))}
-      {rows.length < SLACK_REVIEWER_PATH_PROMPTS_MAX ? (
-        <button
-          type="button"
-          className="btn small ghost"
-          data-testid={`slack-reviewer-path-prompt-add-${props.reviewerId}`}
-          onClick={() => setRows((list) => [...list, { glob: "", prompt: "" }])}
-        >
-          Add path instructions
-        </button>
-      ) : null}
-      <span className="hint">
-        When the PR changes a file matching the glob (same syntax as the ignore list), the text is
-        sent with that review as extra instructions for those files. It goes in the review message,
-        not the system prompt, so the cached prefix is unchanged
-        {tokens ? `; ~${tokens.toLocaleString("en-US")} tokens when every row matches` : ""}. /name
-        skills in it are sent too.
-      </span>
-    </div>
-  );
-}
-
-/** One emoji name (`robot_face`) or a comma separated list, committed on blur. */
-function EmojiField(props: {
-  label: string;
-  value: string | string[];
-  placeholder?: string;
-  hint?: ReactNode;
-  testId?: string;
-  onCommit: (value: string | string[]) => void;
-}) {
-  const many = Array.isArray(props.value);
-  const shown = many ? (props.value as string[]).join(", ") : (props.value as string);
-  const [text, setText] = useState(shown);
-  useEffect(() => setText(shown), [shown]);
-  const commit = () => {
-    const next = many ? parseSlackReactionNames(text) : slackReactionNameOrEmpty(text);
-    const nextText = Array.isArray(next) ? next.join(", ") : next;
-    setText(nextText);
-    if (nextText !== shown) props.onCommit(next);
-  };
-  return (
-    <div className="field">
-      <label>{props.label}</label>
-      <input
-        type="text"
-        spellCheck={false}
-        value={text}
-        placeholder={props.placeholder ?? "none"}
-        aria-label={props.label}
-        data-testid={props.testId}
-        onChange={(e) => setText(e.target.value)}
-        onBlur={commit}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") commit();
-        }}
-      />
-      {props.hint ? <span className="hint">{props.hint}</span> : null}
-    </div>
-  );
-}
-
-/** Which emoji mean what on the PR post: a preset, then every name editable. */
-function ReactionProtocolFields(props: {
-  reviewerId: string;
-  map: SlackReviewReactionMap;
-  forgeMode: SlackReviewerForgeMode;
-  onChange: (map: SlackReviewReactionMap) => void;
-}) {
-  const { map } = props;
-  const preset = slackReviewReactionPresetOf(map);
-  const set = (patch: Partial<SlackReviewReactionMap>) => props.onChange({ ...map, ...patch });
-  const id = props.reviewerId;
-  return (
-    <div className="slack-reviewer-reactions" data-testid={`slack-reviewer-reactions-${id}`}>
-      <div className="field">
-        <label>Reaction legend</label>
-        <div className="slack-reviewer-preview-chips" role="group" aria-label="Reaction legend">
-          {SLACK_REVIEW_REACTION_PRESET_IDS.map((row) => (
-            <button
-              key={row}
-              type="button"
-              className={`btn small ghost${row === preset ? " on" : ""}`}
-              aria-pressed={row === preset}
-              data-testid={`slack-reviewer-reactions-preset-${row}-${id}`}
-              onClick={() => props.onChange({ ...SLACK_REVIEW_REACTION_PRESETS[row].map })}
-            >
-              {SLACK_REVIEW_REACTION_PRESETS[row].label}
-            </button>
-          ))}
-          {preset ? null : <span className="hint">Custom</span>}
-        </div>
-        <span className="hint">
-          {preset
-            ? SLACK_REVIEW_REACTION_PRESETS[preset].hint
-            : "Edited from a preset. Pick one to start over."}{" "}
-          Emoji names without colons; custom workspace emoji work if they exist there.
-        </span>
-      </div>
-      <div className="grid-2">
-        <EmojiField
-          label="Picked up (kept)"
-          value={map.pickup}
-          placeholder="robot_face"
-          testId={`slack-reviewer-reactions-pickup-${id}`}
-          onCommit={(pickup) => set({ pickup: pickup as string })}
-        />
-        <EmojiField
-          label="While reviewing (removed after)"
-          value={map.working}
-          placeholder="eyes"
-          testId={`slack-reviewer-reactions-working-${id}`}
-          onCommit={(working) => set({ working: working as string })}
-        />
-        <EmojiField
-          label="Left comments, by round"
-          value={map.commented}
-          placeholder="speech_balloon, speech_balloon_plus1"
-          hint="First review, then each re-review that still has comments. The last one repeats."
-          testId={`slack-reviewer-reactions-commented-${id}`}
-          onCommit={(commented) => set({ commented: commented as string[] })}
-        />
-        {props.forgeMode === "verdict" ? (
-          <EmojiField
-            label="Requested changes, by round"
-            value={map.changesRequested}
-            placeholder="speech_balloon"
-            testId={`slack-reviewer-reactions-changes-${id}`}
-            onCommit={(changesRequested) => set({ changesRequested: changesRequested as string[] })}
-          />
-        ) : null}
-        {props.forgeMode === "verdict" ? (
-          <EmojiField
-            label="Approved"
-            value={map.approved}
-            hint="Leave empty when the tick should come from a human."
-            testId={`slack-reviewer-reactions-approved-${id}`}
-            onCommit={(approved) => set({ approved: approved as string })}
-          />
-        ) : null}
-        <EmojiField
-          label="No issues"
-          value={map.clean}
-          testId={`slack-reviewer-reactions-clean-${id}`}
-          onCommit={(clean) => set({ clean: clean as string })}
-        />
-        <EmojiField
-          label="Review failed"
-          value={map.failed}
-          testId={`slack-reviewer-reactions-failed-${id}`}
-          onCommit={(failed) => set({ failed: failed as string })}
-        />
-        <EmojiField
-          label="Merged or declined (stop)"
-          value={map.stop}
-          placeholder="mergedparrot, x"
-          hint="Left by people. A post with one is not reviewed, and its thread stops being watched."
-          testId={`slack-reviewer-reactions-stop-${id}`}
-          onCommit={(stop) => set({ stop: stop as string[] })}
-        />
-      </div>
-      <EmojiField
-        label="Comments addressed"
-        value={map.addressed}
-        placeholder="lower_left_ballpoint_pen, lower_left_fountain_pen, ballpoint_pen_plus1"
-        hint="Left by the author once they push fixes."
-        testId={`slack-reviewer-reactions-addressed-${id}`}
-        onCommit={(addressed) => set({ addressed: addressed as string[] })}
-      />
-      <SettingsToggleRow
-        label="Re-review when comments are marked addressed"
-        hint="A new pen on a post this reviewer commented on reviews the new commits in its thread, like replying “re-review”. Checked when the thread is polled (up to 10 minutes with Socket Mode on)."
-        on={map.rereviewOnAddressed}
-        testId={`slack-reviewer-reactions-rereview-${id}`}
-        onChange={(rereviewOnAddressed) => set({ rereviewOnAddressed })}
-      />
+    <div
+      role="tabpanel"
+      id={`reviewer-panel-${props.reviewerId}-${props.id}`}
+      aria-labelledby={`reviewer-tab-${props.reviewerId}-${props.id}`}
+      className="slack-reviewer-panel"
+      data-testid={`slack-reviewer-panel-${props.id}-${props.reviewerId}`}
+      hidden={props.id !== props.active}
+    >
+      {props.children}
     </div>
   );
 }
@@ -1026,6 +660,11 @@ function SlackReviewerCard(props: {
   members?: { rows: SlackMember[]; loading: boolean; error: string | null };
   feedback?: SlackReviewerFeedback;
   stats?: SlackReviewerStats;
+  insight: ReviewerInsightData;
+  budget?: DailyBudgetStatus | null;
+  /** Recent runs of every reviewer; the Overview tab lists this reviewer's. */
+  runs: SlackReviewRun[];
+  onOpenChat?: (channelId: string, threadTs: string) => void;
   expanded: boolean;
   onToggleExpand: () => void;
   onPatch: (patch: Patch) => void;
@@ -1036,6 +675,9 @@ function SlackReviewerCard(props: {
   forges?: GitForgeAccount[];
 }) {
   const { reviewer, onPatch } = props;
+  const [tab, setTab] = useState<CardTab | null>(null);
+  const [focusField, setFocusField] = useState<ReviewerMissing | null>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
   const [checking, setChecking] = useState(false);
   const [checkError, setCheckError] = useState<string | null>(null);
   const [checked, setChecked] = useState(false);
@@ -1077,9 +719,39 @@ function SlackReviewerCard(props: {
   const forgeLabel = FORGE_MODE_OPTIONS.find((row) => row.value === reviewer.forgeMode)?.label;
   // Setup has to be complete before the reviewer can watch; until then the switch shows off and
   // the saved `enabled` value is left alone, so it starts as soon as the gap is filled.
-  const missing = !reviewer.channelId ? "channel" : !preview ? "model" : undefined;
+  const missing: ReviewerMissing | undefined = !reviewer.channelId
+    ? "channel"
+    : !preview
+      ? "model"
+      : undefined;
   const on = reviewer.enabled && !missing;
-  const approxTokens = Math.round(reviewer.maxDiffChars / 4).toLocaleString("en-US");
+  // Opens on Setup while something is missing, on Overview once the reviewer can run.
+  const activeTab: CardTab = tab ?? (missing ? "setup" : "overview");
+  const myRuns = useMemo(
+    () => props.runs.filter((run) => run.reviewerId === reviewer.id).slice(0, RECENT_RUNS_ON_CARD),
+    [props.runs, reviewer.id],
+  );
+
+  // "Needs a channel / model" jumps to the field: open the card on Setup, then focus it.
+  useEffect(() => {
+    if (!focusField || !props.expanded || activeTab !== "setup") return;
+    const target = bodyRef.current?.querySelector<HTMLElement>(
+      `[data-focus-field="${focusField}"]`,
+    );
+    if (!target) return;
+    target.scrollIntoView?.({ block: "center", behavior: "smooth" });
+    target
+      .querySelector<HTMLElement>("input, textarea, select, button, [tabindex]")
+      ?.focus({ preventScroll: true });
+    setFocusField(null);
+  }, [focusField, props.expanded, activeTab]);
+
+  function fixMissing() {
+    if (!missing) return;
+    setTab("setup");
+    setFocusField(missing);
+    if (!props.expanded) props.onToggleExpand();
+  }
 
   const channelOptions: SelectOption[] = [
     { value: "", label: "Choose a channel" },
@@ -1131,18 +803,24 @@ function SlackReviewerCard(props: {
           testId={`slack-reviewer-enabled-${reviewer.id}`}
           onChange={(enabled) => onPatch({ enabled })}
         />
-        <span
-          className={`provider-card-state slack-reviewer-state${missing ? " warn" : ""}`}
-          data-testid={`slack-reviewer-state-${reviewer.id}`}
-        >
-          {missing === "channel"
-            ? "Needs a channel"
-            : missing === "model"
-              ? "Needs a model"
-              : reviewer.enabled
-                ? "Watching"
-                : "Off"}
-        </span>
+        {missing ? (
+          <button
+            type="button"
+            className="provider-card-state slack-reviewer-state warn slack-reviewer-state-fix"
+            data-testid={`slack-reviewer-state-${reviewer.id}`}
+            title={missing === "channel" ? "Choose a Slack channel" : "Choose a model"}
+            onClick={fixMissing}
+          >
+            {missing === "channel" ? "Needs a channel" : "Needs a model"}
+          </button>
+        ) : (
+          <span
+            className="provider-card-state slack-reviewer-state"
+            data-testid={`slack-reviewer-state-${reviewer.id}`}
+          >
+            {reviewer.enabled ? "Watching" : "Off"}
+          </span>
+        )}
         <BusyButton
           className="btn small"
           busy={checking}
@@ -1163,6 +841,15 @@ function SlackReviewerCard(props: {
           <IconChevron expanded={props.expanded} />
         </button>
       </div>
+      {!missing ? (
+        <ReviewerInsights
+          reviewerId={reviewer.id}
+          data={props.insight}
+          on={on}
+          budget={props.budget}
+          onOpenChat={props.onOpenChat}
+        />
+      ) : null}
       {checkError || checked ? (
         <div className="provider-card-body">
           {checkError ? (
@@ -1175,888 +862,295 @@ function SlackReviewerCard(props: {
         </div>
       ) : null}
       {props.expanded ? (
-        <div className="provider-card-body">
-          <div className="grid-2">
-            <div className="field">
-              <label htmlFor={`reviewer-name-${reviewer.id}`}>Name</label>
-              <input
-                id={`reviewer-name-${reviewer.id}`}
-                value={reviewer.name}
-                onChange={(e) => onPatch({ name: e.target.value })}
-              />
-            </div>
-            <div className="field">
-              <label>Slack channel</label>
-              {props.channels.length ? (
-                <Select
-                  ariaLabel="Slack channel"
-                  testId={`slack-reviewer-channel-${reviewer.id}`}
-                  value={reviewer.channelId}
-                  options={channelOptions}
-                  onChange={(channelId) => onPatch({ channelId })}
-                />
-              ) : (
-                <input
-                  value={reviewer.channelId}
-                  placeholder="C0123456789"
-                  spellCheck={false}
-                  data-testid={`slack-reviewer-channel-${reviewer.id}`}
-                  onChange={(e) => onPatch({ channelId: e.target.value.trim() })}
-                />
-              )}
-              <span className="hint">
-                Top-level posts only. If Slack has a channel allowlist, the channel must be on it.
-              </span>
-            </div>
+        <div className="provider-card-body slack-reviewer-body" ref={bodyRef}>
+          <div
+            className="slack-reviewer-tabs"
+            role="tablist"
+            aria-label={`${reviewer.name || "PR reviewer"} sections`}
+          >
+            {CARD_TABS.map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                id={`reviewer-tab-${reviewer.id}-${id}`}
+                aria-selected={activeTab === id}
+                aria-controls={`reviewer-panel-${reviewer.id}-${id}`}
+                tabIndex={activeTab === id ? 0 : -1}
+                className="slack-reviewer-tab"
+                data-testid={`slack-reviewer-tab-${id}-${reviewer.id}`}
+                onClick={() => setTab(id)}
+                onKeyDown={(e) => {
+                  const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+                  if (!step) return;
+                  e.preventDefault();
+                  const at = CARD_TABS.findIndex(([key]) => key === activeTab);
+                  const next = CARD_TABS[(at + step + CARD_TABS.length) % CARD_TABS.length]![0];
+                  setTab(next);
+                  document.getElementById(`reviewer-tab-${reviewer.id}-${next}`)?.focus();
+                }}
+              >
+                {label}
+                {id === "setup" && missing ? (
+                  <span className="slack-reviewer-tab-dot" aria-label="needs attention" />
+                ) : null}
+              </button>
+            ))}
           </div>
 
-          <h4 className="slack-reviewer-section">Model</h4>
-          <SettingsToggleRow
-            label="Use a specific model"
-            hint={
-              pinned
-                ? "This reviewer always uses the model below."
-                : preview
-                  ? `Uses ${preview.provider.name} · ${preview.model} (${preview.source === "slack" ? "Slack default" : "first enabled API provider"}).`
-                  : "No enabled API provider with a key. Add one in Providers, or pick a CLI agent."
-            }
-            on={pinned}
-            testId={`slack-reviewer-pin-model-${reviewer.id}`}
-            onChange={(next) => {
-              if (!next) {
-                onPatch((row) => {
-                  const { providerId: _p, model: _m, ...rest } = row;
-                  return rest;
-                });
-                return;
-              }
-              const start =
-                preview ??
-                (modelProviders[0]
-                  ? { provider: modelProviders[0], model: modelProviders[0].defaultModel }
-                  : undefined);
-              if (start) onPatch({ providerId: start.provider.id, model: start.model });
-            }}
-          />
-          {pinned ? (
-            <ModelPicker
-              providers={modelProviders}
-              providerId={reviewer.providerId ?? ""}
-              model={reviewer.model ?? ""}
-              showCosts={!preview?.cli}
-              onChange={({ providerId, model }) => onPatch({ providerId, model })}
-            />
-          ) : null}
-          {preview?.cli ? (
-            <div
-              className="slack-reviewer-callout slack-reviewer-cli-warning"
-              role="note"
-              data-testid={`slack-reviewer-cli-warning-${reviewer.id}`}
-            >
-              <p>
-                <strong>{preview.provider.name} is a CLI agent with its own tools.</strong> It runs
-                on this machine, once per review, in{" "}
-                {reviewer.cloneRepo ? "a clone of the PR" : "an empty scratch folder"}, inside a
-                sandbox: your home folder is hidden apart from the CLI&apos;s own login, so SSH
-                keys, cloud credentials and other tokens there are out of reach, and so are Locus
-                config and services on this machine&apos;s loopback. Without a sandbox (Linux needs
-                bubblewrap and passt) the review fails instead. PR descriptions and diffs are
-                written by PR authors, and the CLI still has internet access and can read the clone
-                and files outside your home folder: a malicious PR could tell it to send what it
-                reads elsewhere or put it in the review posted to the PR and Slack. Prefer CLI
-                agents for repos where you trust everyone who can open a pull request.
-              </p>
-            </div>
-          ) : (
-            <p className="hint">
-              API providers answer with no tools. You can also pick a CLI agent (Claude Code, Codex,
-              Cursor CLI, Kiro, or a custom CLI). Cursor Cloud can&apos;t run reviews.
-            </p>
-          )}
-
-          <h4 className="slack-reviewer-section">Review prompt</h4>
-          <div className="field">
-            <label htmlFor={`reviewer-prompt-${reviewer.id}`}>What should it look for?</label>
-            <textarea
-              id={`reviewer-prompt-${reviewer.id}`}
-              rows={6}
-              value={reviewer.prompt}
-              maxLength={SLACK_REVIEWER_PROMPT_MAX}
-              placeholder={SLACK_REVIEWER_PROMPT_PLACEHOLDER}
-              data-testid={`slack-reviewer-prompt-${reviewer.id}`}
-              onChange={(e) => onPatch({ prompt: e.target.value })}
-            />
-            <span className="hint">
-              Added after a fixed output contract (JSON findings with severity and line). Keep it
-              stable: the same prompt is cached across reviews.{" "}
-              {reviewer.prompt.length.toLocaleString("en-US")} /{" "}
-              {SLACK_REVIEWER_PROMPT_MAX.toLocaleString("en-US")}
-            </span>
-            {preview?.cli && reviewer.prompt.length > cliLimit / 2 ? (
-              <p
-                className="hint warn-text"
-                data-testid={`slack-reviewer-prompt-cli-warning-${reviewer.id}`}
+          <CardPanel reviewerId={reviewer.id} id="overview" active={activeTab}>
+            <h4 className="slack-reviewer-section">Recent reviews</h4>
+            {myRuns.length ? (
+              <ul
+                className="slack-reviewer-runs"
+                data-testid={`slack-reviewer-recent-${reviewer.id}`}
               >
-                {preview.provider.name} gets the prompt on the command line, which allows about{" "}
-                {cliLimit.toLocaleString("en-US")} characters here. This prompt uses over half of
-                that, leaving little room for the diff, and very long prompts make reviews fail.
-                Shorten it or use an API provider.
-              </p>
-            ) : null}
-          </div>
-          <ReviewerSkills
-            reviewer={reviewer}
-            skills={props.skills}
-            onPrompt={(prompt) => onPatch({ prompt })}
-          />
-
-          <TestReview reviewer={reviewer} onPersist={props.onPersist} onRan={props.onRan} />
-          <details className="slack-reviewer-details">
-            <summary>Posting and severity</summary>
-            <div className="grid-2">
-              <div className="field">
-                <label>Post thread replies as</label>
-                <Select
-                  ariaLabel="Post thread replies as"
-                  testId={`slack-reviewer-post-as-${reviewer.id}`}
-                  value={reviewer.postAs}
-                  options={[
-                    {
-                      value: "bot",
-                      label: "Locus bot",
-                      hint:
-                        props.canPostAsBot === false
-                          ? "No bot token: reinstall the Slack app with bot chat:write"
-                          : "Teammates see the Locus app",
-                    },
-                    { value: "user", label: "Me", hint: "Posts appear under your name" },
-                  ]}
-                  onChange={(postAs) => onPatch({ postAs })}
-                />
-              </div>
-              <div className="field">
-                <label>On the pull request</label>
-                <Select
-                  ariaLabel="On the pull request"
-                  testId={`slack-reviewer-forge-mode-${reviewer.id}`}
-                  value={reviewer.forgeMode}
-                  options={FORGE_MODE_OPTIONS}
-                  onChange={(forgeMode) => onPatch({ forgeMode })}
-                />
-              </div>
-              <div className="field">
-                <label>Report findings</label>
-                <Select
-                  ariaLabel="Report findings"
-                  value={reviewer.minSeverity}
-                  options={SEVERITY_OPTIONS}
-                  onChange={(minSeverity) => onPatch({ minSeverity })}
-                />
-              </div>
-              <NumberField
-                label="Max comments per review"
-                field="maxComments"
-                value={reviewer.maxComments}
-                onCommit={(maxComments) => onPatch({ maxComments })}
-              />
-            </div>
-            {reviewer.forgeMode === "verdict" ? (
-              <p className="hint warn-text">
-                This reviewer can approve PRs. Keep branch protection that still needs a human
-                approval.
-              </p>
-            ) : null}
-            <SettingsToggleRow
-              label="React on the original post"
-              hint="Keeps the post's reaction stack in step with the review: picked up, comments, and per-round re-reviews. Uses your Slack account (reactions:write)."
-              on={reviewer.reactions}
-              onChange={(reactions) => onPatch({ reactions })}
-            />
-            {reviewer.reactions ? (
-              <ReactionProtocolFields
-                reviewerId={reviewer.id}
-                map={reviewer.reactionMap}
-                forgeMode={reviewer.forgeMode}
-                onChange={(reactionMap) => onPatch({ reactionMap })}
-              />
-            ) : null}
-          </details>
-          <details className="slack-reviewer-details">
-            <summary>Triggers and filters</summary>
-            <ListField
-              label="Repositories"
-              value={reviewer.repos}
-              placeholder={"acme/api\nacme/web-*"}
-              hint="owner/repo, one per line, * as a wildcard. Empty reviews any repo a Git account can read. Links to other repos are ignored silently."
-              testId={`slack-reviewer-repos-${reviewer.id}`}
-              onCommit={(repos) => onPatch({ repos })}
-            />
-            <ListField
-              label="Base branches"
-              value={reviewer.baseBranches}
-              placeholder={"main\nrelease/*"}
-              hint="Review only PRs into these branches, one per line, * as a wildcard. Empty reviews PRs into any branch. Others are ignored silently."
-              testId={`slack-reviewer-base-branches-${reviewer.id}`}
-              onCommit={(baseBranches) => onPatch({ baseBranches })}
-            />
-            <ListField
-              label="Skip PRs with these labels"
-              value={reviewer.skipLabels}
-              placeholder={"no-review\nskip-review"}
-              hint="A PR carrying one of these labels (any case) gets a short Skipped reply and no review. [skip review] or [no review] in the PR title works too. Labels are read on GitHub, Gitea, Forgejo, GitLab and Azure DevOps; Bitbucket PRs have none."
-              testId={`slack-reviewer-skip-labels-${reviewer.id}`}
-              onCommit={(skipLabels) => onPatch({ skipLabels })}
-            />
-            <ListField
-              label="Who can ask for a review"
-              value={reviewer.allowedRequesters}
-              placeholder={"U0123ABCD\nU0456EFGH"}
-              hint="Slack member IDs, one per line. Empty: anyone in the channel. Posts, re-review and retry requests, and questions from anyone else are ignored silently. Anyone can still dismiss a finding."
-              testId={`slack-reviewer-requesters-${reviewer.id}`}
-              onCommit={(ids) => onPatch({ allowedRequesters: parseSlackRequesters(ids) })}
-            />
-            <SlackUserMultiSelect
-              label="Don't review for these people"
-              value={reviewer.excludedUsers}
-              users={props.members?.rows ?? []}
-              loading={props.members?.loading}
-              error={props.members?.error}
-              placeholder="Search Slack members…"
-              hint="Their posts, @-mentions, and re-review, retry or question replies are ignored silently, even if they are listed above. With Review new PRs nobody posted on, PRs they author are skipped too, for authors mapped under PR authors in Slack (shown when Mention the PR author is on). Anyone can still dismiss a finding."
-              testId={`slack-reviewer-excluded-${reviewer.id}`}
-              onChange={(ids) => onPatch({ excludedUsers: parseSlackRequesters(ids) })}
-            />
-            <PathPromptsField
-              reviewerId={reviewer.id}
-              value={reviewer.pathPrompts}
-              onCommit={(pathPrompts) => onPatch({ pathPrompts })}
-            />
-            <SettingsToggleRow
-              label="Review new PRs nobody posted"
-              hint="Every 5 minutes by default (Polling in Diagnostics), lists the open PRs of the repositories above and reviews each one opened or marked ready since the reviewer started watching (no backlog). It posts the PR to the channel first and replies in that post's thread. Exact owner/repo entries are polled; a * in the repo name is matched against the repos your Git account can list, and a * in the owner is never polled."
-              on={reviewer.autoReview}
-              testId={`slack-reviewer-auto-${reviewer.id}`}
-              onChange={(autoReview) => onPatch({ autoReview })}
-            />
-            {reviewer.autoReview && !reviewer.repos.length ? (
-              <p className="hint warn-text">
-                Add at least one owner/repo above. With no repositories nothing is polled.
-              </p>
-            ) : null}
-            <SettingsToggleRow
-              label="Skip draft PRs"
-              on={reviewer.skipDrafts}
-              onChange={(skipDrafts) => onPatch({ skipDrafts })}
-            />
-            <SettingsToggleRow
-              label="Review again after new commits"
-              hint="Off: a PR is reviewed once, ever."
-              on={reviewer.rereviewOnNewCommits}
-              onChange={(rereviewOnNewCommits) => onPatch({ rereviewOnNewCommits })}
-            />
-          </details>
-          <details className="slack-reviewer-details">
-            <summary>Execution and verification</summary>
-            <NumberField
-              label="Reviews at once"
-              field="maxConcurrentReviews"
-              value={reviewer.maxConcurrentReviews}
-              hint="How many PRs this reviewer reviews in parallel (1–4). Two reviews of the same PR never overlap. More at once means more spend at once."
-              onCommit={(maxConcurrentReviews) => onPatch({ maxConcurrentReviews })}
-            />
-            <SettingsToggleRow
-              label="Clone the repo and check around the diff"
-              hint={
-                preview?.cli
-                  ? "The PR head is cloned (shallow, read-only) and the CLI agent runs inside it, so it can read callers, types and tests the diff doesn't show. Nothing from the PR is run."
-                  : "The PR head is cloned (shallow, read-only) and the model gets read_file, grep, find_files and list_dir over it, so it can check callers, types and tests the diff doesn't show before it answers. Nothing from the PR is run. Costs more tokens than a diff-only review. Off: one completion over the diff."
-              }
-              on={reviewer.cloneRepo}
-              testId={`slack-reviewer-clone-${reviewer.id}`}
-              onChange={(cloneRepo) => onPatch({ cloneRepo })}
-            />
-            {reviewer.cloneRepo && !preview?.cli ? (
-              <NumberField
-                label="Lookup rounds"
-                field="maxToolRounds"
-                value={reviewer.maxToolRounds}
-                hint="Rounds of reading and searching before the model must answer. Each round re-sends the conversation so far."
-                onCommit={(maxToolRounds) => onPatch({ maxToolRounds })}
-              />
-            ) : null}
-            <SlackReviewerVerifyFields
-              reviewer={reviewer}
-              providers={modelProviders}
-              cli={preview?.cli}
-              onPatch={onPatch}
-            />
-          </details>
-          <details className="slack-reviewer-details">
-            <summary>Review context</summary>
-            <SettingsToggleRow
-              label="Follow the repo's own guidelines"
-              hint="Sends AGENTS.md, CLAUDE.md, REVIEW.md, CONTRIBUTING.md or .github/copilot-instructions.md from the base branch (up to 3 files, ~3,000 tokens), so the PR can't rewrite the rules it is held to."
-              on={reviewer.repoGuidelines}
-              testId={`slack-reviewer-guidelines-${reviewer.id}`}
-              onChange={(repoGuidelines) => onPatch({ repoGuidelines })}
-            />
-            <SettingsToggleRow
-              label="Read the issues the PR closes"
-              hint={
-                '"Fixes #123" in the PR description: the issue\'s title and description go with the review, so the model can check the change does what it asked. Same repo only, at most 2.'
-              }
-              on={reviewer.linkedIssues}
-              testId={`slack-reviewer-issues-${reviewer.id}`}
-              onChange={(linkedIssues) => onPatch({ linkedIssues })}
-            />
-            <SettingsToggleRow
-              label="Tell the model about CI"
-              hint="Which checks pass, fail or are still running at the head commit, so it doesn't repeat what CI already reports."
-              on={reviewer.ciContext}
-              testId={`slack-reviewer-ci-${reviewer.id}`}
-              onChange={(ciContext) => onPatch({ ciContext })}
-            />
-            {reviewer.ciContext ? (
-              <SettingsToggleRow
-                label="Send failing CI logs"
-                hint="When a check fails, the condensed log of up to 2 failing jobs (~1,250 tokens) goes with the review, so the model can point at the line that breaks it."
-                on={reviewer.ciLogs}
-                testId={`slack-reviewer-ci-logs-${reviewer.id}`}
-                onChange={(ciLogs) => onPatch({ ciLogs })}
-              />
-            ) : null}
-            <SettingsToggleRow
-              label="Read the comments already on the PR"
-              hint="People's and other bots' comments (the newest 20, ~1,500 tokens at most) go with the review, so it doesn't repeat a point someone already made."
-              on={reviewer.prDiscussion}
-              testId={`slack-reviewer-discussion-${reviewer.id}`}
-              onChange={(prDiscussion) => onPatch({ prDiscussion })}
-            />
-            {reviewer.forgeMode === "verdict" ? (
-              <SettingsToggleRow
-                label="Don't approve while CI is failing"
-                hint="A clean review with a failing check leaves a comment instead of an approval."
-                on={reviewer.holdApprovalOnFailingCi}
-                testId={`slack-reviewer-ci-hold-${reviewer.id}`}
-                onChange={(holdApprovalOnFailingCi) => onPatch({ holdApprovalOnFailingCi })}
-              />
-            ) : null}
-            <SettingsToggleRow
-              label="Suggest fixes"
-              hint="Small, certain fixes come as one-click suggestions on inline comments (GitHub and GitLab; other forges show a code block)."
-              on={reviewer.suggestions}
-              testId={`slack-reviewer-suggestions-${reviewer.id}`}
-              onChange={(suggestions) => onPatch({ suggestions })}
-            />
-            <SettingsToggleRow
-              label="Re-review only the new commits"
-              hint="A follow-up review sends what changed since the last review plus the earlier findings, not the whole PR again. Falls back to the whole PR after a force-push, and on Gitea, Forgejo and Azure DevOps."
-              on={reviewer.incrementalRereview}
-              testId={`slack-reviewer-incremental-${reviewer.id}`}
-              onChange={(incrementalRereview) => onPatch({ incrementalRereview })}
-            />
-            <SettingsToggleRow
-              label="Resolve fixed findings on the PR"
-              hint="When a follow-up review finds an earlier finding fixed, its comment thread on the PR is resolved (GitHub and GitLab)."
-              on={reviewer.resolveFixedThreads}
-              testId={`slack-reviewer-resolve-${reviewer.id}`}
-              onChange={(resolveFixedThreads) => onPatch({ resolveFixedThreads })}
-            />
-          </details>
-          <details className="slack-reviewer-details">
-            <summary>In the thread</summary>
-            <SettingsToggleRow
-              label="Re-review when asked in the thread"
-              hint={
-                'A reply like "re-review", "review again" or "PTAL" in the review thread reviews again after new commits, and says which earlier findings were fixed. Checked about once a minute.'
-              }
-              on={reviewer.rereviewOnThreadReply}
-              testId={`slack-reviewer-thread-rereview-${reviewer.id}`}
-              onChange={(rereviewOnThreadReply) => onPatch({ rereviewOnThreadReply })}
-            />
-            {reviewer.rereviewOnThreadReply ? (
-              <p className="hint">
-                Reply <em>full re-review</em> to review the whole PR again, even on the same commit.
-                A review that fails on a rate limit, overload or timeout is retried once. Reply{" "}
-                <em>retry</em> to try again manually.
-              </p>
-            ) : null}
-            <SettingsToggleRow
-              label="Dismiss findings from the thread"
-              hint={
-                '"won\'t fix #2", "#1 is a false positive" or "dismiss all" in the thread: later reviews of the PR never raise those again. No model call.'
-              }
-              on={reviewer.dismissInThread}
-              testId={`slack-reviewer-dismiss-${reviewer.id}`}
-              onChange={(dismissInThread) => onPatch({ dismissInThread })}
-            />
-            <SettingsToggleRow
-              label="Dismiss findings from the PR"
-              hint={
-                '"won\'t fix #2" in a PR comment, or "won\'t fix" / "false positive" in a reply to one of the reviewer\'s inline comments, dismisses that finding too. The Slack thread is told.'
-              }
-              on={reviewer.dismissOnPr}
-              testId={`slack-reviewer-dismiss-pr-${reviewer.id}`}
-              onChange={(dismissOnPr) => onPatch({ dismissOnPr })}
-            />
-            <SettingsToggleRow
-              label="Review when asked on the PR"
-              hint={
-                'A PR comment starting "@locus review" or "@locus re-review" reviews the PR again in its review thread. On PRs with no thread it works only with "Review new PRs nobody posted" on, which posts the PR to the channel. Checked every 5–10 minutes; the reviewer\'s own and bots\' comments never count.'
-              }
-              on={reviewer.reviewOnPrComment}
-              testId={`slack-reviewer-pr-command-${reviewer.id}`}
-              onChange={(reviewOnPrComment) => onPatch({ reviewOnPrComment })}
-            />
-            <SettingsToggleRow
-              label="Review when tagged in a thread"
-              hint={
-                '"@Locus review this" (or "@Locus" with a PR link) in a thread of this channel that the reviewer isn\'t watching reviews the PR there. The link comes from the reply, else the thread\'s first post, else the latest earlier reply with one. Needs the Slack app\'s message events (Socket Mode).'
-              }
-              on={reviewer.reviewOnMention}
-              testId={`slack-reviewer-mention-${reviewer.id}`}
-              onChange={(reviewOnMention) => onPatch({ reviewOnMention })}
-            />
-            <SettingsToggleRow
-              label="Learn from dismissals"
-              hint="Dismissed findings are remembered for the whole repo, and the most recent go with later reviews of any PR there as the team's conventions."
-              on={reviewer.learnFromDismissals}
-              testId={`slack-reviewer-learn-${reviewer.id}`}
-              onChange={(learnFromDismissals) => onPatch({ learnFromDismissals })}
-            />
-            {reviewer.learnFromDismissals ? (
-              <RepoNotes reviewerId={reviewer.id} forges={props.forges} />
-            ) : null}
-            <SettingsToggleRow
-              label="Answer questions"
-              hint={`@-mention ${reviewer.postAs === "user" ? "you" : "the Locus bot"} in the review thread to ask about the review. One small model call per question (at most ${10} per thread), counted in Recent reviews and your budget.`}
-              on={reviewer.answerQuestions}
-              testId={`slack-reviewer-questions-${reviewer.id}`}
-              onChange={(answerQuestions) => onPatch({ answerQuestions })}
-            />
-            <SettingsToggleRow
-              label="Mention the PR author"
-              hint="Starts the final message with an @-mention of the author, for authors mapped below."
-              on={reviewer.mentionAuthor}
-              testId={`slack-reviewer-mention-${reviewer.id}`}
-              onChange={(mentionAuthor) => onPatch({ mentionAuthor })}
-            />
-            {reviewer.mentionAuthor ? (
-              <AuthorMapField
-                value={reviewer.authorSlackIds}
-                testId={`slack-reviewer-authors-${reviewer.id}`}
-                onCommit={(authorSlackIds) => onPatch({ authorSlackIds })}
-              />
-            ) : null}
-            <NumberField
-              label="Threads to watch"
-              field="maxWatchedThreads"
-              value={reviewer.maxWatchedThreads}
-              hint="Most recent review threads checked for re-review requests, dismissals, questions and 👍 / 👎. Each costs one Slack call per thread poll (every minute by default, see Polling), or one every 10 minutes while Socket Mode delivers message events."
-              onCommit={(maxWatchedThreads) => onPatch({ maxWatchedThreads })}
-            />
-          </details>
-          <details className="slack-reviewer-details">
-            <summary>Token budget{reviewer.unlimitedTokens ? " · no limits" : ""}</summary>
-            <SettingsToggleRow
-              label="No token limits"
-              hint="Send the whole diff and allow the longest reply. Lockfiles and generated files are still skipped."
-              on={reviewer.unlimitedTokens}
-              testId={`slack-reviewer-unlimited-${reviewer.id}`}
-              onChange={(unlimitedTokens) => onPatch({ unlimitedTokens })}
-            />
-            {reviewer.unlimitedTokens ? (
-              <p
-                className="hint warn-text"
-                data-testid={`slack-reviewer-unlimited-note-${reviewer.id}`}
-              >
-                Every changed file is sent in full, and replies can run to{" "}
-                {SLACK_REVIEWER_LIMITS.maxOutputTokens[1].toLocaleString("en-US")} tokens. A large
-                PR can cost many times a normal review, and a PR bigger than the model&apos;s
-                context window fails instead of being reviewed in part. Daily budget caps still
-                apply.
-              </p>
+                {myRuns.map((run) => (
+                  <SlackReviewRunRow
+                    key={`${run.pr}-${run.at}`}
+                    run={run}
+                    onOpenChat={props.onOpenChat}
+                  />
+                ))}
+              </ul>
             ) : (
               <p className="hint">
-                One review sends about {approxTokens} tokens of diff at most, plus the prompt. Files
-                over budget are listed by name and the model is told the review is partial.
+                No reviews yet. Post a PR link in the channel, use Run now, or try one in Setup.
               </p>
             )}
-            {preview?.cli ? (
-              <p className="hint" data-testid={`slack-reviewer-cli-budget-${reviewer.id}`}>
-                {preview.provider.name} gets the prompt on the command line, so the diff is kept
-                under about {cliLimit.toLocaleString("en-US")} characters even with no limits. Max
-                output tokens doesn&apos;t apply to CLI agents. When a CLI reports no token counts
-                (Kiro meters in credits), usage and cost are estimated from the prompt and reply and
-                marked &quot;estimated&quot;; that misses files the CLI read on its own. The cost
-                cap stops a CLI run only when the CLI reports usage while it runs; otherwise only
-                the time limit bounds it, and the run is stopped rather than asked to answer early.
-              </p>
-            ) : null}
+
+            <SlackReviewerHealth reviewer={reviewer} onPersist={props.onPersist} />
+
+            <SlackReviewerAccuracy
+              reviewerId={reviewer.id}
+              stats={props.stats}
+              reviewer={reviewer}
+              onPatch={onPatch}
+              onPersist={props.onPersist}
+            />
+          </CardPanel>
+
+          <CardPanel reviewerId={reviewer.id} id="setup" active={activeTab}>
             <div className="grid-2">
-              <NumberField
-                label="Diff budget (characters)"
-                field="maxDiffChars"
-                value={reviewer.maxDiffChars}
-                disabled={reviewer.unlimitedTokens}
-                hint={reviewer.unlimitedTokens ? "No limit" : `≈ ${approxTokens} tokens`}
-                onCommit={(maxDiffChars) => onPatch({ maxDiffChars })}
-              />
-              <NumberField
-                label="Per-file budget (characters)"
-                field="maxFileChars"
-                value={reviewer.maxFileChars}
-                disabled={reviewer.unlimitedTokens}
-                hint={reviewer.unlimitedTokens ? "No limit" : undefined}
-                onCommit={(maxFileChars) => onPatch({ maxFileChars })}
-              />
-              <NumberField
-                label="Context lines around changes"
-                field="contextLines"
-                value={reviewer.contextLines}
-                onCommit={(contextLines) => onPatch({ contextLines })}
-              />
-              <NumberField
-                label="Max output tokens"
-                field="maxOutputTokens"
-                value={reviewer.maxOutputTokens}
-                disabled={reviewer.unlimitedTokens}
-                hint={
-                  reviewer.unlimitedTokens
-                    ? `${SLACK_REVIEWER_LIMITS.maxOutputTokens[1].toLocaleString("en-US")} (maximum)`
-                    : undefined
-                }
-                onCommit={(maxOutputTokens) => onPatch({ maxOutputTokens })}
-              />
-            </div>
-            <CostField
-              value={reviewer.maxCostUsd}
-              testId={`slack-reviewer-cost-${reviewer.id}`}
-              onCommit={(maxCostUsd) => onPatch({ maxCostUsd })}
-            />
-            {!reviewer.unlimitedTokens || preview?.cli ? (
-              <SettingsToggleRow
-                label="Review large PRs in parts"
-                hint={
-                  reviewer.unlimitedTokens
-                    ? `${preview?.provider.name ?? "This CLI agent"} still gets the prompt on the command line, so a large PR doesn't fit in one call even with No token limits. With this on it is reviewed in up to 12 parts, one model call each, and the findings merged, instead of listing the rest by name. Each part's result is posted in the thread as it finishes. Files in the same folder, and their tests, stay in the same part. Costs about one normal review per part; the cost cap covers them all.`
-                    : "A PR over the diff budget is reviewed in up to 12 parts, one model call each, and the findings merged, instead of listing the rest by name. Each part's result is posted in the thread as it finishes. Files in the same folder, and their tests, stay in the same part. Costs about one normal review per part; the cost cap covers them all."
-                }
-                on={reviewer.splitLargePrs}
-                testId={`slack-reviewer-split-${reviewer.id}`}
-                onChange={(splitLargePrs) => onPatch({ splitLargePrs })}
-              />
-            ) : null}
-            <ListField
-              label="Also ignore these paths"
-              value={reviewer.ignorePaths}
-              placeholder={"**/testdata/**\ndocs/**"}
-              hint={`Globs, one per line. Always ignored: ${DEFAULT_REVIEW_IGNORE_GLOBS.slice(0, 12).join(", ")}, and ${DEFAULT_REVIEW_IGNORE_GLOBS.length - 12} more (build output, vendored code, media).`}
-              onCommit={(ignorePaths) => onPatch({ ignorePaths })}
-            />
-          </details>
-
-          <details className="slack-reviewer-details">
-            <summary>Slack preview</summary>
-            <SlackReviewerPreview reviewer={reviewer} model={sampleModel} me={props.me} />
-          </details>
-
-          <details className="slack-reviewer-details">
-            <summary>Status messages</summary>
-            <p className="hint">
-              Placeholders: {STATUS_PLACEHOLDERS}. Slack formatting works: *bold*, _italic_, `code`,
-              :emoji:.
-            </p>
-            {(Object.keys(STATUS_LABELS) as Array<keyof SlackReviewerStatusTemplates>).map(
-              (key) => (
-                <StatusTemplateField
-                  key={key}
-                  name={key}
-                  value={reviewer.status[key]}
-                  model={sampleModel}
-                  cloneRepo={reviewer.cloneRepo}
-                  onChange={(value) =>
-                    onPatch((row) => ({ ...row, status: { ...row.status, [key]: value } }))
-                  }
+              <div className="field">
+                <label htmlFor={`reviewer-name-${reviewer.id}`}>Name</label>
+                <input
+                  id={`reviewer-name-${reviewer.id}`}
+                  value={reviewer.name}
+                  onChange={(e) => onPatch({ name: e.target.value })}
                 />
-              ),
-            )}
-          </details>
-
-          <SlackReviewerAccuracy reviewerId={reviewer.id} stats={props.stats} />
-
-          <div className="slack-reviewer-actions">
-            <button type="button" className="btn small danger" onClick={props.onRemove}>
-              Remove reviewer
-            </button>
-          </div>
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
-const NOTE_REASON: Record<SlackRepoNote["reason"], string> = {
-  "false-positive": "false positive",
-  "by-design": "by design",
-  "wont-fix": "won't fix",
-};
-
-/** Dismissed findings this reviewer remembers per repo, each with Forget. */
-function RepoNotes(props: { reviewerId: string; forges?: GitForgeAccount[] }) {
-  const [notes, setNotes] = useState<Record<string, SlackRepoNote[]> | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [proposed, setProposed] = useState<Record<string, { url: string; number: number }>>({});
-  const [proposing, setProposing] = useState<string | null>(null);
-  const propose = async (repo: string) => {
-    setProposing(repo);
-    try {
-      const pr = await api.slackReviewerProposeNotes(props.reviewerId, repo);
-      setProposed((rows) => ({ ...rows, [repo]: pr }));
-      setError(null);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not open the pull request");
-    } finally {
-      setProposing(null);
-    }
-  };
-  const load = useCallback(async () => {
-    try {
-      setNotes(await api.slackReviewerNotes(props.reviewerId));
-      setError(null);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not load remembered dismissals");
-    }
-  }, [props.reviewerId]);
-  const forget = async (input: { repo?: string; index?: number }) => {
-    try {
-      await api.slackReviewerForgetNotes(props.reviewerId, input);
-      await load();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not forget that");
-    }
-  };
-  const repos = Object.entries(notes ?? {});
-  const total = repos.reduce((sum, [, rows]) => sum + rows.length, 0);
-  return (
-    <details
-      className="slack-reviewer-details"
-      data-testid={`slack-reviewer-notes-${props.reviewerId}`}
-      onToggle={(event) => {
-        if ((event.currentTarget as HTMLDetailsElement).open && notes === null) void load();
-      }}
-    >
-      <summary>Remembered dismissals{notes ? ` · ${total}` : ""}</summary>
-      {error ? <InlineError message={error} /> : null}
-      {notes && !total ? (
-        <p className="hint">
-          None yet. Findings dismissed in a review thread or on the PR show up here.
-        </p>
-      ) : null}
-      {repos.map(([repo, rows]) => (
-        <div key={repo} className="slack-reviewer-notes-repo">
-          <div className="slack-reviewer-notes-head">
-            <strong>{repo}</strong>
-            <ProposeNotesButton
-              repo={repo}
-              forges={props.forges}
-              busy={proposing === repo}
-              onPropose={() => void propose(repo)}
-            />
-            <button type="button" className="btn small ghost" onClick={() => void forget({ repo })}>
-              Forget all
-            </button>
-          </div>
-          {proposed[repo] ? (
-            <p className="hint" data-testid={`slack-reviewer-notes-proposed-${repo}`}>
-              Opened{" "}
-              <a href={proposed[repo]!.url} target="_blank" rel="noreferrer">
-                PR #{proposed[repo]!.number}
-              </a>{" "}
-              adding these to REVIEW.md. The reviewer reads REVIEW.md from the base branch as repo
-              guidelines, so once it merges, use Forget all here so the same notes aren&apos;t sent
-              twice.
-            </p>
-          ) : null}
-          <ul className="slack-reviewer-notes">
-            {rows.map((row, index) => (
-              <li key={`${row.path}-${index}`}>
+              </div>
+              <div className="field" data-focus-field="channel">
+                <label>Slack channel</label>
+                {props.channels.length ? (
+                  <Select
+                    ariaLabel="Slack channel"
+                    testId={`slack-reviewer-channel-${reviewer.id}`}
+                    value={reviewer.channelId}
+                    options={channelOptions}
+                    onChange={(channelId) => onPatch({ channelId })}
+                  />
+                ) : (
+                  <input
+                    value={reviewer.channelId}
+                    placeholder="C0123456789"
+                    spellCheck={false}
+                    data-testid={`slack-reviewer-channel-${reviewer.id}`}
+                    onChange={(e) => onPatch({ channelId: e.target.value.trim() })}
+                  />
+                )}
                 <span className="hint">
-                  {NOTE_REASON[row.reason]} · {row.pr} · {row.severity} · <code>{row.path}</code>
+                  Top-level posts only. If Slack has a channel allowlist, the channel must be on it.
                 </span>
-                <div>{row.body}</div>
-                <button
-                  type="button"
-                  className="btn small ghost"
-                  onClick={() => void forget({ repo, index })}
+              </div>
+            </div>
+
+            <h4 className="slack-reviewer-section">Model</h4>
+            <div data-focus-field="model">
+              <SettingsToggleRow
+                label="Use a specific model"
+                hint={
+                  pinned
+                    ? "This reviewer always uses the model below."
+                    : preview
+                      ? `Uses ${preview.provider.name} · ${preview.model} (${preview.source === "slack" ? "Slack default" : "first enabled API provider"}).`
+                      : "No enabled API provider with a key. Add one in Providers, or pick a CLI agent."
+                }
+                on={pinned}
+                testId={`slack-reviewer-pin-model-${reviewer.id}`}
+                onChange={(next) => {
+                  if (!next) {
+                    onPatch((row) => {
+                      const { providerId: _p, model: _m, ...rest } = row;
+                      return rest;
+                    });
+                    return;
+                  }
+                  const start =
+                    preview ??
+                    (modelProviders[0]
+                      ? { provider: modelProviders[0], model: modelProviders[0].defaultModel }
+                      : undefined);
+                  if (start) onPatch({ providerId: start.provider.id, model: start.model });
+                }}
+              />
+              {pinned ? (
+                <ModelPicker
+                  providers={modelProviders}
+                  providerId={reviewer.providerId ?? ""}
+                  model={reviewer.model ?? ""}
+                  showCosts={!preview?.cli}
+                  onChange={({ providerId, model }) => onPatch({ providerId, model })}
+                />
+              ) : null}
+            </div>
+            {preview?.cli ? (
+              <div
+                className="slack-reviewer-callout slack-reviewer-cli-warning"
+                role="note"
+                data-testid={`slack-reviewer-cli-warning-${reviewer.id}`}
+              >
+                <p>
+                  <strong>{preview.provider.name} is a CLI agent with its own tools.</strong> It
+                  runs on this machine, once per review, in{" "}
+                  {reviewer.cloneRepo ? "a clone of the PR" : "an empty scratch folder"}, inside a
+                  sandbox: your home folder is hidden apart from the CLI&apos;s own login, so SSH
+                  keys, cloud credentials and other tokens there are out of reach, and so are Locus
+                  config and services on this machine&apos;s loopback. Without a sandbox (Linux
+                  needs bubblewrap and passt) the review fails instead. PR descriptions and diffs
+                  are written by PR authors, and the CLI still has internet access and can read the
+                  clone and files outside your home folder: a malicious PR could tell it to send
+                  what it reads elsewhere or put it in the review posted to the PR and Slack. Prefer
+                  CLI agents for repos where you trust everyone who can open a pull request.
+                </p>
+              </div>
+            ) : (
+              <p className="hint">
+                API providers answer with no tools. You can also pick a CLI agent (Claude Code,
+                Codex, Cursor CLI, Kiro, or a custom CLI). Cursor Cloud can&apos;t run reviews.
+              </p>
+            )}
+
+            <h4 className="slack-reviewer-section">Review prompt</h4>
+            <div className="field">
+              <label htmlFor={`reviewer-prompt-${reviewer.id}`}>What should it look for?</label>
+              <textarea
+                id={`reviewer-prompt-${reviewer.id}`}
+                rows={6}
+                value={reviewer.prompt}
+                maxLength={SLACK_REVIEWER_PROMPT_MAX}
+                placeholder={SLACK_REVIEWER_PROMPT_PLACEHOLDER}
+                data-testid={`slack-reviewer-prompt-${reviewer.id}`}
+                onChange={(e) => onPatch({ prompt: e.target.value })}
+              />
+              <span className="hint">
+                Added after a fixed output contract (JSON findings with severity and line). Keep it
+                stable: the same prompt is cached across reviews.{" "}
+                {reviewer.prompt.length.toLocaleString("en-US")} /{" "}
+                {SLACK_REVIEWER_PROMPT_MAX.toLocaleString("en-US")}
+              </span>
+              {preview?.cli && reviewer.prompt.length > cliLimit / 2 ? (
+                <p
+                  className="hint warn-text"
+                  data-testid={`slack-reviewer-prompt-cli-warning-${reviewer.id}`}
                 >
-                  Forget
-                </button>
-              </li>
-            ))}
-          </ul>
+                  {preview.provider.name} gets the prompt on the command line, which allows about{" "}
+                  {cliLimit.toLocaleString("en-US")} characters here. This prompt uses over half of
+                  that, leaving little room for the diff, and very long prompts make reviews fail.
+                  Shorten it or use an API provider.
+                </p>
+              ) : null}
+            </div>
+            <ReviewerSkills
+              reviewer={reviewer}
+              skills={props.skills}
+              onPrompt={(prompt) => onPatch({ prompt })}
+            />
+
+            <TestReview reviewer={reviewer} onPersist={props.onPersist} onRan={props.onRan} />
+            <SlackReviewerPresetPicker reviewer={reviewer} onPatch={onPatch} />
+          </CardPanel>
+
+          <CardPanel reviewerId={reviewer.id} id="behaviour" active={activeTab}>
+            <SlackReviewerPostingSection
+              reviewer={reviewer}
+              canPostAsBot={props.canPostAsBot}
+              onPatch={onPatch}
+            />
+            <SlackReviewerTriggersSection
+              reviewer={reviewer}
+              modelProviders={modelProviders}
+              members={props.members}
+              onPatch={onPatch}
+            />
+            <SlackReviewerPerRepoSection
+              reviewer={reviewer}
+              modelProviders={modelProviders}
+              onPatch={onPatch}
+            />
+            <SlackReviewerContextSection reviewer={reviewer} onPatch={onPatch} />
+            <SlackReviewerThreadSection
+              reviewer={reviewer}
+              forges={props.forges}
+              preview={preview}
+              onPatch={onPatch}
+            />
+
+            <SlackReviewerPreviewSection
+              reviewer={reviewer}
+              sampleModel={sampleModel}
+              me={props.me}
+            />
+
+            <SlackReviewerStatusSection
+              reviewer={reviewer}
+              sampleModel={sampleModel}
+              onPatch={onPatch}
+            />
+
+            <SlackReviewerDigestFields
+              reviewer={reviewer}
+              onPatch={onPatch}
+              onPersist={props.onPersist}
+            />
+          </CardPanel>
+
+          <CardPanel reviewerId={reviewer.id} id="advanced" active={activeTab}>
+            <SlackReviewerExecutionSection
+              reviewer={reviewer}
+              modelProviders={modelProviders}
+              preview={preview}
+              onPatch={onPatch}
+            />
+            <SlackReviewerBudgetSection
+              reviewer={reviewer}
+              preview={preview}
+              cliLimit={cliLimit}
+              onPatch={onPatch}
+            />
+
+            <SlackReviewerShadows
+              reviewer={reviewer}
+              providers={modelProviders}
+              onPatch={onPatch}
+              onPersist={props.onPersist}
+            />
+
+            <SlackReviewerBenchmark
+              reviewer={reviewer}
+              providers={modelProviders}
+              onPatch={onPatch}
+              onPersist={props.onPersist}
+            />
+
+            <div className="slack-reviewer-actions">
+              <button type="button" className="btn small danger" onClick={props.onRemove}>
+                Remove reviewer
+              </button>
+            </div>
+          </CardPanel>
         </div>
-      ))}
-    </details>
-  );
-}
-
-/**
- * "Propose as REVIEW.md": opens a PR on the repo's forge. Disabled on forges whose API this can't
- * branch and commit on (only GitHub and GitLab can), with the reason as a tooltip.
- */
-function ProposeNotesButton(props: {
-  repo: string;
-  forges?: GitForgeAccount[];
-  busy: boolean;
-  onPropose: () => void;
-}) {
-  const target = parseSlackRepoNotesKey(props.repo);
-  const account =
-    target && props.forges?.length
-      ? resolveForgeAccount(props.forges, { url: target.repoUrl })
-      : undefined;
-  // Without the account list, let the server decide and explain.
-  const supported = !props.forges?.length || slackReviewProposeSupported(account?.kind);
-  return (
-    <BusyButton
-      className="btn small ghost"
-      busy={props.busy}
-      disabled={!supported}
-      title={
-        supported
-          ? "Open a pull request that adds these as conventions to the repo's REVIEW.md"
-          : undefined
-      }
-      disabledReason={
-        supported
-          ? undefined
-          : `Not supported on this forge (${account?.kind ?? "no Git account"}). GitHub and GitLab only.`
-      }
-      data-testid={`slack-reviewer-notes-propose-${props.repo}`}
-      onClick={props.onPropose}
-    >
-      Propose as REVIEW.md
-    </BusyButton>
-  );
-}
-
-function StatusTemplateField(props: {
-  name: keyof SlackReviewerStatusTemplates;
-  value: string;
-  model: { model: string; provider: string };
-  cloneRepo?: boolean;
-  onChange: (value: string) => void;
-}) {
-  const fallback = DEFAULT_SLACK_REVIEWER_STATUS[props.name];
-  const custom = props.value !== fallback;
-  const outcome: SlackReviewOutcome =
-    props.name === "started" ||
-    props.name === "queued" ||
-    props.name === "dismissed" ||
-    props.name === "partDone"
-      ? "commented"
-      : props.name;
-  const text = renderSlackReviewerStatus(
-    props.value || fallback,
-    SLACK_PREVIEW_PR,
-    slackPreviewVars(outcome, props.model, { cloneRepo: props.cloneRepo }),
-  );
-  return (
-    <div className="field slack-reviewer-template">
-      <label>
-        {STATUS_LABELS[props.name]}
-        {custom ? (
-          <button
-            type="button"
-            className="btn small ghost"
-            onClick={() => props.onChange(fallback)}
-          >
-            Reset
-          </button>
-        ) : null}
-      </label>
-      <textarea
-        rows={2}
-        value={props.value}
-        data-testid={`slack-reviewer-status-${props.name}`}
-        onChange={(e) => props.onChange(e.target.value)}
-        onBlur={() => {
-          if (!props.value.trim()) props.onChange(fallback);
-        }}
-      />
-      <div
-        className="slack-md pr-md slack-reviewer-template-preview"
-        data-testid={`slack-reviewer-status-preview-${props.name}`}
-        dangerouslySetInnerHTML={{ __html: slackPreviewHtml(text) }}
-      />
-    </div>
-  );
-}
-
-function CostField(props: { value: number; testId?: string; onCommit: (value: number) => void }) {
-  const [text, setText] = useState(props.value ? String(props.value) : "");
-  useEffect(() => setText(props.value ? String(props.value) : ""), [props.value]);
-  const commit = () => {
-    const next = clampSlackReviewerCost(text);
-    setText(next ? String(next) : "");
-    if (next !== props.value) props.onCommit(next);
-  };
-  return (
-    <div className="field">
-      <label htmlFor={props.testId}>Cost cap per review (USD)</label>
-      <input
-        id={props.testId}
-        type="number"
-        inputMode="decimal"
-        min={0}
-        step={0.05}
-        value={text}
-        placeholder="No cap"
-        data-testid={props.testId}
-        onChange={(e) => setText(e.target.value)}
-        onBlur={commit}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") commit();
-        }}
-      />
-      <span className="hint">
-        When a review&apos;s estimated spend reaches this, it stops reading the repo and answers
-        with what it has. Needs a known price for the model. Empty for no cap.
-      </span>
-    </div>
-  );
-}
-
-function AuthorMapField(props: {
-  value: Record<string, string>;
-  testId?: string;
-  onCommit: (value: Record<string, string>) => void;
-}) {
-  const formatted = formatSlackAuthorMapText(props.value);
-  const [text, setText] = useState(formatted);
-  useEffect(() => setText(formatted), [formatted]);
-  return (
-    <div className="field">
-      <label htmlFor={props.testId}>PR authors in Slack</label>
-      <textarea
-        id={props.testId}
-        rows={3}
-        spellCheck={false}
-        value={text}
-        placeholder={"alice = U0123ABCD\nbob = U0456EFGH"}
-        data-testid={props.testId}
-        onChange={(e) => setText(e.target.value)}
-        onBlur={() => {
-          const next = parseSlackAuthorMapText(text);
-          setText(formatSlackAuthorMapText(next));
-          if (formatSlackAuthorMapText(next) !== formatted) props.onCommit(next);
-        }}
-      />
-      <span className="hint">
-        Git login = Slack member ID, one per line (Slack profile → ⋯ → Copy member ID). Lines that
-        don&apos;t parse are dropped.
-      </span>
+      ) : null}
     </div>
   );
 }
@@ -2216,11 +1310,10 @@ function TestReview(props: {
               {run.findings.map((row) => (
                 <li key={row.id ?? `${row.path}:${row.line}`}>
                   <strong>{row.severity}</strong>{" "}
-                  <code>
-                    {row.path}
-                    {row.line ? `:${row.line}` : ""}
-                  </code>{" "}
-                  {row.body}
+                  {slackFindingTags(row).length ? (
+                    <span className="hint">{slackFindingTags(row).join(", ")} </span>
+                  ) : null}
+                  <code>{slackFindingWhere(row)}</code> {row.body}
                   {row.suggestion !== undefined ? (
                     <pre className="slack-reviewer-suggestion">{row.suggestion}</pre>
                   ) : null}

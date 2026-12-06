@@ -1,90 +1,42 @@
 import { join } from "node:path";
 import {
   activeSlackReviewers,
-  buildSlackReviewFollowUp,
-  buildSlackReviewGuidelines,
-  buildSlackReviewSystem,
-  buildSlackReviewUserMessage,
-  buildSlackReviewDiscussion,
-  buildSlackReviewRepoNotes,
-  compactPullDiff,
-  isTransientReviewError,
-  mergeSlackReviewResults,
-  planSlackReviewParts,
-  slackDiffAnchors,
-  slackRepoNotesKey,
-  slackResolvedThreadPicker,
-  slackReviewPartNote,
-  slackReviewCommentCap,
-  slackReviewPartSummary,
-  SLACK_REVIEW_CI_LOGS_MAX,
-  type SlackFindingAnchor,
+  type SlackRepoFix,
+  type SlackRepoMiss,
   type SlackRepoNote,
-  type SlackReviewResult,
-  estimateTokens,
-  estimateUsd,
-  extractPullUrls,
-  formatSlackReviewFindings,
-  formatSlackReviewUsage,
-  formatSlackRereviewProgress,
   parsePullUrl,
-  parseSlackReviewResult,
   renderSlackReviewerStatus,
   resolveForgeAccount,
-  resolveUsageRates,
   reviewPlural,
-  settleSlackReview,
-  slackPriorFindings,
-  slackReviewAuthorMention,
-  slackReviewerRepoAllowed,
   slackReviewerWatchesThreads,
-  summarizeSlackReviewChecks,
-  slackReviewOutcomeReaction,
-  slackPostStopped,
   slackReviewPullKey,
   slackReviewPullLabel,
-  cliPromptCharLimit,
-  slackReviewDiffBudget,
-  SLACK_REVIEW_DESCRIPTION_MAX,
   type GitForgeAccount,
   type LocusConfig,
+  type SlackReviewerMention,
   type ParsedPullUrl,
-  type SlackPriorFinding,
   type SlackReviewer,
   type SlackReviewerFeedback,
   type SlackReviewerStatusTemplates,
-  type CompactDiff,
-  type SlackReviewOutcome,
   type SlackReviewActive,
   type SlackReviewTrace,
   type SlackReviewRun,
   type SlackReviewRunsResponse,
   type SlackReviewerApiLogResponse,
   type SlackReviewThread,
-  type TokenUsage,
   LOCUS_REVIEWER_METADATA,
 } from "@locus/shared";
 import {
-  formatSlackVerifyNote,
-  slackFindingsToVerify,
   slackReviewStatsFromRun,
   summarizeSlackReviewStats,
   SLACK_REVIEW_STATS_DEFAULT_DAYS,
   type SlackReviewerStats,
+  type SlackReviewerToday,
+  type SlackShadowsResponse,
+  type SlackAccuracyWatchResponse,
   type SlackReviewStatsDelta,
-  type SlackReviewVerification,
-  buildSlackReviewConventions,
-  buildSlackReviewPathPrompts,
-  parseSlackRepoNotesKey,
-  slackReviewConventionsBody,
-  slackReviewConventionsBranch,
-  slackReviewerBaseAllowed,
-  slackReviewerRequesterAllowed,
-  slackReviewOptOut,
-  slackReviewPathPrompts,
-  slackReviewProposeSupported,
-  SLACK_REVIEW_CONVENTIONS_PATH,
-  SLACK_REVIEW_CONVENTIONS_TITLE,
+  applySlackBenchmarkOverride,
+  type SlackBenchmarkOverride,
 } from "@locus/shared";
 import {
   inSlackReviewerActiveHours,
@@ -98,23 +50,18 @@ import {
   type SlackReviewerPollStatus,
   type SlackReviewerPolling,
 } from "@locus/shared";
-import { completeOneShot, oneShotCliPrompt } from "@locus/providers";
+import { completeOneShot } from "@locus/providers";
 import type { JsonStore } from "../core/store.js";
 import { ReviewQuotaReader } from "./reviewQuota.js";
 import { ForgeClient } from "../git/forge.js";
-import type { PostReviewInput } from "../git/forgeAdapter.js";
 import { withFreshForgeToken } from "../git/forgeOauth.js";
 import {
   loadSlackReviewTrace,
   saveSlackReviewTrace,
   SlackReviewTraceRecorder,
 } from "./reviewTrace.js";
-import {
-  cloneReviewCheckout,
-  sweepReviewCheckouts,
-  type ReviewCheckout,
-} from "./reviewCheckout.js";
-import { ReviewSandboxError, reviewCliSpawner } from "./reviewSandbox.js";
+import { sweepReviewCheckouts } from "./reviewCheckout.js";
+import { reviewCliSpawner } from "./reviewSandbox.js";
 import { cliSandboxEnv } from "@locus/shared/cliSandbox";
 import type {
   SlackReviewerForge,
@@ -128,52 +75,49 @@ import {
   type QueuedJob,
   type StateFile,
   type ReviewJob,
+  type SlackReviewPin,
   type AnswerJob,
-  MAX_FEEDBACK_PER_REVIEWER,
   MAX_RECENT_RUNS,
-  MAX_REVIEWED_PER_REVIEWER,
   QUEUE_REPLAY_MAX_AGE_MS,
-  SKIP_THREAD_KEY,
   THREAD_WATCH_MS,
-  readReviewerStateFile,
-  writeReviewerStateFile,
   reviewerStateFor,
   recordReviewerStats,
-  legacyReviewedSha,
-  slackReviewRounds,
-  autoReviewPostTs,
 } from "./reviewerState.js";
-import { runReviewModel, verifyReviewFindings } from "./reviewModel.js";
-import {
-  addUsage,
-  guidelinesFromCheckout,
-  verifySourcesFromCheckout,
-  forgePostsInlineComments,
-  suggestionStyle,
-  isFinishedPullState,
-  isReviewablePost,
-  canonicalPullUrl,
-  pickReviewProvider,
-  postReviewWithFallback,
-  errorText,
-  modelCallFailure,
-  withThread,
-  type ReviewLane,
-  pumpReviewLane,
-  readCiLogs,
-  readLinkedIssues,
-  guidelinesFromForge,
-} from "./reviewerHelpers.js";
-import {
-  scanThreads,
-  dismissFromForge,
-  watchThread,
-  watchSkippedThread,
-} from "./reviewerThreads.js";
+import { ReviewerStateStore } from "./reviewerStateStore.js";
+import { errorText, withThread, type ReviewLane, pumpReviewLane } from "./reviewerHelpers.js";
+import { scanThreads } from "./reviewerThreads.js";
+import { fixLoopPollMs, fixLoopThreads } from "./reviewerFixLoop.js";
 import { pollAutoReview } from "./reviewerAutoReview.js";
 import { scanMentions, type MentionPoke } from "./reviewerMentions.js";
 import { ReviewerApiLog } from "./reviewerApiLog.js";
+import { SlackReviewBenchmarks } from "./reviewBenchmark.js";
+import { tickAccuracyWatch } from "./reviewAccuracyWatch.js";
+import { SlackReviewShadows } from "./reviewShadows.js";
+import { SlackReviewAutoTuner, SlackTuneError } from "./reviewerAutoTune.js";
 import { answerQuestion } from "./reviewerAnswer.js";
+import { handleReviewerAction } from "./reviewerActions.js";
+import type { SlackReviewerActionEvent } from "@locus/shared";
+import {
+  pollSlackDigest,
+  pollStaleNudges,
+  postSlackDigest,
+  SLACK_STALE_NUDGE_POLL_MS,
+  type SlackDigestResult,
+} from "./reviewerDigest.js";
+import { runSlackReviewerHealth } from "./reviewerHealth.js";
+import { runReview } from "./reviewPipeline.js";
+import {
+  forgetReviewerRepoFixes,
+  forgetReviewerRepoNotes,
+  proposeReviewerRepoNotes,
+  reviewerRepoFixes,
+  reviewerRepoMisses,
+  forgetReviewerRepoMisses,
+  reviewerRepoNotes,
+} from "./reviewerRepoNotes.js";
+import { scanChannel } from "./reviewerScan.js";
+import type { ReviewPipelineContext } from "./reviewRun.js";
+import type { SlackReviewerHealthReport } from "@locus/shared";
 
 export type {
   SlackReviewerComplete,
@@ -194,6 +138,8 @@ const TICK_MS = 5_000;
 /** Status lines this process posted, so a reviewer never answers itself. */
 const MAX_OWN_POSTS = 500;
 const DEFAULT_RETRY_DELAY_MS = 30_000;
+/** Lane id suffix for shadow runs (`<reviewer id>#shadow`). */
+const SHADOW_LANE = "#shadow";
 /** First wait after Slack says "ratelimited"; doubles up to `RATE_LIMIT_BACKOFF_MAX_MS`. */
 const RATE_LIMIT_BACKOFF_MS = 60_000;
 const RATE_LIMIT_BACKOFF_MAX_MS = 10 * 60_000;
@@ -208,7 +154,7 @@ const EVENT_FALLBACK_THREAD_POLL_MS = 10 * 60_000;
  * by default, never two of the same PR), so a burst of links in one channel can't fan out into
  * parallel spend or hold up another reviewer's channel. With `autoReview` it also polls its repos'
  * open PRs, and with `reviewOnPrComment` it reads "@locus review" PR comments. State
- * (`<dataDir>/slack-reviewers/state.json`) holds the Slack cursor, the head SHA each PR was
+ * (`<dataDir>/slack-reviewers/state.sqlite`) holds the Slack cursor, the head SHA each PR was
  * reviewed at, dismissed findings, and votes on final messages.
  */
 export class SlackReviewerService {
@@ -228,9 +174,14 @@ export class SlackReviewerService {
   /** Jobs queued or running per reviewer id, for the "queued behind N" notice. */
   private readonly inFlight = new Map<string, number>();
   private saving: Promise<void> = Promise.resolve();
+  /** A save queued behind the running one and not started yet. */
+  private pendingSave: Promise<void> | undefined;
+  private stateStoreCache: ReviewerStateStore | undefined;
   private readonly pending = new Set<string>();
   private readonly ownPosts = new Set<string>();
   private lastThreadPoll = 0;
+  /** Last read of threads whose fix loop waits for a push. */
+  private lastFixLoopPoll = 0;
   private lastChannelPoll = 0;
   /** Per-reviewer polling cadence while Socket Mode is quiet, by `<reviewer id>:<kind>`. */
   private readonly cadence = new Map<string, SlackPollCadence>();
@@ -259,11 +210,20 @@ export class SlackReviewerService {
   /** Replies `reviewOnMention` already read. */
   private readonly mentionsHandled = new Set<string>();
   private unsubscribe: (() => void) | undefined;
+  private unsubscribeActions: (() => void) | undefined;
   private intervalMs = TICK_MS;
   /** What the thread-watching, auto-review and answer modules reach of this service. */
   private readonly ctx: SlackReviewerContext;
+  /** What the review stages (`reviewPipeline.ts`) reach of this service. */
+  private readonly pipeline: ReviewPipelineContext;
   /** Every Slack and forge call, for Settings → Reviewers → Live logs. */
   private readonly apiLog: ReviewerApiLog;
+  private benchmarkService: SlackReviewBenchmarks | undefined;
+  /** Stale-nudge checks: last forge read per `<reviewer>:<PR key>`, and last pass per reviewer. */
+  private readonly nudgeChecks = new Map<string, number>();
+  private readonly lastNudgePoll = new Map<string, number>();
+  private shadowService: SlackReviewShadows | undefined;
+  private tuneService: SlackReviewAutoTuner | undefined;
 
   constructor(
     private readonly store: JsonStore,
@@ -316,15 +276,82 @@ export class SlackReviewerService {
       accountRepos: this.accountRepos,
       enqueue: (job) => this.enqueue(job),
       enqueueAnswer: (job) => this.enqueueAnswer(job),
-      say: (job, template, vars, prefix) => this.say(job, template, vars, prefix),
+      say: (job, template, vars, prefix, blocksFor) =>
+        this.say(job, template, vars, prefix, blocksFor),
       postText: (job, text) => this.postText(job, text),
       postToChannel: (reviewer, text) => this.postToChannel(reviewer, text),
+      postInThread: (reviewer, threadTs, text) =>
+        this.postText({ reviewer, channelId: reviewer.channelId, messageTs: threadTs }, text),
       readPull: (pr) => this.readPull(pr),
       complete: this.complete,
       forgeAccount: (config, pr) => this.forgeAccount(config, pr),
       loadState: () => this.loadState(),
+      saveState: () => this.saveState(),
       noteSlackError: (err) => this.noteSlackError(err),
     };
+    this.pipeline = {
+      ...this.ctx,
+      quota: this.quota,
+      checkoutsDir: () => this.checkoutsDir,
+    };
+  }
+
+  /** Benchmark sets and runs (`<dataDir>/slack-reviewers/benchmarks`), created on first use. */
+  get benchmarks(): SlackReviewBenchmarks {
+    this.benchmarkService ??= new SlackReviewBenchmarks({
+      store: this.store,
+      forge: this.forge,
+      forgeAccount: (config, pr) => this.forgeAccount(config, pr),
+      review: (reviewerId, url, pin, override) =>
+        this.reviewNow(reviewerId, url, undefined, { dryRun: true, pin, override }),
+      budgets: this.deps.budgets,
+      now: () => this.now(),
+    });
+    return this.benchmarkService;
+  }
+
+  /** Shadow runs after live reviews, and their comparison with the live reviews. */
+  get shadows(): SlackReviewShadows {
+    this.shadowService ??= new SlackReviewShadows({
+      store: this.store,
+      forge: this.forge,
+      forgeAccount: (config, pr) => this.forgeAccount(config, pr),
+      loadState: () => this.loadState(),
+      saveState: () => this.saveState(),
+      laneBusy: (reviewerId) => this.lanes.has(reviewerId),
+      review: (reviewerId, url, pin, override, shadowId) =>
+        this.reviewNow(reviewerId, url, undefined, { dryRun: true, pin, override, shadowId }),
+      budgets: this.deps.budgets,
+      now: () => this.now(),
+      ...(this.deps.random ? { random: this.deps.random } : {}),
+    });
+    return this.shadowService;
+  }
+
+  /** `GET …/shadows`: the saved reviewer's shadows and how they compare with its live reviews. */
+  async shadowSummary(reviewerId: string): Promise<SlackShadowsResponse> {
+    const config = await this.store.loadConfig();
+    const reviewer = (config.slackReviewers ?? []).find((row) => row.id === reviewerId);
+    if (!reviewer) throw new SlackTuneError(`No Slack reviewer ${reviewerId}`, 404);
+    return this.shadows.summary(reviewer);
+  }
+
+  /** Accuracy hints applied by hand or by auto-tune, with their change log. */
+  get tuner(): SlackReviewAutoTuner {
+    this.tuneService ??= new SlackReviewAutoTuner({
+      store: this.store,
+      loadState: () => this.loadState(),
+      saveState: () => this.saveState(),
+      now: () => this.now(),
+    });
+    return this.tuneService;
+  }
+
+  /** After a live review ran: queue its shadow runs and let auto-tune look at the ledger. */
+  private async afterLiveRun(job: ReviewJob, run: SlackReviewRun): Promise<void> {
+    if (job.dryRun || job.pin || run.dryRun) return;
+    await this.shadows.afterLive(job.reviewer, run).catch(() => undefined);
+    await this.tuner.maybeTune(job.reviewer.id).catch(() => undefined);
   }
 
   start(intervalMs = TICK_MS): void {
@@ -334,6 +361,9 @@ export class SlackReviewerService {
     void sweepReviewCheckouts(this.checkoutsDir, { maxAgeMs: 0 }).catch(() => undefined);
     void this.restore().catch(() => undefined);
     this.unsubscribe = this.deps.slack.onChannelMessage?.((event) => this.onMessageEvent(event));
+    this.unsubscribeActions = this.deps.slack.onReviewerAction?.(
+      (event) => void this.handleAction(event).catch(() => undefined),
+    );
     this.timer = setInterval(() => void this.tick(), intervalMs);
     this.timer.unref?.();
   }
@@ -343,6 +373,16 @@ export class SlackReviewerService {
     this.timer = undefined;
     this.unsubscribe?.();
     this.unsubscribe = undefined;
+    this.unsubscribeActions?.();
+    this.unsubscribeActions = undefined;
+  }
+
+  /**
+   * A click on one of the final reply's buttons (Socket Mode `block_actions`): vote, dismiss, fix,
+   * explain, re-review or stop watching. See `reviewerActions.ts`.
+   */
+  handleAction(event: SlackReviewerActionEvent): Promise<boolean> {
+    return handleReviewerAction(this.ctx, event);
   }
 
   /**
@@ -375,6 +415,7 @@ export class SlackReviewerService {
         ...(row.rereview ? { rereview: true } : {}),
         ...(row.retry ? { retry: true } : {}),
         ...(row.fullRereview ? { fullRereview: true } : {}),
+        ...(row.options ? { options: row.options } : {}),
         ...(row.force ? { force: true } : {}),
       });
       replayed++;
@@ -490,12 +531,21 @@ export class SlackReviewerService {
     }
     threads.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
     const stats: Record<string, SlackReviewerStats> = {};
+    const today: Record<string, SlackReviewerToday> = {};
     for (const [id, rs] of Object.entries(state.reviewers)) {
       if (rs.stats?.length) {
         stats[id] = summarizeSlackReviewStats(rs.stats, {
           days: SLACK_REVIEW_STATS_DEFAULT_DAYS,
           now: this.now(),
         });
+        const day = summarizeSlackReviewStats(rs.stats, { days: 1, now: this.now() });
+        if (day.reviews || day.failed || day.usd !== undefined) {
+          today[id] = {
+            reviews: day.reviews,
+            failed: day.failed,
+            ...(day.usd !== undefined ? { usd: day.usd } : {}),
+          };
+        }
       }
     }
     const polling = await this.pollStatus().catch(() => undefined);
@@ -505,6 +555,7 @@ export class SlackReviewerService {
       active: this.activeRuns(),
       threads,
       stats,
+      today,
       ...(polling ? { polling } : {}),
     };
   }
@@ -530,97 +581,48 @@ export class SlackReviewerService {
     if (rs && delta) this.recordStats(rs, delta);
   }
 
+  /** Messages that tagged a reviewer and what it did with each, newest first, for Settings. */
+  async mentions(reviewerId: string): Promise<SlackReviewerMention[]> {
+    const state = await this.loadState();
+    return (state.reviewers[reviewerId]?.mentions ?? []).map((row) => ({ ...row }));
+  }
+
   /** Findings a reviewer remembers as dismissed, per repo, for Settings. */
   async repoNotes(reviewerId: string): Promise<Record<string, SlackRepoNote[]>> {
-    const state = await this.loadState();
-    return structuredClone(state.reviewers[reviewerId]?.repoNotes ?? {});
+    return reviewerRepoNotes(this.ctx, reviewerId);
   }
 
-  /**
-   * Forget remembered dismissals: one note (`index` into that repo's list), a whole repo, or all
-   * of a reviewer's. Returns how many were removed.
-   */
+  /** Findings a reviewer remembers as fixed after a review, per repo, for Settings. */
+  async repoFixes(reviewerId: string): Promise<Record<string, SlackRepoFix[]>> {
+    return reviewerRepoFixes(this.ctx, reviewerId);
+  }
+
+  /** People's comments the reviews missed, per repo, for Settings. */
+  async repoMisses(reviewerId: string): Promise<Record<string, SlackRepoMiss[]>> {
+    return reviewerRepoMisses(this.ctx, reviewerId);
+  }
+
+  /** Forget remembered misses (see `forgetReviewerRepoMisses`). Returns how many were removed. */
+  async forgetRepoMisses(reviewerId: string, repo?: string, index?: number): Promise<number> {
+    return forgetReviewerRepoMisses(this.ctx, reviewerId, repo, index);
+  }
+
+  /** Forget remembered fixes (see `forgetReviewerRepoFixes`). Returns how many were removed. */
+  async forgetRepoFixes(reviewerId: string, repo?: string, index?: number): Promise<number> {
+    return forgetReviewerRepoFixes(this.ctx, reviewerId, repo, index);
+  }
+
+  /** Forget remembered dismissals (see `forgetReviewerRepoNotes`). Returns how many were removed. */
   async forgetRepoNotes(reviewerId: string, repo?: string, index?: number): Promise<number> {
-    const state = await this.loadState();
-    const notes = state.reviewers[reviewerId]?.repoNotes;
-    if (!notes) return 0;
-    let removed = 0;
-    if (repo === undefined) {
-      removed = Object.values(notes).reduce((sum, rows) => sum + rows.length, 0);
-      delete state.reviewers[reviewerId]!.repoNotes;
-    } else if (index === undefined) {
-      removed = notes[repo]?.length ?? 0;
-      delete notes[repo];
-    } else if (notes[repo]?.[index]) {
-      notes[repo]!.splice(index, 1);
-      if (!notes[repo]!.length) delete notes[repo];
-      removed = 1;
-    }
-    if (removed) await this.saveState();
-    return removed;
+    return forgetReviewerRepoNotes(this.ctx, reviewerId, repo, index);
   }
 
-  /**
-   * Open a PR that adds a repo's remembered dismissals to its `REVIEW.md` as conventions: read the
-   * file on the default branch, append the section, commit it on a new branch, open the PR. The
-   * notes are kept; once the PR merges, the reviewer reads them from REVIEW.md anyway. GitHub and
-   * GitLab only.
-   */
+  /** Open a PR adding a repo's remembered dismissals to its `REVIEW.md` (see `proposeReviewerRepoNotes`). */
   async proposeRepoNotes(
     reviewerId: string,
     repo: string,
-  ): Promise<{ url: string; number: number; branch: string; notes: number }> {
-    const state = await this.loadState();
-    const notes = state.reviewers[reviewerId]?.repoNotes?.[repo];
-    if (!notes?.length) throw new Error(`No remembered dismissals for ${repo}`);
-    const target = parseSlackRepoNotesKey(repo);
-    if (!target) throw new Error(`Not a repo: ${repo}`);
-    const config = await this.store.loadConfig();
-    const account = await this.forgeAccount(config, target);
-    const { listBranches, createPull, commitFileToNewBranch, readFile } = this.forge;
-    if (
-      !slackReviewProposeSupported(account.kind) ||
-      !listBranches ||
-      !createPull ||
-      !commitFileToNewBranch ||
-      !readFile
-    ) {
-      throw new Error(
-        `Proposing REVIEW.md is not supported on this forge (${account.kind}). GitHub and GitLab only.`,
-      );
-    }
-    const forge = this.forge as Required<SlackReviewerForge>;
-    const { owner, repo: name } = target;
-    const branches = await forge.listBranches(account, owner, name);
-    const base = branches.defaultBranch;
-    if (!base) throw new Error(`Couldn't find the default branch of ${owner}/${name}`);
-    const existing = await forge.readFile(
-      account,
-      owner,
-      name,
-      SLACK_REVIEW_CONVENTIONS_PATH,
-      base,
-    );
-    const content = buildSlackReviewConventions(notes, existing);
-    if (existing !== undefined && content.trim() === existing.replace(/\r\n/g, "\n").trim()) {
-      throw new Error(`${SLACK_REVIEW_CONVENTIONS_PATH} on ${base} already has these conventions`);
-    }
-    const branch = slackReviewConventionsBranch(new Date(this.now()), branches.branches);
-    await forge.commitFileToNewBranch(account, owner, name, {
-      branch,
-      base,
-      path: SLACK_REVIEW_CONVENTIONS_PATH,
-      content,
-      message: SLACK_REVIEW_CONVENTIONS_TITLE,
-      expectNew: existing === undefined,
-    });
-    const created = await forge.createPull(account, owner, name, {
-      title: SLACK_REVIEW_CONVENTIONS_TITLE,
-      body: slackReviewConventionsBody(notes.length, `${owner}/${name}`),
-      head: branch,
-      base,
-    });
-    return { url: created.url, number: created.number, branch, notes: notes.length };
+  ): Promise<{ url: string; number: number; branch: string; notes: number; misses: number }> {
+    return proposeReviewerRepoNotes(this.ctx, reviewerId, repo);
   }
 
   /** Review clones live here, not in the OS temp folder, so a sweep only ever sees its own. */
@@ -673,22 +675,31 @@ export class SlackReviewerService {
     return run && saved ? { ...run, traceId: trace.id } : run;
   }
 
-  private get statePath(): string {
-    return join(this.store.dataDir, "slack-reviewers", "state.json");
+  /** `state.sqlite` (with a one-time import of an older `state.json`) in the reviewers' folder. */
+  private get stateStore(): ReviewerStateStore {
+    this.stateStoreCache ??= new ReviewerStateStore(join(this.store.dataDir, "slack-reviewers"));
+    return this.stateStoreCache;
   }
 
   private async loadState(): Promise<StateFile> {
     if (this.state) return this.state;
-    this.state = await readReviewerStateFile(this.statePath);
+    this.state = await this.stateStore.load();
     return this.state;
   }
 
-  /** Saves are chained: a tick and a finishing review may both save, and must not share a temp file mid-write. */
+  /**
+   * Saves are chained, so two never write at once. Only rows that changed since the last save are
+   * written. A save asked for while one is still waiting to start joins it: it will see the same
+   * in-memory state.
+   */
   private saveState(): Promise<void> {
+    if (this.pendingSave) return this.pendingSave;
     const run = this.saving.then(async () => {
+      this.pendingSave = undefined;
       if (!this.state) return;
-      await writeReviewerStateFile(this.statePath, this.state);
+      await this.stateStore.save(this.state);
     });
+    this.pendingSave = run;
     this.saving = run.catch(() => undefined);
     return run;
   }
@@ -744,8 +755,9 @@ export class SlackReviewerService {
         const before = reviewerStateFor(state, reviewer).cursor;
         try {
           dirty =
-            (await this.apiLog.scope("channel", reviewer.id, () => this.scan(reviewer, state))) ||
-            dirty;
+            (await this.apiLog.scope("channel", reviewer.id, () =>
+              scanChannel(this.ctx, reviewer, state, config),
+            )) || dirty;
         } catch (err) {
           // Slack signed out, channel not allowed, or a network blip: try again next tick.
           limited = this.noteSlackError(err);
@@ -760,6 +772,15 @@ export class SlackReviewerService {
       const threadSweep =
         !manual && live && this.now() - this.lastThreadPoll >= EVENT_FALLBACK_THREAD_POLL_MS;
       const threadsPoked = manual ? undefined : new Set(this.threadsPoked);
+      // Threads with a fix loop waiting for the agent's push are read on the loop's clock.
+      if (
+        threadsPoked &&
+        !limited &&
+        this.now() - this.lastFixLoopPoll >= fixLoopPollMs(this.ctx)
+      ) {
+        this.lastFixLoopPoll = this.now();
+        for (const key of fixLoopThreads(state, reviewers)) threadsPoked.add(key);
+      }
       if (threadsPoked) this.threadsPoked.clear();
       if (!limited) {
         if (threadSweep) this.lastThreadPoll = this.now();
@@ -791,9 +812,10 @@ export class SlackReviewerService {
         for (const reviewer of reviewers) {
           try {
             // A tagged reply is a thread read: logged with the thread poll.
-            await this.apiLog.scope("threads", reviewer.id, () =>
-              scanMentions(this.ctx, reviewer, state, config, mentions, this.mentionsHandled),
-            );
+            dirty =
+              (await this.apiLog.scope("threads", reviewer.id, () =>
+                scanMentions(this.ctx, reviewer, state, config, mentions, this.mentionsHandled),
+              )) || dirty;
           } catch (err) {
             if (this.noteSlackError(err)) {
               limited = true;
@@ -818,6 +840,8 @@ export class SlackReviewerService {
           }
         }
       }
+      if (!manual) dirty = (await this.pollAccuracyWatch(reviewers, state)) || dirty;
+      if (!limited && !manual) dirty = (await this.pollDigests(reviewers, state, config)) || dirty;
       if (!limited) this.backoffMs = 0;
     } finally {
       if (dirty) {
@@ -825,6 +849,133 @@ export class SlackReviewerService {
         await (manual ? save : save.catch(() => undefined));
       }
     }
+  }
+
+  /**
+   * Accuracy watch: start a benchmark run when one is due, record finished ones and post drops.
+   * Runs in the background; a poll only starts or reads them.
+   */
+  private async pollAccuracyWatch(reviewers: SlackReviewer[], state: StateFile): Promise<boolean> {
+    let dirty = false;
+    const host = {
+      benchmarks: this.benchmarks,
+      postToChannel: (reviewer: SlackReviewer, text: string) => this.postToChannel(reviewer, text),
+      now: () => this.now(),
+    };
+    for (const reviewer of reviewers) {
+      const rs = reviewerStateFor(state, reviewer);
+      if (reviewer.accuracyWatch.cadence === "off" && !rs.accuracyWatch?.pending) continue;
+      dirty = (await tickAccuracyWatch(host, reviewer, rs).catch(() => false)) || dirty;
+    }
+    return dirty;
+  }
+
+  /** `GET …/accuracy-watch`: the watch's settings and recent results, newest first. */
+  async accuracyWatch(reviewerId: string): Promise<SlackAccuracyWatchResponse | undefined> {
+    const config = await this.store.loadConfig();
+    const reviewer = (config.slackReviewers ?? []).find((row) => row.id === reviewerId);
+    if (!reviewer) return undefined;
+    const watch = (await this.loadState()).reviewers[reviewerId]?.accuracyWatch;
+    return {
+      settings: reviewer.accuracyWatch,
+      results: [...(watch?.results ?? [])].reverse(),
+      ...(watch?.pending ? { running: watch.pending } : {}),
+      ...(watch?.changedAt ? { changedAt: watch.changedAt } : {}),
+      ...(watch?.scheduledAt ? { scheduledAt: watch.scheduledAt } : {}),
+    };
+  }
+
+  /**
+   * The daily digest when due, and stale-PR nudges at most every 10 minutes per reviewer. No
+   * model call; forge reads are bounded per pass (see `reviewerDigest.ts`).
+   */
+  private async pollDigests(
+    reviewers: SlackReviewer[],
+    state: StateFile,
+    config: LocusConfig,
+  ): Promise<boolean> {
+    let dirty = false;
+    for (const reviewer of reviewers) {
+      if (!reviewer.digest.enabled && !reviewer.staleNudge.enabled) continue;
+      try {
+        dirty =
+          (await this.apiLog.scope("digest", reviewer.id, async () => {
+            let changed = await pollSlackDigest(this.ctx, reviewer, state, config);
+            const last = this.lastNudgePoll.get(reviewer.id);
+            if (
+              reviewer.staleNudge.enabled &&
+              (last === undefined || this.now() - last >= SLACK_STALE_NUDGE_POLL_MS)
+            ) {
+              this.lastNudgePoll.set(reviewer.id, this.now());
+              changed =
+                (await pollStaleNudges(this.ctx, reviewer, state, this.nudgeChecks)) || changed;
+            }
+            return changed;
+          })) || dirty;
+      } catch (err) {
+        if (this.noteSlackError(err)) break;
+      }
+    }
+    return dirty;
+  }
+
+  /**
+   * Post a reviewer's digest now, whatever the time and whether today's went out (Settings →
+   * Send digest now). Doesn't count as today's digest. Nothing is posted when no PR is open.
+   */
+  async sendDigestNow(reviewerId: string): Promise<SlackDigestResult> {
+    const config = await this.store.loadConfig();
+    const reviewer = activeSlackReviewers(config.slackReviewers).find(
+      (row) => row.id === reviewerId,
+    );
+    if (!reviewer) throw new Error("Choose an enabled reviewer with a Slack channel");
+    if (this.now() < this.backoffUntil) {
+      throw new Error("Slack is rate limiting reviewers. Try again shortly.");
+    }
+    const state = await this.loadState();
+    const result = await this.apiLog.scope("digest", reviewer.id, () =>
+      postSlackDigest(this.ctx, reviewer, state, config, false),
+    );
+    if (result.posted) await this.saveState();
+    return result;
+  }
+
+  /** Setup health check for one reviewer (enabled or not). No model call. */
+  async health(reviewerId: string): Promise<SlackReviewerHealthReport | undefined> {
+    const config = await this.store.loadConfig();
+    const reviewer = (config.slackReviewers ?? []).find((row) => row.id === reviewerId);
+    if (!reviewer) return undefined;
+    const slack = this.deps.slack;
+    const polling = this.polling(config);
+    return runSlackReviewerHealth(reviewer, {
+      config,
+      now: () => this.now(),
+      ...(slack.status ? { slackStatus: () => slack.status!() } : {}),
+      ...(slack.reviewerProbe
+        ? { slackProbe: (channelId: string) => slack.reviewerProbe!(channelId) }
+        : {}),
+      eventsLive: this.eventsLive(),
+      benchmarkCases: async () =>
+        (await this.benchmarks.listSets(reviewer.id)).reduce((sum, row) => sum + row.cases, 0),
+      channelPollSec: Math.round((this.deps.channelPollMs ?? polling.channelSec * 1000) / 1000),
+      forge: this.forge,
+      cliSandboxProblem: (provider) => {
+        try {
+          reviewCliSpawner({
+            provider,
+            workspace: this.checkoutsDir,
+            locusHome: this.store.dataDir,
+            ...(this.deps.cliSandbox?.env
+              ? {}
+              : { env: cliSandboxEnv(config.advanced.cliSandbox) }),
+            ...this.deps.cliSandbox,
+          });
+          return undefined;
+        } catch (err) {
+          return errorText(err);
+        }
+      },
+    });
   }
 
   /** Settings → Polling, with defaults. */
@@ -925,43 +1076,6 @@ export class SlackReviewerService {
     return out;
   }
 
-  private async scan(reviewer: SlackReviewer, state: StateFile): Promise<boolean> {
-    const rs = reviewerStateFor(state, reviewer);
-    const rows = await this.deps.slack.peekHistory(reviewer.channelId, {
-      ...(rs.cursor ? { oldest: rs.cursor } : {}),
-    });
-    const newest = rows.at(-1)?.ts;
-    if (!rs.cursor) {
-      // First look: prime the cursor. Reviewing the channel's backlog would be a surprise bill.
-      rs.cursor = newest ?? String(this.now() / 1000);
-      return true;
-    }
-    if (!newest) return false;
-    const autoPosts = autoReviewPostTs(rs);
-    for (const message of rows) {
-      if (Number(message.ts) <= Number(rs.cursor)) continue;
-      if (!isReviewablePost(message)) continue;
-      // The reviewer's own "New PR" post: its review is already queued.
-      if (this.ownPosts.has(message.ts) || autoPosts.has(message.ts)) continue;
-      // Only listed people may ask for a review; others are ignored without a reply.
-      if (!slackReviewerRequesterAllowed(reviewer, message.userId)) continue;
-      // Already marked merged or declined (e.g. reposted with the reaction stack): leave it.
-      if (reviewer.reactions && slackPostStopped(reviewer.reactionMap, message.reactions)) continue;
-      for (const pr of extractPullUrls(message.text)) {
-        // Saved in the queue before the cursor moves past the post, so a restart can't lose it.
-        void this.enqueue({
-          reviewer,
-          pr,
-          url: canonicalPullUrl(pr, message.text),
-          channelId: reviewer.channelId,
-          messageTs: message.ts,
-        });
-      }
-    }
-    rs.cursor = newest;
-    return true;
-  }
-
   /** The PR, or undefined when it can't be read (keep watching and try again later). */
   private async readPull(
     pr: ParsedPullUrl,
@@ -995,11 +1109,28 @@ export class SlackReviewerService {
     reviewerId: string,
     url: string,
     threadTs?: string,
-    opts: { dryRun?: boolean; fullRereview?: boolean } = {},
+    opts: {
+      dryRun?: boolean;
+      fullRereview?: boolean;
+      /** Review these commits instead of the PR's head (a benchmark case). Dry runs only. */
+      pin?: SlackReviewPin;
+      /** Settings to change for this run only. Dry runs only. */
+      override?: SlackBenchmarkOverride;
+      /** A shadow run: in the reviewer's shadow lane. Pinned dry runs only. */
+      shadowId?: string;
+    } = {},
   ): Promise<SlackReviewRun> {
     const config = await this.store.loadConfig();
-    const reviewer = (config.slackReviewers ?? []).find((row) => row.id === reviewerId);
-    if (!reviewer) throw new Error(`No Slack reviewer ${reviewerId}`);
+    const saved = (config.slackReviewers ?? []).find((row) => row.id === reviewerId);
+    if (!saved) throw new Error(`No Slack reviewer ${reviewerId}`);
+    if ((opts.pin || opts.override) && !opts.dryRun)
+      throw new Error("A pinned commit or settings override needs a dry run");
+    let reviewer = opts.dryRun ? applySlackBenchmarkOverride(saved, opts.override) : saved;
+    // A benchmark replay reviews old commits, but the other repos' default branches have moved
+    // on: cross-repo impact stays off unless the run's override turns it on.
+    if (opts.pin && !opts.shadowId && opts.override?.crossRepoImpact === undefined) {
+      reviewer = { ...reviewer, crossRepoImpact: { ...reviewer.crossRepoImpact, enabled: false } };
+    }
     if (threadTs && !reviewer.channelId && !opts.dryRun)
       throw new Error("Pick a Slack channel for this reviewer first");
     const pr = parsePullUrl(url);
@@ -1007,7 +1138,15 @@ export class SlackReviewerService {
     let run: SlackReviewRun | undefined;
     await this.enqueue(
       opts.dryRun
-        ? { reviewer, pr, url, channelId: reviewer.channelId, dryRun: true }
+        ? {
+            reviewer,
+            pr,
+            url,
+            channelId: reviewer.channelId,
+            dryRun: true,
+            ...(opts.pin ? { pin: opts.pin } : {}),
+            ...(opts.pin && opts.shadowId ? { shadowId: opts.shadowId } : {}),
+          }
         : {
             reviewer,
             pr,
@@ -1060,6 +1199,9 @@ export class SlackReviewerService {
         pumpReviewLane(slots);
         if (!slots.running && !slots.waiting.length && this.lanes.get(reviewerId) === slots)
           this.lanes.delete(reviewerId);
+        // Shadow runs start only once the reviewer's live work is done.
+        if (!reviewerId.endsWith(SHADOW_LANE) && !this.lanes.has(reviewerId))
+          this.shadowService?.pump(reviewerId);
       });
     this.tasks.add(next);
     return next;
@@ -1098,10 +1240,12 @@ export class SlackReviewerService {
   }
 
   private enqueue(job: ReviewJob, done?: (run: SlackReviewRun) => void): Promise<void> {
-    const key = `${job.reviewer.id}:${slackReviewPullKey(job.pr)}${job.dryRun ? ":dry" : ""}`;
+    const key = `${job.reviewer.id}:${slackReviewPullKey(job.pr)}${job.dryRun ? ":dry" : ""}${job.pin ? `@${job.pin.headSha}` : ""}${job.shadowId ? `#${job.shadowId}` : ""}`;
     if (this.pending.has(key)) return this.pendingRuns.get(key) ?? Promise.resolve();
     const prKey = slackReviewPullKey(job.pr);
-    const limit = job.reviewer.maxConcurrentReviews;
+    // Shadow runs have a lane of their own, one at a time, so a live review never waits for one.
+    const lane = job.shadowId ? `${job.reviewer.id}${SHADOW_LANE}` : job.reviewer.id;
+    const limit = job.shadowId ? 1 : job.reviewer.maxConcurrentReviews;
     this.pending.add(key);
     const tracked = this.track({
       reviewerId: job.reviewer.id,
@@ -1122,7 +1266,7 @@ export class SlackReviewerService {
         sha: undefined,
       });
     }
-    const run = this.chain({ reviewerId: job.reviewer.id, key: prKey, limit }, async () => {
+    const run = this.chain({ reviewerId: lane, key: prKey, limit }, async () => {
       const trace = this.openTrace(
         { reviewerId: job.reviewer.id, pr: slackReviewPullLabel(job.pr), kind: "review" },
         tracked,
@@ -1135,8 +1279,10 @@ export class SlackReviewerService {
           job.channelId,
           job.messageTs,
         );
-        await this.remember(run, wasSaved ? job : undefined);
+        // Benchmark replays keep their own record, not a place in Recent reviews.
+        if (!job.pin) await this.remember(run, wasSaved ? job : undefined);
         done?.(run);
+        void this.afterLiveRun(job, run);
       } finally {
         await this.closeTrace(trace);
         this.pending.delete(key);
@@ -1168,6 +1314,7 @@ export class SlackReviewerService {
         ...(job.rereview ? { rereview: true } : {}),
         ...(job.retry ? { retry: true } : {}),
         ...(job.fullRereview ? { fullRereview: true } : {}),
+        ...(job.options ? { options: job.options } : {}),
         ...(job.force ? { force: true } : {}),
         at: new Date(this.now()).toISOString(),
       });
@@ -1184,7 +1331,7 @@ export class SlackReviewerService {
     job: ReviewJob,
     trace?: SlackReviewTraceRecorder,
   ): Promise<SlackReviewRun> {
-    const first = await this.review(job, trace);
+    const first = await runReview(this.pipeline, job, trace);
     if (first.outcome !== "failed" || job.dryRun || !first.reason || !first.retryable) {
       return first;
     }
@@ -1195,7 +1342,7 @@ export class SlackReviewerService {
     );
     await (this.deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))))(delay);
     trace?.note(`Retrying after a temporary failure: ${first.reason}`);
-    const second = await this.review({ ...job, retry: true }, trace);
+    const second = await runReview(this.pipeline, { ...job, retry: true }, trace);
     if (second.outcome === "failed") {
       await this.postText(job, `Reply *retry* in this thread to try again later.`);
     }
@@ -1282,41 +1429,14 @@ export class SlackReviewerService {
     return this.deps.now?.() ?? Date.now();
   }
 
-  /**
-   * A large PR reviewed in parts: post what one part found as soon as it finishes, so the thread
-   * shows every part, not only the merged result at the end. A reply that doesn't parse is left
-   * to the merged result to report.
-   */
-  private async sayPartDone(
-    job: ReviewJob,
-    index: number,
-    parts: CompactDiff[],
-    text: string,
-    settle: (text: string, shown: CompactDiff) => { findings: unknown[]; summary: string },
-  ): Promise<void> {
-    let settled: { findings: unknown[]; summary: string };
-    try {
-      settled = settle(text, parts[index]!);
-    } catch {
-      return;
-    }
-    const shown = parts[index]!;
-    await this.say(job, "partDone", {
-      part: `${index + 1} of ${parts.length}`,
-      files:
-        reviewPlural(shown.reviewed.length, "file") +
-        (shown.truncated.length ? ` (${shown.truncated.length} truncated)` : ""),
-      comments: reviewPlural(settled.findings.length, "comment"),
-      summary: slackReviewPartSummary(settled.summary),
-    });
-  }
-
   /** Post one status line in the job's thread. Returns the posted message's ts. */
   private async say(
     job: ReviewJob,
     template: keyof SlackReviewerStatusTemplates,
     vars: Record<string, string | number | undefined>,
     prefix = "",
+    /** Block Kit for the rendered text (the final reply's buttons); text only when undefined. */
+    blocksFor?: (text: string) => unknown[] | undefined,
   ): Promise<string | undefined> {
     if (!job.messageTs || job.dryRun) return undefined;
     const source = job.reviewer.status[template];
@@ -1335,22 +1455,29 @@ export class SlackReviewerService {
     ) {
       text += `\n_${quota}_`;
     }
-    return this.postText(job, `${prefix}${text}`);
+    return this.postText(job, `${prefix}${text}`, blocksFor?.(`${prefix}${text}`));
   }
 
-  private async postText(job: ReviewJob, text: string): Promise<string | undefined> {
+  private async postText(
+    job: Pick<ReviewJob, "reviewer" | "channelId" | "messageTs" | "dryRun">,
+    text: string,
+    blocks?: unknown[],
+  ): Promise<string | undefined> {
     if (!job.messageTs || job.dryRun) return undefined;
-    try {
-      const posted = await this.deps.slack.post(
+    const send = (withBlocks?: unknown[]) =>
+      this.deps.slack.post(
         job.channelId,
         text,
         job.messageTs,
         undefined,
         job.reviewer.postAs,
         undefined,
-        undefined,
+        withBlocks,
         LOCUS_REVIEWER_METADATA,
       );
+    try {
+      // Slack refusing the buttons (invalid_blocks, a missing scope) must not lose the reply.
+      const posted = blocks?.length ? await send(blocks).catch(() => send()) : await send();
       if (posted?.ts) {
         this.ownPosts.add(posted.ts);
         if (this.ownPosts.size > MAX_OWN_POSTS) {
@@ -1362,717 +1489,6 @@ export class SlackReviewerService {
       // A failed status line must not abort or repeat the review.
       return undefined;
     }
-  }
-
-  private async react(job: ReviewJob, name: string, remove = false): Promise<void> {
-    if (!job.reviewer.reactions || !job.messageTs || job.dryRun) return;
-    try {
-      await this.deps.slack.react(job.channelId, job.messageTs, name, { remove });
-    } catch {
-      /* already reacted / missing scope */
-    }
-  }
-
-  /** Take the "reviewing now" reaction (👀 in the classic set) off the post. */
-  private async unreactWorking(job: ReviewJob): Promise<void> {
-    const name = job.reviewer.reactionMap.working;
-    if (name) await this.react(job, name, true);
-  }
-
-  private async review(job: ReviewJob, trace?: SlackReviewTraceRecorder): Promise<SlackReviewRun> {
-    const { reviewer, pr } = job;
-    const label = slackReviewPullLabel(pr);
-    const base = {
-      reviewerId: reviewer.id,
-      pr: label,
-      url: job.url,
-      ...(job.dryRun ? { dryRun: true } : {}),
-    };
-    const finish = async (
-      run: Omit<SlackReviewRun, keyof typeof base | "at">,
-      sha?: string,
-      result?: { findings: SlackPriorFinding[]; summary: string },
-      /** A skip replied in the thread: keep listening there, and whether asking again overrides it. */
-      skipReply?: { overridable: boolean },
-    ): Promise<SlackReviewRun> => {
-      const full: SlackReviewRun = { ...base, ...run, at: new Date(this.now()).toISOString() };
-      if (job.dryRun) return full;
-      const state = await this.loadState();
-      const rs = reviewerStateFor(state, reviewer);
-      let dirty = false;
-      const key = slackReviewPullKey(pr);
-      if (sha && run.outcome !== "failed") {
-        const before = rs.reviewed[key];
-        // A skip keeps the last findings; a finished review replaces them (none left = clean).
-        const kept = result
-          ? result.findings.length
-            ? { findings: result.findings, findingsSha: sha, summary: result.summary }
-            : {}
-          : before?.findings?.length
-            ? {
-                findings: before.findings,
-                findingsSha: before.findingsSha ?? before.sha,
-                ...(before.summary ? { summary: before.summary } : {}),
-              }
-            : {};
-        const reviewedSha = result ? sha : (before?.reviewedSha ?? legacyReviewedSha(before));
-        rs.reviewed[key] = {
-          sha,
-          at: full.at,
-          outcome: run.outcome,
-          ...kept,
-          ...(reviewedSha ? { reviewedSha } : {}),
-          ...(before?.dismissed?.length ? { dismissed: before.dismissed } : {}),
-        };
-        const rounds = result ? slackReviewRounds(before) + 1 : before?.rounds;
-        if (rounds) rs.reviewed[key]!.rounds = rounds;
-        const keys = Object.keys(rs.reviewed);
-        for (const stale of keys.slice(0, Math.max(0, keys.length - MAX_REVIEWED_PER_REVIEWER))) {
-          delete rs.reviewed[stale];
-        }
-        dirty = true;
-      }
-      if (full.resultTs) {
-        const feedback = (rs.feedback ??= {});
-        feedback[full.resultTs] = { pr: label, at: full.at, up: 0, down: 0 };
-        const stale = Object.keys(feedback).slice(
-          0,
-          Math.max(0, Object.keys(feedback).length - MAX_FEEDBACK_PER_REVIEWER),
-        );
-        for (const row of stale) delete feedback[row];
-        dirty = true;
-      }
-      // Any reply in the thread (even a failure or skip) means the author may answer there.
-      if (job.messageTs && slackReviewerWatchesThreads(reviewer)) {
-        if (full.outcome !== "skipped") {
-          watchThread(rs, job, full.at, full.resultTs);
-          dirty = true;
-        } else if (skipReply) {
-          watchSkippedThread(rs, job, full.at, skipReply.overridable);
-          dirty = true;
-        }
-      }
-      if (dirty) await this.saveState().catch(() => undefined);
-      if (run.outcome === "failed" && reviewer.reactionMap.failed) {
-        await this.react(job, reviewer.reactionMap.failed);
-      }
-      return full;
-    };
-    /** `overridable`: "@Locus review again" in the thread reviews anyway (`force`). */
-    const skip = async (reason: string, sha?: string, overridable = false) => {
-      await this.say(job, "skipped", { reason, sha: sha?.slice(0, 7) });
-      return finish({ outcome: "skipped", reason }, sha, undefined, { overridable });
-    };
-
-    if (!slackReviewerRepoAllowed(reviewer, pr)) {
-      return finish({
-        outcome: "skipped",
-        reason: `${pr.owner}/${pr.repo} is not in this reviewer's repo list`,
-      });
-    }
-
-    const config = await this.store.loadConfig();
-    const pick = pickReviewProvider(config, reviewer);
-    if (!pick) {
-      await this.say(job, "failed", {
-        reason:
-          "no provider can run it. Enable an API provider with a key, or pick a CLI agent for this reviewer",
-      });
-      return finish({ outcome: "failed", reason: "no provider" });
-    }
-
-    let account: GitForgeAccount;
-    let pull: Awaited<ReturnType<SlackReviewerForge["getPull"]>>;
-    try {
-      account = await this.forgeAccount(config, pr);
-      pull = await this.forge.getPull(account, pr.owner, pr.repo, pr.number);
-    } catch (err) {
-      const reason = `couldn't read the PR (${errorText(err)})`;
-      await this.say(job, "failed", { reason });
-      return finish({ outcome: "failed", reason });
-    }
-
-    if (isFinishedPullState(pull.state) && !job.dryRun) {
-      // Merged or closed: stop watching its thread now rather than at the next state check.
-      const rs = reviewerStateFor(await this.loadState(), reviewer);
-      const prKey = slackReviewPullKey(pr);
-      for (const key of Object.keys(rs.threads ?? {})) {
-        if (key === prKey || key.startsWith(`${prKey}${SKIP_THREAD_KEY}`)) delete rs.threads![key];
-      }
-    }
-    if (!slackReviewerBaseAllowed(reviewer, pull.baseRef)) {
-      // Like the repo filter: another branch's PR is none of this reviewer's business, no reply.
-      return finish({
-        outcome: "skipped",
-        reason: `it targets \`${pull.baseRef}\`, not one of this reviewer's base branches`,
-      });
-    }
-    if (pull.state !== "open") {
-      // Nothing to ask for in a closed PR's thread, so it isn't watched.
-      await this.say(job, "skipped", {
-        reason: `it is ${pull.state}`,
-        sha: pull.headSha.slice(0, 7),
-      });
-      return finish({ outcome: "skipped", reason: `it is ${pull.state}` }, pull.headSha);
-    }
-    if (reviewer.skipDrafts && pull.draft && !job.dryRun && !job.force) {
-      return skip("it is a draft", pull.headSha, true);
-    }
-    const optOut = job.dryRun || job.force ? undefined : slackReviewOptOut(reviewer, pull);
-    // No head SHA recorded: once the label or marker is gone, the same commit can be reviewed.
-    if (optOut) return skip(optOut, undefined, true);
-    const state = await this.loadState();
-    const reviewerState = reviewerStateFor(state, reviewer);
-    if (!job.dryRun && (await dismissFromForge(this.ctx, reviewerState, job, pull.comments))) {
-      await this.saveState().catch(() => undefined);
-    }
-    const prior = reviewerState.reviewed[slackReviewPullKey(pr)];
-    // Only a review that ran to the end counts: a draft or opt-out skip at this commit doesn't.
-    const lastReviewed = prior?.reviewedSha ?? legacyReviewedSha(prior);
-    // Explicit requests to review this commit bypass the usual head-SHA and follow-up checks.
-    if (!job.dryRun && !job.retry && !job.force && !job.fullRereview && lastReviewed) {
-      if (lastReviewed === pull.headSha && job.rereview) {
-        return skip(
-          `no new commits since \`${lastReviewed.slice(0, 7)}\`. Push the fixes, then ask again, or say "full re-review" to review the whole PR again`,
-          lastReviewed,
-          true,
-        );
-      }
-      if (lastReviewed === pull.headSha || (!reviewer.rereviewOnNewCommits && !job.rereview)) {
-        return skip(`already reviewed at \`${lastReviewed.slice(0, 7)}\``, lastReviewed, true);
-      }
-    }
-    const dismissed = prior?.dismissed ?? [];
-    /** Earlier reviews of this PR that ran to the end: picks 💬 / 💬+1 / 💬+2 in round-based maps. */
-    const round = slackReviewRounds(prior);
-    // Follow-up: hand the model the earlier findings so it can say which were fixed. Dismissed
-    // ones are settled already, so they neither go back to the model nor count as open.
-    const priorFindings =
-      prior?.findings?.length && (prior.findingsSha ?? prior.sha) !== pull.headSha
-        ? prior.findings.filter(
-            (row) =>
-              !dismissed.some(
-                (old) => old.path === row.path && old.line === row.line && old.body === row.body,
-              ),
-          )
-        : [];
-
-    const checkoutMode = reviewer.cloneRepo ? (pick.cli ? "cli" : "tools") : undefined;
-    let system = buildSlackReviewSystem(reviewer, config.skills, { checkout: checkoutMode });
-
-    // Context the diff alone doesn't carry: CI, the issues the PR closes, and the repo's rules.
-    const ci = reviewer.ciContext ? summarizeSlackReviewChecks(pull.checks) : undefined;
-    const issues = reviewer.linkedIssues
-      ? await readLinkedIssues(this.forge, account, pr, pull.body)
-      : "";
-    const ciLogs =
-      ci?.failing.length && reviewer.ciLogs ? await readCiLogs(this.forge, account, pr, pull) : "";
-    const discussion = reviewer.prDiscussion ? buildSlackReviewDiscussion(pull.comments) : "";
-    const repoNotes = reviewer.learnFromDismissals
-      ? buildSlackReviewRepoNotes(
-          reviewerState.repoNotes?.[slackRepoNotesKey(pr)],
-          pull.files.map((row) => row.path),
-        )
-      : "";
-    let guidelineFiles = reviewer.repoGuidelines
-      ? await guidelinesFromForge(this.forge, account, pr, pull.baseRef)
-      : [];
-    const pathPrompts = buildSlackReviewPathPrompts(
-      slackReviewPathPrompts(
-        reviewer,
-        pull.files.map((row) => row.path),
-      ),
-      { skills: config.skills, reviewerPrompt: reviewer.prompt },
-    );
-    const contextChars =
-      pathPrompts.length +
-      (ci?.line.length ?? 0) +
-      issues.length +
-      Math.min(ciLogs.length, SLACK_REVIEW_CI_LOGS_MAX + 400) +
-      discussion.length +
-      repoNotes.length +
-      (guidelineFiles.length ? buildSlackReviewGuidelines(guidelineFiles, pull.baseRef).length : 0);
-    const cliLimit = this.deps.cliPromptLimit ?? cliPromptCharLimit(process.platform);
-    let budget = slackReviewDiffBudget(
-      reviewer,
-      pick.cli
-        ? {
-            promptLimit: cliLimit,
-            // System prompt, capped description, extra context, headers, fences, and the CLI's
-            // own preamble.
-            reservedChars: system.length + SLACK_REVIEW_DESCRIPTION_MAX + contextChars + 2_000,
-          }
-        : undefined,
-    );
-
-    // Follow-up after new commits: send only what changed since the last finished review, when
-    // the forge can say so and the head moved forward (no force-push).
-    const sinceSha =
-      reviewer.incrementalRereview && !job.dryRun && !job.fullRereview ? lastReviewed : undefined;
-    let incremental: { since: string; files: typeof pull.files } | undefined;
-    if (sinceSha && sinceSha !== pull.headSha && this.forge.compareCommits) {
-      const files = await this.forge
-        .compareCommits(account, pr.owner, pr.repo, sinceSha, pull.headSha)
-        .catch(() => undefined);
-      if (files?.length) incremental = { since: sinceSha, files };
-    }
-    const planDiff = (b: typeof budget) => {
-      let planned = compactPullDiff(pull.files, b);
-      // A PR over budget may be split into parts, one model call each, instead of listing files.
-      let plannedParts: ReturnType<typeof planSlackReviewParts> = [];
-      if (incremental) {
-        const step = compactPullDiff(incremental.files, b);
-        // Inline comments can go on any line the whole PR diff shows, not just the new commits.
-        const commentable = compactPullDiff(pull.files, {
-          ...b,
-          unlimitedTokens: true,
-        }).commentable;
-        planned = { ...step, commentable };
-      } else if (
-        reviewer.splitLargePrs &&
-        planned.omitted.length &&
-        // A CLI agent's prompt is capped by its command line even with No token limits.
-        (!reviewer.unlimitedTokens || pick.cli)
-      ) {
-        plannedParts = planSlackReviewParts(pull.files, b);
-        if (plannedParts.length > 1) {
-          const commentable = new Map<string, Set<number>>();
-          for (const part of plannedParts) {
-            for (const [path, lines] of part.commentable) commentable.set(path, lines);
-          }
-          const last = plannedParts.at(-1)!;
-          planned = {
-            ...plannedParts[0]!,
-            reviewed: plannedParts.flatMap((part) => part.reviewed),
-            truncated: plannedParts.flatMap((part) => part.truncated),
-            omitted: last.omitted,
-            commentable,
-          };
-        } else {
-          plannedParts = [];
-        }
-      }
-      return { diff: planned, parts: plannedParts };
-    };
-    let { diff, parts } = planDiff(budget);
-    if (incremental && !diff.reviewed.length) {
-      return skip(
-        `only generated, lockfile, binary, or deleted files changed since \`${incremental.since.slice(0, 7)}\``,
-        pull.headSha,
-      );
-    }
-    const anchorOf: SlackFindingAnchor = slackDiffAnchors(pull.files);
-    if (!diff.reviewed.length) {
-      return skip(
-        "no reviewable changes (only generated, lockfile, binary, or deleted files)",
-        pull.headSha,
-      );
-    }
-
-    const pullInfo = {
-      owner: pr.owner,
-      repo: pr.repo,
-      number: pr.number,
-      title: pull.title,
-      author: pull.author,
-      baseRef: pull.baseRef,
-      headRef: pull.headRef,
-      body: pull.body,
-    };
-    const buildUser = (partIndex?: number) => {
-      const shown = partIndex === undefined ? diff : parts[partIndex]!;
-      const userBase = buildSlackReviewUserMessage(pullInfo, shown, {
-        ...(incremental ? { incrementalSince: incremental.since } : {}),
-        ...(ci?.line ? { ci: ci.line } : {}),
-        ...(ciLogs ? { ciLogs } : {}),
-        ...(issues ? { issues } : {}),
-        ...(guidelineFiles.length
-          ? { guidelines: buildSlackReviewGuidelines(guidelineFiles, pull.baseRef) }
-          : {}),
-        ...(repoNotes ? { repoNotes } : {}),
-        ...(discussion ? { discussion } : {}),
-        ...(partIndex !== undefined ? { part: slackReviewPartNote(partIndex, parts) } : {}),
-        ...(pathPrompts ? { pathPrompts } : {}),
-      });
-      const followUp =
-        priorFindings.length || dismissed.length
-          ? buildSlackReviewFollowUp(
-              {
-                sha: prior!.findingsSha ?? prior!.sha,
-                summary: prior!.summary,
-                findings: priorFindings,
-              },
-              { incremental: Boolean(incremental), dismissed },
-            )
-          : "";
-      return followUp ? `${userBase}\n\n${followUp}` : userBase;
-    };
-    if (pick.cli) {
-      // The diff budget above is an estimate (the omitted-file list, earlier findings and the
-      // CLI's preamble aren't in it). Measure the prompt the CLI will get, and shrink the diff
-      // until it fits the command line instead of failing the review.
-      const promptOver = () =>
-        Math.max(
-          ...(parts.length ? parts.map((_part, i) => buildUser(i)) : [buildUser()]).map((text) =>
-            slackReviewCliPromptChars(system, text),
-          ),
-        ) - cliLimit;
-      for (let attempt = 0, over = promptOver(); over > 0 && attempt < 5; attempt++) {
-        const maxDiffChars = Math.max(1_000, budget.maxDiffChars - over - 1_000);
-        if (maxDiffChars === budget.maxDiffChars) break;
-        budget = {
-          ...budget,
-          maxDiffChars,
-          maxFileChars: Math.min(budget.maxFileChars, maxDiffChars),
-        };
-        ({ diff, parts } = planDiff(budget));
-        over = promptOver();
-      }
-    }
-    let user = parts.length ? buildUser(0) : buildUser();
-    // CLI agents may run on their own default model; say so instead of printing nothing.
-    const modelLabel = pick.model || `${pick.provider.name} default`;
-    trace?.setModel(modelLabel);
-    const filesLabel =
-      reviewPlural(diff.reviewed.length, "file") +
-      (incremental ? ` changed since ${incremental.since.slice(0, 7)}` : "") +
-      (diff.ignored.length ? ` (${diff.ignored.length} generated/lockfile skipped)` : "") +
-      (diff.omitted.length ? ` (${diff.omitted.length} over budget)` : "") +
-      (parts.length ? ` in ${parts.length} parts` : "");
-    const marks = reviewer.reactionMap;
-    if (marks.pickup) await this.react(job, marks.pickup);
-    if (marks.working) await this.react(job, marks.working);
-    await this.say(job, "started", {
-      model: modelLabel,
-      provider: pick.provider.name,
-      files: filesLabel,
-      tokens: (parts.length
-        ? parts.reduce((sum, _part, i) => sum + estimateTokens(system + buildUser(i)), 0)
-        : estimateTokens(system + user)
-      ).toLocaleString("en-US"),
-      checkout: checkoutMode ? ", with the repo checked out to check callers and tests" : "",
-      title: pull.title,
-      author: pull.author,
-      sha: pull.headSha.slice(0, 7),
-    });
-
-    // Clone the PR head so the model can check the change against the code around it. A failed
-    // clone is not a failed review: it falls back to the diff and says so in the usage line.
-    let checkout: ReviewCheckout | undefined;
-    let checkoutNote = "";
-    if (checkoutMode) {
-      try {
-        checkout = await (this.deps.checkout ?? cloneReviewCheckout)({
-          parentDir: this.checkoutsDir,
-          account,
-          pr,
-          headSha: pull.headSha,
-          headRef: pull.headRef,
-        });
-        // Bitbucket Cloud reports a short hash: a checkout that starts with it is the same commit.
-        if (checkout.sha && pull.headSha && !checkout.sha.startsWith(pull.headSha)) {
-          checkoutNote = `checked out ${checkout.sha.slice(0, 7)}, not ${pull.headSha.slice(0, 7)}`;
-        }
-      } catch (err) {
-        checkoutNote = `diff only, clone failed: ${errorText(err).slice(0, 120)}`;
-        system = buildSlackReviewSystem(reviewer, config.skills);
-      }
-    }
-    if (reviewer.repoGuidelines && !guidelineFiles.length && checkout && !pick.cli) {
-      // The forge couldn't read them: take the ones this PR doesn't touch from the clone, which
-      // match the base branch. A CLI agent reads the clone itself, and its prompt is already
-      // sized to fit its command line.
-      guidelineFiles = await guidelinesFromCheckout(
-        checkout.dir,
-        new Set(pull.files.map((row) => row.path)),
-      );
-      if (guidelineFiles.length) user = parts.length ? buildUser(0) : buildUser();
-    }
-
-    // A split PR is several reviews in one: each part may keep the reviewer's comment cap.
-    const capReviewer = {
-      ...reviewer,
-      maxComments: slackReviewCommentCap(reviewer.maxComments, parts.length),
-    };
-    const partSettle = (text: string, shown: CompactDiff) =>
-      settleSlackReview(parseSlackReviewResult(text), shown, reviewer, { dismissed, anchorOf });
-    const started = this.now();
-    const texts: string[] = [];
-    let lookups = 0;
-    let capped = false;
-    /** Files the serious findings point at, read from the clone before it goes, for `verifyFindings`. */
-    let verifySources = new Map<string, string>();
-    const usage: TokenUsage & { cacheWriteTokens?: number } = { inputTokens: 0, outputTokens: 0 };
-    try {
-      const users = parts.length ? parts.map((_part, i) => buildUser(i)) : [user];
-      if (checkoutNote) trace?.note(checkoutNote);
-      for (const [index, partUser] of users.entries()) {
-        if (users.length > 1) trace?.note(`Part ${index + 1} of ${users.length}`);
-        trace?.prompt(partUser);
-        const out = await runReviewModel(this.complete, {
-          reviewer,
-          pick,
-          system,
-          user: partUser,
-          checkout,
-          usage,
-          trace,
-        });
-        texts.push(out.text);
-        lookups += out.lookups;
-        capped = capped || out.capped;
-        if (users.length > 1) await this.sayPartDone(job, index, parts, out.text, partSettle);
-      }
-      if (reviewer.verifyFindings && checkout) {
-        verifySources = await verifySourcesFromCheckout(checkout.dir, texts).catch(
-          () => new Map<string, string>(),
-        );
-      }
-    } catch (err) {
-      await this.unreactWorking(job);
-      const message = errorText(err);
-      // No CLI sandbox won't pass on a retry, whatever words its reason uses ("network").
-      const noSandbox = err instanceof ReviewSandboxError;
-      const reason = modelCallFailure(err);
-      trace?.note(`Failed: ${reason}`);
-      // A rate limit or quota error is when the provider's usage matters most.
-      const providerUsage = (await this.quota.line(pick.provider, config)) ?? "";
-      await this.say(job, "failed", { reason, model: modelLabel, providerUsage });
-      return finish({
-        outcome: "failed",
-        reason,
-        model: modelLabel,
-        usage,
-        ...(isTransientReviewError(message) && !job.retry && !noSandbox ? { retryable: true } : {}),
-      });
-    } finally {
-      await checkout?.dispose().catch(() => undefined);
-      await this.deps.budgets
-        ?.record(
-          { id: `slack-reviewer:${reviewer.id}`, providerId: pick.provider.id, model: pick.model },
-          usage,
-          config,
-        )
-        .catch(() => undefined);
-    }
-    let usd = estimateUsd(usage, resolveUsageRates(pick.provider, pick.model));
-    const notes = [
-      checkoutNote,
-      capped ? `stopped reading at the $${reviewer.maxCostUsd.toFixed(2)} cost cap` : "",
-    ].filter(Boolean);
-    // Read after the model call, so it includes this review's spend where the vendor is quick.
-    const providerUsage = (await this.quota.line(pick.provider, config)) ?? "";
-    const usageLineNow = () =>
-      formatSlackReviewUsage({
-        model: modelLabel,
-        ...usage,
-        usd,
-        elapsedMs: this.now() - started,
-        ...(checkout && !pick.cli ? { lookups } : {}),
-        ...(notes.length ? { note: notes.join(" · ") } : {}),
-        providerUsage,
-      });
-    let usageLine = usageLineNow();
-
-    let settled: ReturnType<typeof settleSlackReview>;
-    let progress = "";
-    let resolvedPrior: SlackPriorFinding[] = [];
-    try {
-      const parsed = mergeSlackReviewResults(
-        texts.map((text): SlackReviewResult => parseSlackReviewResult(text)),
-      );
-      settled = settleSlackReview(parsed, diff, capReviewer, { dismissed, anchorOf });
-      resolvedPrior = (parsed.previous ?? [])
-        .filter((row) => row.resolved)
-        .flatMap((row) => (priorFindings[row.id - 1] ? [priorFindings[row.id - 1]!] : []));
-      progress = formatSlackRereviewProgress(priorFindings.length, parsed.previous);
-    } catch (err) {
-      await this.unreactWorking(job);
-      const reason = errorText(err);
-      await this.say(job, "failed", { reason, model: modelLabel, usage: usageLine, providerUsage });
-      return finish({ outcome: "failed", reason, model: modelLabel, usage, usd });
-    }
-
-    // Second look at blocker / major findings before they are posted. Never fails the review.
-    let verification: SlackReviewVerification | undefined;
-    if (reviewer.verifyFindings && slackFindingsToVerify(settled.findings).length) {
-      if (reviewer.maxCostUsd > 0 && usd !== undefined && usd >= reviewer.maxCostUsd) {
-        notes.push("not verified: at the cost cap");
-      } else {
-        const checked = await verifyReviewFindings(
-          { complete: this.complete, budgets: this.deps.budgets },
-          {
-            reviewer,
-            config,
-            pick,
-            findings: settled.findings,
-            files: pull.files,
-            sources: verifySources,
-            pull: { owner: pr.owner, repo: pr.repo, number: pr.number, title: pull.title },
-            trace,
-          },
-        );
-        verification = checked.verification;
-        addUsage(usage, checked.usage);
-        if (checked.usd !== undefined) usd = (usd ?? 0) + checked.usd;
-        notes.push(
-          formatSlackVerifyNote(verification) +
-            (checked.model !== pick.model && checked.model ? ` (${checked.model})` : ""),
-        );
-        if (!verification.failed) {
-          // Numbers, inline/body split and the verdict all follow from what is left.
-          settled = settleSlackReview(
-            { verdict: settled.verdict, summary: settled.summary, comments: checked.comments },
-            diff,
-            capReviewer,
-            { anchorOf },
-          );
-        }
-      }
-      usageLine = usageLineNow();
-    }
-
-    const count = settled.findings.length;
-    let outcome: SlackReviewOutcome =
-      settled.verdict === "request_changes"
-        ? reviewer.forgeMode === "verdict"
-          ? "changesRequested"
-          : "commented"
-        : count
-          ? "commented"
-          : reviewer.forgeMode === "verdict"
-            ? "approved"
-            : "clean";
-    let summary = settled.summary;
-    if (outcome === "approved" && reviewer.holdApprovalOnFailingCi && ci?.failing.length) {
-      // No findings, but CI is red: say so instead of approving over it.
-      outcome = "clean";
-      summary =
-        `Not approving while CI is failing (${ci.failing.slice(0, 3).join(", ")}${ci.failing.length > 3 ? ", …" : ""}). ${summary}`.trim();
-    }
-    const reviewResult = {
-      findings: settled.findings,
-      summary,
-    };
-
-    const checkedRun = {
-      ...(verification ? { verification } : {}),
-      ...(resolvedPrior.length ? { resolved: resolvedPrior.length } : {}),
-    };
-    if (job.dryRun) {
-      return finish({
-        outcome,
-        model: modelLabel,
-        usage,
-        usd,
-        comments: count,
-        ...reviewResult,
-        ...checkedRun,
-      });
-    }
-
-    if (reviewer.forgeMode !== "none") {
-      const event: PostReviewInput["event"] =
-        reviewer.forgeMode === "verdict"
-          ? outcome === "approved"
-            ? "APPROVE"
-            : outcome === "changesRequested"
-              ? "REQUEST_CHANGES"
-              : "COMMENT"
-          : "COMMENT";
-      const footer = [
-        `Automated review by Locus (${modelLabel}) of ${label} at ${pull.headSha.slice(0, 7)}${incremental ? `, changes since ${incremental.since.slice(0, 7)}` : ""}${checkout ? ", with the repo checked out" : ""}`,
-        ...(count ? ['Reply "won\'t fix #n" in the Slack thread to dismiss a finding'] : []),
-      ];
-      try {
-        await postReviewWithFallback(this.forge, account, pr, {
-          event,
-          // Part summaries are one per line: keep them apart in Markdown too.
-          summary: parts.length ? summary.replace(/\n/g, "\n\n") : summary,
-          inline: settled.inline,
-          general: settled.general,
-          footer,
-          progress: progress.trim(),
-          suggestionStyle: suggestionStyle(account),
-          inlineComments: forgePostsInlineComments(account),
-        });
-        if (
-          reviewer.resolveFixedThreads &&
-          resolvedPrior.length &&
-          this.forge.resolveReviewThreads
-        ) {
-          // Fixed since the last review: close those comment threads so the PR shows what's left.
-          await this.forge
-            .resolveReviewThreads(
-              account,
-              pr.owner,
-              pr.repo,
-              pr.number,
-              slackResolvedThreadPicker(resolvedPrior),
-            )
-            .catch(() => 0);
-        }
-      } catch (err) {
-        await this.unreactWorking(job);
-        const reason = `the review was written but posting it to the PR failed (${errorText(err)})`;
-        await this.say(job, "failed", {
-          reason,
-          model: modelLabel,
-          usage: usageLine,
-          providerUsage,
-        });
-        return finish({
-          outcome: "failed",
-          reason,
-          model: modelLabel,
-          usage,
-          usd,
-          comments: count,
-        });
-      }
-    } else if (outcome === "changesRequested") {
-      outcome = "commented";
-    }
-
-    await this.unreactWorking(job);
-    const done = slackReviewOutcomeReaction(outcome, reviewer.reactionMap, round);
-    if (done) await this.react(job, done);
-    const resultTs = await this.say(
-      job,
-      outcome as keyof SlackReviewerStatusTemplates,
-      {
-        comments: reviewPlural(count, "comment"),
-        // Part summaries go one per line under the headline.
-        summary: parts.length && summary.includes("\n") ? `\n${summary}` : summary,
-        findings: formatSlackReviewFindings(settled.findings),
-        progress,
-        usage: usageLine,
-        providerUsage,
-        model: modelLabel,
-        provider: pick.provider.name,
-        title: pull.title,
-        author: pull.author,
-        sha: pull.headSha.slice(0, 7),
-      },
-      slackReviewAuthorMention(reviewer, pull.author),
-    );
-    return finish(
-      {
-        outcome,
-        model: modelLabel,
-        usage,
-        usd,
-        comments: count,
-        ...reviewResult,
-        ...checkedRun,
-        ...(resultTs ? { resultTs } : {}),
-      },
-      pull.headSha,
-      {
-        findings: slackPriorFindings(settled.findings, anchorOf),
-        summary,
-      },
-    );
   }
 }
 
@@ -2092,16 +1508,4 @@ function autoReviewFingerprint(rs: {
     .map(([key, row]) => `${key}:${row.ready ? 1 : 0}:${row.updatedAt ?? ""}`)
     .sort()
     .join("|");
-}
-
-/** Length of the single prompt a CLI agent gets for this review (see oneShotCliPrompt). */
-function slackReviewCliPromptChars(system: string, user: string): number {
-  return oneShotCliPrompt(
-    {
-      system,
-      messages: [{ id: "measure", role: "user", content: user, createdAt: "" }],
-    },
-    // The longer preamble (a checkout to read), so either way the prompt fits.
-    { readWorkspace: true },
-  ).length;
 }

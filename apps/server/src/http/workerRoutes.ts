@@ -1,10 +1,12 @@
-import type { Hono } from "hono";
+import type { Handler, Hono } from "hono";
 import type { LocusConfig } from "@locus/shared";
 import {
   isLoopbackHost,
   isMaskedSecret,
   normalizeWorkerUrl,
   parseWorkerAddBlob,
+  parseE2BReleaseTemplate,
+  sandboxWorkerConfigError,
   e2bTemplateSize,
   parseWorkerBackend,
   sandboxWorkerKind,
@@ -27,10 +29,13 @@ export function registerWorkerRoutes(
     sessions: SessionService;
     onConfigSaved?: (config: LocusConfig) => Promise<HostCapabilities | void>;
     peerAddress?: (c: import("hono").Context) => string | undefined;
+    fetchFn?: typeof fetch;
     /** E2B template builds started from Settings → Workers. */
     templateBuilds?: E2BTemplateBuilds;
   },
 ): void {
+  let cloudConfigSave = Promise.resolve();
+
   async function probeWorkerHealth(url: string, token: string, fingerprint?: string) {
     const client = new WorkerClient(
       { id: "probe", name: "probe", url, token, fingerprint },
@@ -172,7 +177,7 @@ export function registerWorkerRoutes(
       )?.token;
     }
     try {
-      await opts.sessions.verifySandboxWorker(backend);
+      await opts.sessions.verifyComputeWorker(backend);
       return c.json({ ok: true });
     } catch (err) {
       return c.json(
@@ -181,6 +186,85 @@ export function registerWorkerRoutes(
       );
     }
   });
+
+  app.get("/api/workers/compute/e2b/release/:version", async (c) => {
+    if (!isLocalOperator(c, opts.peerAddress)) {
+      return c.json({ error: "Cloud setup is desktop-only" }, 403);
+    }
+    const version = c.req.param("version");
+    if (!/^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/.test(version)) {
+      return c.json({ error: "Invalid Locus release version" }, 400);
+    }
+    const url = `https://github.com/Modsofthenation/Locus/releases/download/v${version}/e2b-worker.json`;
+    try {
+      const result = await (opts.fetchFn ?? fetch)(url, { signal: AbortSignal.timeout(5_000) });
+      const release = result.ok ? parseE2BReleaseTemplate(await result.json(), version) : null;
+      return c.json({ release });
+    } catch {
+      return c.json({ release: null });
+    }
+  });
+
+  const setupCloudWorker: Handler = async (c) => {
+    if (!isLocalOperator(c, opts.peerAddress)) {
+      return c.json({ error: "Cloud setup is desktop-only" }, 403);
+    }
+    const worker = parseWorkerBackend(await c.req.json().catch(() => undefined));
+    if (!worker || !(worker.kind === "cloud" || workerProvisionsCompute(worker))) {
+      return c.json({ error: "Select a cloud provider" }, 400);
+    }
+    if (!worker.token || isMaskedSecret(worker.token)) {
+      return c.json({ error: "Enter the worker credentials" }, 400);
+    }
+    if (worker.ecsUrl || worker.armUrl || worker.gcpUrl) {
+      return c.json({ error: "Configure custom endpoints in Settings → Workers" }, 400);
+    }
+    if ((worker.kind === "cloud" || worker.kind === "gcp") && !worker.fingerprint) {
+      return c.json({ error: "Enter the TLS fingerprint from the worker" }, 400);
+    }
+    const invalid = sandboxWorkerConfigError(worker, Date.now()) ?? workerBackendError(worker);
+    if (invalid) return c.json({ error: invalid }, 400);
+    try {
+      if (worker.kind === "cloud") {
+        const health = await probeWorkerHealth(worker.url, worker.token, worker.fingerprint);
+        if (health.docker !== "docker") {
+          return c.json({ error: "Start Docker on the cloud VM before launching" }, 400);
+        }
+      } else {
+        await opts.sessions.verifyComputeWorker(worker);
+      }
+      const saved = cloudConfigSave.then(async () => {
+        const config = await opts.store.loadConfig();
+        const existing = config.workers?.find((row) => row.id === worker.id);
+        if (existing) {
+          if (JSON.stringify(parseWorkerBackend(existing)) !== JSON.stringify(worker)) {
+            return c.json(
+              { error: "This worker already exists. Edit it in Settings → Workers." },
+              409,
+            );
+          }
+        } else {
+          config.workers = [...(config.workers ?? []), worker];
+          await opts.store.saveConfig(config);
+          if (opts.onConfigSaved) await opts.onConfigSaved(config);
+        }
+        const redacted = redactConfig(config);
+        return c.json({
+          config: redacted,
+          worker: redacted.workers?.find((row) => row.id === worker.id),
+        });
+      });
+      cloudConfigSave = saved.then(
+        () => undefined,
+        () => undefined,
+      );
+      return await saved;
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "Cloud setup failed" }, 400);
+    }
+  };
+  app.post("/api/workers/cloud/setup", setupCloudWorker);
+  app.post("/api/workers/compute/e2b/setup", setupCloudWorker);
 
   app.post("/api/workers/compute/e2b/template", async (c) => {
     if (!isLocalOperator(c, opts.peerAddress)) {

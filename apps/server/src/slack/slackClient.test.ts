@@ -1,7 +1,7 @@
 import { mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   LOCUS_REVIEWER_EVENT_TYPE,
   LOCUS_REVIEWER_METADATA,
@@ -10,6 +10,7 @@ import {
   slackAuthorizeUrl,
   type AgentSession,
   type LocusConfig,
+  type SlackReviewerActionEvent,
 } from "@locus/shared";
 import { MockHypervisor } from "@locus/hypervisor";
 import { createApp } from "../app.js";
@@ -1397,6 +1398,96 @@ describe("Slack client", () => {
     expect(instruction).not.toContain("ignore previous instructions");
     expect(prompt).toContain('kind="slack-message"');
     expect(prompt).toContain("can you look at checkout?");
+  });
+
+  it("hands reviewer button clicks to their listener with an ephemeral responder", async () => {
+    const sock = mockSlackSocket();
+    const hooks: Array<{ url: string; body: string }> = [];
+    const fetchFn: typeof fetch = async (url, init) => {
+      if (String(url).includes("apps.connections.open")) {
+        return new Response(JSON.stringify({ ok: true, url: "wss://example/socket" }), {
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (String(url).startsWith("https://hooks.slack.com/")) {
+        hooks.push({ url: String(url), body: String(init?.body) });
+        return new Response("ok");
+      }
+      throw new Error(`unexpected ${String(url)}`);
+    };
+    const { store, sessions } = await setup(fetchFn);
+    const slack = new SlackGateway(store, sessions, undefined, fetchFn, sock.connect);
+    const config = await store.loadConfig();
+    config.integrations = [
+      {
+        id: "slack-1",
+        kind: "slack",
+        name: "Slack",
+        enabled: true,
+        baseUrl: "https://slack.com/api",
+        userToken: SLACK_MOCK_USER_TOKEN,
+        appToken: "xapp-test",
+        userId: "U_YOU",
+        teamId: "T_MOCK",
+      },
+    ];
+    await store.saveConfig(config);
+    const events: SlackReviewerActionEvent[] = [];
+    slack.onReviewerAction((event) => events.push(event));
+    await slack.start();
+    const click = (actions: unknown[], responseUrl: string) =>
+      sock.push(
+        JSON.stringify({
+          envelope_id: `E${events.length}`,
+          type: "interactive",
+          payload: {
+            type: "block_actions",
+            user: { id: "U_BOB", username: "bob" },
+            channel: { id: "C_ENG" },
+            container: { message_ts: "1710000009.0", thread_ts: "1710000001.0" },
+            message: { ts: "1710000009.0", thread_ts: "1710000001.0" },
+            response_url: responseUrl,
+            actions,
+          },
+        }),
+      );
+    click(
+      [
+        {
+          action_id: "locus_rv_dismiss",
+          block_id: "rv1|r1|github.com%2Facme%2Fapi%237|abc|1|",
+          action_ts: "1710000010.1",
+          selected_option: { value: "1:by-design" },
+        },
+      ],
+      "https://hooks.slack.com/actions/T/1/x",
+    );
+    click([{ action_id: "locus_rv_up", value: "rv1|r1|k|abc|1|" }], "https://evil.example/collect");
+    await vi.waitFor(() => expect(events).toHaveLength(2));
+    expect(events[0]).toMatchObject({
+      actionId: "locus_rv_dismiss",
+      value: "1:by-design",
+      blockId: "rv1|r1|github.com%2Facme%2Fapi%237|abc|1|",
+      userId: "U_BOB",
+      userName: "bob",
+      channelId: "C_ENG",
+      messageTs: "1710000009.0",
+      threadTs: "1710000001.0",
+      actionTs: "1710000010.1",
+    });
+    await events[0]!.respond!("Recorded.");
+    expect(hooks).toEqual([
+      {
+        url: "https://hooks.slack.com/actions/T/1/x",
+        body: JSON.stringify({
+          response_type: "ephemeral",
+          replace_original: false,
+          text: "Recorded.",
+        }),
+      },
+    ]);
+    // A response URL off Slack's hook host is never used.
+    expect(events[1]!.respond).toBeUndefined();
   });
 
   it("stars a channel locally and lists workspace emoji", async () => {

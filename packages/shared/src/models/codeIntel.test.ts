@@ -287,7 +287,7 @@ describe("harness wiring", () => {
     expect(SUPERVISED_ALWAYS_ASK as readonly string[]).toContain("code_rename");
     expect(
       foldCodingVerifyFlags([{ name: "code_rename", arguments: { path: "src/a.ts" } }]),
-    ).toEqual({ mutated: true, verified: false });
+    ).toEqual({ mutated: true, verified: false, verifyFailed: false });
   });
 
   it("allowlists accept code-intel names", () => {

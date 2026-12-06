@@ -42,6 +42,22 @@ export class GcpComputeBackend implements ComputeBackend {
     return quoteCloudSize(backend, size, "GCP");
   }
 
+  async verify(backend: WorkerBackend): Promise<void> {
+    const template = backend.instanceTemplate ?? "";
+    const path = template.replace(
+      /^https:\/\/(?:www\.googleapis\.com|compute\.googleapis\.com)\/compute\/v1\//,
+      "",
+    );
+    if (
+      !/^projects\/[a-z0-9-]+\/(?:global|regions\/[a-z0-9-]+)\/instanceTemplates\/[a-z0-9-]+$/.test(
+        path,
+      )
+    ) {
+      throw new Error("Enter a Compute Engine instance template name or resource path");
+    }
+    await this.compute(backend, "GET", `/compute/v1/${path}`);
+  }
+
   async provision(req: ProvisionRequest): Promise<ComputeHandle> {
     const quoted = this.quote(req.backend, req.size);
     const token = randomWorkerToken();
@@ -141,6 +157,8 @@ export class GcpComputeBackend implements ComputeBackend {
       : `${base}${path.startsWith("/") ? path : `/${path}`}`;
     const res = await this.fetchFn(url, {
       method,
+      redirect: "error",
+      signal: AbortSignal.timeout(15_000),
       headers: {
         authorization: `Bearer ${access}`,
         "content-type": "application/json",

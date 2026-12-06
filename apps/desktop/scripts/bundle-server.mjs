@@ -147,6 +147,12 @@ export async function bundleControlPlane(
   );
 
   await copyRipgrep(dirname(outfile));
+  // The Slack reviewer's TypeScript language server runs as its own (sandboxed) process, so it
+  // ships as a plain script beside the bundle (`reviewLanguageServers.ts` looks for it there).
+  await cp(
+    join(repoRoot, "apps/server/src/slack/reviewTsServer.mjs"),
+    join(dirname(outfile), "reviewTsServer.mjs"),
+  );
   return outfile;
 }
 

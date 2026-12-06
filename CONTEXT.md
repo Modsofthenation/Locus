@@ -44,7 +44,11 @@ The start-up plan a **Guest** reports while it comes up (`boot.progress` events,
 
 ## Sample task
 
-`POST /api/sample-task`: a bundled repo with one failing test, reset under `<LOCUS_HOME>/samples/sum`, and a Host agent on a new git worktree of it. The first-run answer when nothing is linked; the first-task card otherwise suggests work on the user's own repo or folder.
+`POST /api/sample-task`: a bundled repo whose receipt page (`index.html`, cart logic in its `<script id="cart">` block, `cart.test.js` under `node --test`) shows the wrong total, reset under `<LOCUS_HOME>/samples/receipt`, and a Host agent on a new git worktree of it. With `race: true` (the desktop default) that agent is a promptless parent and `SAMPLE_RACE_SIZE` racers branch worktrees from it through `spawnWorkers`; if they cannot start, the parent runs the prompt alone. Sample chats (titles from `SAMPLE_TASK_TITLE` / `SAMPLE_RACE_TITLE`, see `isSampleSession`) never set `needsHuman`: a miss offers another model in the chat. The first-run answer when nothing is linked; the first-task card otherwise suggests work on the user's own repo or folder.
+
+## Locus fix
+
+`POST /api/locus-fix`: a Host agent on a new git worktree of the Locus source (`LOCUS_SOURCE_DIR`, the running checkout, or `<LOCUS_HOME>/locus-source`) whose prompt is a failed run's evidence. It triages before it edits and changes Locus only for a Locus bug. Started from **Fix in Locus** or `/fix-locus`. Not the **Sample task** (the user's first run) and not the CI fix loop (a member pull request).
 
 ## Forge
 
@@ -109,6 +113,10 @@ A durable HTML document a coding or review chat builds beside the thread (`canva
 ## Turn
 
 One user prompt through the agent loop, including interrupt, Stop, queue drain, and Send now. Native model Turns and host **CLI Turns** (Cursor CLI, Claude Code, Codex CLI, Kiro CLI, Custom CLI agents incl. ACP) share one continue policy: canvas/review/studio nudges after each round.
+
+## Turn nudge
+
+Kind → hidden system prompt for canvas / review / studio / coding continue. Native model and tool rounds and CLI Turns share `turnNudgePrompt`. Native Turns plan the bump and loop with `planModelNudge` / `planToolNudge`. Not Studio continue (the policy that picks the kind).
 
 ## Checkpoint
 

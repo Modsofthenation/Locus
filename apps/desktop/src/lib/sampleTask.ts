@@ -1,14 +1,20 @@
 import type { Dispatch } from "react";
 import {
+  SAMPLE_PAGE,
+  isSampleSession,
   parseProductMode,
+  t,
   surfaceForProductMode,
   type AgentSession,
   type LocusConfig,
   type ProductMode,
+  type SampleTaskResult,
   type SetupStatus,
 } from "@locus/shared";
 import { api } from "@/lib/api";
 import { loadLastAgent, resolveAgentDefaults } from "@/lib/lastAgent";
+import { showNotice } from "@/lib/notice";
+import { latestTurnOutcome, turnTestsLabel } from "@/lib/turnOutcome";
 import { openSettings, type Action } from "@/state/store";
 
 /** A provider that can answer chat. The sample task needs nothing else (it runs on Host). */
@@ -25,28 +31,92 @@ export function openProviderSettings(dispatch: Dispatch<Action>): void {
   openSettings(dispatch, "providers");
 }
 
-/** Start the bundled sample task and select the new agent. */
+/**
+ * Start the bundled sample and select it: by default a race of SAMPLE_RACE_SIZE agents whose
+ * parent chat opens with the broken receipt in the Files pane's Browser view. `race: false`
+ * (Try with another model, Run one agent instead) runs one agent on the picked model.
+ */
 export async function runSampleTask(opts: {
   config: LocusConfig | null | undefined;
   dispatch: Dispatch<Action>;
   productMode?: ProductMode;
-}): Promise<AgentSession> {
+  race?: boolean;
+  providerId?: string;
+  model?: string;
+}): Promise<SampleTaskResult> {
   const { config, dispatch } = opts;
   const defaults = resolveAgentDefaults(config ?? null, "ubuntu", loadLastAgent());
   const mode = parseProductMode(opts.productMode ?? config?.productMode);
-  const session = await api.startSampleTask({
-    ...(defaults.providerId ? { providerId: defaults.providerId } : {}),
-    ...(defaults.model ? { model: defaults.model } : {}),
+  const providerId = opts.providerId ?? defaults.providerId;
+  const model = opts.providerId ? opts.model : defaults.model;
+  const out = await api.startSampleTask({
+    ...(providerId ? { providerId } : {}),
+    ...(model ? { model } : {}),
     surface: surfaceForProductMode(mode),
+    ...(opts.race === false ? {} : { race: true }),
   });
-  dispatch({ type: "session", session });
+  for (const worker of out.workers ?? []) dispatch({ type: "session", session: worker });
+  dispatch({ type: "session", session: out.session });
   dispatch({ type: "section", section: "agents" });
-  dispatch({ type: "select", id: session.id });
+  dispatch({ type: "select", id: out.session.id });
+  // Show the broken page beside the chat: the fix lands on screen, not only in a test log.
+  dispatch({ type: "showVmPane" });
+  dispatch({
+    type: "openWorkspace",
+    open: { sessionId: out.session.id, path: SAMPLE_PAGE, view: "browser", at: Date.now() },
+  });
+  if (out.raceError) showNotice(t("sample.raced", { reason: out.raceError }));
   if (config?.setupFirstTask === "pending") {
     void api
       .saveConfig({ ...config, setupFirstTask: "done" })
       .then((saved) => dispatch({ type: "config", config: saved }))
       .catch(() => undefined);
   }
-  return session;
+  return out;
+}
+
+/**
+ * A finished sample run that did not end on passing tests: it edited nothing, ran no tests,
+ * or its last test run failed. The chat offers another model instead of a dead end.
+ * A race parent with racers never counts; its racers speak for it.
+ */
+export function sampleRunMissed(session: AgentSession): boolean {
+  if (!isSampleSession(session) || session.compare?.role === "parent") return false;
+  if (session.status === "running" || session.status === "provisioning") return false;
+  if (!session.messages.some((row) => row.role === "user")) return false;
+  if (session.status === "error") return true;
+  const outcome = latestTurnOutcome(session);
+  if (!outcome) return session.messages.some((row) => row.role === "assistant");
+  return !turnTestsLabel(outcome.tests)?.ok;
+}
+
+export type SampleRetryChoice = { providerId: string; model: string; label: string };
+
+/**
+ * Models to try the sample on next, best first: other enabled providers' default models, then
+ * this provider's other models. Never the model that just missed. At most `limit`.
+ */
+export function sampleRetryChoices(
+  config: LocusConfig | null | undefined,
+  missed: Pick<AgentSession, "providerId" | "model">,
+  limit = 3,
+): SampleRetryChoice[] {
+  const ready = (config?.providers ?? []).filter((row) => row.enabled && row.kind !== "cursor");
+  const out: SampleRetryChoice[] = [];
+  const seen = new Set([`${missed.providerId}\n${missed.model}`]);
+  const add = (providerId: string, name: string, model: string) => {
+    const key = `${providerId}\n${model}`;
+    if (out.length >= limit || !model || seen.has(key)) return;
+    seen.add(key);
+    out.push({ providerId, model, label: `${name} · ${model}` });
+  };
+  for (const row of ready) {
+    if (row.id !== missed.providerId)
+      add(row.id, row.name, row.defaultModel || row.models?.[0] || "");
+  }
+  const same = ready.find((row) => row.id === missed.providerId);
+  for (const model of [same?.defaultModel ?? "", ...(same?.models ?? [])]) {
+    add(missed.providerId, same?.name ?? missed.providerId, model);
+  }
+  return out;
 }

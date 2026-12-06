@@ -324,6 +324,7 @@ export function HostWorkspace(props: { embedded?: boolean } = {}) {
               openLine={workspaceOpen?.line}
               openAt={workspaceOpen?.at}
               follow={workspaceOpen?.follow}
+              openView={workspaceOpen?.view}
               onOpened={() => dispatch({ type: "openWorkspace", open: null })}
               onAskAgent={(text) => dispatch({ type: "compose", text })}
               onFocusPath={(path) => dispatch({ type: "workspaceFocus", sessionId, path })}

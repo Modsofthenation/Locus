@@ -28,6 +28,16 @@ interface Call {
   method: string;
   url: string;
   body?: Record<string, unknown>;
+  /** A body that isn't JSON (Bitbucket's form post). */
+  raw?: string;
+}
+
+function parseBody(body: string): Pick<Call, "body" | "raw"> {
+  try {
+    return { body: JSON.parse(body) as Record<string, unknown> };
+  } catch {
+    return { raw: body };
+  }
 }
 
 function client(handler: (call: Call) => Response): { forge: ForgeClient; calls: Call[] } {
@@ -36,7 +46,7 @@ function client(handler: (call: Call) => Response): { forge: ForgeClient; calls:
     const call: Call = {
       method: init?.method ?? "GET",
       url: String(input),
-      ...(typeof init?.body === "string" ? { body: JSON.parse(init.body) } : {}),
+      ...(typeof init?.body === "string" ? parseBody(init.body) : {}),
     };
     calls.push(call);
     return handler(call);
@@ -101,19 +111,82 @@ describe("commitFileToNewBranch", () => {
     expect(calls.at(-1)!.body).toMatchObject({ actions: [{ action: "update" }] });
   });
 
-  it("is not offered on other forges", async () => {
+  it("Gitea / Forgejo: the contents API cuts the branch and writes the file in one call", async () => {
+    const existing: { blob?: string } = {};
+    const { forge, calls } = client((call) => {
+      if (call.method === "GET" && call.url.includes("/contents/REVIEW.md?ref=main")) {
+        return existing.blob
+          ? json({ type: "file", sha: existing.blob })
+          : json({ message: "not found" }, 404);
+      }
+      if (call.url.endsWith("/contents/REVIEW.md")) return json({ content: {} }, 201);
+      return json({}, 404);
+    });
+    const gitea: GitForgeAccount = {
+      ...gh,
+      kind: "gitea",
+      apiBaseUrl: "https://git.example/api/v1",
+    };
+    await forge.commitFileToNewBranch(gitea, "acme", "api", input);
+    const created = calls.at(-1)!;
+    expect(created.method).toBe("POST");
+    expect(created.url).toBe("https://git.example/api/v1/repos/acme/api/contents/REVIEW.md");
+    expect(created.body).toMatchObject({
+      branch: "main",
+      new_branch: input.branch,
+      message: input.message,
+    });
+    expect(created.body).not.toHaveProperty("sha");
+    expect(Buffer.from(String(created.body!.content), "base64").toString("utf8")).toBe(
+      "# Review\n",
+    );
+
+    existing.blob = "blob7";
+    await forge.commitFileToNewBranch({ ...gitea, kind: "forgejo" }, "acme", "api", input);
+    expect(calls.at(-1)).toMatchObject({ method: "PUT", body: { sha: "blob7" } });
+    await expect(
+      forge.commitFileToNewBranch(gitea, "acme", "api", { ...input, expectNew: true }),
+    ).rejects.toThrow("exists on main");
+  });
+
+  it("Bitbucket: one form post commits the file on a new branch from base's head", async () => {
+    let exists = false;
+    const { forge, calls } = client((call) => {
+      if (call.url.endsWith("/refs/branches/main")) return json({ target: { hash: "base9" } });
+      if (call.url.includes("/src/base9/REVIEW.md?format=meta")) {
+        return exists ? json({ type: "commit_file" }) : json({ type: "error" }, 404);
+      }
+      if (call.url.endsWith("/repositories/acme/api/src"))
+        return new Response(null, { status: 201 });
+      return json({}, 404);
+    });
+    const bitbucket: GitForgeAccount = {
+      ...gh,
+      kind: "bitbucket",
+      apiBaseUrl: "https://api.bitbucket.org/2.0",
+    };
+    await forge.commitFileToNewBranch(bitbucket, "acme", "api", input);
+    const post = calls.at(-1)!;
+    expect(post.method).toBe("POST");
+    const form = new URLSearchParams(post.raw);
+    expect(form.get("branch")).toBe(input.branch);
+    expect(form.get("parents")).toBe("base9");
+    expect(form.get("message")).toBe(input.message);
+    expect(form.get("REVIEW.md")).toBe("# Review\n");
+
+    exists = true;
+    calls.length = 0;
+    await expect(
+      forge.commitFileToNewBranch(bitbucket, "acme", "api", { ...input, expectNew: true }),
+    ).rejects.toThrow("exists on main");
+    expect(calls.some((row) => row.url.endsWith("/src"))).toBe(false);
+  });
+
+  it("is not offered on Azure DevOps", async () => {
     const { forge } = client(() => json({}));
     await expect(
-      forge.commitFileToNewBranch({ ...gh, kind: "bitbucket" }, "acme", "api", input),
-    ).rejects.toThrow("not supported on bitbucket");
-    await expect(
-      forge.commitFileToNewBranch(
-        { ...gh, kind: "gitea", apiBaseUrl: "https://git.example/api/v1" },
-        "acme",
-        "api",
-        input,
-      ),
-    ).rejects.toThrow("not supported on gitea");
+      forge.commitFileToNewBranch({ ...gh, kind: "azuredevops" }, "acme", "api", input),
+    ).rejects.toThrow("not supported on azuredevops");
   });
 });
 

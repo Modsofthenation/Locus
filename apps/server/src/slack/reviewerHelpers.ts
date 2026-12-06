@@ -8,7 +8,6 @@ import {
   buildSlackReviewLinkedIssues,
   isLocusReviewerPost,
   formatCiFailures,
-  mergeSlackReviewResults,
   SLACK_REVIEW_CI_LOG_JOBS,
   SLACK_REVIEW_CI_LOGS_MAX,
   formatSlackReviewBody,
@@ -16,7 +15,6 @@ import {
   hasUsableKey,
   isSlackRereviewRequest,
   parsePullUrl,
-  parseSlackReviewResult,
   settleSlackReview,
   slackLinkedIssueNumbers,
   slackReviewPullKey,
@@ -33,7 +31,6 @@ import {
   type SlackReviewRun,
   type TokenUsage,
   SLACK_REVIEW_VERIFY_MAX,
-  SLACK_REVIEW_VERIFY_SEVERITIES,
 } from "@locus/shared";
 import type { PostReviewInput } from "../git/forgeAdapter.js";
 import { resolveCheckoutPath } from "./reviewCheckout.js";
@@ -73,46 +70,47 @@ const GUIDELINE_READ_MAX = 256 * 1024;
 export async function guidelinesFromCheckout(
   dir: string,
   changed: Set<string>,
+  paths: readonly string[] = SLACK_REVIEW_GUIDELINE_PATHS,
 ): Promise<Array<{ path: string; text: string }>> {
   const out: Array<{ path: string; text: string }> = [];
-  for (const path of SLACK_REVIEW_GUIDELINE_PATHS) {
-    if (changed.has(path)) continue;
-    const resolved = await resolveCheckoutPath(dir, path);
-    if ("error" in resolved) continue;
-    try {
-      const text = await readFile(resolved.abs, "utf8");
-      if (text.length <= GUIDELINE_READ_MAX && text.trim()) out.push({ path, text });
-    } catch {
-      continue;
-    }
+  for (const path of paths) {
+    const text = await readCheckoutText(dir, changed, path);
+    if (text?.trim()) out.push({ path, text });
     if (out.length >= SLACK_REVIEW_GUIDELINE_FILES_MAX) break;
   }
   return out;
+}
+
+/** A file from the clone, unless the PR changes it, it escapes the clone, or it is over 256 KB. */
+export async function readCheckoutText(
+  dir: string,
+  changed: Set<string>,
+  path: string,
+): Promise<string | undefined> {
+  if (changed.has(path)) return undefined;
+  const resolved = await resolveCheckoutPath(dir, path);
+  if ("error" in resolved) return undefined;
+  try {
+    const text = await readFile(resolved.abs, "utf8");
+    return text.length <= GUIDELINE_READ_MAX ? text : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Larger files are left to the diff hunk when a finding is verified. */
 const VERIFY_SOURCE_READ_MAX = 512 * 1024;
 
 /**
- * The files the blocker / major findings in the model's reply point at, read from the clone while
- * it still exists, so `verifyFindings` can show the code around each line. Best effort: a reply
- * that doesn't parse (the review fails anyway) or a file that can't be read is skipped.
+ * The files the findings `verifyFindings` checks point at, read from the clone, so the check can
+ * show the code around each line. Best effort: a file that can't be read is skipped.
  */
 export async function verifySourcesFromCheckout(
   dir: string,
-  texts: string[],
+  findings: Array<{ path: string; line: number }>,
 ): Promise<Map<string, string>> {
   const out = new Map<string, string>();
-  let paths: string[];
-  try {
-    paths = mergeSlackReviewResults(texts.map((text) => parseSlackReviewResult(text)))
-      .comments.filter(
-        (row) => row.line > 0 && SLACK_REVIEW_VERIFY_SEVERITIES.includes(row.severity),
-      )
-      .map((row) => row.path);
-  } catch {
-    return out;
-  }
+  const paths = findings.filter((row) => row.line > 0).map((row) => row.path);
   for (const path of [...new Set(paths)].slice(0, SLACK_REVIEW_VERIFY_MAX)) {
     const resolved = await resolveCheckoutPath(dir, path);
     if ("error" in resolved) continue;
@@ -244,6 +242,8 @@ export async function postReviewWithFallback(
     suggestionStyle?: "github" | "gitlab" | "plain";
     /** False: the forge ignores line comments, so every finding goes in the body. */
     inlineComments?: boolean;
+    /** Extra body sections after the findings (triage). */
+    sections?: string[];
   },
 ): Promise<void> {
   const findings = [...input.inline, ...input.general].sort((a, b) => (a.id ?? 0) - (b.id ?? 0));
@@ -256,6 +256,7 @@ export async function postReviewWithFallback(
       findings,
       footer: input.footer,
       progress: input.progress,
+      ...(input.sections?.length ? { sections: input.sections } : {}),
     });
   if (input.inlineComments === false) {
     await forge.postReview(account, pr.owner, pr.repo, pr.number, {
@@ -267,6 +268,7 @@ export async function postReviewWithFallback(
   const comments = input.inline.map((row) => ({
     path: row.path,
     line: row.line,
+    ...(row.startLine ? { startLine: row.startLine } : {}),
     side: "RIGHT" as const,
     body: formatSlackReviewComment(row, input.suggestionStyle),
   }));
@@ -388,10 +390,11 @@ export async function guidelinesFromForge(
   account: GitForgeAccount,
   pr: ParsedPullUrl,
   baseRef: string,
+  paths: readonly string[] = SLACK_REVIEW_GUIDELINE_PATHS,
 ): Promise<Array<{ path: string; text: string }>> {
   if (!forge.readFile || !baseRef) return [];
   const out: Array<{ path: string; text: string }> = [];
-  for (const path of SLACK_REVIEW_GUIDELINE_PATHS) {
+  for (const path of paths) {
     const text = await forge
       .readFile(account, pr.owner, pr.repo, path, baseRef)
       .catch(() => undefined);

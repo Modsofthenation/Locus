@@ -2347,7 +2347,7 @@ describe("themes", () => {
     expect(resolveTheme("nord")).toBe("nord");
     expect(resolveTheme()).toBe("ember");
     expect(resolveTheme("not-a-theme")).toBe("ember");
-    expect(THEME_OPTIONS).toHaveLength(238);
+    expect(THEME_OPTIONS).toHaveLength(254);
     expect(THEME_OPTIONS.map((t) => t.id)).toEqual([
       "ember",
       "midnight",
@@ -2587,6 +2587,22 @@ describe("themes", () => {
       "overdrive",
       "picnic",
       "mossgarden",
+      "monsoon",
+      "sunprint",
+      "foxtrot",
+      "scriptorium",
+      "highscore",
+      "poolside",
+      "broadsheet",
+      "safelight",
+      "botanica",
+      "midsummer",
+      "drafttable",
+      "operator",
+      "souk",
+      "quartz",
+      "smoulder",
+      "polaroid",
     ]);
     expect(THEME_OPTIONS.filter((t) => t.chatScene).map((t) => t.id)).toEqual([
       "cosmos",
@@ -2704,6 +2720,15 @@ describe("themes", () => {
       "orchard",
       "kunsthalle",
       "picnic",
+      "sunprint",
+      "scriptorium",
+      "poolside",
+      "broadsheet",
+      "botanica",
+      "midsummer",
+      "drafttable",
+      "quartz",
+      "polaroid",
     ]);
     expect(THEME_OPTIONS.filter((t) => t.contrast).map((t) => t.id)).toEqual([
       "contrast",

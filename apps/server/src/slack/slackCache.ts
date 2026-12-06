@@ -13,10 +13,16 @@ import {
   type SlackEmojiMap,
   type SlackMessage,
 } from "@locus/shared";
-import { decryptVault, encryptVault, loadOrCreateMasterKey } from "../core/vault.js";
+import {
+  decryptVault,
+  encryptVault,
+  loadOrCreateMasterKey,
+  masterKeyEpoch,
+} from "../core/vault.js";
 
 export class SlackCache {
   private key: Buffer | undefined;
+  private keyEpoch = -1;
 
   constructor(private readonly dataDir: string) {}
 
@@ -25,7 +31,11 @@ export class SlackCache {
   }
 
   private async vaultKey(): Promise<Buffer> {
-    this.key ??= await loadOrCreateMasterKey(this.dataDir);
+    const epoch = masterKeyEpoch();
+    if (!this.key || this.keyEpoch !== epoch) {
+      this.key = await loadOrCreateMasterKey(this.dataDir);
+      this.keyEpoch = epoch;
+    }
     return this.key;
   }
 

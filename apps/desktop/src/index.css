@@ -1,3 +1,28 @@
+/*
+ * Status and accent tokens every theme gets. Engine themes compute tuned
+ * values (readable on their own panes); hand-written themes fall back to
+ * these mixes. :where() keeps them below any theme's own declarations, and
+ * declaring them on every [data-theme] surface makes cards and previews mix
+ * their own colours, not the app's.
+ */
+:where(:root, [data-theme]) {
+  --info: var(--accent-2);
+  --accent-hover: color-mix(in oklch, var(--accent) 88%, var(--text));
+  --accent-active: color-mix(in oklch, var(--accent) 78%, var(--text));
+  --danger-subtle: color-mix(in oklch, var(--danger) 14%, var(--bg-1));
+  --ok-subtle: color-mix(in oklch, var(--ok) 14%, var(--bg-1));
+  --warn-subtle: color-mix(in oklch, var(--warn) 14%, var(--bg-1));
+  --info-subtle: color-mix(in oklch, var(--info) 14%, var(--bg-1));
+  --danger-text: color-mix(in oklch, var(--danger) 80%, var(--text));
+  --ok-text: color-mix(in oklch, var(--ok) 80%, var(--text));
+  --warn-text: color-mix(in oklch, var(--warn) 80%, var(--text));
+  --info-text: color-mix(in oklch, var(--info) 80%, var(--text));
+  --on-danger: var(--bg);
+  --on-ok: var(--bg);
+  --on-warn: var(--bg);
+  --on-info: var(--bg);
+}
+
 :root,
 [data-theme="ember"] {
   color-scheme: dark;
@@ -908,61 +933,6 @@ button:disabled {
 .dash-heading button svg {
   width: 16px;
   height: 16px;
-}
-.dash-stats {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr));
-  gap: var(--space-3);
-}
-@container (max-width: 620px) {
-  .dash-stats {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-.dash-stat {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-  padding: var(--space-3) var(--space-4);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-pane);
-  background: var(--bg-1);
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.dash-stat:hover {
-  background: var(--hover);
-}
-.dash-stat:focus-visible {
-  outline: 2px solid var(--focus-ring, var(--accent));
-  outline-offset: 2px;
-}
-.dash-stat-value {
-  font-size: var(--type-3xl);
-  font-weight: var(--weight-semibold);
-  line-height: 1.1;
-  font-variant-numeric: tabular-nums;
-}
-.dash-stat-label {
-  font-size: var(--type-sm);
-  color: var(--muted);
-}
-.dash-stat-hint {
-  font-size: var(--type-xs);
-  color: var(--muted);
-}
-.dash-stat.attention .dash-stat-value {
-  color: var(--accent);
-}
-.dash-stat.live .dash-stat-value {
-  color: var(--ok);
-}
-.dash-stat.danger .dash-stat-value,
-.dash-stat.danger .dash-stat-hint {
-  color: var(--danger);
 }
 .dash-grid {
   display: grid;
@@ -9388,6 +9358,24 @@ html:has(.vm-pane.workspace-fs) .slack-toasts {
   max-width: none;
   background: var(--canvas-page-bg, var(--bg));
 }
+/* The stage's enter animation (fill: both) keeps a transform applied, which makes
+   it the containing block for fixed children and traps the pane beside the
+   sidebars. Drop it so the presentation covers the whole window. */
+html:has(.design-pane.is-presenting) .workspace-stage,
+html:has(.vm-pane.workspace-fs) .workspace-stage {
+  animation: none;
+  transform: none;
+  opacity: 1;
+}
+/* Hide every piece of app chrome while presenting: sidebar, top bar, chat,
+   split gutter and artifact drawer. */
+html:has(.design-pane.is-presenting) .app > .sidebar,
+html:has(.design-pane.is-presenting) .topbar,
+html:has(.design-pane.is-presenting) #chat-pane,
+html:has(.design-pane.is-presenting) .body-gutter,
+html:has(.design-pane.is-presenting) .artifact-drawer {
+  visibility: hidden;
+}
 .design-pane.is-presenting > :not(.design-stage) {
   display: none;
 }
@@ -11246,7 +11234,7 @@ html:has(.vm-pane.workspace-fs) .slack-toasts {
   padding: 3px var(--space-2);
   border: 1px solid color-mix(in srgb, var(--warn) 32%, var(--line));
   border-radius: var(--radius-pill);
-  background: color-mix(in srgb, var(--warn) 8%, transparent);
+  background: var(--warn-subtle);
   font-size: var(--type-xs);
   color: var(--muted);
   cursor: pointer;
@@ -11273,6 +11261,110 @@ html:has(.vm-pane.workspace-fs) .slack-toasts {
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
+}
+.where-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+.where-actions.has-cloud-setup .runtime-toggle {
+  margin: 0;
+}
+.cloud-setup {
+  display: grid;
+  width: 100%;
+  min-width: 0;
+  gap: var(--space-3);
+  padding: var(--space-3-5);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--bg-1);
+  text-align: left;
+}
+.cloud-setup :is(.hint, h3, .field) {
+  margin-bottom: 0;
+}
+.cloud-setup .hint {
+  margin-top: 0;
+}
+.cloud-setup .ui-select,
+.cloud-setup .ui-select > button {
+  width: 100%;
+  min-width: 0;
+}
+.cloud-setup-step {
+  width: min(560px, 100%);
+  margin-inline: auto;
+}
+.cloud-setup-step > h2 {
+  margin: 0;
+  font-size: var(--type-xl);
+}
+.cloud-provider-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2) var(--space-3);
+}
+.cloud-provider-fields .cloud-field-wide,
+.cloud-provider-fields.is-single > * {
+  grid-column: 1 / -1;
+}
+.cloud-setup-budget-summary {
+  display: grid;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-control);
+  background: var(--bg);
+  line-height: 1.4;
+}
+.cloud-setup-advanced > summary {
+  width: fit-content;
+  cursor: pointer;
+  color: var(--muted);
+  font-size: var(--type-sm);
+}
+.cloud-setup-advanced-fields {
+  display: grid;
+  gap: var(--space-2);
+  padding-top: var(--space-2);
+}
+.cloud-setup-advanced-fields > .btn {
+  justify-self: start;
+}
+.cloud-setup-rate {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+}
+.cloud-setup-actions {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+.cloud-setup-launch {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+}
+.cloud-setup-launch-summary {
+  display: none;
+  margin: 0;
+}
+@media (max-height: 680px) {
+  .cloud-setup-launch-summary {
+    display: inline;
+  }
+}
+@media (max-width: 520px) {
+  .cloud-provider-fields {
+    grid-template-columns: 1fr;
+  }
 }
 .where-label {
   font-size: var(--type-xs);
@@ -11595,6 +11687,27 @@ html:has(.vm-pane.workspace-fs) .slack-toasts {
 }
 .mobile-screen .needs-you-banner {
   margin: 0 var(--space-3-5) var(--space-2);
+}
+.sample-retry {
+  margin: 0 var(--space-3) var(--space-2);
+  padding: var(--space-3);
+  border-radius: var(--radius-pane);
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  font-size: var(--type-md);
+}
+.sample-retry-title {
+  margin: 0;
+  font-weight: var(--weight-semibold);
+}
+.sample-retry-body {
+  margin: var(--space-1) 0 var(--space-2);
+  color: var(--muted);
+}
+.sample-retry-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
 }
 .shot-card {
   max-width: 420px;
@@ -13083,6 +13196,37 @@ details.advanced > .hint {
   background: var(--bg-1);
   border-radius: 0 0 var(--radius-xl) var(--radius-xl);
 }
+.modal-backdrop.new-session-cloud-backdrop {
+  --cloud-backdrop-padding: clamp(12px, 3vw, 24px);
+  padding: var(--cloud-backdrop-padding);
+}
+.modal.new-session-cloud {
+  --cloud-dialog-padding: clamp(14px, 3vw, 22px);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  width: min(560px, 100%);
+  max-height: calc(100dvh - 2 * var(--cloud-backdrop-padding));
+  padding: var(--cloud-dialog-padding);
+  scroll-padding-block-end: 72px;
+}
+.new-session-cloud > * {
+  flex-shrink: 0;
+}
+.new-session-cloud > h2 {
+  margin: 0;
+}
+.new-session-cloud > .cloud-setup {
+  padding: 0 0 var(--space-2);
+  border: 0;
+}
+.new-session-cloud > .cloud-setup-actions:last-child {
+  justify-content: space-between;
+  bottom: calc(-1 * var(--cloud-dialog-padding));
+  margin: 0 calc(-1 * var(--cloud-dialog-padding)) calc(-1 * var(--cloud-dialog-padding));
+  padding: var(--space-2) var(--cloud-dialog-padding) var(--space-3);
+  border-top: 1px solid var(--line);
+}
 .replay-modal {
   width: min(720px, 94vw);
 }
@@ -13184,6 +13328,16 @@ details.advanced > .hint {
   flex-wrap: wrap;
   gap: var(--space-1-5);
 }
+.setup-phone-pair {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+.setup-phone-pair .phone-qr-code {
+  width: 120px;
+  height: 120px;
+  padding: var(--space-1-5);
+}
 .qemu-install {
   display: flex;
   flex-wrap: wrap;
@@ -13233,7 +13387,7 @@ details.advanced > .hint {
   padding: var(--space-2-5) var(--space-3);
   border-radius: var(--radius-lg);
   border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent);
-  background: color-mix(in srgb, var(--warn) 8%, transparent);
+  background: var(--warn-subtle);
   color: var(--text) !important;
   font-size: var(--type-md) !important;
 }
@@ -24159,7 +24313,7 @@ img.slack-emoji {
   padding: var(--space-2-5) var(--space-3);
   border: 1px solid color-mix(in srgb, var(--warn) 40%, var(--line));
   border-radius: var(--radius-md);
-  background: color-mix(in srgb, var(--warn) 8%, transparent);
+  background: var(--warn-subtle);
 }
 .slack-reviewer-callout p {
   margin: 0;
@@ -24227,6 +24381,35 @@ img.slack-emoji {
 .slack-reviewer-notes-head > strong {
   flex: 1 1 auto;
 }
+.slack-reviewer-rule-extras {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: center;
+  margin-bottom: var(--space-2);
+}
+.slack-reviewer-rule-extras > input,
+.slack-reviewer-rule-extras > select {
+  flex: 1 1 8rem;
+  min-width: 0;
+}
+.slack-reviewer-inline-check {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.slack-reviewer-override {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  margin-bottom: var(--space-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm, 6px);
+}
+.slack-reviewer-override > button {
+  justify-self: start;
+}
 @media (max-width: 640px) {
   .slack-reviewer-path-prompt {
     grid-template-columns: 1fr;
@@ -24249,7 +24432,7 @@ img.slack-emoji {
 }
 .slack-reviewer-cli-warning {
   border-color: color-mix(in srgb, var(--danger) 45%, var(--line));
-  background: color-mix(in srgb, var(--danger) 8%, transparent);
+  background: var(--danger-subtle);
 }
 .slack-reviewer-slack-preview {
   margin-top: var(--space-3);
@@ -24309,6 +24492,32 @@ img.slack-emoji {
   letter-spacing: 0.04em;
   text-transform: uppercase;
 }
+.slack-reviewer-preview-blocks {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin-top: var(--space-1-5);
+}
+.slack-reviewer-preview-block-label {
+  color: var(--muted);
+  font-size: var(--type-xs);
+}
+.slack-reviewer-preview-block-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  margin-top: 2px;
+}
+.slack-reviewer-preview-button {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  font-size: var(--type-xs);
+  font-weight: var(--weight-bold);
+}
 .slack-reviewer-test {
   margin-top: var(--space-3);
   border-top: 1px solid var(--line);
@@ -24326,6 +24535,67 @@ img.slack-emoji {
   border-radius: var(--radius-control);
   padding: 7px var(--space-2-5);
   font-size: var(--type-small);
+}
+.slack-reviewer-test-row input.slack-benchmark-count {
+  flex: 0 0 5.5em;
+}
+.slack-benchmark-set-row {
+  margin-top: var(--space-2);
+}
+.slack-benchmark-cases {
+  margin: var(--space-2) 0;
+  font-size: var(--type-sm);
+  overflow-wrap: anywhere;
+}
+.slack-benchmark-cases > summary {
+  cursor: pointer;
+}
+.slack-benchmark-cases ul,
+.slack-benchmark-diff {
+  margin: var(--space-1) 0 0;
+  padding-left: var(--space-4);
+  font-size: var(--type-sm);
+}
+.slack-benchmark-runs tbody tr {
+  cursor: pointer;
+}
+.slack-reviewer-health {
+  margin-top: var(--space-3);
+}
+.slack-health-checks {
+  list-style: none;
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  font-size: var(--type-sm);
+  overflow-wrap: anywhere;
+}
+.slack-health-checks li {
+  display: flex;
+  gap: var(--space-2);
+  align-items: flex-start;
+}
+.slack-health-checks li > div {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.slack-health-status {
+  flex: 0 0 auto;
+  min-width: 3.5em;
+  font-size: var(--type-sm);
+  font-weight: var(--weight-semibold);
+}
+.slack-health-status.ok {
+  color: var(--ok);
+}
+.slack-health-status.warn {
+  color: var(--warn);
+}
+.slack-health-status.fail {
+  color: var(--danger);
 }
 .slack-reviewer-dry-findings {
   margin-top: var(--space-2);
@@ -24444,6 +24714,345 @@ img.slack-emoji {
 .slack-reviewer-run time {
   font-variant-numeric: tabular-nums;
 }
+
+/* Reviews → Reviewers: insights strip, card tabs, summary and preset start. */
+.slack-reviewer-insights {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: 0 var(--space-4) var(--space-3) calc(var(--space-4) + var(--space-3));
+}
+.slack-reviewer-live {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  font-size: var(--type-sm);
+}
+.slack-reviewer-live-main {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.slack-reviewer-live .meta,
+.slack-reviewer-listen {
+  color: var(--muted);
+  font-size: var(--type-xs);
+}
+.slack-reviewer-live time {
+  font-variant-numeric: tabular-nums;
+}
+.slack-reviewer-live .slack-reviewer-trace-toggle,
+.slack-reviewer-live .slack-reviewer-open-chat {
+  margin-left: 0;
+}
+.slack-reviewer-listen {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+.slack-reviewer-listen::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--faint);
+}
+.slack-reviewer-listen.live::before {
+  background: var(--ok);
+}
+.slack-reviewer-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+  gap: var(--space-2);
+  margin: 0;
+}
+.slack-reviewer-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--space-2) var(--space-2-5);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--bg-2);
+  min-width: 0;
+}
+.slack-reviewer-tile dt {
+  color: var(--faint);
+  font-size: var(--type-xs);
+}
+.slack-reviewer-tile dd {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  min-width: 0;
+}
+.slack-reviewer-tile strong {
+  font-size: var(--type-lg);
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.slack-reviewer-tile dd span {
+  color: var(--muted);
+  font-size: var(--type-xs);
+}
+.slack-reviewer-tile.warn {
+  border-color: color-mix(in srgb, var(--warn) 45%, var(--line));
+}
+.slack-reviewer-tile.warn strong {
+  color: var(--warn);
+}
+.slack-reviewer-tile.bad {
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--line));
+}
+.slack-reviewer-tile.bad strong {
+  color: var(--danger);
+}
+.slack-reviewer-severity {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.slack-reviewer-severity-bar {
+  display: flex;
+  gap: 2px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  overflow: hidden;
+}
+.slack-reviewer-severity-bar > span {
+  flex-basis: 0;
+  min-width: 4px;
+}
+.slack-reviewer-severity-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  color: var(--muted);
+  font-size: var(--type-xs);
+  font-variant-numeric: tabular-nums;
+}
+.slack-reviewer-severity-key {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.slack-reviewer-severity-key > i {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+}
+.sev-blocker {
+  background: var(--danger);
+}
+.sev-major {
+  background: var(--warn);
+}
+.sev-minor {
+  background: var(--brand-lo);
+}
+.sev-nit {
+  background: color-mix(in srgb, var(--muted) 55%, transparent);
+}
+.slack-reviewer-budget {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.slack-reviewer-budget-track {
+  position: relative;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--muted) 16%, transparent);
+  overflow: hidden;
+}
+.slack-reviewer-budget-track > span {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: var(--radius-pill);
+}
+.slack-reviewer-budget-all {
+  background: color-mix(in srgb, var(--ok) 40%, transparent);
+}
+.slack-reviewer-budget-mine {
+  background: var(--ok);
+}
+.slack-reviewer-budget.warn .slack-reviewer-budget-all {
+  background: color-mix(in srgb, var(--warn) 40%, transparent);
+}
+.slack-reviewer-budget.warn .slack-reviewer-budget-mine {
+  background: var(--warn);
+}
+.slack-reviewer-budget.over .slack-reviewer-budget-all {
+  background: color-mix(in srgb, var(--danger) 40%, transparent);
+}
+.slack-reviewer-budget.over .slack-reviewer-budget-mine {
+  background: var(--danger);
+}
+.slack-reviewer-budget-text,
+.slack-reviewer-budget-line {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--type-xs);
+  font-variant-numeric: tabular-nums;
+}
+.slack-reviewer-budget.warn .slack-reviewer-budget-text {
+  color: var(--warn);
+}
+.slack-reviewer-budget.over .slack-reviewer-budget-text {
+  color: var(--danger);
+}
+button.slack-reviewer-state-fix {
+  border: 1px solid color-mix(in srgb, var(--warn) 40%, transparent);
+  border-radius: var(--radius-pill);
+  padding: 1px var(--space-2);
+  background: color-mix(in srgb, var(--warn) 10%, transparent);
+  font: inherit;
+  font-size: var(--type-xs);
+  cursor: pointer;
+}
+button.slack-reviewer-state-fix:hover {
+  background: color-mix(in srgb, var(--warn) 18%, transparent);
+}
+button.slack-reviewer-state-fix:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-offset);
+}
+.slack-reviewer-tabs {
+  display: flex;
+  gap: var(--space-4);
+  margin: 0 calc(-1 * var(--space-4));
+  padding: 0 var(--space-4);
+  border-bottom: 1px solid var(--line);
+  background: var(--bg-1);
+}
+.slack-reviewer-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  padding: var(--space-2-5) var(--space-0-5) var(--space-2);
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--type-sm);
+  cursor: pointer;
+}
+.slack-reviewer-tab:hover,
+.slack-reviewer-tab[aria-selected="true"] {
+  color: var(--text);
+}
+.slack-reviewer-tab[aria-selected="true"] {
+  border-bottom-color: var(--accent);
+}
+.slack-reviewer-tab:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: -2px;
+}
+.slack-reviewer-tab-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--warn);
+}
+.slack-reviewer-panel {
+  padding-top: var(--space-2);
+}
+.slack-reviewers-summary {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2-5);
+  margin: var(--space-3) 0;
+  padding: var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--bg-1);
+}
+.slack-reviewers-attention {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--type-sm);
+}
+.slack-reviewers-attention .meta {
+  color: var(--muted);
+  font-size: var(--type-xs);
+}
+.slack-reviewer-attention-chip {
+  padding: 2px var(--space-2-5);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--type-xs);
+  cursor: pointer;
+}
+.slack-reviewer-attention-chip strong {
+  color: var(--text);
+  font-weight: var(--weight-semibold);
+}
+.slack-reviewer-attention-chip.setup {
+  border-color: color-mix(in srgb, var(--warn) 45%, transparent);
+}
+.slack-reviewer-attention-chip.failing {
+  border-color: color-mix(in srgb, var(--danger) 45%, transparent);
+}
+.slack-reviewer-attention-chip:hover {
+  background: var(--hover);
+}
+.slack-reviewer-attention-chip:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-offset);
+}
+.slack-reviewer-start-presets {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+.slack-reviewer-start-preset {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--bg-1);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.slack-reviewer-start-preset span {
+  color: var(--muted);
+  font-size: var(--type-xs);
+}
+.slack-reviewer-start-preset:hover {
+  border-color: var(--line-strong);
+  background: var(--hover);
+}
+.slack-reviewer-start-preset:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-offset);
+}
+@media (max-width: 560px) {
+  .slack-reviewer-insights {
+    padding-left: var(--space-4);
+  }
+  .slack-reviewer-tabs {
+    gap: var(--space-3);
+    overflow-x: auto;
+  }
+}
 .slack-reviewer-run.slack-reviewer-run-rich {
   align-items: center;
 }
@@ -24474,6 +25083,12 @@ img.slack-emoji {
   margin: 0 0 var(--space-2);
   color: var(--muted);
   font-size: var(--type-xs);
+}
+.slack-reviewer-trace-export {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  margin: 0 0 var(--space-2);
 }
 .slack-reviewer-trace-steps {
   list-style: none;
@@ -24746,4 +25361,290 @@ img.slack-emoji {
   margin: 0;
   padding: 0;
   pointer-events: none;
+}
+
+/* Home live swarm: runs in flight as flocks around the Locus hive (AgentSwarm.tsx). */
+.agent-swarm {
+  --swarm-read: var(--info);
+  --swarm-search: color-mix(in oklch, var(--info) 45%, var(--text));
+  --swarm-edit: var(--accent);
+  --swarm-shell: color-mix(in oklch, var(--muted) 65%, var(--text));
+  --swarm-test: var(--ok);
+  --swarm-web: color-mix(in oklch longer hue, var(--info) 70%, var(--danger));
+  --swarm-agent: color-mix(in oklch longer hue, var(--info) 45%, var(--danger));
+  --swarm-other: var(--muted);
+  --swarm-agent-body: var(--accent);
+  --swarm-design-body: color-mix(in oklch, var(--accent) 50%, var(--danger));
+  --swarm-review-body: var(--info);
+  --swarm-job-body: color-mix(in oklch, var(--muted) 60%, var(--text));
+}
+.agent-swarm.is-collapsed {
+  padding-bottom: var(--space-1);
+}
+.swarm-idle {
+  align-self: center;
+  display: grid;
+  gap: var(--space-2);
+  max-width: 44ch;
+}
+.swarm-idle h2 {
+  margin: 0;
+  font-size: var(--type-xl, 1.25rem);
+}
+.swarm-idle p {
+  margin: 0;
+  color: var(--muted);
+}
+.swarm-idle-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-1);
+}
+.agent-swarm.is-dormant .swarm-legend {
+  display: none;
+}
+.swarm-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.swarm-filters {
+  display: inline-flex;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+}
+.swarm-filter {
+  padding: 2px var(--space-2-5);
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--type-xs);
+  cursor: pointer;
+}
+.swarm-filter:hover {
+  color: var(--text);
+}
+.swarm-filter[aria-pressed="true"] {
+  background: var(--hover);
+  color: var(--text);
+}
+.swarm-layout {
+  display: grid;
+  grid-template-columns: minmax(240px, 1.1fr) minmax(0, 1fr);
+  gap: var(--space-4);
+  align-items: start;
+  padding: var(--space-1) var(--space-2) 0;
+}
+@container (max-width: 640px) {
+  .swarm-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.swarm-stage {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.swarm-sky {
+  position: relative;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--bg);
+}
+.swarm-sky canvas {
+  display: block;
+  width: 100%;
+  height: 300px;
+}
+.swarm-sky canvas.is-pointing {
+  cursor: pointer;
+}
+.swarm-probe {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.swarm-tip {
+  position: absolute;
+  right: var(--space-2);
+  bottom: var(--space-2);
+  left: var(--space-2);
+  margin: 0;
+  padding: var(--space-1-5) var(--space-2-5);
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: color-mix(in oklch, var(--bg-1) 88%, transparent);
+  color: var(--muted);
+  font-size: var(--type-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.swarm-tip strong {
+  color: var(--text);
+  font-weight: var(--weight-medium);
+}
+.swarm-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--muted);
+  font-size: var(--type-2xs);
+}
+.swarm-legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.agent-swarm .lane-read {
+  --lane: var(--swarm-read);
+}
+.agent-swarm .lane-search {
+  --lane: var(--swarm-search);
+}
+.agent-swarm .lane-edit {
+  --lane: var(--swarm-edit);
+}
+.agent-swarm .lane-shell {
+  --lane: var(--swarm-shell);
+}
+.agent-swarm .lane-test {
+  --lane: var(--swarm-test);
+}
+.agent-swarm .lane-web {
+  --lane: var(--swarm-web);
+}
+.agent-swarm .lane-agent {
+  --lane: var(--swarm-agent);
+}
+.agent-swarm .lane-other {
+  --lane: var(--swarm-other);
+}
+.swarm-bead {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-pill);
+  background: var(--lane, var(--muted));
+}
+.swarm-roster {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  min-width: 0;
+}
+.swarm-roster-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: var(--space-2-5);
+  width: 100%;
+  padding: var(--space-2);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+button.swarm-roster-row {
+  cursor: pointer;
+}
+.swarm-roster-row:hover,
+.swarm-roster-row.is-hot {
+  background: var(--hover);
+}
+.swarm-roster-dot {
+  --body: var(--swarm-agent-body);
+  width: 10px;
+  height: 10px;
+  margin-top: 4px;
+  border-radius: var(--radius-pill);
+  background: var(--body);
+}
+.swarm-roster-dot.kind-design {
+  --body: var(--swarm-design-body);
+}
+.swarm-roster-dot.kind-review,
+.swarm-roster-dot.kind-slack-review {
+  --body: var(--swarm-review-body);
+}
+.swarm-roster-dot.kind-job {
+  --body: var(--swarm-job-body);
+}
+.swarm-roster-dot.phase-needs-you {
+  --body: var(--warn);
+  box-shadow: 0 0 0 3px var(--warn-subtle);
+}
+.swarm-roster-dot.phase-error {
+  --body: var(--danger);
+}
+.swarm-roster-dot.phase-queued,
+.swarm-roster-dot.phase-done {
+  background: none;
+  border: 1.5px solid var(--body);
+}
+.swarm-roster-dot.phase-done {
+  border-color: var(--ok);
+}
+.swarm-roster-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.swarm-roster-title {
+  overflow: hidden;
+  font-size: var(--type-sm);
+  font-weight: var(--weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.swarm-roster-meta {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--type-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.swarm-roster-extras {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-top: 2px;
+}
+.swarm-roster-progress {
+  width: 56px;
+  height: 4px;
+  margin-left: var(--space-1-5);
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  background: var(--hover);
+}
+.swarm-roster-progress span {
+  display: block;
+  height: 100%;
+  background: var(--ok);
+  transition: width 0.6s ease;
+}
+.swarm-roster-time {
+  color: var(--muted);
+  font-size: var(--type-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }

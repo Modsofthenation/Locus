@@ -35,6 +35,7 @@ vi.mock("@/lib/api", () => ({
     providerUsage: vi.fn(async () => ({ usage: [] })),
     images: vi.fn(async () => []),
     workersStatus: vi.fn(async () => []),
+    e2bReleaseTemplate: vi.fn(),
     createSession: vi.fn(),
     chat: vi.fn(),
     browseHost: vi.fn(),
@@ -217,6 +218,36 @@ describe("EmptyState recipes", () => {
     });
   }
 
+  it("keeps the Home task draft when leaving focused cloud setup", async () => {
+    vi.mocked(api.e2bReleaseTemplate).mockResolvedValue({
+      release: {
+        version: "0.33.0",
+        template: "locus/locus-worker-v0-32-0",
+        templateId: "demo",
+        rate: { hourlyUsd: 0.6, verifiedOn: new Date().toISOString().slice(0, 10) },
+      },
+    });
+    render();
+    const prompt = host.querySelector<HTMLTextAreaElement>(".empty-composer textarea")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+        prompt,
+        "Review checkout",
+      );
+      prompt.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const button = (text: string) =>
+      [...host.querySelectorAll("button")].find((item) => item.textContent?.trim() === text)!;
+    await act(async () => button("Set up cloud").click());
+    expect(host.querySelector(".empty-composer")).toBeNull();
+    expect(host.querySelector("form[aria-label='Cloud setup']")).toBeTruthy();
+    expect(host.querySelector<HTMLDetailsElement>(".cloud-setup-advanced")?.open).toBe(false);
+    await act(async () => button("Back to task").click());
+    expect(host.querySelector<HTMLTextAreaElement>(".empty-composer textarea")?.value).toBe(
+      "Review checkout",
+    );
+  });
+
   it("shows a prompt first in Lite and reveals workspace controls on demand", () => {
     render(undefined, { interfaceMode: "lite" });
     expect(host.querySelector("textarea")).not.toBeNull();
@@ -286,10 +317,11 @@ describe("EmptyState recipes", () => {
     expect(host.querySelector(".eyebrow")).toBeNull();
     expect(host.querySelector(".empty-card h2")?.textContent).toBe("What should the agent do?");
     expect(
-      host.querySelector('[aria-label="Agent runtime"] [aria-selected="true"]')?.textContent,
+      host.querySelector('[aria-label="Agent runtime"] [aria-selected="true"] .runtime-card-head')
+        ?.textContent,
     ).toBe("Host");
-    const dockerTab = [...host.querySelectorAll("button")].find(
-      (btn) => btn.textContent === "Docker",
+    const dockerTab = [...host.querySelectorAll("button")].find((btn) =>
+      btn.textContent?.startsWith("Docker"),
     );
     act(() => {
       dockerTab!.click();
@@ -385,17 +417,42 @@ describe("EmptyState recipes", () => {
       },
     });
     expect(
-      host.querySelector('[aria-label="Agent runtime"] [aria-selected="true"]')?.textContent,
+      host.querySelector('[aria-label="Agent runtime"] [aria-selected="true"] .runtime-card-head')
+        ?.textContent,
     ).toBe("Docker");
+  });
+
+  it("puts the task before Where it runs, inside one launch card", () => {
+    render(() => undefined);
+    const card = host.querySelector(".launch-card")!;
+    const task = card.querySelector("textarea")!;
+    const where = card.querySelector(".launch-where")!;
+    expect(where.textContent).toContain("Where it runs");
+    expect(where.querySelector('[aria-label="Agent runtime"]')).toBeTruthy();
+    expect(where.querySelector("[data-testid='launch-workspace']")).toBeTruthy();
+    expect(task.compareDocumentPosition(where) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("flags a stopped Docker daemon on the Docker card", () => {
+    render(() => undefined, { dockerReady: false });
+    act(() => {
+      [...host.querySelectorAll<HTMLButtonElement>(".runtime-card")]
+        .find((btn) => btn.textContent?.startsWith("Docker"))!
+        .click();
+    });
+    expect(host.querySelector(".runtime-card.active .runtime-card-note")?.textContent).toBe(
+      "Not running",
+    );
   });
 
   it("starts on Host and explains when the Docker daemon is not running", () => {
     render(() => undefined, { dockerReady: false });
     expect(
-      host.querySelector('[aria-label="Agent runtime"] [aria-selected="true"]')?.textContent,
+      host.querySelector('[aria-label="Agent runtime"] [aria-selected="true"] .runtime-card-head')
+        ?.textContent,
     ).toBe("Host");
-    const docker = [...host.querySelectorAll('[aria-label="Agent runtime"] button')].find(
-      (btn) => btn.textContent === "Docker",
+    const docker = [...host.querySelectorAll('[aria-label="Agent runtime"] button')].find((btn) =>
+      btn.textContent?.startsWith("Docker"),
     ) as HTMLButtonElement;
     act(() => {
       docker.click();
@@ -500,11 +557,13 @@ describe("EmptyState recipes", () => {
       dockerImage: undefined,
     });
     render();
-    const hostTab = [...host.querySelectorAll("button")].find((btn) => btn.textContent === "Host");
+    const hostTab = [...host.querySelectorAll("button")].find((btn) =>
+      btn.textContent?.startsWith("Host"),
+    );
     act(() => {
       hostTab!.click();
     });
-    expect(host.textContent).toContain("Choose how it runs, then the folder it can touch");
+    expect(host.textContent).toContain(NEW_AGENT_COPY.lead);
     expect(host.textContent).not.toContain("PR reviewer");
     expect(host.querySelector(".docker-image-field")).toBeNull();
     const textarea = host.querySelector("textarea") as HTMLTextAreaElement;
@@ -546,7 +605,9 @@ describe("EmptyState recipes", () => {
       JSON.stringify([{ path: "/tmp/my-project", title: "my-project", at: Date.now() }]),
     );
     render();
-    const hostTab = [...host.querySelectorAll("button")].find((btn) => btn.textContent === "Host");
+    const hostTab = [...host.querySelectorAll("button")].find((btn) =>
+      btn.textContent?.startsWith("Host"),
+    );
     act(() => {
       hostTab!.click();
     });
@@ -594,7 +655,9 @@ describe("EmptyState recipes", () => {
       JSON.stringify([{ path: "/tmp/stale-project", title: "stale-project", at: Date.now() }]),
     );
     render();
-    const hostTab = [...host.querySelectorAll("button")].find((btn) => btn.textContent === "Host");
+    const hostTab = [...host.querySelectorAll("button")].find((btn) =>
+      btn.textContent?.startsWith("Host"),
+    );
     act(() => {
       hostTab!.click();
     });
@@ -640,7 +703,9 @@ describe("EmptyState recipes", () => {
       hostDir: "/home/me/src/app",
     });
     render();
-    const hostTab = [...host.querySelectorAll("button")].find((btn) => btn.textContent === "Host");
+    const hostTab = [...host.querySelectorAll("button")].find((btn) =>
+      btn.textContent?.startsWith("Host"),
+    );
     act(() => {
       hostTab!.click();
     });
@@ -696,8 +761,8 @@ describe("EmptyState recipes", () => {
     );
     expect(attach.getAttribute("aria-label")).not.toMatch(/Vision is off/);
     expect(host.querySelector(".composer-attach")).toBeNull();
-    const dockerTab = [...host.querySelectorAll("button")].find(
-      (btn) => btn.textContent === "Docker",
+    const dockerTab = [...host.querySelectorAll("button")].find((btn) =>
+      btn.textContent?.startsWith("Docker"),
     );
     act(() => {
       dockerTab!.click();
@@ -705,7 +770,9 @@ describe("EmptyState recipes", () => {
     expect(
       (host.querySelector("button.composer-add") as HTMLButtonElement).getAttribute("aria-label"),
     ).toMatch(/Vision is off/);
-    const vmTab = [...host.querySelectorAll("button")].find((btn) => btn.textContent === "VM");
+    const vmTab = [...host.querySelectorAll("button")].find((btn) =>
+      btn.textContent?.startsWith("VM"),
+    );
     act(() => {
       vmTab!.click();
     });
@@ -766,7 +833,9 @@ describe("EmptyState recipes", () => {
     vi.mocked(api.createSession).mockClear();
     vi.mocked(api.createSession).mockResolvedValue(created);
     render();
-    const hostTab = [...host.querySelectorAll("button")].find((btn) => btn.textContent === "Host");
+    const hostTab = [...host.querySelectorAll("button")].find((btn) =>
+      btn.textContent?.startsWith("Host"),
+    );
     act(() => {
       hostTab!.click();
     });
@@ -918,7 +987,9 @@ describe("EmptyState recipes", () => {
 
   it("inserts a pasted image chip when creating a host chat", () => {
     render();
-    const hostTab = [...host.querySelectorAll("button")].find((btn) => btn.textContent === "Host");
+    const hostTab = [...host.querySelectorAll("button")].find((btn) =>
+      btn.textContent?.startsWith("Host"),
+    );
     act(() => {
       hostTab!.click();
     });
@@ -1297,8 +1368,8 @@ describe("EmptyState mock engine", () => {
     render({}, (action) => {
       actions.push(action);
     });
-    const dockerTab = [...host.querySelectorAll("button")].find(
-      (btn) => btn.textContent === "Docker",
+    const dockerTab = [...host.querySelectorAll("button")].find((btn) =>
+      btn.textContent?.startsWith("Docker"),
     );
     act(() => {
       dockerTab!.click();
@@ -1423,8 +1494,8 @@ describe("EmptyState mock engine", () => {
     expect(window.localStorage.getItem(FINISH_SETUP_DISMISSED_KEY)).toBe("1");
     expect(host.textContent).not.toContain("No provider key is enabled");
     expect(host.textContent).not.toContain("Add a GitHub token");
-    const dockerTab = [...host.querySelectorAll("button")].find(
-      (btn) => btn.textContent === "Docker",
+    const dockerTab = [...host.querySelectorAll("button")].find((btn) =>
+      btn.textContent?.startsWith("Docker"),
     );
     act(() => {
       dockerTab!.click();
@@ -1437,7 +1508,9 @@ describe("EmptyState mock engine", () => {
     render({}, (action) => {
       actions.push(action);
     });
-    const vmTab = [...host.querySelectorAll("button")].find((btn) => btn.textContent === "VM");
+    const vmTab = [...host.querySelectorAll("button")].find((btn) =>
+      btn.textContent?.startsWith("VM"),
+    );
     act(() => {
       vmTab!.click();
     });
@@ -1466,8 +1539,8 @@ describe("EmptyState mock engine", () => {
         workers: [{ id: "w1", name: "Studio PC", url: "http://192.168.1.8:7421" }],
       },
     });
-    const dockerTab = [...host.querySelectorAll("button")].find(
-      (btn) => btn.textContent === "Docker",
+    const dockerTab = [...host.querySelectorAll("button")].find((btn) =>
+      btn.textContent?.startsWith("Docker"),
     );
     act(() => {
       dockerTab!.click();
@@ -1595,7 +1668,8 @@ describe("EmptyState worker placement", () => {
       );
     });
     expect(
-      host.querySelector('[aria-label="Agent runtime"] [aria-selected="true"]')?.textContent,
+      host.querySelector('[aria-label="Agent runtime"] [aria-selected="true"] .runtime-card-head')
+        ?.textContent,
     ).toBe("Host");
     expect(host.textContent).not.toContain("The host workspace runs on Studio PC");
     const create = [...host.querySelectorAll("button")].find(
@@ -1654,8 +1728,8 @@ describe("EmptyState worker placement", () => {
         </Store.Provider>,
       );
     });
-    const dockerTab = [...host.querySelectorAll("button")].find(
-      (btn) => btn.textContent === "Docker",
+    const dockerTab = [...host.querySelectorAll("button")].find((btn) =>
+      btn.textContent?.startsWith("Docker"),
     ) as HTMLButtonElement;
     act(() => {
       dockerTab.click();
@@ -1833,7 +1907,8 @@ describe("New agent entry", () => {
     expect(host.querySelector(".empty-card")).toBeTruthy();
     expect(host.querySelector(".empty-card h2")?.textContent).toBe("What should the agent do?");
     expect(
-      host.querySelector('[aria-label="Agent runtime"] [aria-selected="true"]')?.textContent,
+      host.querySelector('[aria-label="Agent runtime"] [aria-selected="true"] .runtime-card-head')
+        ?.textContent,
     ).toBe("Host");
     expect(host.querySelector(".session-item[title='Review']")).toBeTruthy();
     expect(host.querySelector(".modal")).toBeNull();
@@ -1930,7 +2005,9 @@ describe("EmptyState named environment", () => {
       );
     });
     act(() => {
-      [...host.querySelectorAll("button")].find((btn) => btn.textContent === "Docker")!.click();
+      [...host.querySelectorAll("button")]
+        .find((btn) => btn.textContent?.startsWith("Docker"))!
+        .click();
     });
     act(() => {
       host
@@ -2000,6 +2077,12 @@ describe("EmptyState named environment", () => {
         </Store.Provider>,
       );
     });
+    // Named environments live on the Limits tab of Customize.
+    act(() => {
+      [...host.querySelectorAll<HTMLButtonElement>("[role='tab']")]
+        .find((tab) => tab.textContent?.startsWith("Limits"))!
+        .click();
+    });
     expect(
       host.querySelector('[aria-label="Named environment"], [aria-label^="Named environment: "]'),
     ).toBeTruthy();
@@ -2068,6 +2151,12 @@ describe("EmptyState named environment", () => {
           <NewSessionModal />
         </Store.Provider>,
       );
+    });
+    // Named environments live on the Limits tab of Customize.
+    act(() => {
+      [...host.querySelectorAll<HTMLButtonElement>("[role='tab']")]
+        .find((tab) => tab.textContent?.startsWith("Limits"))!
+        .click();
     });
     act(() => {
       setSelectValue(host, "Named environment", "env-1");

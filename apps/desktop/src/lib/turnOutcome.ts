@@ -157,6 +157,24 @@ export function formatTurnDuration(ms?: number): string | undefined {
   return `${Math.floor(mins / 60)}h ${String(mins % 60).padStart(2, "0")}m`;
 }
 
+/**
+ * Split a `formatUsageHint` string ("76,111 in · 285 out · $0.01") into the token
+ * counts and the spend part, and say whether the spend is worth showing (> $0).
+ */
+export function splitUsageText(text?: string): {
+  tokens?: string;
+  cost?: string;
+  paid: boolean;
+} {
+  const value = text?.trim();
+  if (!value) return { paid: false };
+  const match = /^([\d,]+ in · [\d,]+ out)(?: · (.*))?$/.exec(value);
+  const tokens = match ? match[1] : undefined;
+  const cost = (match ? match[2] : value)?.trim() || undefined;
+  const paid = [...(cost ?? "").matchAll(/\$([\d.]+)/g)].some((m) => Number(m[1]) > 0);
+  return { tokens, cost, paid };
+}
+
 /** "3 files changed · +40 −12" */
 export function turnOutcomeHeadline(outcome: Pick<TurnOutcome, "files" | "verdict">): string {
   const n = outcome.files.length;

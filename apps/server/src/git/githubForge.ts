@@ -30,6 +30,8 @@ import {
 } from "./forgeHttp.js";
 import {
   READ_FILE_MAX_BYTES,
+  REVIEW_COMMENT_REACTIONS_MAX,
+  type ReviewCommentReactions,
   type CommitFileInput,
   type CreatePullInput,
   type CreatedPull,
@@ -37,9 +39,11 @@ import {
   type PostCommentInput,
   type PostIssueCommentInput,
   type PostReviewInput,
+  type PullReviewHistory,
   type ReviewThreadInfo,
 } from "./forgeAdapter.js";
 import { fetchGithubCheckLog, githubCheckRunStatus, listGithubCheckRuns } from "./forgeCi.js";
+import { commitGiteaFileToNewBranch } from "./forgeCommitFile.js";
 
 function githubCompatible(account: GitForgeAccount): boolean {
   return account.kind === "gitea" || account.kind === "forgejo";
@@ -322,6 +326,8 @@ export async function getGithubPull(
     base?: { ref?: string };
     requested_reviewers?: Array<{ login?: string }>;
     labels?: Array<{ name?: string } | string>;
+    merged_at?: string | null;
+    merge_commit_sha?: string | null;
   }>(fetchFn, account, `/repos/${owner}/${repo}/pulls/${number}`);
   if (!pull.ok) throw fail({ status: pull.status } as Response, pull.text);
   const flags = pullFlags({
@@ -364,6 +370,9 @@ export async function getGithubPull(
           path?: string;
           line?: number;
           original_line?: number;
+          original_start_line?: number | null;
+          original_commit_id?: string;
+          commit_id?: string;
           side?: string;
           created_at?: string;
           html_url?: string;
@@ -382,6 +391,7 @@ export async function getGithubPull(
         Array<{
           sha?: string;
           commit?: { message?: string; author?: { name?: string; date?: string } };
+          parents?: Array<{ sha?: string }>;
         }>
       >(fetchFn, account, `/repos/${owner}/${repo}/pulls/${number}/commits?per_page=50`),
       githubJson<{
@@ -408,6 +418,10 @@ export async function getGithubPull(
   return {
     ...summary,
     body: pull.json.body ?? "",
+    ...(pull.json.merged_at ? { mergedAt: pull.json.merged_at } : {}),
+    ...(pull.json.merged_at && pull.json.merge_commit_sha
+      ? { mergeCommitSha: pull.json.merge_commit_sha }
+      : {}),
     labels: githubIssueLabels(pull.json),
     files: githubFiles(files.json, viewed),
     comments: [
@@ -513,6 +527,10 @@ export async function reviewGithub(
         event: input.event,
         comments: (input.comments ?? []).map((row) => ({
           path: row.path,
+          // GitHub anchors a range on start_line..line; Gitea and Forgejo take one line.
+          ...(account.kind === "github" && row.startLine && row.startLine < row.line
+            ? { start_line: row.startLine, start_side: row.side === "LEFT" ? "LEFT" : "RIGHT" }
+            : {}),
           line: row.line,
           body: row.body,
           side: row.side === "LEFT" ? "LEFT" : "RIGHT",
@@ -682,6 +700,9 @@ function githubReviewComments(
         path?: string;
         line?: number;
         original_line?: number;
+        original_start_line?: number | null;
+        original_commit_id?: string;
+        commit_id?: string;
         side?: string;
         created_at?: string;
         html_url?: string;
@@ -701,6 +722,13 @@ function githubReviewComments(
         side: row.side === "LEFT" ? "LEFT" : row.side === "RIGHT" ? "RIGHT" : undefined,
         createdAt: row.created_at ?? "",
         url: row.html_url,
+        ...(row.original_commit_id || row.commit_id
+          ? { commitId: row.original_commit_id ?? row.commit_id }
+          : {}),
+        ...(typeof row.original_line === "number" ? { originalLine: row.original_line } : {}),
+        ...(typeof row.original_start_line === "number"
+          ? { originalStartLine: row.original_start_line }
+          : {}),
       },
     ];
   });
@@ -737,18 +765,23 @@ function githubCommits(
     | Array<{
         sha?: string;
         commit?: { message?: string; author?: { name?: string; date?: string } };
+        parents?: Array<{ sha?: string }>;
       }>
     | undefined,
 ): PullCommit[] {
   if (!Array.isArray(rows)) return [];
   return rows.flatMap((row) => {
     if (!row.sha) return [];
+    const parents = (Array.isArray(row.parents) ? row.parents : []).flatMap((parent) =>
+      parent?.sha ? [parent.sha] : [],
+    );
     return [
       {
         sha: row.sha,
         message: row.commit?.message ?? "",
         author: row.commit?.author?.name,
         createdAt: row.commit?.author?.date,
+        ...(parents.length ? { parents } : {}),
       },
     ];
   });
@@ -1042,6 +1075,34 @@ export async function commentGithubIssue(
   return { ok, output: text.slice(0, 4000) };
 }
 
+/** Commits on `ref` between `since` and `until`, oldest first, one page of at most `max` (≤ 100). */
+export async function listGithubCommits(
+  fetchFn: ForgeFetcher,
+  account: GitForgeAccount,
+  owner: string,
+  repo: string,
+  input: { ref: string; since: string; until?: string; max: number },
+): Promise<PullCommit[]> {
+  // Gitea / Forgejo list commits differently; only GitHub's shape is read here.
+  if (githubCompatible(account)) return [];
+  const params = new URLSearchParams({
+    sha: input.ref,
+    since: input.since,
+    per_page: String(Math.min(100, Math.max(1, Math.round(input.max)))),
+  });
+  if (input.until) params.set("until", input.until);
+  const { ok, json, text, status } = await githubJson<
+    Array<{
+      sha?: string;
+      commit?: { message?: string; author?: { name?: string; date?: string } };
+      parents?: Array<{ sha?: string }>;
+    }>
+  >(fetchFn, account, `/repos/${owner}/${repo}/commits?${params.toString()}`);
+  if (!ok) throw fail({ status } as Response, text);
+  // GitHub lists newest first.
+  return githubCommits(json).reverse();
+}
+
 /** Changed files from `base` to `head`; undefined unless `head` is strictly ahead of `base`. */
 export async function compareGithubCommits(
   fetchFn: ForgeFetcher,
@@ -1167,8 +1228,76 @@ export async function resolveGithubReviewThreads(
 }
 
 /**
- * Cut `branch` from `base` and create or replace one file on it (git refs + contents API). GitHub
- * only: Gitea / Forgejo take a different contents payload.
+ * 👍 / 👎 on the pull's inline review comments that `pick` selects. The comment list carries a
+ * reaction rollup, so only comments with a thumb are read in full (one call each, who reacted).
+ * GitHub only; Gitea / Forgejo have no such rollup.
+ */
+export async function githubReviewCommentReactions(
+  fetchFn: ForgeFetcher,
+  account: GitForgeAccount,
+  owner: string,
+  repo: string,
+  number: number,
+  pick: (comment: ReviewThreadInfo) => boolean,
+): Promise<ReviewCommentReactions[]> {
+  if (githubCompatible(account) || !hasForgeToken(account)) return [];
+  const list = await githubJson<
+    Array<{
+      id?: number;
+      body?: string;
+      user?: { login?: string };
+      path?: string;
+      line?: number | null;
+      original_line?: number | null;
+      original_commit_id?: string;
+      commit_id?: string;
+      reactions?: Record<string, number>;
+    }>
+  >(fetchFn, account, `/repos/${owner}/${repo}/pulls/${number}/comments?per_page=100`);
+  if (!list.ok || !Array.isArray(list.json)) return [];
+  const out: ReviewCommentReactions[] = [];
+  for (const row of list.json) {
+    if (out.length >= REVIEW_COMMENT_REACTIONS_MAX) break;
+    if (!row.id || !row.body) continue;
+    const info = {
+      path: row.path,
+      line: row.line ?? row.original_line ?? undefined,
+      body: row.body,
+      author: row.user?.login,
+    };
+    if (!pick(info)) continue;
+    // No thumbs in the rollup: nothing to read. A missing rollup is read in full.
+    if (row.reactions && !row.reactions["+1"] && !row.reactions["-1"]) continue;
+    const reactions = await githubJson<
+      Array<{ content?: string; user?: { login?: string; type?: string } | null }>
+    >(fetchFn, account, `/repos/${owner}/${repo}/pulls/comments/${row.id}/reactions?per_page=100`);
+    if (!reactions.ok || !Array.isArray(reactions.json)) continue;
+    out.push({
+      commentId: String(row.id),
+      ...info,
+      ...(row.original_commit_id || row.commit_id
+        ? { commitId: row.original_commit_id ?? row.commit_id }
+        : {}),
+      reactions: reactions.json.flatMap((reaction) => {
+        const vote = reaction.content === "+1" ? "up" : reaction.content === "-1" ? "down" : "";
+        const user = reaction.user?.login;
+        if (!vote || !user) return [];
+        return [
+          {
+            user,
+            vote: vote as "up" | "down",
+            ...(reaction.user?.type === "Bot" ? { bot: true } : {}),
+          },
+        ];
+      }),
+    });
+  }
+  return out;
+}
+
+/**
+ * Cut `branch` from `base` and create or replace one file on it (git refs + contents API). Gitea
+ * and Forgejo take a different contents payload (`commitGiteaFileToNewBranch`).
  */
 export async function commitGithubFileToNewBranch(
   fetchFn: ForgeFetcher,
@@ -1178,7 +1307,7 @@ export async function commitGithubFileToNewBranch(
   input: CommitFileInput,
 ): Promise<void> {
   if (githubCompatible(account)) {
-    throw new Error(`Committing files is not supported on ${account.kind} yet`);
+    return commitGiteaFileToNewBranch(fetchFn, account, owner, repo, input);
   }
   const base = await githubJson<{ object?: { sha?: string } }>(
     fetchFn,
@@ -1253,11 +1382,40 @@ export function createGithubForgeAdapter(fetchFn: ForgeFetcher): ForgeAdapter {
       fetchGithubCheckLog(fetchFn, account, owner, repo, run),
     compareCommits: (account, owner, repo, base, head) =>
       compareGithubCommits(fetchFn, account, owner, repo, base, head),
+    listCommits: (account, owner, repo, input) =>
+      listGithubCommits(fetchFn, account, owner, repo, input),
     readFile: (account, owner, repo, path, ref) =>
       readGithubFile(fetchFn, account, owner, repo, path, ref),
     resolveReviewThreads: (account, owner, repo, number, pick) =>
       resolveGithubReviewThreads(fetchFn, account, owner, repo, number, pick),
+    reviewCommentReactions: (account, owner, repo, number, pick) =>
+      githubReviewCommentReactions(fetchFn, account, owner, repo, number, pick),
     commitFileToNewBranch: (account, owner, repo, input) =>
       commitGithubFileToNewBranch(fetchFn, account, owner, repo, input),
+    reviewHistory: (account, owner, repo, number) =>
+      githubReviewHistory(fetchFn, account, owner, repo, number),
+  };
+}
+
+/**
+ * Review comments with their commit id and original line, and commits with parents, from the
+ * pull read. Gitea and Forgejo report neither a comment's commit nor a two-commit diff.
+ */
+export async function githubReviewHistory(
+  fetchFn: ForgeFetcher,
+  account: GitForgeAccount,
+  owner: string,
+  repo: string,
+  number: number,
+): Promise<PullReviewHistory> {
+  if (githubCompatible(account)) {
+    throw new Error(`Review history is not supported on ${account.kind}`);
+  }
+  const pull = await getGithubPull(fetchFn, account, owner, repo, number);
+  return {
+    title: pull.title,
+    ...(pull.author ? { author: pull.author } : {}),
+    comments: pull.comments,
+    commits: pull.commits,
   };
 }

@@ -89,15 +89,27 @@ describe("InboxPane", () => {
     expect(dispatch).toHaveBeenCalledWith({ type: "select", id: null });
   });
 
+  it("leads a first run with the quiet hive and a way to fill it", () => {
+    render({ ...initialState, inboxOpen: true });
+    const idle = host.querySelector("[data-testid='swarm-idle']");
+    expect(idle?.querySelector("h2")?.textContent).toBe("Start your first swarm");
+    // No provider yet: the race button routes to Providers first.
+    expect([...idle!.querySelectorAll("button")].map((b) => b.textContent)).toEqual([
+      "Add a provider first",
+      "Start an agent",
+    ]);
+  });
+
   it("previews the next item and opens its target", () => {
     const dispatch = render({ ...initialState, inboxOpen: true, sessions: [waiting] });
+    expect(host.querySelector("[data-testid='swarm-idle']")).toBeNull();
     expect(host.querySelector(".inbox-decision-head h2")?.textContent).toBe("1 item needs you");
     const next = host.querySelector("[data-testid='inbox-next']");
     expect(next?.textContent).toContain("Review checkout");
     expect(next?.querySelector(".inbox-next-kind")?.textContent).toBe("Question");
-    act(() => {
-      (next?.querySelector("button") as HTMLButtonElement).click();
-    });
+    const open = next?.querySelector("[data-testid='inbox-open']") as HTMLButtonElement;
+    expect(open.textContent).toBe("Open chat");
+    act(() => open.click());
     expect(dispatch).toHaveBeenCalledWith({ type: "select", id: "s1" });
     expect(dispatch).toHaveBeenCalledWith({ type: "inbox", open: false });
   });
@@ -182,10 +194,15 @@ describe("InboxPane", () => {
       inboxOpen: true,
       sessions: [waiting, working, review],
     });
-    const stats = host.querySelector("[data-testid='dash-stats']")?.textContent ?? "";
-    expect(stats).toContain("1Needs you");
-    expect(stats).toContain("1Active agents");
-    expect(stats).toContain("1Reviews running");
+    expect(host.querySelector("[data-testid='dash-stats']")).toBeNull();
+    expect(host.querySelector("[aria-controls='dash-active']")).toBeNull();
+    expect(host.querySelector(".inbox-decision-head h2")?.textContent).toBe("1 item needs you");
+    expect(host.querySelector("[data-testid='dash-active'] h3")?.textContent).toBe(
+      "Active agents1",
+    );
+    expect(
+      host.querySelector("[data-testid='dash-reviewers'] .dash-panel-count")?.textContent,
+    ).toBe("1 running");
     const active = host.querySelector("[data-testid='dash-active']");
     expect(active?.textContent).toContain("Fix flaky test");
     expect(active?.textContent).not.toContain("Review #12");
@@ -219,16 +236,24 @@ describe("InboxPane", () => {
     expect(recent?.querySelector(".dot.needs-you")).toBeTruthy();
   });
 
-  it("jumps to a panel from its stat tile", () => {
+  it("hides empty sections and folds subagents into the Active agents count", () => {
     render({
       ...initialState,
       inboxOpen: true,
-      sessions: [{ ...waiting, status: "running", needsHuman: undefined }],
+      sessions: [
+        {
+          ...waiting,
+          status: "running",
+          needsHuman: undefined,
+          subagents: [{ id: "sub", status: "running" }],
+        } as unknown as AgentSession,
+      ],
     });
-    const tile = host.querySelector("[aria-controls='dash-active']") as HTMLButtonElement;
-    expect(tile.tagName).toBe("BUTTON");
-    act(() => tile.click());
-    expect(document.activeElement?.id).toBe("dash-active");
+    expect(host.querySelector("[data-testid='dash-active'] .dash-panel-count")?.textContent).toBe(
+      "1 · +1 subagent",
+    );
+    expect(host.querySelector("[data-testid='dash-reviewers']")).toBeNull();
+    expect(host.querySelector("[data-testid='dash-jobs']")).toBeNull();
   });
 
   it("folds active agents past five into a link to Agents and labels running counts", () => {
@@ -273,8 +298,8 @@ describe("InboxPane", () => {
       automations: [job],
       runs: [failed, { ...failed, id: "queued", automationId: "other", status: "queued" }],
     });
-    expect(host.querySelector("[aria-controls='dash-jobs']")?.textContent).toContain(
-      "0Jobs running1 queued · 1 failing",
+    expect(host.querySelector("[data-testid='dash-jobs'] .dash-panel-count")?.textContent).toBe(
+      "1 queued · 1 failing",
     );
     expect(host.querySelector(".dash-queue")?.textContent).toContain("Docker isn't running");
     const view = Array.from(host.querySelectorAll("button")).find(
@@ -287,5 +312,130 @@ describe("InboxPane", () => {
       id: job.id,
       runId: failed.id,
     });
+  });
+
+  it("replies to an agent that stopped for a human without opening the chat", async () => {
+    const chat = vi.spyOn(api, "chat").mockResolvedValue({});
+    const dispatch = render({ ...initialState, inboxOpen: true, sessions: [waiting] });
+    const input = host.querySelector("[data-testid='inbox-reply-input']") as HTMLInputElement;
+    expect(input.placeholder).toBe("Reply to the agent");
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      setter.call(input, "Yes, push it");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      (host.querySelector("[data-testid='inbox-reply-send']") as HTMLButtonElement).click();
+    });
+    expect(chat).toHaveBeenCalledWith("s1", "Yes, push it");
+    expect(input.value).toBe("");
+    expect(dispatch).not.toHaveBeenCalledWith({ type: "inbox", open: false });
+  });
+
+  it("answers an ask_user question in place", async () => {
+    const asking = {
+      ...waiting,
+      id: "s5",
+      needsHuman: undefined,
+      messages: [
+        {
+          id: "m1",
+          role: "assistant",
+          content: "",
+          createdAt: "2020-01-01T00:00:00.000Z",
+          toolCalls: [
+            {
+              id: "q1",
+              name: "ask_user",
+              arguments: { question: "Which region?", choices: ["us-east", "eu-west"] },
+              startedAt: "2020-01-01T00:00:00.000Z",
+              approval: "needed",
+            },
+          ],
+        },
+      ],
+    } as unknown as AgentSession;
+    const spy = vi.spyOn(api, "resolveApproval").mockResolvedValue(asking);
+    render({ ...initialState, inboxOpen: true, sessions: [asking] });
+    expect(host.querySelector(".inbox-next-kind")?.textContent).toBe("Question");
+    expect(host.querySelector(".inbox-next-detail")?.textContent).toBe("Which region?");
+    expect(host.querySelector("[data-testid='inbox-approve']")).toBeNull();
+    const choice = Array.from(host.querySelectorAll<HTMLButtonElement>(".inbox-reply button")).find(
+      (button) => button.textContent === "eu-west",
+    );
+    await act(async () => choice!.click());
+    expect(spy).toHaveBeenCalledWith("s5", "q1", "approved", "eu-west");
+  });
+
+  it("names the failing test and asks the agent to retry with a fix", async () => {
+    const red = {
+      ...waiting,
+      id: "s6",
+      title: "Fix sum",
+      needsHuman: "Tests/typecheck failed this turn and never passed. Needs a human.",
+      messages: [
+        { id: "u1", role: "user", content: "fix sum", createdAt: "2020-01-01T00:00:00.000Z" },
+        {
+          id: "m1",
+          role: "assistant",
+          content: "",
+          createdAt: "2020-01-01T00:00:01.000Z",
+          toolCalls: [
+            {
+              id: "t1",
+              name: "exec",
+              arguments: { command: "npx vitest run" },
+              error: " FAIL  src/sum.test.ts > sum > adds two numbers\nexit 1",
+              startedAt: "2020-01-01T00:00:01.000Z",
+              finishedAt: "2020-01-01T00:00:02.000Z",
+            },
+          ],
+        },
+      ],
+    } as unknown as AgentSession;
+    const chat = vi.spyOn(api, "chat").mockResolvedValue({});
+    const dispatch = render({ ...initialState, inboxOpen: true, sessions: [red] });
+    const failure = host.querySelector("[data-testid='inbox-verify-failure']");
+    expect(failure?.textContent).toContain("src/sum.test.ts > sum > adds two numbers");
+    expect(failure?.textContent).toContain("npx vitest run");
+    await act(async () => {
+      (host.querySelector("[data-testid='inbox-retry-fix']") as HTMLButtonElement).click();
+    });
+    expect(chat).toHaveBeenCalledWith(
+      "s6",
+      "The tests still fail: src/sum.test.ts > sum > adds two numbers. Please fix and rerun `npx vitest run`.",
+    );
+    const show = host.querySelector("[data-testid='inbox-open']") as HTMLButtonElement;
+    expect(show.textContent).toBe("Show failure");
+    act(() => show.click());
+    expect(dispatch).toHaveBeenCalledWith({ type: "select", id: "s6" });
+  });
+
+  it("lists a project once under Recent", () => {
+    const project = (id: string, at: string) =>
+      ({
+        ...waiting,
+        id,
+        title: "Billing",
+        kind: "project",
+        projectId: "billing",
+        needsHuman: undefined,
+        updatedAt: at,
+      }) as AgentSession;
+    render({
+      ...initialState,
+      inboxOpen: true,
+      sessions: [
+        project("p1", "2020-01-01T00:10:00.000Z"),
+        project("p2", "2020-01-01T00:11:00.000Z"),
+        { ...waiting, id: "s7", title: "Notes", needsHuman: undefined } as AgentSession,
+      ],
+    });
+    const recent = host.querySelector("[data-testid='dash-recent']");
+    const titles = Array.from(recent?.querySelectorAll(".dash-line .title-text") ?? []).map(
+      (el) => el.textContent,
+    );
+    expect(titles.filter((title) => title === "Billing")).toHaveLength(1);
+    expect(titles).toContain("Notes");
   });
 });

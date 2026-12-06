@@ -445,6 +445,11 @@ export const TOOL_SCHEMAS: Record<ComputerUseToolName, JsonSchema> = {
   git_pr_review: {
     type: "object",
     properties: {
+      pull_url: {
+        type: "string",
+        description:
+          "Pull request link (GitHub, GitLab, or Bitbucket). Use it when no repository is attached to this session; it also sets pull_number.",
+      },
       body: { type: "string", description: "Review comment" },
       event: {
         type: "string",
@@ -467,6 +472,11 @@ export const TOOL_SCHEMAS: Record<ComputerUseToolName, JsonSchema> = {
   git_pr_get: {
     type: "object",
     properties: {
+      pull_url: {
+        type: "string",
+        description:
+          "Pull request link (GitHub, GitLab, or Bitbucket). Use it when no repository is attached to this session; it also sets pull_number.",
+      },
       pull_number: {
         type: "number",
         description: "Pull request number. Omit to use the open PR for this branch.",
@@ -488,6 +498,11 @@ export const TOOL_SCHEMAS: Record<ComputerUseToolName, JsonSchema> = {
   git_pr_loadpath: {
     type: "object",
     properties: {
+      pull_url: {
+        type: "string",
+        description:
+          "Pull request link (GitHub, GitLab, or Bitbucket). Use it when no repository is attached to this session; it also sets pull_number.",
+      },
       pull_number: {
         type: "number",
         description: "Pull request number. Omit to use the open PR for this branch.",
@@ -497,6 +512,11 @@ export const TOOL_SCHEMAS: Record<ComputerUseToolName, JsonSchema> = {
   git_pr_comment: {
     type: "object",
     properties: {
+      pull_url: {
+        type: "string",
+        description:
+          "Pull request link (GitHub, GitLab, or Bitbucket). Use it when no repository is attached to this session; it also sets pull_number.",
+      },
       body: { type: "string", description: "Comment text" },
       path: { type: "string", description: "File path for an inline comment" },
       line: { type: "number", description: "Line number in the new file" },
@@ -508,12 +528,22 @@ export const TOOL_SCHEMAS: Record<ComputerUseToolName, JsonSchema> = {
   git_pr_checks: {
     type: "object",
     properties: {
+      pull_url: {
+        type: "string",
+        description:
+          "Pull request link (GitHub, GitLab, or Bitbucket). Use it when no repository is attached to this session; it also sets pull_number.",
+      },
       pull_number: { type: "number" },
     },
   },
   git_ci_logs: {
     type: "object",
     properties: {
+      pull_url: {
+        type: "string",
+        description:
+          "Pull request link (GitHub, GitLab, or Bitbucket). Use it when no repository is attached to this session; it also sets pull_number.",
+      },
       pr: { type: "number", description: "Pull request number (default: this session's PR)" },
       check: { type: "string", description: "Only checks whose name contains this text" },
       maxChars: {

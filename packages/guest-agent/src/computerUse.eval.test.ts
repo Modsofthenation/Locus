@@ -103,7 +103,12 @@ describe.skipIf(!enabled)("real Chromium computer-use tasks", () => {
       await exited;
     }
     await new Promise<void>((r) => server?.close(() => r()));
-    if (profile) await rm(profile, { recursive: true, force: true });
+    // SIGKILL stops only the browser process; its helpers can still be writing the profile,
+    // so rmdir races them with ENOTEMPTY. Retry, and never fail the suite over a temp dir.
+    if (profile)
+      await rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }).catch(
+        () => undefined,
+      );
     if (process.env.LOCUS_COMPUTER_REPORT)
       await writeFile(
         process.env.LOCUS_COMPUTER_REPORT,

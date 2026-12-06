@@ -97,8 +97,22 @@ test.describe("visual regression", () => {
         .getByTestId("slack-reviewer-r1")
         .getByRole("button", { name: "Run now", exact: true }),
     ).toBeVisible();
+    // Each card shows its live status and numbers without opening it.
+    const card = reviewers.getByTestId("slack-reviewer-r1");
+    await expect(card.getByTestId("slack-reviewer-live-r1")).toContainText("Reviewing");
+    await expect(card.getByTestId("slack-reviewer-tile-precision")).toContainText("88%");
+    await expect(card.getByRole("meter")).toBeVisible();
+    await expect(reviewers.getByTestId("slack-reviewers-summary")).toContainText("Web reviews");
+
     await reviewers.getByRole("button", { name: /^API reviews/ }).click();
+    const tabs = card.getByRole("tablist");
+    await expect(tabs.getByRole("tab", { name: "Overview" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await tabs.getByRole("tab", { name: "Setup" }).click();
     await expect(reviewers.getByRole("button", { name: "Review now" })).toBeVisible();
+    await tabs.getByRole("tab", { name: "Behaviour" }).click();
     await expect(reviewers.getByText("Triggers and filters", { exact: true })).toBeVisible();
     await expect(reviewers.getByText("Skip draft PRs", { exact: true })).toBeHidden();
     await reviewers.getByText("Triggers and filters", { exact: true }).click();
@@ -130,9 +144,9 @@ test.describe("visual regression", () => {
     await expect(trigger).toBeFocused();
   });
 
-  test("see-all themes group by family", async ({ page }) => {
+  test("browse-all themes group by family", async ({ page }) => {
     await openScreen(page, "appearance", "ember");
-    await page.getByRole("button", { name: /See all \d+ themes/ }).click();
+    await page.getByRole("button", { name: /Browse all \d+ themes/ }).click();
     await expect(page.locator("[data-testid='theme-family-dark']")).toBeVisible();
     await expect(page.locator("[data-testid='theme-family-light']")).toBeVisible();
     await expect(page.locator("[data-testid='theme-family-contrast']")).toBeVisible();

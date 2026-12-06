@@ -1109,3 +1109,52 @@ describe("ForgeClient tokenless reads", () => {
     }
   });
 });
+
+describe("ForgeClient.postReview line ranges", () => {
+  async function posted(kind: "github" | "gitea"): Promise<Array<Record<string, unknown>>> {
+    let sent: { comments: Array<Record<string, unknown>> } | undefined;
+    const forge = clientFor((url, init) => {
+      if (url.endsWith("/pulls/7/reviews")) sent = JSON.parse(String(init?.body));
+      return json({ id: 1 });
+    });
+    await forge.postReview(
+      account({
+        id: "a",
+        kind,
+        token: "t",
+        ...(kind === "gitea" ? { apiBaseUrl: "https://gitea.example.com/api/v1" } : {}),
+      }),
+      "acme",
+      "api",
+      7,
+      {
+        event: "COMMENT",
+        body: "review",
+        comments: [
+          { path: "a.ts", line: 12, startLine: 10, side: "RIGHT", body: "range" },
+          { path: "a.ts", line: 20, side: "RIGHT", body: "one line" },
+        ],
+      },
+    );
+    return sent!.comments;
+  }
+
+  it("sends start_line for a GitHub multi-line comment and leaves single lines alone", async () => {
+    const comments = await posted("github");
+    expect(comments[0]).toEqual({
+      path: "a.ts",
+      start_line: 10,
+      start_side: "RIGHT",
+      line: 12,
+      side: "RIGHT",
+      body: "range",
+    });
+    expect(comments[1]).not.toHaveProperty("start_line");
+  });
+
+  it("comments on the last line only on Gitea", async () => {
+    const comments = await posted("gitea");
+    expect(comments[0]).not.toHaveProperty("start_line");
+    expect(comments[0]).toMatchObject({ line: 12 });
+  });
+});

@@ -20,6 +20,8 @@ import {
   parseBenchmarkSuiteJson,
   type BenchmarkCaseSpec,
   type BenchmarkHarness,
+  nudgesOffFromEnv,
+  nudgesOffList,
 } from "@locus/shared";
 
 export interface LoadedBenchmarkSpec {
@@ -147,6 +149,7 @@ export function benchmarkHarness(): BenchmarkHarness {
   if (cachedHarness) return cachedHarness;
   const locusVersion = readVersion();
   const gitSha = readGitSha();
+  const nudgesOff = nudgesOffList(nudgesOffFromEnv());
   let prompt = "";
   try {
     prompt = buildSystemPrompt({
@@ -165,6 +168,8 @@ export function benchmarkHarness(): BenchmarkHarness {
         tools: HOST_TOOLS,
         specPrompt: benchmarkSpecPrompt(SAMPLE_SPEC),
         scoring: BENCHMARK_SCORING_VERSION,
+        // Ablation runs get their own key; a normal run's key is unchanged.
+        ...(nudgesOff.length ? { nudgesOff } : {}),
       }),
     )
     .digest("hex")

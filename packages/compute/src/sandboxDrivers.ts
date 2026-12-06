@@ -1,8 +1,9 @@
 import { Daytona, DaytonaGoneError, DaytonaNotFoundError } from "@daytona/sdk";
-import { Sandbox as E2BSandbox, Template as E2BTemplate } from "e2b";
+import { Sandbox as E2BSandbox } from "e2b";
+import { e2bProjectOwnsTemplate } from "./e2bTemplate.js";
 import { ModalClient, NotFoundError as ModalNotFoundError } from "modal";
 import { Runloop } from "@runloop/api-client";
-import type { SandboxWorkerKind } from "@locus/shared";
+import { isE2BReleaseTemplate, type SandboxWorkerKind } from "@locus/shared";
 import {
   SANDBOX_WORKER_COMMAND,
   SANDBOX_WORKER_PORT,
@@ -97,12 +98,17 @@ function e2bOptions(backend: SandboxWorker) {
 
 const e2b: SandboxDriver = {
   async verify(backend, profile) {
-    const list = E2BTemplate.list(e2bOptions(backend));
-    while (list.hasNext) {
-      if ((await list.nextItems()).some((template) => template.templateId === profile.template))
-        return;
+    const options = e2bOptions(backend);
+    if (isE2BReleaseTemplate(profile.template)) {
+      // E2B's template management endpoints are owner-only for public templates too.
+      // The release smoke checks cross-project creation. Here, verify the consumer's key
+      // and its sandbox-list permission before provisioning through the normal lease path.
+      await E2BSandbox.list({ ...options, limit: 1 }).nextItems();
+      return;
     }
-    throw new Error("E2B template ID was not found");
+    if (!(await e2bProjectOwnsTemplate(profile.template, options))) {
+      throw new Error("E2B template ID was not found");
+    }
   },
   async create({ backend, marker, profile, workerEnv }) {
     const sandbox = await E2BSandbox.create(profile.template, {

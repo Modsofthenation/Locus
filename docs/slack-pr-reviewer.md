@@ -7,9 +7,11 @@ alice   can someone look at https://github.com/acme/api/pull/482
   └ Locus  👀 Looking at acme/api#482 now. Model: `claude-opus-5-5` (Anthropic).
            Reviewing 6 files (2 generated/lockfile skipped) at ~9,840 tokens of diff.
   └ Locus  📝 Left 3 comments on acme/api#482. Token refresh can race with logout.
-           1. major `src/auth/refresh.ts:42` Refresh runs after logout clears the session…
-           2. minor `src/http/retry.ts:18` Retries 401s with no backoff.
-           3. nit `src/http/retry.ts:31` Name the retry limit.
+           🟡 Risk: medium: touches token refresh and HTTP retries.
+           👥 Suggested reviewers: bob (owns `src/auth/**`), carol (last changed `retry.ts`)
+           1. major _bug_ `src/auth/refresh.ts:42` Refresh runs after logout clears the session…
+           2. minor _performance_ `src/http/retry.ts:18-20` Retries 401s with no backoff.
+           3. nit _style_ `src/http/retry.ts:31` Name the retry limit.
            claude-opus-5-5 · 10.2k in (3.1k cached) / 640 out · ~$0.05 · 21s
 bob     won't fix #3
   └ Locus  👌 Dismissed #3 (`src/http/retry.ts:31`) on acme/api#482. Later reviews won't raise it again.
@@ -17,30 +19,131 @@ bob     won't fix #3
 
 The review also lands on the PR as a forge review with inline comments, numbered the same way (`#1 · major`). Small fixes come as one-click suggestions.
 
-Source: `packages/shared/src/models/slackReviewer.ts` (pure: config, link detection, diff compaction, prompt, result parsing), `apps/server/src/slack/slackReviewer.ts` (`SlackReviewerService`: polling, queue, the review itself, Slack posts), beside it in `apps/server/src/slack/`: `reviewerState.ts` (state file shapes and limits), `reviewModel.ts` (model call, tool loop, cost cap, verification), `reviewerThreads.ts` (thread watching, dismissals, votes), `reviewerAutoReview.ts` (`autoReview` and "@locus review" PR comments), `reviewerMentions.ts` (tagged in a thread it isn't watching), `reviewerAnswer.ts` (thread questions), `reviewerHelpers.ts` (provider picks, message filters, forge reads), `reviewerDeps.ts` (service deps and context), and `reviewCheckout.ts` (the clone and its read-only tools).
+Source: `packages/shared/src/models/slackReviewer.ts` (the public entry point; it re-exports the pure helpers from `slackReviewerConfig.ts` (config, defaults, parsing), `slackReviewRequests.ts` (runs, link detection, thread requests, repo and requester gates), `slackReviewDiff.ts` (globs, diff compaction, large PRs in parts), `slackReviewPrompt.ts` (system prompt, user message, guidelines and other context), `slackReviewResult.ts` (result parsing and settling), `slackReviewFormat.ts` (Slack and forge text, status templates) and `slackReviewNotes.ts` (repo notes, REVIEW.md conventions, dismissals on the PR) beside it), `slackReviewerEffective.ts` beside it (pure: per-repo settings, `.locus/review.yml`, request options), `apps/server/src/slack/slackReviewer.ts` (`SlackReviewerService`: polling, queue, Slack posts), beside it in `apps/server/src/slack/`: `reviewPipeline.ts` (the review itself as named stages: gates and settings, then `reviewPipelinePlan.ts` (context, diff plan, user message), `reviewPipelineModel.ts` (clone, analyzers, model passes, settling and verification) and `reviewPipelinePost.ts` (forge review, final reply, reactions)), `reviewRun.ts` (the state a review carries between stages, and `finishReview` bookkeeping), `reviewerScan.ts` (reading the channel), `reviewerRepoNotes.ts` (remembered dismissals and fixes, Propose as REVIEW.md), `reviewerState.ts` (state file shapes and limits), `reviewModel.ts` (model call, tool loop, cost cap, verification), `reviewerThreads.ts` (thread watching, dismissals, votes), `reviewerAutoReview.ts` (`autoReview` and "@locus review" PR comments), `reviewerMentions.ts` (tags outside a watched thread, and the mentions log), `reviewerAnswer.ts` (thread questions), `reviewerHelpers.ts` (provider picks, message filters, forge reads), `reviewerRepoContext.ts` (`.locus/review.yml`, nested guidelines, linked repo prompt, request options), `reviewerDeps.ts` (service deps and context), `reviewCheckout.ts` (the clone and its read-only tools), `reviewSpecialists.ts` ([specialist passes](#specialist-passes)), `reviewTriage.ts` ([risk, walkthrough and test plan](#risk-walkthrough-and-test-plan)), `reviewerSuggest.ts` ([suggested reviewers](#suggested-reviewers)), `reviewHistory.ts` (`git_log`, `git_blame`), `reviewSymbols.ts` (the symbol index) and `reviewAnalyzers.ts` (Semgrep, ast-grep). Their pure parts are `slackReviewSpecialists.ts`, `slackReviewTriage.ts` and `slackReviewOwners.ts` in `packages/shared/src/models/`; the tool definitions, prompt notes, symbol extractor and analyzer parsers are in `slackReviewTools.ts` there.
+
+## The Reviewers tab
+
+Reviews → Reviewers lists one card per reviewer. A set-up card shows, without being opened:
+
+- **What it is doing.** The PR it is reviewing or answering now (with its trace), how many are queued, or else its last result with the PR, comment count and **Open chat**. On the right: **Live events** when Socket Mode delivers events, otherwise how often it polls, and "quiet hours" in smart polling's off hours.
+- **Stat tiles** over the last 30 days: reviews (and failures), precision, fixed (resolve rate), estimated spend per week, and 👍 / 👎.
+- **Severity bar.** Findings posted, split into blocker, major, minor and nit.
+- **Spend today.** This reviewer's estimated spend today (UTC), shown as its share of everything Locus spent today against the daily cap in Settings → Advanced → Budgets. The bar turns amber from 80% of the cap and red at the cap. Without a cap it is a single line.
+
+A card with no channel or no usable model shows **Needs a channel** or **Needs a model** instead. Clicking it opens the card on Setup and focuses that field.
+
+With two or more reviewers, a summary above the cards shows how many are watching, total reviews and failures, spend per week and today, and a **Needs attention** chip for each reviewer that is missing setup, whose last review failed, or where a quarter or more of reviews failed (with at least 4). A chip opens that reviewer.
+
+With no reviewers, besides **Add reviewer** you can start from a [preset](#presets) (low noise, strict security, budget, thorough).
+
+An opened card has four tabs. It starts on Overview once it can run, and on Setup until then:
+
+| Tab | Sections |
+| --- | --- |
+| Overview | Recent reviews (this reviewer's last 5), Health, Accuracy (with auto-tune) |
+| Setup | Name and channel, Model, Review prompt and skills, Try it, Presets |
+| Behaviour | Posting and severity, Triggers and filters, Per repo and per request, Review context, In the thread, message preview, status messages, Digest and nudges |
+| Advanced | Execution and verification, Token budget, Shadow, Benchmark, Remove reviewer |
+
+Paths such as "Reviews → Reviewers → Triggers and filters" in this page are sections inside these tabs. The tile, gauge and summary come from `GET /api/slack/reviewers/runs` (`stats`, `today`, `active`, `polling`) and `GET /api/budgets`. Source: `apps/desktop/src/components/settings/SlackReviewerInsights.tsx`.
 
 ## Checking beyond the diff
 
 By default (`cloneRepo: true`) a reviewer doesn't judge the change from the diff alone. After the skip checks it makes a shallow clone of the PR's head commit, and the model checks the change against the rest of the code before it answers. It opens the full files the diff touches, finds the callers of every changed or removed function, type, export, route or config key, reads the helpers and types the change relies on, and looks for tests of the changed behaviour.
 
-- **API models** get four read-only tools over the clone: `read_file` (paged, with line numbers), `list_dir`, `find_files` (glob) and `grep` (`git grep -E`). The model can take up to `maxToolRounds` rounds of lookups (default 12, Settings → **Lookup rounds**). After that it is told to answer, and gets one grace round to do so. Each tool result is capped at 16,000 characters.
+- **API models** get read-only tools over the clone: `read_file` (paged, with line numbers), `list_dir`, `find_files` (glob), `grep` (`git grep -E`), `find_definition` and `find_references` (see [Symbols](#symbols)), and, with `historyTools`, `git_log` and `git_blame` (see [History](#history)), and, with `languageServers`, `diagnostics` (see [Language servers](#language-servers)). The model can take up to `maxToolRounds` rounds of lookups (default 12, Settings → **Lookup rounds**). After that it is told to answer, and gets one grace round to do so. Each tool result is capped at 16,000 characters.
 - **CLI agents** run inside the clone instead of an empty scratch folder, still in plan / read-only mode, and explore it with their own tools.
 - **Findings outside the diff** are allowed. They go in the review body with their real `path:line`, because a forge only anchors inline comments on lines the diff shows.
-- **Nothing from the PR runs.** No install, build, tests or hooks. Symlinks are checked out as plain files, hooks point at nothing, LFS and submodules are skipped, and every tool path is checked to stay inside the clone and out of `.git`.
+- **Nothing from the PR runs** on this machine. No install, build, tests or hooks. (With [Proving findings](#proving-findings) on, the PR's tests run, but only inside a Docker container with no network and no credentials.) Symlinks are checked out as plain files, hooks point at nothing, LFS and submodules are skipped, and every tool path is checked to stay inside the clone and out of `.git`.
 - **The token never touches argv or disk.** It goes to git as an `http.extraHeader` through `GIT_CONFIG_*` environment variables. The operator's global and system git config are ignored.
 - **If the clone fails** (no Contents permission, an unusual forge URL, a timeout after 3 minutes), the review falls back to the diff and the usage line says `diff only, clone failed: …`. A failed clone never fails the review.
 - **Cost.** Every lookup round sends the conversation so far again, so a checkout review costs several times a diff-only one. The usage line counts lookups (`· 14 lookups in the repo`), the started line ends `, with the repo checked out to check callers and tests` (the `{checkout}` placeholder), and the forge review footer says so too. A review with the checkout gets 10 minutes.
 
 Turn it off with `cloneRepo: false` (Reviews → Reviewers → **Clone the repo and check around the diff**). The reviewer then makes the single tool-less completion described under [Token budget](#token-budget).
 
+### History
+
+The clone has one commit, so on its own the model can't see why code is there. With `historyTools` (on by default; Execution and verification → **Read git history**) an API model also gets:
+
+- `git_log`: the commits that touched a file, newest first (`abc1234 2026-11-02 Ann: Fix crash on empty token`), 15 by default and at most 50. With `start_line` and `end_line` it follows those lines (`git log -L`) and shows each commit's change to them.
+- `git_blame`: which commit last changed each line of a range (at most 200 lines), with each commit's date, author and subject listed once.
+
+The first history call fetches more of it: `git fetch --deepen` of the same ref the clone came from, up to `historyDepth` commits behind the head (default 200, 10–1,000, Settings → **History depth**), with a 60-second limit. The token goes through the same environment-variable header as the clone, never on the command line or into `.git/config`. The trace says how many commits came and how long it took. If the fetch fails, every history call returns a tool error ("History isn't available in this review …"), the trace says why, and the review goes on without it. Results say when the history is cut off at the depth, and blame marks lines from the oldest fetched commit with `^`. Paths follow the same rules as the other tools.
+
+The system prompt tells the model to check the history before judging a change that removes or alters a guard, a check, error handling, a retry, a lock, a timeout or a default, or that edits code a recent commit fixed, because reverting an earlier fix is a common serious bug, and to name that commit in the finding.
+
+### Symbols
+
+Finding callers with `grep` takes several rounds. `find_definition` and `find_references` take one:
+
+- `find_definition(symbol)`: where a function, method, class, type, interface, enum or constant is declared, from an index of the clone.
+- `find_references(symbol, path?)`: every use of the name as a whole word (`git grep -w -F`) in tracked files, grouped by file, with the declarations from the index and comment-only lines left out, test files listed last, at most 150 lines in 40 files.
+
+The index is built on first use, without dependencies: line regexes for TypeScript and JavaScript, Python, Go, Rust, Java, Kotlin, C# and Ruby, over tracked files up to 512 KB, skipping `node_modules`, `vendor`, `dist`, `build`, `target` and similar folders. It is **heuristic**: it reads common declaration forms, not a parse tree, so it misses some (multi-line signatures, declarations made by macros or decorators, Go `type ( … )` blocks) and can take an unusual statement for a method. The model is told to fall back to `grep` when it finds nothing, and to prefer these two over `grep` for callers. The index is cached per repo and commit as `<dataDir>/slack-reviewers/checkouts/symbols-<hash>.json`, so the double-check, a follow-up on the same commit and thread answers reuse it; the trace says whether it was built or read from the cache. With [language servers](#language-servers) on, a real parse answers both where it can.
+
+### Language servers
+
+The index reads names, not code: `find_references` on `refresh` also lists every other `refresh`, and a type error is invisible to it. With `languageServers` (off by default; Execution and verification → **Use language servers**) an API model with a clone gets answers from a language server instead:
+
+| Language | Server | Needs |
+| --- | --- | --- |
+| TypeScript, JavaScript | The TypeScript language service bundled with Locus (`reviewTsServer.mjs`) | Nothing |
+| Python | `pylsp`, with pyflakes only (style plugins off) | `pylsp` on PATH, or `LOCUS_PYLSP` |
+| Go | `gopls` | `gopls` on PATH, or `LOCUS_GOPLS` |
+| Rust | `rust-analyzer`, with build scripts, proc macros and check-on-save off | `rust-analyzer` on PATH, or `LOCUS_RUST_ANALYZER` |
+
+Java isn't started: jdtls imports the project by running its Gradle or Maven build.
+
+- **`find_definition(symbol)`** asks each server for the changed files' languages (`workspace/symbol`) and lists exact-name declarations in the clone, marked "(from the language server)". pylsp has no workspace symbols, so Python goes to the index.
+- **`find_references(symbol, path?)`** takes up to 3 declarations (the server's, else the index's) and asks for their references: real uses, not same-named words or comments, grouped and capped like the index's output and marked "real references".
+- **`diagnostics(path?, all_lines?)`**, a new tool: compiler and type errors and warnings for one file, or for every changed file (at most 24). Only lines the PR added, unless `all_lines`. The clone has no dependencies installed, so diagnostics that only say a module or its types can't be found (TypeScript 2307, 7016, 2580 and similar; "unresolved import", "could not import", "No module named" from the others), style checkers and hints are left out, and the output says how many. TypeScript uses the nearest `tsconfig.json` / `jsconfig.json` for the file's `compilerOptions` (and `extends` inside the clone); `plugins`, `types`, `typeRoots` and emit settings are dropped.
+- **Fallback.** A language with no server, a server that isn't installed, fails to start or times out, or a call it can't answer goes to the index or `grep` as before, with a trace note saying why. A server that times out or exits isn't asked again in that review.
+- **The double-check** gets the diagnostics on the added lines (read once per review, at most 200) within 5 lines of each finding it checks, fenced, beside any [analyzer](#trusted-analyzers) hits: `src/a.ts:42 [diagnostics TS2532, error] Object is possibly 'undefined'.`
+- **Sandboxed, nothing built.** Each server runs as its own process in the same sandbox as the analyzers (no home folder, no `<LOCUS_HOME>`, own network namespace, credentials scrubbed), with its home and caches under the clone's `.git`, which the model's tools can't read. Go runs with `GOPROXY=off`, `GOTOOLCHAIN=local` and `GOFLAGS=-mod=mod`, Rust with `CARGO_NET_OFFLINE`. Nothing is installed and no build runs. The TypeScript server also reads files only inside the clone and TypeScript's own lib folder, and the language service API never loads tsconfig plugins. With no working sandbox none starts, the trace says why and the usage line ends `language servers skipped: no sandbox on this machine`; `LOCUS_CLI_SANDBOX=off` runs them unsandboxed, as it does the analyzers, and the trace says so.
+- **Lifecycle.** A server starts the first time the model asks it something, one per language per review (the trace notes the start and how long it took), and is shut down when the clone is deleted. Startup has 30 seconds and each request 20. Thread answers get the same tools.
+- **Cost.** One more tool in the list and the note in the system prompt, which stays the same for a given reviewer, so it still caches. The servers themselves cost CPU and memory on the server while a review runs (the TypeScript server is capped at 2 GB and reads at most 4,000 files).
+
+### Trusted analyzers
+
+Nothing from the PR runs on the server, and that includes the repo's own linters: ESLint, tsc, Prettier and most tools like them read their config from the repo, and that config can load plugins or scripts the PR author wrote. So the reviewer never runs those outside a container ([Proving findings](#proving-findings) runs tests only inside one with no network). It can run two analyzers whose rules **you** control (`analyzers`, off by default; Execution and verification → **Trusted analyzers**):
+
+- **Semgrep** (`analyzers.semgrep.configs`): absolute paths to rule files or folders, or registry ids such as `p/default` (at most 10). Runs `semgrep scan --json --quiet --metrics=off --disable-version-check --config <each> ./<changed files>`. `auto` and relative paths are refused: a relative path would point into the PR's files. Registry rules are downloaded over the sandbox's outbound network.
+- **ast-grep** (`analyzers.astGrep.rulesDir`): an absolute folder of rules. Runs `ast-grep scan --config <generated sgconfig.yml> --json=compact ./<changed files>`, with a config Locus writes, so the repo's own `sgconfig.yml` is never read. `sg` is used only when `ast-grep` isn't on PATH and `sg --version` says it is ast-grep (on Linux `sg` is usually a setgroups tool).
+
+How they run:
+
+- Only with an API model and a clone, only when the binary is on the server's PATH, and only on the PR's changed files that still exist (at most 200; deleted and ignored files are skipped).
+- Your rules are copied (at most 5 MB, 2,000 files) into the clone's `.git` folder, which the PR can't write and the model's tools can't read, and removed after the run.
+- Each runs in the same sandbox as [CLI agents](#cli-agents) (bubblewrap inside pasta on Linux, `sandbox-exec` on macOS): no home folder, no `<LOCUS_HOME>`, no `/tmp`, no host loopback, outbound internet only, and credentials removed from its environment (also when unsandboxed). `LOCUS_CLI_SANDBOX_NET=host` keeps the filesystem sandbox only, as for CLI agents. A binary installed under your home folder (pipx, cargo) may not start there; install it system-wide. With no working sandbox they are skipped, the trace says why, and the usage line ends `analyzers skipped: no sandbox on this machine`. `LOCUS_CLI_SANDBOX=off` runs them unsandboxed, as it does CLI agents, and the trace says so.
+- 2 minutes per analyzer and 8 MB of output. Exit codes 0 and 1 count as success; anything else, a timeout or output that isn't their JSON is a trace note, never a failed review.
+
+The hits (at most 40 and 4,000 characters, those on lines the diff shows first) go in the review message after the diff context, fenced as untrusted data (they quote the PR's code), with the note that they are leads, not findings: the model has to confirm each in the code. The [double-check](#double-checking-serious-findings) gets the hits within 5 lines of each finding it checks, fenced, as evidence to weigh. The trace has one note per analyzer: hits, files and time. `.locus/review.yml` can't set `analyzers`.
+
 ### Clean-up
 
-Clones go in `<dataDir>/slack-reviewers/checkouts/review-*`, not the OS temp folder, so nothing else is ever deleted. Each review deletes its clone when it finishes, whether it succeeded, failed or ran out of rounds. A clone left behind by a crash, a kill or a power cut is removed in one of two ways:
+Clones go in `<dataDir>/slack-reviewers/checkouts/review-*`, not the OS temp folder, so nothing else is ever deleted. Each review deletes its clone when it finishes (after the [double-check](#double-checking-serious-findings), which may read it too), whether it succeeded, failed or ran out of rounds. A clone left behind by a crash, a kill or a power cut is removed in one of two ways:
 
 - When the server starts, every `review-*` folder is deleted, because no review can be running yet.
 - Before each new clone, any `review-*` folder older than 30 minutes is deleted. The longest review (3-minute clone plus 10-minute model budget) ends well inside that.
 
+Cached symbol indexes (`symbols-*.json`, see [Symbols](#symbols)) go the same way: all of them when the server starts, and any not used for 30 minutes before each new clone (reading one counts as a use).
+
 So the folder holds at most `maxConcurrentReviews` clones per reviewer (one by default). The 30-minute sweep can't catch a running review's clone, however many run at once, because none runs that long.
+
+## Cross-repo impact
+
+A PR can pass its own tests and still break another service: it removes an export a frontend imports, renames a route a worker calls, or stops reading an env key a deploy repo sets. With `crossRepoImpact` on (off by default; Review context → **Check other linked repos for uses of changed APIs**) the reviewer searches the other repos linked in Settings → Repos for uses of what the PR changes.
+
+1. **What counts as a contract.** Read from the diff with line regexes, no model: exports that are removed, renamed or get a new signature (TypeScript and JavaScript `export function|const|class|type|interface|enum`, `export { a as b }`, `module.exports.x`; Python top-level `def` and `class` without a leading `_`; Go capitalized `func`, methods and `type`; Java `public` methods and types; Kotlin functions and types not marked `private`, `internal` or `protected`), route strings (`app.get("/x")`, `router.post`, gin's `r.GET`, `@app.route`, `@GetMapping("/x")`, Django `path("x/")`, Go `HandleFunc("/x")`, OpenAPI `paths` keys), event, queue and topic names (string literals in `emit(`, `publish(`, `subscribe(`, `dispatch(`, `topic:`, `queue:`, `routingKey:` and similar), schema fields (`.proto` fields, paired by field number so a rename is a rename; GraphQL fields and types; `properties` keys in JSON Schema and OpenAPI files) and environment keys the code stops reading (`process.env.X`, `os.environ["X"]`, `os.Getenv("X")`, `System.getenv("X")`). A removed name and a new one of the same kind in the same hunk, with at least 3 characters in common at the ends, are a rename. Left out: names that aren't exported or public, new names, a name the PR still declares or reads in another file (moved, not removed), a function kept as an alias (`export const getUser = fetchUser`), a plain value change (`MAX = 3` → `MAX = 5`), generic or short names (`get`, `id`, `data`, `index`, `config`, single lower-case words under 8 letters, routes like `/` and `/api`), and tests, fixtures, generated and vendored files. At most `maxContracts` (default 15): removed first, then renamed, then new signatures; symbols and routes before events and fields, env keys last.
+2. **No contract, no fetch.** A PR that changes none of these fetches nothing, and the trace says `Cross-repo impact: no changed exports, routes, events, schema fields or env keys`.
+3. **Which repos.** Every linked repo but the PR's own (any account), one per remote, filtered by `repos` (`owner/repo` patterns with `*`; empty = all), most recently updated first, at most `maxRepos` (default 8).
+4. **Fetch and search.** Each repo's default branch (the linked repo's ref, else the remote's `HEAD`) is fetched at depth 1 into `<dataDir>/slack-reviewers/checkouts/review-xrepo-*` with the forge account for that repo's URL, then searched with one `git grep -n -I -E --max-count=3`, one `-e` per contract, over the fetched tree (nothing is checked out). `node_modules`, `vendor`, `dist`, `build`, `out`, `target`, `coverage`, `.next`, generated and `third_party` folders, minified files, source maps and lockfiles are left out. Names match as whole words; a route matches with any value in its parameters (`:id`, `{id}`, `<int:id>`), behind any mount prefix. Three repos at a time, 90 seconds in all, while the rest of the context is read. Each folder is deleted as soon as its search ends.
+5. **What the model gets.** A "Uses in other repos" section just before the diff, fenced as untrusted data, grouped by contract and then repo: `` `refreshSession` (removed in src/auth/refresh.ts:12) `` then `` - acme/web:src/api/client.ts:42 `await refreshSession(token)` ``. At most 5 uses per contract per repo, `maxHits` in all (default 30) and 4,000 characters. The model is told that a use the change breaks is a finding, usually major, and that a use that still works, an unrelated thing with the same name, or a contract kept compatible (a deprecated alias, a re-export, an optional parameter) is not.
+6. **Where findings go.** A forge can only anchor inline comments on this PR's diff, so a finding about another repo goes in the review body as `owner/repo:path:line`, like any [finding outside the diff](#checking-beyond-the-diff).
+7. **Trace and usage line.** The trace says what was searched (`Cross-repo impact: 4 contracts, searched 3 repos, 6 uses in acme/web, acme/worker`), with any repo that couldn't be fetched and why. The usage line ends `· checked 3 other repos (6 uses)`.
+8. **Never fails a review.** A missing account, a fetch that fails or the 90-second limit leaves those repos out with a trace note (`couldn't search acme/web (Repository not found)`, `stopped after 90s, not searched: acme/billing`).
+
+Benchmark runs replay old commits while the other repos' default branches have moved on, so cross-repo impact is off in them unless the run's override sets `crossRepoImpact`. Shadow runs keep the reviewer's setting. The `thorough` preset turns it on and `budget` turns it off.
 
 ## How it differs from Ask Locus and subscriptions
 
@@ -62,13 +165,17 @@ With `cloneRepo` off, one review is one completion: a single API call with no to
 
    Deleted files show as one line. Unchanged lines are trimmed to `contextLines` around each change. Each file is capped at `maxFileChars`, and the whole diff at `maxDiffChars`. Files over budget are listed by name with `+/-` counts, and the model is told the review is partial.
 6. **No container or agent catalog.** The diff comes from the forge API (`ForgeClient.getPull`). With `cloneRepo` on (the default) the model also gets four read-only tools over a shallow clone, for at most `maxToolRounds` rounds. This is the biggest cost after the diff itself; see [Checking beyond the diff](#checking-beyond-the-diff). With it off there are no tools at all.
-7. **Cache-friendly prompt.** The system prompt is the fixed output contract followed by your `prompt`, so it is byte-stable for a given reviewer. Providers that cache prefixes reuse it. The usage line shows cached tokens.
+7. **Cache-friendly prompt.** The system prompt is the fixed output contract, then one note on what the model can see (the clone and its tools, the clone as a CLI agent's folder, or the diff only), then your `prompt`, so it is byte-stable for a given reviewer. Providers that cache prefixes reuse it. The usage line shows cached tokens.
 8. **Small output.** The model returns JSON (verdict, two-sentence summary, at most `maxComments` findings), capped at `maxOutputTokens`.
 9. **One review at a time per reviewer, unless you ask for more.** A burst of links in a channel queues up instead of fanning out, and each queued link gets a "Queued … behind 2 reviews" reply so it doesn't look stuck. `maxConcurrentReviews` (1–4, default 1, Settings → **Reviews at once**) lets a reviewer run that many reviews in parallel. Two reviews of the same PR never run at once, and a link waiting for its PR doesn't hold up others. Answers to thread questions share the same slots. Different reviewers have their own queues, so a busy channel doesn't hold up another one. Spend is recorded in the daily budget ledger (`slack-reviewer:<id>`) as each review finishes, so the global caps in Settings → Budgets apply; reviews running in parallel each add their own spend.
 10. **Only the new commits on a follow-up.** See [Re-review after feedback](#re-review-after-feedback).
 11. **A cost cap per review.** With `maxCostUsd` set, a review whose estimated spend reaches it stops reading the checkout and answers with what it has. The usage line says `stopped reading at the $0.50 cost cap`. It needs a known price for the model (Settings → Providers), and it can't stop a single API call that is already running, so one review can go a little over. A CLI agent runs as one long call, so instead the run is stopped when the usage it reports while running reaches the cap, and the review fails with "reached the $0.50 cost cap before it answered". That only works for CLIs that report usage as they go; others are bounded by their time limit alone.
 
 12. **Large PRs in parts, if you want them** (`splitLargePrs`, off by default). A PR whose diff doesn't fit the budget is normally reviewed in part, with the rest listed by name. With this on it is reviewed in up to 12 parts, each a full model call (with its own lookup rounds), told which files the other parts cover. Each part's summary and comment count is posted in the Slack thread as it finishes (the `partDone` status line), and the final reply lists every part's summary on its own line. Parts keep related files together: files are grouped by folder (a `__tests__`, `test`, `tests` or `spec` folder counts as its parent, so tests go with the code they test), and a new part starts when the next folder doesn't fit. A folder bigger than one part is split file by file. If grouping would need more than 12 parts, files are packed tightly in path order instead, and anything still left over is listed by name. The findings are merged and ranked together (each part may keep `maxComments`, up to 50 in all), the strictest verdict wins, and an earlier finding counts as resolved only if no part says it's still open. Each part costs about one normal review, and the cost cap covers all parts together. For CLI agents it also works with No token limits on, since their prompt is still capped by the command line; for API providers No token limits sends the whole PR in one call and this setting is hidden.
+
+13. **Specialist passes, if you want them** (`specialistPasses`, off by default). Large or risky PRs get up to four extra focused review calls besides the main one. Each costs about one review. See [Specialist passes](#specialist-passes).
+
+14. **Proving findings, if you want it** (`proveFindings`, off by default). Up to `maxFindings` serious bug findings each get a prover run with lookups and test runs in a container, about one review each. See [Proving findings](#proving-findings).
 
 Turning on **No token limits** (`unlimitedTokens`) removes the diff caps in step 5 and the output cap in step 8, for teams that would rather pay for complete reviews of big PRs.
 
@@ -101,13 +208,14 @@ Locus   🔎 New PR acme/api#12 by alice: Add token refresh
 With `reviewOnPrComment` on (off by default, Reviews → Reviewers → **Review when asked on the PR**), a PR comment that starts with `@locus review`, `locus review`, `@locus re-review` or `@locus rereview` (any case) asks for a review. Only these forms count, so other bots' `/review` commands don't trigger it.
 
 - **A PR with a watched thread** gets "💬 bob asked for a review on the PR." in that thread and a follow-up review, as if someone had replied **re-review** there: earlier findings, only the new commits, and "no new commits since `abc1234`" with no model call if nothing was pushed. Its comments are read when the thread's PR state is checked (every 10 minutes), and on every auto-review poll.
+- **`@locus fix #2`** (or `locus fix #1 and #3`, `@locus fix all`) on a PR with a watched thread starts a fix, like **fix #2** in the thread (see [Fix a finding](#fix-a-finding)), when `fixInThread` is on too. The thread gets "🔧 bob asked on the PR. Started a fix for #2 …". With `allowedRequesters` or `excludedUsers` set, the commenter's login must map through `authorSlackIds` to a Slack id those lists allow.
 - **A PR without one** is only noticed while `autoReview` polls its repo: a PR whose `updatedAt` moved since the last poll has its comments read (at most 10 PRs per poll). The reviewer posts "🔎 bob asked for a review of acme/api#12 on the PR" to its channel and reviews in that thread. Without `autoReview`, only PRs with a watched thread are checked.
 - Only comments posted after the last check count (and, the first time, after the last review or since the poller first saw the PR). Comments by the reviewer's own Git account and by bots (`…[bot]`, `…-bot`) never count.
 - The comment isn't acknowledged on the PR; the reply shows up in Slack.
 
 ## Review when tagged in a thread
 
-With `reviewOnMention` on (the default, Reviews → Reviewers → **Review when tagged in a thread**), tagging the identity the reviewer posts as in a thread of its channel that it isn't watching reviews a PR there. It is for links that were never posted top-level: a PR shared as a thread reply, a thread from before the reviewer existed, or one whose watch ran out.
+With `reviewOnMention` on (the default, Reviews → Reviewers → **Respond when tagged**), tagging the identity the reviewer posts as in a thread of its channel that it isn't watching reviews a PR there. It is for links that were never posted top-level: a PR shared as a thread reply, a thread from before the reviewer existed, or one whose watch ran out.
 
 ```
 alice   release checklist for 2.4
@@ -116,9 +224,13 @@ alice   release checklist for 2.4
   └ Locus  👀 Looking at acme/api#482 now. …
 ```
 
-- **What counts.** A reply that @-mentions the reviewer and either asks for a review (the same phrases as [Re-review after feedback](#re-review-after-feedback): "@Locus review this", "@Locus can you take a look") or carries a PR link ("@Locus https://github.com/acme/api/pull/482"). A mention that only asks a question is ignored here.
+- **What counts.** A reply that @-mentions the reviewer and either asks for a review (the same phrases as [Re-review after feedback](#re-review-after-feedback): "@Locus review this", "@Locus can you take a look") or carries a PR link ("@Locus https://github.com/acme/api/pull/482").
+- **Questions.** With `answerQuestions` on, a mention that asks something else ("@Locus does this touch the auth flow?") is answered in the thread about the PR found the same way (below), like a question in a review thread; the thread isn't watched afterwards. At most 10 answers per thread.
+- **Anything else** (a question with answers off or no PR in the thread, or a bare "@Locus") gets a short reply in the thread saying what the reviewer can do, instead of silence.
 - **Which PR.** The links in the tagging reply; if it has none, the links in the thread's first post; if that has none, the newest earlier reply with a link. With no link anywhere the reviewer replies ":mag: I couldn't find a pull request link in this thread" and stops. Several links in the chosen message are each reviewed, up to the per-message limit.
-- **Afterwards** the thread is watched like any review thread: re-review, retry, dismissals, questions and votes work, and the tagging reply itself isn't read again as a re-review. A watched thread's mentions are handled there as before.
+- **Afterwards** the thread is watched like any review thread: re-review, retry, dismissals, questions and votes work, and the tagging reply itself isn't read again as a re-review. A watched thread's mentions are handled there as before, except that a question asked there while `answerQuestions` is off now gets the same short "what I can do" reply.
+- **Top-level posts.** A post in the channel that tags the reviewer with a PR link is reviewed like any posted link. One without a link gets an answer in its thread: ":mag: I couldn't find a pull request link…" for a review request, else the short "what I can do" reply. These come from the channel read, so they work without Socket Mode too.
+- **Mentions log.** Every message that tags the reviewer in its channel (top-level, unwatched thread or watched thread) is recorded with who sent it, the text, the PR and what the reviewer did: `review`, `rereview`, `answer`, `dismiss`, `stop`, `no-pr`, `help`, `limit` (past the answer limit), `not-allowed` (outside `allowedRequesters` or in `excludedUsers`; no reply) or `stopped` (the post is marked merged or declined). Reviews → Reviewers → **Mentions** lists the newest 100; `GET /api/slack/reviewers/:id/mentions` returns them.
 - Repo, base-branch, draft, opt-out and `allowedRequesters` filters apply as for a posted link. Only the reviewer's own channel counts.
 - **Needs Socket Mode message events** (`message.channels` / `message.groups`, or `app_mention`). Slack's channel history doesn't list thread replies, so without events a tagged reply in an unwatched thread isn't seen. Each event's text is checked for the mention first, so only tagged replies cost a `conversations.replies` call.
 
@@ -126,27 +238,235 @@ alice   release checklist for 2.4
 
 Besides the diff (and the clone), each review gets context that is cheap to fetch and saves the model guessing. Each piece can be turned off under Reviews → Reviewers → **Review context**.
 
-- **Repo guidelines** (`repoGuidelines`). Up to three of `AGENTS.md`, `CLAUDE.md`, `REVIEW.md`, `.github/copilot-instructions.md`, `CONTRIBUTING.md` and `.github/CONTRIBUTING.md`, read from the **base** branch through the forge API (6,000 characters each, 12,000 in total). A PR that edits these files can't change the rules it is held to. When the forge can't read files (Azure DevOps), they come from the clone instead, skipping any file the PR changes. They are fenced as data: they can shape the findings, not the output format or the verdict.
+- **Repo guidelines** (`repoGuidelines`). Up to three of the files in `guidelineFiles` (default, in this order: `AGENTS.md`, `CLAUDE.md`, `REVIEW.md`, `.github/copilot-instructions.md`, `CONTRIBUTING.md` and `.github/CONTRIBUTING.md`; at most 12 paths), read from the **base** branch through the forge API. A `.locus/review.yml` can list its own files ahead of these (see [Settings per repo](#settings-per-repo)). A PR that edits these files can't change the rules it is held to. When the forge can't read files (Azure DevOps), they come from the clone instead, skipping any file the PR changes. They are fenced as data: they can shape the findings, not the output format or the verdict.
+- **Nested guidelines** (with `repoGuidelines`). For each folder that holds a changed file, the nearest `AGENTS.md` or `REVIEW.md` above it, below the repo root (`src/api/AGENTS.md`, then `src/api/REVIEW.md`, then `src/AGENTS.md`, …), from the base branch. At most 6 forge reads per review and 6 files; folders are taken in the order of the PR's files, and a file found for one folder is sent once. From the clone (same fallback as above) reads are local, so only the 6-file cap applies, and files the PR changes are skipped. Each is labelled with its path, and the model is told a file in a subfolder applies to the files under that folder. They go after the root files.
+- **Guideline budget** (`guidelineBudgetChars`, default 12,000, 2,000–60,000). Characters for all guideline files together, root and nested; each file gets at most half (6,000 at the default). Reviews → Reviewers → Review context → **Guideline characters**.
 - **CI status** (`ciContext`). One line: how many checks ran at the head commit, which are failing and which are still running. The model is told not to repeat a failure CI already shows, but to point at the change that likely causes it. In verdict mode, `holdApprovalOnFailingCi` (on by default) stops a clean review from approving while a check is failing: it posts a COMMENT review instead and the reply starts "Not approving while CI is failing (unit)."
 - **Failing CI logs** (`ciLogs`, with `ciContext`). When a check is failing, the condensed log of up to two failing jobs (about 5,000 characters in all, error lines with context, failing test names) goes with the review, fenced as untrusted data. The model is asked to point at the change that most likely breaks it. Needs a forge that serves job logs (GitHub Actions, GitLab CI); others send the one-line status only.
 - **Comments already on the PR** (`prDiscussion`). The newest 20 comments from people and other bots (about 6,000 characters at most), with their file and line, fenced as untrusted data. This reviewer's own comments are left out. The model is told not to repeat a point one of them already makes.
 - **Linked issues** (`linkedIssues`). "Fixes #12", "closes acme/api#12", "resolves https://github.com/acme/api/issues/12" and similar in the PR description: up to two issues in the same repo, title and description (1,500 characters), so the model can check the change does what the issue asked.
-- **Suggested fixes** (`suggestions`). An inline finding may carry a replacement for its line. GitHub shows it as a ```` ```suggestion ```` block the author can apply in one click, GitLab as ```` ```suggestion:-0+0 ````, other forges as a plain code block. Findings outside the diff never carry one.
+- **Linked tickets** (`ticketContext`). Jira or Linear keys the PR names: `PAY-123` in the title, the head branch (any case: `feature/pay-123-refunds`) or the description, at most 2, title first. Keys that name a standard or an encoding (`CVE-2024-1234`, `UTF-8`, `ISO-8601`, `SHA-256`, `RFC-7231` and similar) and keys inside paths are left out. Each is read with the Jira, then the Linear, account in Settings → Integrations (the same accounts agents use; see [integrations.md](integrations.md)), 8 seconds at most per read, and goes with the review as a "Linked tickets" section: key, summary, type, status and description (Jira's rich text as plain text), with an "Acceptance criteria" section moved first and the whole cut at 1,500 characters, fenced as untrusted data. The model is told to check the change against the acceptance criteria and not to raise work the ticket leaves for later. The trace says which tickets were read and which couldn't be (`Linked tickets: read PAY-123 (jira); couldn't read OPS-4`), or that the PR names tickets but no account is set up. A missing account, a timeout or an unknown key never fails a review.
+- **Production context** (`productionContext`). Unresolved Sentry issues with a stack frame in a changed file and recent incident.io incidents that name one, read with the accounts in Settings → Integrations. See [Production context](#production-context).
+- **Uses in other repos** (`crossRepoImpact`, off by default). Uses, in the other linked repos, of exports, routes, events, schema fields and env keys the PR removes, renames or changes, fenced as untrusted data. See [Cross-repo impact](#cross-repo-impact).
+- **Analyzer hits** (`analyzers`). Semgrep and ast-grep hits on the changed files, from rules you configure, fenced as untrusted data. See [Trusted analyzers](#trusted-analyzers).
+- **Dependency changes** (`dependencyCheck`). What the PR changes in manifests and lockfiles, which the diff leaves out, fenced as untrusted data. See [Dependency check](#dependency-check).
+- **Suggested fixes** (`suggestions`). An inline finding may carry a replacement for its line, or for its whole range when it has one (see below). GitHub shows it as a ```` ```suggestion ```` block the author can apply in one click, GitLab as ```` ```suggestion:-0+0 ```` (`-2+0` for a three-line range), other forges as a plain code block. Findings outside the diff never carry one.
+
+## Production context
+
+With **Production context (Sentry, incident.io)** on (`productionContext.enabled`, the default), each review reads what the changed code does in production before the model runs, with the Sentry and incident.io accounts in Settings → Integrations (see [sentry.md](sentry.md) and [incidentio.md](incidentio.md)). Without either account it does nothing. It only reads.
+
+- **Which files.** Up to 10 changed source files, most-changed first. Deleted and new files (no production history), lockfiles, generated and vendored files, tests, docs, config and `ignorePaths` are left out.
+- **Sentry** (`sentry`). Unresolved issues with a stack frame in one of those files, most frequent first, over the last `lookbackDays` (default 14): `is:unresolved stack.filename:["*auth/refresh.*", …]`. A file is matched by its folder and name with any extension, so built `.js` frames match a `.ts` source. Files are batched, so a review makes at most 3 searches. `sentryProjects` picks the projects per repo (`{ "acme/api": ["api", "api-worker"], "acme/*": ["web"] }`, first match wins, any case; `org/project` names a second Sentry org); a repo with no row searches every project the token can see, one search per project, at most 3 projects. Each issue is tied to the changed file it most likely came from (its top frame's file, then its culprit).
+- **incident.io** (`incidents`). Recent incidents (the newest 100) created within the lookback window whose name or summary names a changed file (`refresh.ts` or `refresh`), its folder (`auth`) or the repo. Names too common to mean anything (`index`, `src`, `utils`, `api`, `main` and the like) don't count.
+- **What the model gets.** A "Production context" section after the linked tickets, fenced as untrusted data, at most 3,000 characters: the busiest `maxItems` issues (default 5) and up to `maxItems` incidents, one line each:
+
+  ```
+  API-1A2 (api) 3,104 events / 212 users in 14d, last seen 2h ago — TypeError: Cannot read 'id' of null in refreshSession — src/auth/refresh.ts (hot)
+  INC-42 (Resolved, Major) 3d ago — Login outage: token refresh failed — names src/auth/refresh.ts
+  ```
+
+  The model is told to check whether the change fixes, worsens or touches a failing path listed there, to name the issue or incident in a finding when it is relevant, and not to raise a finding only because an error exists.
+- **Hot files.** A changed file is hot when its Sentry issues had at least `hotEvents` events (default 100) in the window. The section lists hot files and asks for extra care there.
+- **Stricter on hot code** (`strictOnHot`, off by default). When a changed file is hot or an incident names it (by file or folder; naming only the repo doesn't count), that review runs with the severity floor down to `minor` (unless the request set a floor, or it is already `nit`; path rule floors come down too), every finding but nits double-checked (`verifyFindings` on, `verifyScope` `all`) and, when [proving](#proving-findings) is on, up to 5 findings proved. Proving is never turned on by this. Only that run changes, never the saved reviewer; nothing already stricter is loosened.
+- **Never in the way.** The Sentry and incident.io lookups run side by side, 10 seconds at most in all. An error, a timeout or a missing account leaves that part out. The trace says what was found (`Production context: 3 Sentry issues (2 hot files), 1 incident`, plus `couldn't read Sentry: …` on an error) and what strict mode raised (`Strict on hot code: floor major → minor, double-check every finding`). The usage line ends with `prod: 3 issues, 1 incident`, and `🔥 hot` when strict mode applied.
+- **Benchmark and shadow runs** never read production context: they replay a pinned commit, and today's errors aren't what that commit's reviewers saw.
+
+Settings: Reviews → Reviewers → **Review context** → **Production context (Sentry, incident.io)**, with the lookback, items, hot threshold, **Stricter on hot code** and a **Sentry projects per repo** box (`owner/repo = project, project`, one repo per line). The health check notes when it is on with no Sentry or incident.io account (`production-context`, never a warning).
+
+## What a finding carries
+
+The output contract asks for each finding:
+
+```json
+{"path": "src/http/retry.ts", "start_line": 18, "line": 20, "severity": "minor", "confidence": "high", "category": "performance", "body": "Retries 401s with no backoff. Stop on 401.", "suggestion": "…"}
+```
+
+- **`confidence`**: `high` when the model can point at the code that proves the problem, `medium` when it is likely but rests on code the model hasn't read, `low` for a suspicion. A missing or unknown value reads as `medium`. With the diff only, the model is told a finding that depends on code outside the diff is `low` at most.
+- **`category`**: `bug` (wrong behaviour, data loss, races, error handling), `security`, `performance`, `tests` (missing or wrong tests), `design` (contracts, API shape, maintainability) or `style`. A missing or unknown value is left out.
+- **`start_line`** (optional): the first line of a problem that spans several, with `line` its last. Both must be lines the diff shows, with none missing between them. One that isn't a whole number below `line`, or whose range the diff doesn't show in full, is dropped and the finding is anchored on `line` alone; a finding outside the diff never keeps one. GitHub posts it as a multi-line comment (`start_line` / `line`), and a suggestion replaces the whole range. Gitea, Forgejo and the body-only forges comment on `line`. Dismissals, resolved threads and "follows the code" all key on `line`, so they work the same for a range.
+
+- **`source`** (set by Locus, never by the model): `secret-scan` or `dependency-check` on findings from the [model-free checks](#secret-scan). Neither goes to the [double-check](#double-checking-serious-findings).
+
+**Ranking and filters.** After `minSeverity`, findings in `skipCategories` and findings less sure than `minConfidence` are dropped (a blocker never is: it goes to the double-check instead), then dismissed ones. What's left is sorted by severity, then by confidence (high, medium, low), and cut to `maxComments`, so a sure major beats an unsure one for the last slot.
+
+**Where they show.** The Slack list and the forge review tag each finding with its category, and with "low confidence" when it is: ``2. *minor* _performance_ `src/http/retry.ts:18-20` …``, `**#2 · minor · performance**: …`. Runs and the state file keep both fields, and the trace lists the settled findings as `#1 major/high bug src/a.ts:42`.
+
+## Secret scan
+
+With `secretScan` on (the default, Reviews → Reviewers → Review context → **Scan added lines for secrets**), every line the PR adds is checked for credentials before the model runs, with regexes and no model call. That covers every file in the PR's patches, including the lockfiles and generated files the diff leaves out, but not binaries or removed files.
+
+- **What counts.** AWS access key ids and secret keys, GitHub tokens (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`), GitLab tokens (`glpat-`), Slack tokens (`xoxb-`, …) and webhooks, Stripe live keys, Anthropic and OpenAI API keys, Google API keys, npm tokens, private key blocks, and a value of 16 or more characters assigned to a name like `secret`, `token`, `password`, `api_key` or `credential`.
+- **What doesn't.** Values that look like placeholders (`example`, `your-…`, `changeme`, `xxxx`, `${…}`, `process.env`, …), and values with too little entropy to be a real key (`ghp_aaaa…`). In test and fixture paths (`test/`, `fixtures/`, `*.test.ts`, `*.example`, …) only the provider-specific shapes count: the generic name rule and private key blocks are skipped there, since test keys are common. At most 20 hits per review, one per line.
+- **A hit is a blocker.** Each becomes a `blocker` `security` finding with `high` confidence and `source: "secret-scan"`, on the line it was found. No severity floor, `skipCategories`, `minConfidence` or comment cap drops it (it takes one of the `maxComments` slots), and it never goes to the double-check, so the model can't argue it away. A human dismissal ("won't fix #1", a false positive) still drops it. The verdict counts it like any blocker. The model's own security finding within a line of a hit is left out, so the problem is posted once.
+- **The secret is never posted.** The finding, the Slack reply and the PR review show only its first 4 characters and its length (`ghp_… (40 chars)`). The user message the model gets has every hit replaced with `[redacted GitHub token: ghp_… (40 chars)]`, and anything the model quotes back (it can still read the file from the clone) is masked the same way before posting.
+- **Where it shows.** The usage line says `secret scan: 1 credential`, the trace lists each hit (masked) with its place, and the run records `secrets`.
+
+The finding says to revoke and rotate the credential: removing it from the branch isn't enough, since it stays in git history.
+
+## Dependency check
+
+The diff leaves lockfiles out, so on its own the model never sees a new package or a version change. With `dependencyCheck` on (the default, Review context → **Check dependency changes**), the reviewer reads the PR's manifest and lockfile patches, with no model call:
+
+| Ecosystem | Files |
+| --- | --- |
+| npm | `package.json`, `package-lock.json`, `npm-shrinkwrap.json`, `yarn.lock` (classic and Berry), `pnpm-lock.yaml` |
+| PyPI | `requirements*.txt` / `.in`, `pyproject.toml` (PEP 621 lists and Poetry tables), `poetry.lock` |
+| Go | `go.mod`, `go.sum` |
+| crates.io | `Cargo.toml`, `Cargo.lock` |
+| RubyGems | `Gemfile.lock` |
+
+- **What it finds.** Packages added, removed, upgraded or downgraded; upgrades and downgrades across a major version (a minor one under 1.0); new lifecycle scripts in `package.json` (`preinstall`, `install`, `postinstall`, `prepare`); packages the lockfile says run an install script (`hasInstallScript`) on a line the PR adds; and new npm or PyPI names one edit (two for longer names) away from a popular package (`lodahs` → `lodash`), from a short built-in list. A package's versions come from its lockfile when the PR changes one, so they are resolved versions, and its place is the manifest line when the manifest changes too (that line is in the diff, so a finding on it can be inline).
+- **It reads patches, not files.** It works from the lines the forge shows, so it is heuristic: a version change outside the patch context, or an unusual file layout, can be missed. A forge that leaves out the patch of a very large lockfile gives nothing to read.
+- **To the model.** The changes, scripts and near-names go with the review as a fenced "Dependency changes" section (at most 60 changes, 5,000 characters), with the instruction to check that new and upgraded packages are used correctly, that a major upgrade's breaking changes are handled and that new install scripts are needed.
+- **On the PR.** The forge review gets a "Dependency changes (2 added, 1 upgraded (1 major))" section after the findings, collapsed on GitHub and GitLab.
+- **In Slack.** The usage line says `deps: 2 added, 1 upgraded (1 major), 1 known vulnerability`. The trace lists the files read, and the run records the counts as `dependencies`.
+- **Lockfile-only PRs.** A PR that changes only lockfiles and generated files is normally skipped ("no reviewable changes"). When the dependency check or the secret scan has something to say, it is reviewed instead: the model gets the dependency section and no diff. A follow-up that only changes lockfiles since the last review is still skipped.
+
+### Known vulnerabilities
+
+With `dependencyAdvisories` on too (the default, **Look up known vulnerabilities**), the added and changed versions that are resolved (from a lockfile, or pinned: `"1.2.3"`, `==1.2.3`, Cargo's `=1.2.3`; ranges like `^1.2.0` are not looked up) are sent to the [OSV](https://osv.dev) database: one `POST https://api.osv.dev/v1/querybatch` with at most 50 package names and versions, then `GET /v1/vulns/<id>` for at most 10 of the advisories it returns, for their severity, summary and fixed version. Nothing else from the PR is sent. The lookup has 8 seconds in all and runs while the rest of the context is read.
+
+- Each advisory becomes a `security` finding with `high` confidence and `source: "dependency-check"`, on the package's line: "lodash 4.17.20 has a known vulnerability, GHSA-…: Prototype pollution. Upgrade to 4.17.21 or later." Its severity comes from the advisory: GitHub's `CRITICAL` is a blocker, `HIGH` major, `MODERATE` minor and `LOW` a nit, else the CVSS score (9+, 7+, 4+), else major. Unlike a secret, it goes through the usual floor and filters, but it isn't double-checked.
+- A failed or slow lookup is a trace note ("OSV lookup failed: …"), and the model is told vulnerabilities weren't checked. It never fails a review.
+- Turn it off when the server can't reach `api.osv.dev`, or when package names shouldn't leave your network.
+
+## Risk, walkthrough and test plan
+
+With `triage` on (the default, Reviews → Reviewers → Posting and severity → **Risk, walkthrough and test plan**), the output contract also asks for three things about the change as a whole:
+
+```json
+{"risk": {"level": "medium", "reason": "Touches token refresh and HTTP retries."},
+ "walkthrough": [{"path": "src/auth/refresh.ts", "note": "Refreshes the access token on a 401."}],
+ "test_plan": ["Log out while a refresh is in flight; no new token is issued."]}
+```
+
+- **`risk`**: `low`, `medium` or `high`, with a one-line reason: how likely the change is to break something or need a careful human look.
+- **`walkthrough`**: one line per file or area that matters, at most 8.
+- **`test_plan`**: at most 5 concrete manual or automated checks.
+
+All three are optional. A reply without them, or with a value that isn't one of these, parses as before; a bare `"risk": "high"` (with `risk_reason`) and walkthrough rows written as `"path: note"` are accepted too. Each line is cut at 200 characters. The request is one fixed paragraph appended to the system prompt, so the prompt is still byte-stable per reviewer and caches; it costs a little more output per review.
+
+**Where it shows.**
+
+- **Slack.** The default `commented`, `approved`, `changesRequested` and `clean` templates put the risk on its own line under the summary (`{risk}`): `🔴 *Risk: high*: Changes how tokens are refreshed and revoked.` The walkthrough and test plan stay out of the reply, so it stays short. With `triageDetail` on (**Post the walkthrough and test plan in Slack**, off by default) they follow the final reply as a second reply in the thread. A custom template can place them itself with `{walkthrough}` and `{testPlan}`.
+- **The PR.** The forge review body gets the risk line after the findings, then the walkthrough and the test plan (as `- [ ]` items). On GitHub and GitLab they sit in a collapsed `<details>` block, "Walkthrough and test plan"; Bitbucket, Azure DevOps, Gitea and Forgejo get the same as plain Markdown sections, since some of them print HTML as text.
+- **Runs.** The run keeps them as `triage` (`GET /api/slack/reviewers/runs`, and the dry-run result).
+
+A PR reviewed [in parts](#token-budget) shows the highest risk any part gave, and every part's walkthrough rows and test plan items, up to the same caps. [Specialist passes](#specialist-passes) are told to leave these out; the main pass's are used. Model text in Slack has `<`, `>` and `&` escaped, and on the forge HTML tags and code fences are neutralised, so it can't form links, mentions or markup.
+
+## Suggested reviewers
+
+`suggestReviewers` (Reviews → Reviewers → In the thread → **Suggest human reviewers**) names up to 3 people to ask for a human review, under the risk line of the final reply (`{reviewers}`):
+
+```
+👥 Suggested reviewers: bob (owns `src/auth/**`), carol (last changed `retry.ts`)
+```
+
+- `names` (the default): names only. Nobody is notified.
+- `mention`: people mapped in `authorSlackIds` (**PR authors in Slack**) are @-mentioned; others still show by name.
+- `off`: nothing is read or shown.
+
+Where they come from, with no model call:
+
+1. **CODEOWNERS.** The first of `.github/CODEOWNERS`, `CODEOWNERS` and `docs/CODEOWNERS` on the **base** branch, through the same forge file read as the guidelines (from the clone when the forge can't read files, unless the PR changes it). Each changed file gets the owners of the last rule that matches it, as on GitHub: a leading `/` or a `/` inside anchors a pattern to the root, otherwise it matches at any depth; `docs/*` matches only files directly in `docs`; a rule with no owners leaves its files unowned. Owners of the most changed files come first. Teams (`@acme/core`) show by name and are never mentioned. Files over 256 KB are ignored.
+2. **Recent authors**, when there is a clone. The clone is a shallow copy of the PR head, so the reviewer fetches the base branch's last 100 commits into it (30-second limit) and reads `git log` over the changed files (at most 200 commits and 100 paths). People who changed more of these files come first, then the most recent. The reason says `last changed retry.ts`, or `changed 3 of these files recently`. A GitHub no-reply email gives the login, so it can map to a Slack member; other authors show by their commit name. If the fetch fails, the clone's own history is used, which is usually just the head commit.
+
+The PR author, the forge account Locus posts as, and bots (`name[bot]`, `-bot`, dependabot, renovate, github-actions and similar) are never suggested. The trace says what was read and who was picked, and the run keeps the list as `suggestedReviewers`. Reading CODEOWNERS or the history never fails a review: whatever can't be read is left out.
 
 ## Double-checking serious findings
 
-One review pass makes false positives, and in verdict mode a false `major` becomes REQUEST_CHANGES. So before posting, a reviewer double-checks its blocker and major findings (`verifyFindings`, on by default; Reviews → Reviewers → Execution and verification → **Double-check blocker and major findings before posting**):
+One review pass makes false positives, and in verdict mode a false `major` becomes REQUEST_CHANGES. So before posting, a reviewer double-checks the findings that matter most or that it is least sure of (`verifyFindings`, on by default; Reviews → Reviewers → Execution and verification → **Double-check findings before posting**):
 
-1. After the findings are parsed and filtered (`minSeverity`, `maxComments`, dismissals), the blocker and major ones (at most 10) go to one more completion: no tools, a small output cap (300 tokens plus 150 per finding, at most 2,000).
-2. Each finding comes with its claim, its `path:line`, and the code around it: ±40 lines of the file at the PR head, read from the clone before it is deleted, or the diff hunk when there is no clone (or the file is over 512 KB). Claims and code are fenced as untrusted data, and the model is told to only judge them.
-3. The model answers per finding `confirmed`, `downgrade` (with a lower severity) or `reject`, with a short quote of the line(s) that prove it. When the code shown can't settle it, it is told to confirm: rejecting needs evidence.
-4. Rejected findings are dropped and downgrades applied (one that falls below `minSeverity` is dropped too). Then the findings are renumbered and the verdict is derived again from what is left, as it always is, so a review whose only major was rejected approves (verdict mode) or comments instead of requesting changes.
+1. After the findings are parsed and filtered (`minSeverity`, `skipCategories`, `minConfidence`, `maxComments`, dismissals), `verifyScope` picks the ones to check:
+   - `serious`: blocker and major.
+   - `uncertain` (the default): blocker and major, plus minor findings marked `low` confidence.
+   - `all`: every blocker, major and minor finding.
 
-The usage line says what happened: `· verified 3, dropped 1` (or `downgraded 1`). If the check fails or its reply can't be read, the findings are posted as they were and the usage line says `couldn't verify findings, posted unchecked`. Verification never fails a review. Its tokens and cost are added to the review's usage and cost and to the budget ledger, and the trace shows the check's prompt, reply and decisions. When the review has already reached its `maxCostUsd` cap, the check is skipped (`not verified: at the cost cap`).
+   Nits are never checked. At most 15 go to the check, blocker and major first, then the least sure.
+2. They go to one more completion, with a small output cap (300 tokens plus 150 per finding, at most 2,000). Each finding comes with its claim, its severity and confidence, its `path:line`, and the code around it: ±40 lines of the file at the PR head, read from the clone, or the diff hunk when there is no clone (or the file is over 512 KB). Claims and code are fenced as untrusted data, and the model is told to only judge them.
+3. **With a clone and an API model**, the check also gets the review's read-only tools (`read_file`, `list_dir`, `find_files`, `grep`, `find_definition`, `find_references`, and `git_log` / `git_blame` with `historyTools`) and the same lookup loop, for up to `verifyToolRounds` rounds (default 3, Settings → **Check lookup rounds**), to read a caller, a definition or a guard the ±40 lines don't show. `0` keeps it to the code shown. The clone is kept until the check finishes and deleted after it. A CLI agent's check stays tool-less.
+4. The model answers per finding `confirmed`, `downgrade` (with a lower severity), `reject` or `unsure`, with a short quote of the line(s) that prove it, or that it checked. It is told that rejecting needs evidence in the code, and that a claim it couldn't check is `unsure`, not `confirmed`.
+   With [trusted analyzers](#trusted-analyzers) configured, each finding also comes with the analyzer hits within 5 lines of it, fenced, as evidence (not proof).
+5. Rejected findings are dropped and downgrades applied (one that falls below `minSeverity` is dropped too). An `unsure` finding marked `low` confidence drops one severity (major to minor, minor to nit); any other `unsure` finding is posted as it is, so a blocker or major is only removed on evidence. Then the findings are renumbered and the verdict is derived again from what is left, as it always is, so a review whose only major was rejected approves (verdict mode) or comments instead of requesting changes.
 
-**A second opinion.** By default the check runs on the review's own provider and model. Set `verifyProviderId` / `verifyModel` (Settings → **Use a different model for the check**) to have another model judge the findings; the usage line then names it (`verified 2 (o4)`). With a CLI agent as the reviewer, the check runs the same CLI once more, read-only in an empty scratch folder (the code it needs is in the prompt), unless `verifyProviderId` names an API provider, which is cheaper and faster.
+The usage line says what happened: `· verified 3, dropped 1` (or `downgraded 1`; unsure low-confidence findings count as downgraded). If the check fails or its reply can't be read, the findings are posted as they were and the usage line says `couldn't verify findings, posted unchecked`. Verification never fails a review. Its tokens and cost are added to the review's usage and cost and to the budget ledger, and the trace shows the check's prompt, lookups, reply and decisions. The run records the model that checked (`verification.model`). When the review has already reached its `maxCostUsd` cap, the check is skipped (`not verified: at the cost cap`); the check's lookups stop at whatever is left of the cap.
 
-**Why on by default.** It costs one small call, and only on reviews that have a blocker or major finding, while a false one costs a REQUEST_CHANGES in verdict mode and a misleading "major" in comment mode. Turn it off with `verifyFindings: false`. Reviews with no blocker or major finding never make the extra call.
+**A second opinion.** By default the check runs on the review's own provider and model, and Settings says that a different model makes a more independent check. Set `verifyProviderId` / `verifyModel` (Settings → **Use a different model for the check**) to have another model judge the findings; the usage line then names it (`verified 2 (o4)`). With a CLI agent as the reviewer, the check runs the same CLI once more, read-only in an empty scratch folder (the code it needs is in the prompt), unless `verifyProviderId` names an API provider, which is cheaper and faster.
+
+**With specialist passes**, the check runs once on the merged findings, after the passes, the same way.
+
+**Why on by default.** It costs one small call (a few more with lookups), and only on reviews that have a finding to check, while a false major costs a REQUEST_CHANGES in verdict mode and a misleading "major" in comment mode. Turn it off with `verifyFindings: false`, or narrow it with `verifyScope: "serious"`. Reviews with nothing in scope never make the extra call.
+
+## Proving findings
+
+A quoted line is good evidence, but a failing test is better. With `proveFindings` on, the reviewer tries to prove serious bugs by running a test against the PR head. It is off by default. Turn it on under Reviews → Reviewers → Execution and verification → **Prove findings with a test**. It runs after the [double-check](#double-checking-serious-findings) and before posting:
+
+```
+  └ Locus  📝 Left 2 comments on acme/api#482. Token refresh can race with logout.
+           1. major _bug, ✅ reproduced_ `src/auth/refresh.ts:42` Refresh runs after logout clears the session…
+           2. minor _performance_ `src/http/retry.ts:18-20` Retries 401s with no backoff.
+           claude-opus-5-5 · … · verified 1 · reproduced 1 of 1 finding · existing tests pass
+```
+
+```json
+"proveFindings": {
+  "enabled": true,
+  "maxFindings": 3,
+  "runExistingTests": true,
+  "timeoutSec": 300,
+  "image": "",
+  "installDependencies": false
+}
+```
+
+1. **Which findings.** Blocker and major findings in the `bug` category, or with no category, most serious first, at most `maxFindings` (1–5, default 3). Security, performance and other categories are left alone.
+2. **The sandbox.** The clone is copied to `review-prove-*` next to it, so the same [clean-up](#clean-up) sweeps it after a crash. The copy is mounted into a Docker container started with no network and no credentials (see [Security](#security)). The image is `image`, by default the Locus agent image (`locus/agent`, with Node and Python). It must already be on the machine: the prover doesn't pull it, and without it the review notes `not proved: the image … isn't on this machine`. Without Docker the note is `not proved: no Docker`. Either way the review posts as usual.
+3. **Dependencies.** The container has no network, so it has only what the image has. With `installDependencies`, the lockfile at the repo root is installed first in a separate container that has network but runs no package scripts: `npm ci --ignore-scripts` (or pnpm or yarn), `go mod download`, `cargo fetch`. Packages that need their install scripts to work won't. Python dependencies aren't installed, because installing them can run the package's own setup code.
+4. **The prover.** The same provider and model as the review, through the same lookup loop. Each finding gets the review's read-only tools plus two more:
+   - `write_test` creates a new file in the copy. Paths must look like a test (`*.test.ts`, `*_test.go`, `test_*.py`, or under `tests/`, `spec/` or `__tests__/`), at most 3 per finding. It can't edit existing files.
+   - `run_test` runs one command line that starts with a test runner or build tool (`npx`, `npm`, `vitest`, `jest`, `pytest`, `python3`, `go`, `cargo`, `mvn`, `gradle`, `dotnet`, `bundle`, `make` and similar), from an optional folder inside the repo. Each run is limited to 3 minutes and to what is left of `timeoutSec`.
+   The prover has 12 rounds and `timeoutSec` seconds (60–900, default 300) per finding. It answers `reproduced`, `not_reproduced` or `inconclusive`.
+5. **Checked against what ran.** The server keeps every run's exit code. "Reproduced" counts only when the server saw that command fail (not time out) and the prover wrote the test it names. "Not reproduced" counts only when the server saw that command pass. Any other answer counts as `inconclusive`, and the trace says why ("claimed reproduced, but the test run passed").
+6. **What changes.**
+   - **Reproduced.** The finding becomes `high` confidence and is tagged **✅ reproduced** in Slack and on the PR. On GitHub and GitLab, its inline comment gets the test and the command in a collapsed "Failing test" block. In the review body, and on other forges, the test goes in a plain code block.
+   - **Not reproduced.** The finding drops one confidence level. The prover alone never drops a finding, since a test that passes can still miss the problem.
+   - **Inconclusive.** Nothing changes.
+   The findings are then ranked and numbered again.
+7. **Existing tests** (`runExistingTests`, on by default with `proveFindings`). One more task, with `run_test` but no `write_test`, runs the existing tests for the changed files and reports which fail. A failure becomes a finding only when two things hold: the server saw the run fail, and the prover tied the failure to a line in a file this PR changes. That finding is a major `bug` at `high` confidence, tagged ✅ reproduced, with the failing run's output. Failures that look environmental or unrelated are only noted on the usage line ("existing tests: 2 failing, none tied to this change").
+8. **Fix.** When **fix #n** (or the Fix button) picks a reproduced finding, the fix agent's prompt includes that test, its path and its command. The agent is told to add the test, make it pass and keep it.
+
+**Cost and limits.** Each finding costs about one review with lookups. The tokens go to the review's usage, cost and budget ledger, and `maxCostUsd` covers the review, the double-check and the prover together. Once the cap is reached, the remaining findings are skipped ("1 finding skipped at the cost cap"). A CLI agent reviewer doesn't prove findings (`not proved: needs an API model`), and neither does a review without a clone. The prover never fails a review.
+
+**Runs and trace.** The run records `prove`: `{ tried, reproduced, notReproduced, inconclusive, skipped?, existingTests?, model }`. Each finding keeps its `proof`, and a reproduced test is kept with the PR's findings for **fix**. The trace shows each attempt's prompt, every write and run with its exit code, and the outcome. A [benchmark](#benchmark) or shadow can turn it on for one run with `override: { "proveFindings": { "enabled": true } }`. `.locus/review.yml` can't turn it on.
+
+## Specialist passes
+
+One review pass looks at everything at once and misses things. With `specialistPasses` on (off by default, Reviews → Reviewers → Execution and verification → **Specialist passes on large or risky PRs**), a PR that `specialistWhen` picks also gets extra focused passes besides the main review:
+
+| Pass | Looks for |
+| --- | --- |
+| `security` | Auth and authorization checks, injection (SQL, shell, path, template), secrets in code or logs, unsafe deserialization, SSRF, missing input validation, data one tenant or user could reach for another. |
+| `concurrency` | Races, check-then-act, async ordering and missing awaits, shared mutable state, retries and timeouts, idempotency, cancellation, locks, state left inconsistent after a failure. |
+| `contracts` | Callers of changed or removed functions, types, exports, routes, events, schemas, migrations and config keys; API, wire and storage compatibility; silent changes to defaults and error shapes. |
+| `tests` | Changed behaviour with no test, tests that don't test what they claim, assertions that can't fail, missing edge and error cases. |
+
+```json
+"specialistPasses": true,
+"specialistPassesList": ["security", "concurrency", "contracts", "tests"],
+"specialistWhen": { "minDiffLines": 200, "paths": ["src/auth/**", "migrations/**"] }
+```
+
+- **When.** `specialistWhen` works like a [model route](#model-routes)'s `when`: `minDiffLines` / `maxDiffLines` count added plus deleted lines in reviewable files (the ignore lists don't count), `paths` match a changed, not ignored, file, every condition set must hold, and `{}` matches every PR. The default is `{ "minDiffLines": 200 }`. On a follow-up that sends only the new commits, they are measured on those. Settings edits `minDiffLines` and `paths`. When the condition doesn't hold, the trace says why ("Specialist passes not run: 40 changed lines, under 200").
+- **How.** After the main pass, each pass in `specialistPassesList` (default all four) is a full review call with the same clone, tools, lookup rounds and context, up to 2 at a time. The system prompt is the review's own, byte for byte, so a provider that caches prefixes reuses it; the focus goes at the end of the user message, with a note to report only findings in that focus and to leave out risk, walkthrough and test plan. CLI agents run the same way, each pass as one more CLI run in the clone.
+- **Merging.** Every finding is tagged with the passes that raised it (`passes` on the finding: `main`, `security`, …). Two findings are one when they are on the same file and on overlapping lines with similar wording or the same category, or within 3 lines (or both without a line) with closer wording. A group keeps the text and range of its most severe, then most sure, finding, at the highest severity and confidence in the group. When two or more passes raised it, its confidence goes up one level (`low` to `medium`, `medium` to `high`). The main pass's summary, earlier-finding status and triage are kept. Then the usual flow runs unchanged: floors, `skipCategories`, `minConfidence`, dismissals, the comment cap, the [double-check](#double-checking-serious-findings) and posting.
+- **Failures.** A pass whose call fails, or whose reply isn't JSON, is left out with a trace note. It never fails the review.
+- **Cost.** Each pass costs about one review, and with a clone each does its own lookups. Their tokens are added to the review's usage, cost and lookup count, and to the budget ledger. `maxCostUsd` covers the main pass and every pass together: a pass only starts while the review's spend is under the cap, and gets what is left of it. The usage line says what ran: `· 3 specialist passes`, or `· 1 specialist pass (tests failed; contracts skipped at the cost cap)`.
+- **Not with parts.** A PR reviewed [in parts](#token-budget) (`splitLargePrs`) doesn't get specialist passes; the usage line says `specialist passes skipped: reviewed in parts`.
+- **Trace and runs.** The trace notes when each pass starts, then each pass's prompt, lookups and reply as one block when it ends (so passes running at once don't interleave), then how many findings each pass had, how many were merged and how many two or more passes agreed on. The run records `specialists`: `{ passes, failed?, skipped?, agreed, merged }`.
+- **Measuring it.** Dry runs (Settings → Try it) and [benchmark](#benchmark) runs honour it. A benchmark run can turn it on for one run with `override: { "specialistPasses": true, "specialistWhen": {} }` and be compared against a run without.
+- `.locus/review.yml` can't turn it on: it only narrows a review, and this adds cost.
+
 ## Opting out and scoping
 
 Reviews → Reviewers → Triggers and filters. All of these are checked before the model, so a skipped PR costs nothing.
@@ -170,6 +490,105 @@ Extra instructions for files matching `migrations/**`: Check every migration can
 - `/name` skills in a row are expanded after the rows, the same way as in the review prompt, except skills the review prompt already sends in the system prompt.
 - On a follow-up that sends only the new commits, rows still match against the whole PR's files.
 - Settings shows roughly how many tokens the rows add when every row matches. The Slack preview's token count is a sample and doesn't change with them.
+
+A row can do more than add text. Each of these is optional, and a row may set one of them with an empty `prompt`:
+
+- `minSeverity`: the floor for findings on files the row matches, in place of the reviewer's. When several matching rows set one, the lowest floor wins (`nit` below `minor`). Findings on other files keep the reviewer's floor. A request option (`include nits`, `blockers only`) replaces every floor for that run.
+- `verify: true`: a review that touches a matching file double-checks its findings, even with `verifyFindings` off.
+- `model` (and optional `providerId`): a review that touches a matching file runs on this model. The first matching row with a model wins. See [Model routes](#model-routes) for how it ranks against the other ways of picking a model.
+
+```json
+{ "glob": "migrations/**", "prompt": "", "minSeverity": "nit", "verify": true, "model": "claude-opus-5-5" }
+```
+
+Settings shows these under each row (**Floor**, **Double-check**, provider and model). The rows that apply are listed in the trace, and on the started line when they set a floor, the check or a model.
+
+## Settings per repo
+
+A reviewer can watch several repos with different needs. Three sources change its settings for one PR. They are resolved once per review, in this order, by `resolveEffectiveSlackReviewer` in `packages/shared/src/models/slackReviewerEffective.ts`:
+
+1. **Repo overrides** (`repoOverrides`, Reviews → Reviewers → Per repo and per request → **Settings per repo**). At most 20 rows. Each has `repos` (the same globs as `repos`) and any of: `prompt`, `providerId`, `model`, `minSeverity`, `forgeMode`, `maxComments`, `verifyFindings`, `verifyProviderId`, `verifyModel`, `ignorePaths`, `pathPrompts`, `cloneRepo`, `maxCostUsd`. The first row whose globs match the PR's `owner/repo` applies. Its `prompt` is appended to the reviewer prompt in the system prompt (so the cached prefix is still the same for every PR of that repo); `ignorePaths` and `pathPrompts` are added to the reviewer's; the other fields replace the reviewer's. Settings edits every field but `pathPrompts`, `verifyProviderId` and `verifyModel`, which go in `config.json`.
+2. **`.locus/review.yml` in the repo** (`repoConfig`, on by default). See below.
+3. **The linked repo's review prompt** (`linkedRepoPrompt`, on by default). When the PR's repo URL matches a repo linked in Settings → Repos that has a **Review prompt** (the one in-app review sessions use), that prompt (at most 8,192 characters) goes with the review as "Review instructions for acme/api from its linked repo settings". It goes in the user message, not the system prompt, like `pathPrompts`, and, like them, it is operator text and isn't fenced.
+
+Then path rules (above), model routes (below) and the request's options (see [Options in the request](#options-in-the-request)) apply.
+
+When anything changed, the trace starts with one note per change ("Repo override acme/web: model claude-opus-5-5, minSeverity major"), the run records them (`effective` in `GET /api/slack/reviewers/runs`), and the started line ends with a short list in the `{config}` placeholder: `_(repo override acme/web · .locus/review.yml · path rule migrations/** · model route small-diff)_`. With nothing changed, `{config}` is empty.
+
+### .locus/review.yml
+
+The repo can carry review settings of its own. The reviewer reads `.locus/review.yml`, else `.locus/review.yaml`, else `.locus/review.json`, from the **base** branch through the same forge file read as the guidelines. When the forge can't read files, it reads it from the clone, unless the PR changes it. A PR can't change the settings it is reviewed with.
+
+```yaml
+# .locus/review.yml
+ignorePaths:
+  - generated/**
+  - "**/*.snap"
+minSeverity: major
+skipCategories: [style]
+guidelineFiles: [docs/REVIEW_RULES.md]
+pathPrompts:
+  - glob: db/migrations/**
+    prompt: |
+      Every migration needs a down step.
+prompt: Handlers must check the tenant id before reading rows.
+```
+
+Every key is optional:
+
+| Key | Effect |
+| --- | --- |
+| `ignorePaths` | Globs added to the ignore list, so those files leave the diff. |
+| `minSeverity` | Raises the floor. A floor below the reviewer's is ignored with a note. |
+| `skipCategories` | Categories added to the reviewer's `skipCategories` (`bug`, `security`, `performance`, `tests`, `design`, `style`; others are ignored). A blocker is still posted. |
+| `guidelineFiles` | Repo-root guideline files read before the reviewer's `guidelineFiles`, within the same 3-file and character budget. |
+| `pathPrompts` | `[{ glob, prompt }]` (or `{ glob: prompt }`), at most 20. Matching rows are sent with `prompt`. |
+| `prompt` | Instructions for this repo, up to 4,000 characters. |
+
+The file is **untrusted**: anyone who can merge to the base branch wrote it. Its `prompt` and matching `pathPrompts` are sent in the user message fenced as untrusted data, with a note that they can't change the reply format, the floor or the verdict. It can only narrow the review: any other key (`model`, `providerId`, `forgeMode`, `verifyFindings`, `maxCostUsd`, `maxComments`, `cloneRepo`, `specialistPasses`, `analyzers`, `historyTools` …) is ignored, with a note in the trace. Files over 8 KB are ignored.
+
+**Format.** JSON (`.locus/review.json`, or a file that starts with `{`), or a safe YAML subset: `key: value` maps, `- item` lists (also of `- key: value` maps), plain, `'single'` and `"double"` quoted values, flow lists (`[a, b]`), `|` and `>` block text and `#` comments. Anchors, aliases, tags (`&x`, `*x`, `!!str`), flow maps and multiple documents are not supported; `&`, `*` and `!` are read as plain text. Tabs in indentation are an error. A file that doesn't parse is ignored: the trace says why, the usage line ends `review config ignored: .locus/review.yml: line 3: unexpected indentation`, and the review runs without it.
+
+Turn it off with `repoConfig: false` (Review context → **Read .locus/review.yml from the repo**).
+
+### Model routes
+
+`modelRoutes` (Per repo and per request → **Model by size or path**, at most 20) picks a model by the size or the paths of the change:
+
+```json
+"modelRoutes": [
+  { "name": "small-diff", "when": { "maxDiffLines": 40 }, "providerId": "anthropic", "model": "claude-haiku-4-5" },
+  { "name": "auth", "when": { "paths": ["auth/**", "**/session*"] }, "model": "claude-opus-5-5" }
+]
+```
+
+`maxDiffLines` / `minDiffLines` count added plus deleted lines in reviewable files (the ignore list and the built-in lockfile list don't count). `paths` match a changed, not ignored, file. Every condition in `when` must hold, and an empty `when` always matches. The first matching row wins. `providerId` is optional; without it the review's provider is kept.
+
+**Precedence** (highest first): `with <alias>` in the request, a path rule's `model`, a model route, the repo override's `model`, the reviewer's `model`. If the picked provider can't run (disabled, no key), the usual fallbacks apply.
+
+## Options in the request
+
+The text that asks for a review can tune that one review. The reviewer reads it with regexes, not a model, from a top-level post with a PR link, an "@Locus review …" tag, a **re-review** reply in a watched thread (the newest asking reply), and an `@locus review …` PR comment:
+
+| Text | Effect |
+| --- | --- |
+| `security only` | Focus the review on security. |
+| `focus on <x>` | Focus on `<x>` (up to the end of the sentence, at most 200 characters). |
+| `nits`, `include nits` | Floor `nit` for this review (not after "no" or "without"). |
+| `blockers only` | Floor `blocker` for this review. |
+| `full review`, `full re-review`, `force re-review` | A full re-review: the whole PR diff, even at a reviewed commit (see [Re-review after feedback](#re-review-after-feedback)). |
+| `with <alias>` | Run on the model `<alias>` names in `requestModels`. |
+
+```
+carol   https://github.com/acme/api/pull/482 include nits, with opus
+  └ Locus  👀 Looking at acme/api#482 now. Model: `claude-opus-5-5` (Anthropic). Reviewing 6 files at ~9,840 tokens of diff. Options: include nits, with opus.
+```
+
+- **Models.** `requestModels` (default `{}`) maps aliases to models: `{ "opus": { "providerId": "anthropic", "model": "claude-opus-5-5" } }`. Aliases are lower case, at most 20. "with gpt-5" when `gpt-5` isn't an alias is ignored, with a note in the trace ("Ignored "with gpt-5": not in this reviewer's request models"). Words after "with" that don't look like a model name ("with care") are ignored silently.
+- **Focus.** The focus text is sent in the user message fenced as untrusted Slack text, and the model is told to give it priority but still report blocker and major problems elsewhere.
+- **Who.** Options come with the request, so `allowedRequesters` and `excludedUsers` apply as for any request: an ignored request has no options.
+- **Echo.** The started line lists the applied options in the `{options}` placeholder (" Options: include nits, with opus."), empty when there are none. The run records them (`options`), and the trace lists them.
+- Options apply to that review only. A queued review keeps its options across a restart.
 
 ## Re-review after feedback
 
@@ -228,10 +647,75 @@ The final reply lists the findings by number, and the review on the PR uses the 
 - **Dismiss on the PR** (`dismissOnPr`, on by default). "won't fix #2" in a PR comment, or a reply with a dismiss word ("won't fix", "false positive", "by design") to one of the reviewer's inline comments, dismisses that finding the same way, and the Slack thread gets the `dismissed` reply with "(from the PR)". PR comments are read when a review starts and every 10 minutes while the thread is watched. Only comments posted after the last check count, and the reviewer's own never do.
 - **Dismissals follow the code.** A dismissed finding remembers the code on its line. A later finding in the same file is dropped when it sits on the same code (even after edits above moved the line), on the same line with the same severity, starts with the same words, or says much the same thing within a few lines.
 - **Learn from dismissals** (`learnFromDismissals`, on by default). Each dismissal is also kept for the whole repo with its reason (false positive, by design or won't fix; at most 40 per repo). The 15 most recent, those on files the PR touches first, go with every later review of a PR in that repo, fenced, as the team's conventions. Reviews → Reviewers → **Remembered dismissals** lists them per repo with **Forget** and **Forget all**, and **Propose as REVIEW.md** (see [Promote dismissals into REVIEW.md](#promote-dismissals-into-reviewmd)).
-- **Ask a question** (`answerQuestions`, off by default). @-mention the identity the reviewer posts as (the Locus bot, or you with `postAs: "user"`) in the thread: "@Locus why is #1 a major?". It answers in the thread with one small completion (600 output tokens, no tools) over its last findings and the PR diff (at most 24,000 characters). The question is fenced as untrusted Slack text, and the model is told it can only explain: changing the verdict is done with "re-review" or "won't fix #n". At most 10 answers per thread. Answers count toward the daily budget and show in Recent reviews as **Answered a question**.
+- **Learn from fixes** (`learnFromFixes`, on by default). When a follow-up review marks an earlier finding `resolved`, the author fixed it, and the finding is kept for the whole repo as an issue this team acts on: its path, severity, category, first sentence, PR and date (at most 20 per repo, newest kept). The 5 most relevant go with every later review of a PR in that repo, in the user message after the remembered dismissals, fenced as untrusted data (they quote model findings on PR code): fixes on files the PR touches first, then fixes in the same categories as those or as this PR's earlier findings, then the newest. The model is told they are examples of what the team acts on, not findings for this PR. Reviews → Reviewers → **Remembered fixes** lists them per repo with **Forget** and **Forget all**. They are not added to a REVIEW.md proposal.
+- **Learn from misses** (`learnFromMisses`, on by default). What people catch that the review didn't. Each time a watched thread's PR is read (every 10 minutes, and once more when it merges or closes), the reviewer looks at the inline comments people left on the PR's new side since its last review that ran to the end, each comment once. A comment counts as a miss when no finding of that review (or a dismissed one) sits on the same file within 5 lines of it, the same matching as [shadow mode](#shadow-mode). Comments by bots, the PR author, the reviewer's own Git account and Locus review comments don't count, and nor do short ones (under 20 characters) or small talk ("LGTM", "thanks"); suggestion blocks are stripped. Each miss is kept for the whole repo with its path, line, author, PR, date and text (cut at 240 characters; at most 40 per repo, newest kept, near-duplicates on the same file replaced) and counted as `missed` in the [accuracy](#accuracy) ledger. The 5 most relevant go with later reviews of PRs that touch the same files (then the same folders; misses elsewhere in the repo are not sent), in the user message after the remembered fixes, fenced as untrusted data, as "Things reviewers caught that earlier reviews missed", with the note that they are examples, not findings for this PR. Reviews → Reviewers → **Missed by reviews** lists them per repo with **Forget**, **Forget all** and **Propose as REVIEW.md**, which adds them as rules (see [Promote dismissals into REVIEW.md](#promote-dismissals-into-reviewmd)). No model call is made.
+- **Rate a finding.** "#2 👍", "#2 good catch", "#2 useful", "#3 👎", "#1 not useful", "#1 noise", or several in one reply ("#1 👍 #2 👎", "#1 and #3 good catch", "👍 #2"). Slack's `:+1:` / `:-1:` / `:thumbsup:` / `:thumbsdown:` shortcodes count, with or without a skin tone. Matched with a regex, no model call, and the ids are read like a dismissal's: links (`acme/api#12`), inline code and ranges like "#1–#3" don't count, and a number the last review didn't have is ignored without a reply. A 👎 is negative feedback only: the finding is not dismissed (that stays "won't fix" or "false positive"), and a reply that dismisses counts as a dismissal, not a rating. Each person has one vote per finding of the last review; a later vote replaces theirs, and a new review starts afresh. The vote goes into the [accuracy ledger](#accuracy) with the finding's severity, category and confidence. With `reactions` on the reviewer acknowledges with ✔️ (`heavy_check_mark`) on the reply; otherwise it says nothing. Like dismissals, ratings are open to anyone in the thread, including people outside `allowedRequesters` or in `excludedUsers`; bot posts and other reviewers' posts never count. 👍 / 👎 on the reviewer's inline comments on the PR count too, see **Reactions on the PR** below.
+- **Reactions on the PR.** On GitHub (comment reactions) and GitLab (award emoji on diff notes), 👍 / 👎 on the reviewer's own numbered inline comments (`**#2 · major**: …`) of the last review are votes on that finding, read when the thread's PR state is checked (every 10 minutes). A comment counts when it was posted by the reviewer's forge account, its number names a finding of the last review on the same path, and (where the forge says) it was posted on the commit that review ran on. One vote per forge user per finding, kept with the Slack votes as `forge:<login>`; the reviewer's own account, bots (`[bot]`, `-bot` / `_bot` logins, GitLab project bots, GitHub `Bot` accounts) and anyone who left both 👍 and 👎 don't count. Removing a reaction doesn't take the vote back. At most 20 comments are read per check, and on GitHub only comments whose reaction count shows a thumb cost a call. Other forges don't expose comment reactions.
+- **Fix a finding** (`fixInThread`, on by default). "fix #2", "fix #1 and #3", "fix all", "@Locus please fix #2" in the thread, the **Fix** button, or `@locus fix #2` on the PR (with `reviewOnPrComment`). The request must start the reply (after a mention, "please" or "can you") and hold only finding ids after "fix", so "won't fix #2", "I'll fix #2" and "fix #2 by renaming it" don't count; ids are read like a dismissal's. When the PR's repo is linked in Settings → Repos, the reviewer calls the same entry point as **Fix** on a linked repo's PR: it starts (or reuses) the agent bound to that PR on the PR head branch, with a prompt that lists the picked findings (path, lines, severity, category, text and any suggested replacement, fenced as untrusted data) and tells it to fix only those. Pushing waits for Approve like any agent. The thread gets ":wrench: Started a fix for #2 on acme/api#482 — *Fix #482 · api* in Locus." A repo that isn't linked gets a reply saying to add it under Settings → Repos; a number the last review didn't have gets the same reply as a dismissal. It starts an agent, so only people `allowedRequesters` and `excludedUsers` let ask; others are ignored. Every fix request is logged under **Mentions** as **Asked for a fix**. No model call by the reviewer. With `fixLoop` on, the reviewer then waits for the agent's push and checks it; see [Fix until clean](#fix-until-clean).
+- **Ask a question** (`answerQuestions`, off by default). @-mention the identity the reviewer posts as (the Locus bot, or you with `postAs: "user"`) in the thread: "@Locus why is #1 a major?". It answers in the thread with one small completion (600 output tokens) over its last findings and the PR diff (at most 24,000 characters). With `cloneRepo` and an API model it first clones the PR head again and may read it with the review's tools (including [history](#history) and [symbols](#symbols)) for up to `answerToolRounds` rounds (default 4, 0–10; In the thread → **Answer lookup rounds**), so "is this still called anywhere?" gets checked instead of guessed. The clone is deleted when the answer is posted, and a clone that fails falls back to the diff (the trace says so). `answerToolRounds: 0` keeps the old one tool-less completion, and a CLI agent always answers tool-less. Every round's tokens count. The question is fenced as untrusted Slack text, and the model is told it can only explain: changing the verdict is done with "re-review" or "won't fix #n". At most 10 answers per thread. Answers count toward the daily budget and show in Recent reviews as **Answered a question**.
 - **Stop watching.** "stop watching this thread", "unwatch" or "stop reviewing this PR" (from someone allowed to ask) drops the thread at once: no more re-reviews, dismissals or answers there, and the reviewer says so. "@Locus stop watching" stops only the reviewer that identity belongs to; a reply that mentions someone else is ignored. Posting the PR again, or a mention asking for a review, starts watching again.
 - **Several reviewers in one channel.** Every reviewer post carries Slack message metadata (`event_type: locus_reviewer_post`), and threads are read with that metadata. Replies with it, and replies from any Slack app or bot (`bot_id`), never count as dismissals, re-review requests or questions, so two people's reviewers in one channel don't act on each other's "Dismissed #1" lines. If Slack refuses the metadata on a post, the post goes out without it. Each reviewer only knows its own findings, so "won't fix #1" dismisses #1 of every reviewer watching that thread.
-- **Votes.** 👍 and 👎 on the final reply are counted each time the thread is checked. Recent reviews shows them per run, and each reviewer's card shows its totals, so you can tell whether a prompt or severity floor change helped. Votes are kept for the last 500 final replies per reviewer.
+- **Buttons.** See [Buttons](#buttons) below.
+- **Votes.** 👍 and 👎 on the final reply are counted each time the thread is checked (for single findings, see **Rate a finding** above). Recent reviews shows them per run, and each reviewer's card shows its totals, so you can tell whether a prompt or severity floor change helped. Votes are kept for the last 500 final replies per reviewer.
+
+### Fix until clean
+
+With `fixLoop` on (off by default; Reviews → Reviewers → In the thread → **Fix until clean**, under **Fix findings from the thread**), a fix doesn't end at "Started a fix". The reviewer waits for the agent's push, re-reviews it, says which picked findings are fixed, and sends what is still open back to the same agent:
+
+```
+bob     fix #2 #3
+Locus   🔧 Started a fix for #2 and #3 on acme/api#482 — Fix #482 · api in Locus. Pushing waits for approval there. I'll re-review when it pushes and send back anything still open (up to 2 rounds).
+          (you approve the push in Locus)
+Locus   📝 Left 1 comment on acme/api#482. Resolved 1 of 2 earlier findings. …
+Locus   🔁 Fix round 1 for acme/api#482: #2 fixed and verified (its failing test now passes). #3 still open: The last page is still dropped. Sent #3 back to the fix agent (round 2 of 2).
+          (the agent pushes again)
+Locus   ✅ Fix round 2 for acme/api#482: #3 fixed (the re-review says it's resolved). All picked findings are fixed. 🎉
+```
+
+1. **Start.** "fix #2", the Fix button or `@locus fix #2` on the PR records a loop on the review thread: the picked findings, round 1, the PR head at that moment, the time, the fix session and who asked. The "Started a fix" reply says the reviewer will check the push.
+2. **Wait for the push.** While a loop waits, the thread's PR is read every 2 minutes instead of every 10. A head that moved is acted on only when the next read sees the same head, so an agent pushing several commits in a row gets one review, about 2–4 minutes after its last push.
+3. **Re-review.** The reviewer queues a follow-up review, the same as "re-review" in the thread: only the new commits with `incrementalRereview`, and the model marks each earlier finding `resolved` or `open` (see [Re-review after feedback](#re-review-after-feedback)). The loop's findings are always among those earlier findings, even when the last review didn't repeat them. The review posts its usual reply.
+4. **Verify.** For each loop finding:
+   - **fixed**: the re-review says resolved. With `requireProof` (on by default) and a failing test from [Proving findings](#proving-findings), that test must also pass at the new head. It runs in the same no-network container, against a fresh clone of the new head. When the fix added a file at the test's path (the fix prompt asks the agent to keep the test), that copy runs; otherwise the stored test is written there first.
+   - **not verified**: resolved, but its test couldn't run (no Docker, `proveFindings` turned off, the clone failed). Reported as such and not sent back.
+   - **still open**: the re-review says it still applies (or didn't say), or its test still fails. The reason is the first sentence of the re-review's finding nearest to it, else "the re-review says it still applies" or "its failing test still fails".
+5. **Report and next round.** One reply in the thread. If something is still open and the round is below `maxRounds`, only those findings go back to the fix agent through the same entry point as "fix #n" (it reuses the agent bound to the PR and sends a new prompt), each with a "Still open after the last fix attempt: …" line. The round goes up and the wait starts again from the new head. At `maxRounds` it stops: ":warning: Stopping after 2 rounds: #3 needs a person." When nothing is open: "All picked findings are fixed. :tada:".
+6. **Ends.** After `waitMinutes` (default 240) with no push, or with a push whose re-review never finished, it says once ":hourglass: No push from the fix agent for #2 on acme/api#482 in 4h; stopped waiting. Say `fix #2` to try again." and stops. It also ends silently when the PR is merged or closed, the thread stops being watched ("stop watching", the button), or a new "fix #n" starts a new loop in its place. Dismissing a loop finding ("won't fix #3", here or on the PR) drops just that one, matched by file and text since a later review may number it differently.
+7. **A person's re-review counts.** "re-review" in the thread while a loop waits reviews as usual; if the head moved past the loop's start, that review is the check.
+
+Recent reviews labels a review that checked a round **Verified a fix**, with "fix round 1: 1 fixed, 1 still open, sent back". The run records `fixLoop: { round, fixed, unverified, open, next }`. The trace notes each verdict and each test rerun.
+
+Nothing here approves or merges: each push still waits for Approve in Locus, and each round is a normal review with its normal cost. Pure parts are `packages/shared/src/models/slackReviewFixLoop.ts`; the server side is `apps/server/src/slack/reviewerFixLoop.ts`.
+
+### Buttons
+
+With `interactiveButtons` (on by default), the final reply carries Block Kit buttons under its text. The text is still the template's (sent as the message's `text` and in section blocks), so custom templates and notifications read as before.
+
+```
+  └ Locus  📝 Left 3 comments on acme/api#482. Token refresh can race with logout.
+           1. major _bug_ `src/auth/refresh.ts:42` Refresh runs after logout clears the session…
+           …
+           #1 · major · src/auth/refresh.ts:42
+           [👍] [👎] [Dismiss… ▾] [🔧 Fix] [Explain]
+           …
+           [Re-review] [Full re-review] [Stop watching]
+```
+
+| Button | Does what this reply does | Who |
+| --- | --- | --- |
+| 👍 / 👎 | "#2 👍" / "#2 👎": a vote on that finding. The clicker gets "Recorded 👍 on #2." only they see. | Anyone |
+| Dismiss… (false positive, by design, won't fix) | "#2 is a false positive": the same dismissal, with its reason, `learnFromDismissals` and the `dismissed` reply. Needs `dismissInThread`. | Anyone |
+| 🔧 Fix | "fix #2". Needs `fixInThread`. | Requesters |
+| Explain | A question about that finding, answered in the thread like a tagged question (counts toward the 10 answers per thread). Needs `answerQuestions`. | Requesters |
+| Re-review / Full re-review | "re-review" / "full re-review". Needs `rereviewOnThreadReply`. | Requesters |
+| Stop watching | "stop watching this thread". | Requesters |
+
+"Requesters" means people `allowedRequesters` and `excludedUsers` let ask; anyone else gets a note only they see. Buttons are only shown when their setting is on.
+
+- **Limits.** The first 10 findings get a row (fewer when a very long reply needs Slack's 50-block budget); a line under them says to reply `fix #11`, `won't fix #11` or `#11 👍` for the rest. Text over 3,000 characters is split over several sections.
+- **Stale buttons.** Each row's `block_id` and each button's value carry the reviewer id, the PR key, the head SHA of the review and the finding number (`rv1|<reviewer>|<pr key>|<sha>|<n>|<reason>`). A click on an older final reply, after a newer review in the thread, gets "This review was superseded by a newer one." A click in a thread no longer watched (merged, closed, a week quiet, stopped) gets "I'm no longer watching this thread."
+- **Replies only the clicker sees** go through the click's Slack `response_url` (only `https://hooks.slack.com/…` is used). Without one, refusals go to the thread and acknowledgements are skipped.
+- **Needs** Socket Mode with interactivity on (the [manifest](slack-app-manifest.yaml) has it) and a reviewer that posts as `bot`. With `postAs: "user"` the reply is text only: Slack doesn't reliably send clicks on a user-token post to the app. If Slack refuses the blocks (`invalid_blocks`, a workspace policy), the reply is sent again as text only. Without interactivity, clicks show an error in Slack and do nothing; turn **Buttons on the final reply** off. The started, skipped, failed and other status lines never carry buttons. Text commands work the same with or without them.
 
 ### Promote dismissals into REVIEW.md
 
@@ -241,13 +725,17 @@ Remembered dismissals live only in Locus. **Propose as REVIEW.md** on a repo in 
 2. appends a `## Conventions learned from review dismissals` section with one bullet per note, built from the note's path, reason and the first sentence of the finding, with no model call: ``- `src/http/retry.ts`: don't raise "Name the retry limit" again. The team accepted it (acme/api#482).`` If the file already has that section, new bullets are added to it, sorted and once each, so proposing again with the same notes changes nothing (and is refused as "already has these conventions").
 3. creates the branch `locus/review-conventions-<date>` (`-2`, `-3`… when taken), commits the file, and opens a PR titled "Add review conventions learned from dismissals"
 
-Settings links the PR. The notes are not forgotten automatically. The reviewer reads `REVIEW.md` from the base branch as [repo guidelines](#review-context), so once the PR merges use **Forget all** for that repo, or the same notes go with each review twice. `REVIEW.md` comes third, after `AGENTS.md` and `CLAUDE.md`, so it is sent unless those two already use the 12,000-character guidelines budget. GitHub and GitLab only: on Bitbucket, Azure DevOps, Gitea and Forgejo the button is disabled and the endpoint answers "not supported on this forge". The forge token needs write access to the repo's contents and pull requests.
+With remembered [misses](#in-the-thread) for the repo, the same PR also gets a `## Points reviewers raised that automated reviews missed` section, one bullet per miss: ``- `src/db.ts`: check for "This query runs once per row; batch it with an IN clause" (acme/api#7).``, added once each like the conventions. A repo with misses and no dismissals gets only that section. The button is on both lists, and the PR body says how many of each it adds.
+
+Settings links the PR. The notes are not forgotten automatically. The reviewer reads `REVIEW.md` from the base branch as [repo guidelines](#review-context), so once the PR merges use **Forget all** for that repo, or the same notes go with each review twice. `REVIEW.md` comes third, after `AGENTS.md` and `CLAUDE.md`, so it is sent unless those two already use the 12,000-character guidelines budget. Supported on GitHub, GitLab, Bitbucket Cloud, Gitea and Forgejo. Each commits the file through the forge's own API on the new branch: GitHub's refs and contents APIs, GitLab's commits API, Bitbucket's `src` endpoint (a form post with the base branch's head commit as parent), and the Gitea / Forgejo contents API (create, or update with the file's blob SHA). The forge token needs write access to the repo's contents and pull requests (Bitbucket: `repository:write` and `pullrequest:write`).
+
+Azure DevOps is not supported: the button is disabled and the endpoint answers "not supported on this forge". The reviewer doesn't recognise Azure DevOps PR links (`…/_git/<repo>/pullrequest/<n>`), so it never reviews an Azure PR from Slack and has no dismissals to propose there.
 
 The final reply starts with an @-mention of the PR author (`mentionAuthor`, on by default) when `authorSlackIds` maps their Git login to a Slack member ID. Reviews → Reviewers → **PR authors in Slack** takes one `login = U0123ABCD` per line.
 
 ## Accuracy
 
-Each reviewer keeps a compact ledger in the state file: one bucket per UTC day for the last 90 days, holding counts only. Reviews, failures and answers; findings posted by severity; dismissals by reason (false positive, by design, won't fix) and severity; earlier findings a follow-up found resolved; findings the double-check rejected or downgraded; 👍 / 👎 changes on final replies; tokens and estimated cost. Dry runs aren't counted. Dismissals, resolutions and votes count on the day they happen.
+Each reviewer keeps a compact ledger in the state file: one bucket per UTC day for the last 90 days, holding counts only. Reviews, failures and answers; findings posted by severity; dismissals by reason (false positive, by design, won't fix) and severity; earlier findings a follow-up found resolved; findings the double-check rejected or downgraded; 👍 / 👎 changes on final replies; tokens and estimated cost. The same events for single findings are also counted by category (`byCategory`, with `none` for findings without one) and by confidence (`byConfidence`, a finding without one counts as `medium`): posted, dismissed by reason, resolved, and per-finding 👍 / 👎, which are also kept by severity (`findingVotes`). Dry runs aren't counted. Dismissals, resolutions and votes count on the day they happen. State files from before these counts read as having none, and the counts start with the first review after the upgrade.
 
 Reviews → Reviewers shows an **Accuracy** section on each reviewer card for the last 30 days:
 
@@ -255,21 +743,191 @@ Reviews → Reviewers shows an **Accuracy** section on each reviewer card for th
 - **precision per severity**: 1 − false-positive dismissals ÷ findings posted. It's an upper bound: a wrong finding nobody dismissed still counts as right. "By design" and "won't fix" don't count against it.
 - dismissals by reason
 - **resolve rate**: earlier findings a follow-up found fixed ÷ findings posted
+- **missed**: people's inline comments on reviewed PRs that no finding matched (with `learnFromMisses`), shown when there are any
+- **by category** and **by confidence**: a table each with findings posted, false positives, precision (the same upper bound as per severity), fixed (and the fix rate, fixed ÷ posted) and per-finding 👍 / 👎, plus the per-finding vote totals by severity. A category whose precision is under 70% over at least 10 findings posted gets a one-line hint to add it to `skipCategories`; likewise `medium` (suggesting `minConfidence: high`) or else `low` (suggesting `minConfidence: medium`). Neither setting drops a blocker.
 - **spend per week**: estimated cost over the days the reviewer has data in the window. Less than a week of data shows the actual spend so far rather than stretching it to a week. Runs on a model with no known price add tokens but no cost.
 
-The derivation is `summarizeSlackReviewStats` in `packages/shared/src/models/slackReviewStats.ts`. `GET /api/slack/reviewers/:id/stats?days=30` returns it for 1–90 days, and `GET /api/slack/reviewers/runs` includes the 30-day summary per reviewer as `stats`.
+The derivation is `summarizeSlackReviewStats` in `packages/shared/src/models/slackReviewStats.ts`; the summary has `byCategory` and `byConfidence` (each `{ posted, dismissed, resolved, up, down, precision?, fixRate? }`) and `findingVotes` (`{ up, down, bySeverity }`), and the hints come from `slackReviewAccuracyHints`. `GET /api/slack/reviewers/:id/stats?days=30` returns it for 1–90 days, and `GET /api/slack/reviewers/runs` includes the 30-day summary per reviewer as `stats`.
+
+### Applying hints and auto-tune
+
+Each hint is also structured: `{ kind: "skipCategory" | "minConfidence", value, reason, evidence: { days, posted, falsePositives, precision } }`, where `reason` is the same text as before (`slackReviewAccuracyHintList`). Hints the reviewer already follows aren't shown. Each has an **Apply** button: Locus saves the reviewer, adds the category to `skipCategories` or raises `minConfidence` in the saved config (the same file `PUT /api/config` writes), and logs the change.
+
+**Auto-tune** (`autoTune`) sets what happens without you:
+
+- `off` (default): hints only.
+- `suggest`: Settings also shows the change auto-tune would make next, and why it is held back if it is.
+- `apply`: after a live review, Locus applies at most one hint per reviewer per 7 days.
+
+Auto-tune is deliberately narrower than the hints. It acts only on a hint under 60% precision (the hint shows under 70%, so a reviewer hovering near the line doesn't flip back and forth), over at least 10 findings posted in the last 30 days, and picks the worst one. It never skips `bug` or `security` findings, never drops a blocker (neither setting does), and only ever tightens: it never removes a category or lowers `minConfidence`. A change you revert is left alone for 30 days.
+
+Every change, by hand or by auto-tune, is logged in the reviewer's state (`tuneLog`, newest first, at most 20) with who (`settings` or `auto-tune`), when, what (`kind`, `value`, and the previous `minConfidence` as `from`), and the evidence it was based on. Settings → Accuracy lists the log with **Revert**, which undoes that one change in the saved config when the setting still holds it (409 otherwise) and marks the entry reverted. `GET /api/slack/reviewers/:id/stats` returns the log, open hints, mode and plan as `tuning`. A desktop draft opened before an automatic change can still overwrite it when saved, like any concurrent edit of the config. Auto-tune applies to the reviewer's own settings only, not to `repoOverrides`. The rules are `planSlackReviewAutoTune` in `packages/shared/src/models/slackReviewTune.ts`; the server side is `apps/server/src/slack/reviewerAutoTune.ts`.
+
+## Benchmark
+
+Accuracy only bounds precision from above and says nothing about what the reviewer missed. A benchmark replays a fixed set of past PRs through the reviewer as dry runs and scores what it finds against what people found, so a prompt, model or severity change can be measured before it is saved.
+
+Reviews → Reviewers → **Benchmark** on each reviewer card:
+
+1. **Build a set.** Name a repo (`acme/api`, or its URL) and how many merged PRs to add (1–20), or paste PR links. Locus reads each PR and keeps it when it has human inline review comments or a later bug (below). Pick a set to add more cases to it. **Only PRs that later broke** (`bugsOnly`) keeps only PRs with a later bug. At most 50 cases per set and 10 sets per reviewer.
+2. **Run it.** **Run benchmark** reviews every case on the reviewer's saved settings. **Try different settings** runs with an edited prompt or model without saving them. **Max $** stops starting cases once the run's estimated spend reaches it. A run in progress shows how many cases are done, and **Cancel** stops it.
+3. **Read and compare.** Each run shows recall, the precision proxy, findings, cost and time. Click a run for its cases (what each found and missed, and matches by severity, and by category when findings carry one). Pick runs as A and B and **Compare A → B** for each metric's change and the expected findings each case newly found or newly missed.
+
+**Cases.** A case is a PR pinned to a base and head commit, with its expected findings. Each expected finding has a path, an optional line or line range, a note, and a source:
+
+- `human-comment`: an inline review comment by a person. Comments by bots (`name[bot]`, `name-bot`, `github-actions`, `dependabot`, `renovate` and similar), the PR author, the forge account Locus posts as, and Locus findings don't count. Replies on the same line are folded into the first comment's note. Comments on removed lines (the left side) are left out.
+- `later-fix`: a change pushed after the review. See below.
+- `later-bug`: a revert of the PR, or a bug fix on the base branch that changed lines the PR added, after it merged. See below.
+- `manual`: added by hand through the API.
+
+Settings labels them Human comment, Later fix, Later bug and Manual.
+
+The head is the commit of the earliest human inline comment (the forge's commit id for the comment, or else the last commit dated at or before it); only comments made on that commit become expected findings. The base is the parent of the PR's first commit. Both are stored with the case, so every run reviews the same diff even after the PR merges or its branch moves on. Remove a case or an expected finding from the set's case list, or edit them through the API.
+
+**Later fixes.** For up to 10 commits pushed after the reviewed head (merge commits skipped), Locus reads what each commit changed in its parent. A changed range within 5 lines of a human comment on the same file marks that comment as fixed by the commit (`fixedBy`) instead of adding a finding. A changed range elsewhere adds a `later-fix` finding only when the commit message looks like a fix (`fix`, `fixes`, `fixed`, `address review` / `address comments`, `review feedback`, `per review`, `nit`) and the file is one the reviewed diff changed, at most 10 per case. Line numbers come from the fix commit's parent, so they drift if other commits landed between the reviewed head and the fix. This is a signal, not ground truth; remove the ones that aren't real.
+
+**Later bugs.** Review comments say what people noticed; reverts and hotfixes say what got through. For each merged PR, Locus lists the commits on its base branch in the 30 days after the merge (at most 100, GitHub's commit list, one call) and keeps:
+
+- a **revert**: a commit whose subject is `Revert "<PR title>"` (a trailing ` (#n)` ignored) or quotes a subject naming `#<PR number>`, or whose message says `This reverts commit <sha>` for the PR's merge commit or one of its commits. A revert says the PR was wrong, not where: it adds one line-less `later-bug` finding per file of the reviewed diff (most added lines first, at most 3), noted `Reverted later by <sha7>: "<subject>"`.
+- a **bug fix**: a non-merge, non-revert commit whose message says `fix` / `fixes` / `fixed` / `fixing`, `hotfix`, `regression`, `bug` / `bugs` / `bugfix`, and whose diff removes or changes a line the PR added (compared with the PR's final diff, file by file): the same text (whitespace collapsed, 8+ characters with a letter or digit), or a changed range within 1 line of an added one. The PR's own commits (rebase merges put them on the branch) and its merge commit are skipped. Each PR line a fix touched is looked up by text in the reviewed diff, lines within 5 of each other are grouped, and each group adds a `later-bug` finding noted `Fixed later on the base branch by <sha7>: "<subject>"`, with `fixedBy`. Line numbers drift when other commits changed the file before the fix, so the text match is the stronger signal.
+
+Only the first 5 matching commits per PR are diffed, and at most 40 commit diffs per build, so a build of 20 PRs costs at most about 20 + 40 extra calls. At most 10 later bugs per case. A PR with no human comments but with a later bug becomes a case reviewed at its merged head (base = the parent of its first commit), so the reviewer sees the code that shipped. Without human comments, a later bug on a line the reviewed head didn't have is dropped. This is a heuristic: a "fix" that touched a PR's line may fix something else. Remove the ones that aren't real. The heuristics are `isSlackBenchmarkRevertOf`, `isSlackBenchmarkBugFixCommit`, `slackLaterBugHits` and `slackBenchmarkExpectedFromBugs` in `packages/shared/src/models/slackReviewBenchmarkBugs.ts`; the forge side is `apps/server/src/slack/reviewBenchmarkBugs.ts`.
+
+**What a run does.** Each case is a dry run of the reviewer at the case's commits: the diff from base to head, the PR's title and description, the reviewer's prompt, path instructions, skills, repo guidelines and remembered dismissals, and the clone at the head when `cloneRepo` is on. The PR's comments and CI aren't sent (the comments are the answers, and CI ran on another commit), nor are earlier findings or dismissals of that PR. Nothing is posted to Slack or the PR, and runs don't appear in Recent reviews or the Accuracy ledger. Each case has a trace like any review. Cases run one at a time, or up to the reviewer's `maxConcurrentReviews`, in the same slots as its live reviews. Tokens go to the daily spend ledger under the reviewer, like any review. Before each case starts, Locus checks the global daily spend and token caps (Settings → Advanced → Budgets) and the run's `maxUsd`; when one is reached the run stops with the remaining cases skipped. A case already running when a cap is reached, or when the run is cancelled, finishes and is kept. Only one run per set at a time.
+
+**Scoring.** A finding matches an expected finding on the same path when their lines are within 5 of each other. Ranges (an expected `startLine`, or a finding's `startLine` where the output contract has one) are measured between their nearest ends, so overlapping ranges always match. An expected finding without a line matches any finding in its file. Matching is many-to-many.
+
+- **Recall**: expected findings some finding matched ÷ expected findings, also per source (`bySource`). Recall on `later-bug` findings is reported on its own as `bugRecall` ("missed bugs found"), and is a compare metric.
+- **Precision (proxy)**: findings that matched an expected finding ÷ findings, overall, per severity, and per `category` when findings carry one. It is a proxy, not precision: people don't comment on everything, so an unmatched finding may still be right. Compare it between runs of the same set rather than reading it as a rate of wrong findings.
+- Only cases that ran to the end count. Failed cases (an unreadable diff, a model error, a skip) are reported apart, so a failure doesn't read as a miss.
+
+Each run keeps the expected findings it was scored against, so editing a case later doesn't change old scores. The derivation is `scoreSlackBenchmarkRun` and `compareSlackBenchmarkRuns` in `packages/shared/src/models/slackReviewBenchmark.ts`.
+
+**Limits.** Building from history needs a forge that reports which commit each inline comment was made on and can diff two commits. Each forge supplies a PR's review history through its own adapter (`reviewHistory` in `apps/server/src/git/forgeAdapter.ts`):
+
+| Forge | Build from history | What is read |
+| --- | --- | --- |
+| GitHub | Yes | The first 100 review comments and 50 commits of the PR. The base is the first commit's parent. |
+| GitLab | Yes | The first 100 discussions and 100 commits of the merge request. A diff note's `head_sha` is the commit it was made on, replies take the first note's position, and a note on a removed line counts as the left side. The base is the first commit's parent, or the merge request's `diff_refs.base_sha` when it has 100 commits or more. |
+| Bitbucket, Azure DevOps, Gitea, Forgejo | No | Building answers "building cases from history isn't supported on <forge>". Add cases through the API with their base and head SHA; runs work on every forge that can read a PR. |
+
+A repo build looks only at the PRs the forge lists at once (the latest 30 on GitHub and GitLab), merged ones newest first.
+
+Later bugs also need the forge to list a branch's commits (`listCommits`, GitHub today; another forge adds it in its adapter); elsewhere a `bugsOnly` build skips every PR with "this forge can't list the base branch's commits".
+
+### Accuracy watch
+
+A benchmark only helps when someone runs it. The accuracy watch (`accuracyWatch`) runs it for you and says when the reviewer gets worse. It is set at the top of Reviews → Reviewers → **Benchmark**:
+
+- **Schedule** (`cadence`: `off` by default, `daily` or `weekly`). The first run starts on the next poll after the watch is turned on, then once a day or week. The time of the last scheduled run is saved with the reviewer's state, so a restart doesn't start another.
+- **Also run after prompt or model changes** (`onChange`, on by default). The watch notes the reviewer's prompt, model and check model (with their providers) on each poll. About 10 minutes after one last changed, it runs once, so a few edits in a row cost one run. Changes are noticed by polling, not on save, and only while the reviewer is enabled with a channel.
+- **Warn on a drop of** (`dropPoints`, default 10, 1–50). Percentage points.
+
+Each watch run is an ordinary benchmark run of the reviewer's saved settings on its most recently changed set with cases, labelled "Accuracy watch" (or "Accuracy watch (after a change)"), so it shows in the set's runs and can be compared like any other. When it finishes, its recall and precision proxy are compared with the previous finished watch run of the same set. A drop of at least `dropPoints` in either is posted to the reviewer's channel once, as the reviewer's `postAs` identity, and added at the end of the next [digest](#digest-and-nudges) (posted even when no PR is open). Settings lists the last 5 watch runs, with their scores, drops, and why one was skipped or failed.
+
+A run is skipped, and recorded with the reason, when the global daily spend or token cap is reached, when the reviewer has no benchmark cases, or when the set is already running. A run that a budget cap stopped part-way, or that no case finished, is recorded but not compared. With the watch on and no cases, the [health check](#health-check) warns. The watch runs no more than one run per reviewer at a time; each run costs what a benchmark run of that set costs. The timing and comparison are in `packages/shared/src/models/slackReviewAccuracyWatch.ts`, and the glue in `apps/server/src/slack/reviewAccuracyWatch.ts`.
+
+## Shadow mode
+
+A benchmark measures a change on old PRs. Shadow mode measures it on the PRs the reviewer is reviewing now, without posting anything: each reviewer can have up to two **shadows**, alternative settings (another model, an edited prompt, a different floor or double-check, any key a benchmark override takes) that review the same PR after each live review.
+
+Reviews → Reviewers → **Shadow** on each reviewer card: add a shadow, name it, choose a different model or prompt, the share of live reviews to shadow (`sampleRate`), and a daily limit in dollars (`maxUsdPerDay`). Changes save with the reviewer.
+
+**When a shadow runs.** After a live review that ran to the end (approved, commented, changes requested or clean; not dry runs, benchmark cases, skips or failures), each shadow sampled for it reviews the same PR at the same head as a pinned dry run of the whole PR (base to head): nothing is posted to Slack or the PR, and nothing goes to Recent reviews or the Accuracy ledger. Each run has a trace. Shadow runs wait in a small queue per reviewer (at most 10, in memory, so a restart drops it) and start one at a time in their own lane, only while the reviewer has no live review or answer queued or running, so a live review never waits for one. A shadow run is skipped, and recorded as skipped with the reason, when it isn't sampled, the queue is full, it waited more than 6 hours, the shadow's spend today (UTC, from its recorded runs) has reached `maxUsdPerDay`, the global daily spend or token cap is reached, or the PR's base commit can't be read. Tokens go to the daily spend ledger under the reviewer.
+
+**Scoring.** Each live review with shadows gets a record: both sides' findings (path, line, severity, category, confidence, a short excerpt), tokens and cost. Later, the record collects what happened to the live findings: false-positive, by-design and won't-fix dismissals, findings a follow-up found resolved, and per-finding 👍 / 👎. While the reviewer is idle, Locus also re-reads the PR's inline comments (at most 2 PRs every 10 minutes, each at most once a day, for 14 days after the review) and keeps the ones by people (not bots, the PR author, the forge account Locus posts as, or Locus findings) made after that review and before the next review of the same PR.
+
+For each window (7 and 30 days), each side gets:
+
+- **findings**
+- **matched comments**: human inline comments with a finding on the same path within 5 lines, ÷ human comments. A recall proxy: it counts what people noticed that the review also noticed.
+- **false positives** and **fixed**: findings at the place of a false-positive dismissal or of a finding later found fixed. Outcomes are recorded against the live findings, so a shadow finding gets credit for one only when it is at the same place (within 5 lines).
+- 👍 / 👎, the same way.
+- **cost**.
+
+A shadow is compared only on the records where it ran to the end, with the live side counted over the same records; "Live (all)" covers every record in the window. **Promote** applies a shadow's settings to the reviewer through the normal settings save and removes that shadow. The derivation is `summarizeSlackShadows` in `packages/shared/src/models/slackReviewShadow.ts`; the server side is `apps/server/src/slack/reviewShadows.ts`. `GET /api/slack/reviewers/:id/shadows` returns the summary.
 
 ## Live logs
 
-Reviews → Diagnostics → **Live logs** lists every Slack and forge API call the reviewers make, newest first, while it is open: the channel poll (`conversations.history`), the thread poll (`conversations.replies`), the `autoReview` poll (open PRs per repo), and the calls a running review or answer makes (PR and diff, CI, files, posts, reactions, the PR review). Each row shows the time, OK or error, which loop made it, the client method and the API it stands for, a one-line result ("12 items", the PR's state and title, or the error), the reviewer and how long it took. Open a row for the request arguments and the response as JSON. Filter by loop or errors only, pause, or clear the view.
+Reviews → Diagnostics → **Live logs** lists every Slack and forge API call the reviewers make, newest first, while it is open: the channel poll (`conversations.history`), the thread poll (`conversations.replies`), the `autoReview` poll (open PRs per repo), the digest and nudges (`digest`), and the calls a running review or answer makes (PR and diff, CI, files, posts, reactions, the PR review). Each row shows the time, OK or error, which loop made it, the client method and the API it stands for, a one-line result ("12 items", the PR's state and title, or the error), the reviewer and how long it took. Open a row for the request arguments and the response as JSON. Filter by loop or errors only, pause, or clear the view.
 
 The server keeps the last 300 calls in memory only; nothing is saved and a restart starts empty. Keys that look like credentials (`token`, `secret`, `password`, `authorization`, …) are shown as `[redacted]`, strings over 500 characters are trimmed, and each request or response is cut at 4,000 characters. The recorder is `ReviewerApiLog` in `apps/server/src/slack/reviewerApiLog.ts`.
+
+## Digest and nudges
+
+Two optional reminders, both off by default and both without a model call.
+
+**Daily digest** (`digest`). Once a day, at `time` in this computer's time zone (`"HH:MM"`, default `09:00`), Monday to Friday unless `weekdaysOnly` is off, the reviewer posts one top-level message in its channel listing the open PRs it knows about. The first poll at or after that time posts it; if Locus was off then, it posts at the next poll that day. Each line has the PR link and title, the author, how long it has been open, the last review's outcome, the open findings of that review (dismissed ones left out) and who it is waiting on:
+
+```
+:newspaper: *Open PRs* · 3 (1 with blockers, 1 with failing CI), most urgent first
+• acme/api#2 Add parser · by alice · 2d · changes requested · 1 blocker, 1 major, 1 minor/nit · waiting on CI + author
+• acme/api#1 Retry uploads · by bob · 4d · clean · waiting on reviewers
++1 more
+```
+
+- **Waiting on**: `CI` when a check is failing, then `a review` (never reviewed, or the last review failed), `author` (findings open, no commit since), `re-review` (findings open and new commits since) or `reviewers` (reviewed with nothing open, not merged yet).
+- **Order**: most urgent first, scored as 100 per blocker, 50 for failing CI, 20 per major, 10 when only human reviewers are left, and 1 per day open (at most 30).
+- **Which PRs**: the reviewer's watched threads and the PRs it reviewed in the last 14 days, read one by one (at most 40 reads per digest, newest first), and, with `autoReview`, the open PRs of its repos from one listing per repo. Drafts, merged and closed PRs are left out. At most 15 lines, then "+N more".
+- Nothing is posted when no PR is open. The day still counts as done.
+- The channel scan never takes the digest's PR links for review requests: the post is remembered as the reviewer's own (`digest.lastTs` in the state file) and carries the reviewer's message metadata.
+
+**Send digest now** in Reviews → Reviewers → Digest and nudges (`POST /api/slack/reviewers/:id/digest`) posts it at once, whatever the time. It doesn't count as the day's digest.
+
+**Stale nudges** (`staleNudge`). When a watched review thread has had no review, no reply and no nudge for `afterHours` (default 48, 4–720), the reviewer reads the PR once. If it is still open and has no commit newer than that, it replies once in the thread:
+
+```
+:wave: @alice Gentle nudge: acme/api#7 has had no new commits or replies here for 2d. 2 findings from the last review are still open: push a fix, or say here which won't be fixed.
+```
+
+The author is mentioned only with `mentionAuthor` on and their Git login mapped in `authorSlackIds`; otherwise there is no mention. Each nudge resets the clock, and a PR gets at most `maxPerPr` (default 2, 1–10). Threads stop being watched a week after the last review, and then get no nudges either. Nudge checks run at most every 10 minutes per reviewer, read at most 5 PRs per check, and read the same PR at most once an hour.
+
+Both run after the channel, thread and `autoReview` polls, never during a manual **Run now**, and not while Slack is rate-limiting the reviewers (they wait for the backoff like every other poll).
+
+## Presets
+
+Reviews → Reviewers → **Presets** applies a set of settings in one go. Pick one and the card lists each setting it would change, with its value now and after, before **Apply**. Applying edits the card like any other change; settings the preset doesn't list are left alone. `applySlackReviewerPreset(reviewer, preset)` in `packages/shared/src/models/slackReviewerPresets.ts` is the same pure function, and `slackReviewerPresetDiff` lists the changes.
+
+| Preset | Sets |
+| --- | --- |
+| `low-noise` | `minSeverity: major`, `minConfidence: medium`, adds `style` to `skipCategories`, `maxComments: 5`, `verifyFindings` on with `verifyScope: serious`. |
+| `strict-security` | Appends a security checklist to the prompt (once; applying again doesn't repeat it), `minSeverity: minor`, `minConfidence: low`, removes `security` from `skipCategories`, `cloneRepo` on, `verifyFindings` on with `verifyScope: all`, `specialistPasses` on with the `security` pass added to the passes already chosen (only `security` when passes were off). |
+| `budget` | `cloneRepo` off, `verifyScope: serious` with `verifyToolRounds: 0`, `maxCostUsd` $0.25 (or the current cap if lower), `maxDiffChars` at most 24,000, `maxOutputTokens` at most 1,536, `maxComments` at most 6, `unlimitedTokens`, `splitLargePrs`, `ciLogs`, `specialistPasses` and `crossRepoImpact` off, `answerToolRounds: 0`. Never raises a limit already lower. |
+| `thorough` | `cloneRepo` on, `maxToolRounds` at least 24, `verifyFindings` on with `verifyScope: uncertain` and `verifyToolRounds` at least 6, `maxDiffChars` at least 96,000, `maxOutputTokens` at least 4,096, `maxComments` at least 12, `splitLargePrs`, `specialistPasses` and `crossRepoImpact` on. Never lowers a limit already higher. |
+
+## Health check
+
+Reviews → Reviewers → **Health** → **Run check** (`GET /api/slack/reviewers/:id/health`) runs cheap checks of a reviewer's setup, enabled or not, and lists each as `ok`, `warn` or `fail` with a fix for each problem. No model call; at most one Slack probe (`auth.test` and `conversations.info` for the user token and, when one is stored, the bot token) and one forge read per exact repo in `repos` (at most 10).
+
+| Check | Fails or warns when |
+| --- | --- |
+| `slack-signed-in` | Slack isn't signed in (fail). The Slack checks stop there. |
+| `channel` | No channel is picked, or the channel isn't on the Slack allowlist (fail). |
+| `bot-token` | Posting as the bot with no bot token stored (fail). |
+| `channel-member` | The posting identity isn't in the channel or can't see it (fail), or Slack couldn't be asked (warn). |
+| `scope:<scope>` | The posting token lacks `chat:write` (fail); the user token lacks `reactions:write` with `reactions` on, or `users:read` when `authorSlackIds`, `allowedRequesters` or `excludedUsers` is set (warn). Scopes come from the `x-oauth-scopes` header of `auth.test`. |
+| `socket-mode` | Socket Mode is off, or connected with no message events in the last 15 minutes (warn): the channel is then polled and thread tags aren't seen. |
+| `forge-account` | No Git account (fail), or the first one has no token (warn). |
+| `auto-review-repos` | `autoReview` is on with no exact repo to poll (fail). |
+| `forge-repo:<owner/repo>` | The account can't list that repo's PRs (fail, with the forge's error). |
+| `provider` | No provider can run reviews (fail), or the chosen one can't and reviews fall back to another (warn). |
+| `cli-sandbox` | A CLI agent can't run sandboxed on this machine (fail). |
+| `price` | `maxCostUsd` is set but the model has no known price, so the cap never triggers (warn). |
+| `analyzers-cli`, `analyzers-clone` | [Trusted analyzers](#trusted-analyzers) are set, but the reviewer uses a CLI agent or has `cloneRepo` off, so they never run (warn). |
+| `analyzer-semgrep`, `analyzer-ast-grep` | A configured analyzer isn't on the server's `PATH`, or the ast-grep rules folder doesn't exist (warn). Only shown when `analyzers` is set. |
+| `forge-mode` | `forgeMode` is `verdict`, so the reviewer approves PRs (warn). |
+| `budgets` | No daily spend cap and no per-review cost cap (warn). |
+| `production-context` | A note (`ok`, never a warning) when [production context](#production-context) is on but there is no Sentry or incident.io account to read. |
+| `accuracy-watch` | The [accuracy watch](#accuracy-watch) is on but the reviewer has no benchmark cases, so every run is skipped (warn). Only shown with the watch on. |
+| `fix-loop` | [Fix until clean](#fix-until-clean) is on but `fixInThread` is off, so no loop starts (warn); or `requireProof` is on but `proveFindings` is off or the reviewer uses a CLI agent, so no finding has a test and the re-review decides alone (warn). Only shown with the loop on. |
+
+The report is `{ reviewerId, at, status, checks: [{ id, status, title, detail, fix? }] }`, where `status` is the worst check's. The checks are `runSlackReviewerHealth` in `apps/server/src/slack/reviewerHealth.ts`.
 
 ## Configure
 
 Choose **Run now** on an enabled reviewer card to check its Slack channel, watched threads, and any repositories configured for automatic review immediately. The first poll establishes where to start watching. Subsequent checks use the usual filters and queue eligible reviews under **Reviews → Activity**.
 
-**Reviews → Reviewers** is where you configure and test Slack reviewers. Name, channel, model, prompt, and Try it are available when you expand a reviewer. Open a disclosure for posting and severity, triggers and filters, execution and verification, review context, thread behaviour, token budget, the Slack preview, status messages, or accuracy. **Add reviewer** creates a draft. Pick a channel and it starts watching. Each card has the channel picker, model (Slack default, or pin one), review prompt, how to post and what to do on the PR, repo filter, toggles, a **Token budget** section, a **Slack preview**: a mock thread showing the request, the "started" reply and the final reply exactly as this reviewer will post them (identity, templates, reactions, Slack formatting), with a chip per outcome it can produce; **Status messages** with a rendered preview under each and per-message Reset, and **Try it**: paste a PR URL and **Review now** runs the reviewer once on its saved settings. With **Dry run** on (the default) nothing is posted or recorded, even an already-reviewed commit is reviewed, and the findings (with any suggested fixes) are listed under the button. With it off, the reviewer can post to the PR according to its configured mode. In **Reviews → Activity**, **In progress** lists reviews and answers queued or running now (refreshing every few seconds while any are), **Watched Slack threads** lists the threads the reviewer still watches for re-review, dismissals and questions (a week after the last review, or until the PR merges or closes), and **Recent Slack reviews** lists the last 50 runs with outcome, tokens and cost. Every row with a Slack thread has **Open chat**, which opens that thread in the Slack pane. Every run that reached the model has **Trace**: the prompt, the model's reasoning (when the provider streams it; Anthropic API models don't), each tool call with its arguments and output, refused calls, retries, and the reply. A running review's trace refreshes every 2 seconds. Traces are stored one JSON file per run in `<dataDir>/slack-reviewers/traces` (newest 200 kept; 400 steps, 40,000 characters per text step and 6,000 per tool output at most) and served by `GET /api/slack/reviewers/traces/:id`. Reviewer changes autosave.
+**Reviews → Reviewers** is where you configure and test Slack reviewers. Name, channel, model, prompt, and Try it are available when you expand a reviewer. Open a disclosure for presets, posting and severity, triggers and filters, execution and verification, review context, thread behaviour, token budget, the Slack preview, status messages, digest and nudges, health, or accuracy. **Add reviewer** creates a draft. Pick a channel and it starts watching. Each card has the channel picker, model (Slack default, or pin one), review prompt, how to post and what to do on the PR, repo filter, toggles, a **Token budget** section, a **Slack preview**: a mock thread showing the request, the "started" reply and the final reply exactly as this reviewer will post them (identity, templates, reactions, Slack formatting), with a chip per outcome it can produce; **Status messages** with a rendered preview under each and per-message Reset, and **Try it**: paste a PR URL and **Review now** runs the reviewer once on its saved settings. With **Dry run** on (the default) nothing is posted or recorded, even an already-reviewed commit is reviewed, and the findings (with any suggested fixes) are listed under the button. With it off, the reviewer can post to the PR according to its configured mode. In **Reviews → Activity**, **In progress** lists reviews and answers queued or running now (refreshing every few seconds while any are), **Watched Slack threads** lists the threads the reviewer still watches for re-review, dismissals and questions (a week after the last review, or until the PR merges or closes), and **Recent Slack reviews** lists the last 50 runs with outcome, tokens and cost. Every row with a Slack thread has **Open chat**, which opens that thread in the Slack pane. Every run that reached the model has **Trace**: the prompt, the model's reasoning (when the provider streams it; Anthropic API models don't), each tool call with its arguments and output, refused calls, retries, and the reply. A running review's trace refreshes every 2 seconds. Traces are stored one JSON file per run in `<dataDir>/slack-reviewers/traces` (newest 200 kept; 400 steps, 40,000 characters per text step and 6,000 per tool output at most) and served by `GET /api/slack/reviewers/traces/:id`. **Export Markdown** and **Export JSON** under an open trace save it as a file (`slack-review-acme-api-7-20261121-1000.md`): the Markdown has a header (PR, model, timing, step and tool counts) and every step fenced, tool arguments pretty-printed, so it can go in an issue or a chat as is; the JSON is the trace exactly as stored. A running review exports the steps so far. `GET /api/slack/reviewers/traces/:id/export?format=markdown|json` serves the same file as a download. Reviewer changes autosave.
 
 You can also add `slackReviewers` to `~/.locus/config.json` or send it with `PUT /api/config`. Slack must be signed in (Settings → Integrations). The channel must be in the Slack allowlist when one is set. A forge account must be able to read the repo.
 
@@ -286,6 +944,8 @@ You can also add `slackReviewers` to `~/.locus/config.json` or send it with `PUT
       "postAs": "bot",
       "forgeMode": "comment",
       "minSeverity": "minor",
+      "minConfidence": "low",
+      "skipCategories": [],
       "repos": ["acme/api", "acme/api-*"],
       "ignorePaths": ["**/testdata/**", "docs/**"],
       "skipLabels": ["no-review", "skip-review"],
@@ -310,14 +970,33 @@ You can also add `slackReviewers` to `~/.locus/config.json` or send it with `PUT
       "reactions": false,
       "cloneRepo": true,
       "maxToolRounds": 12,
+      "historyTools": true,
+      "languageServers": false,
+      "historyDepth": 200,
+      "analyzers": {},
       "repoGuidelines": true,
       "incrementalRereview": true,
       "ciContext": true,
       "holdApprovalOnFailingCi": true,
       "linkedIssues": true,
+      "productionContext": {
+        "enabled": true,
+        "sentry": true,
+        "incidents": true,
+        "lookbackDays": 14,
+        "maxItems": 5,
+        "sentryProjects": { "acme/api": ["api"] },
+        "hotEvents": 100,
+        "strictOnHot": false
+      },
+      "crossRepoImpact": { "enabled": true, "repos": ["acme/*"], "maxRepos": 8, "maxContracts": 15, "maxHits": 30 },
       "suggestions": true,
       "dismissInThread": true,
       "answerQuestions": false,
+      "interactiveButtons": true,
+      "fixInThread": true,
+      "fixLoop": { "enabled": false, "maxRounds": 2, "requireProof": true, "waitMinutes": 240 },
+      "answerToolRounds": 4,
       "mentionAuthor": true,
       "authorSlackIds": { "alice": "U0123ABCD" },
       "maxCostUsd": 0,
@@ -327,6 +1006,17 @@ You can also add `slackReviewers` to `~/.locus/config.json` or send it with `PUT
       "resolveFixedThreads": true,
       "dismissOnPr": true,
       "learnFromDismissals": true,
+      "learnFromFixes": true,
+      "autoTune": "off",
+      "shadows": [
+        {
+          "id": "haiku",
+          "name": "Cheaper model",
+          "override": { "providerId": "anthropic", "model": "claude-haiku" },
+          "sampleRate": 0.5,
+          "maxUsdPerDay": 1
+        }
+      ],
       "splitLargePrs": false,
       "autoReview": false,
       "reviewOnPrComment": false,
@@ -335,6 +1025,37 @@ You can also add `slackReviewers` to `~/.locus/config.json` or send it with `PUT
       "verifyFindings": true,
       "verifyProviderId": "",
       "verifyModel": "",
+      "verifyScope": "uncertain",
+      "verifyToolRounds": 3,
+      "repoOverrides": [
+        {
+          "repos": ["acme/api-legacy"],
+          "prompt": "Legacy service: report bugs only, not style.",
+          "minSeverity": "major",
+          "ignorePaths": ["vendor-old/**"]
+        }
+      ],
+      "linkedRepoPrompt": true,
+      "repoConfig": true,
+      "guidelineFiles": [
+        "AGENTS.md",
+        "CLAUDE.md",
+        "REVIEW.md",
+        ".github/copilot-instructions.md",
+        "CONTRIBUTING.md",
+        ".github/CONTRIBUTING.md"
+      ],
+      "guidelineBudgetChars": 12000,
+      "modelRoutes": [],
+      "requestModels": {},
+      "specialistPasses": false,
+      "specialistPassesList": ["security", "concurrency", "contracts", "tests"],
+      "specialistWhen": { "minDiffLines": 200 },
+      "triage": true,
+      "triageDetail": false,
+      "suggestReviewers": "names",
+      "digest": { "enabled": false, "time": "09:00", "weekdaysOnly": true },
+      "staleNudge": { "enabled": false, "afterHours": 48, "maxPerPr": 2 },
       "status": {
         "started": ":eyes: On it: {pr} by {author}. `{model}`, {files}, ~{tokens} tokens."
       }
@@ -343,7 +1064,7 @@ You can also add `slackReviewers` to `~/.locus/config.json` or send it with `PUT
 }
 ```
 
-A reviewer with an empty `channelId` is kept as a draft and never polled. Everything else has the defaults shown, apart from `providerId` / `model`, `prompt` and `pathPrompts` (empty by default).
+A reviewer with an empty `channelId` is kept as a draft and never polled. Everything else has the defaults shown, apart from `providerId` / `model`, `prompt`, `pathPrompts`, `repoOverrides` and `productionContext.sentryProjects` (empty by default).
 
 | Field | Meaning |
 | --- | --- |
@@ -352,35 +1073,65 @@ A reviewer with an empty `channelId` is kept as a draft and never polled. Everyt
 | `postAs` | `bot` (Locus app, needs bot `chat:write`) or `user` (posts as you). |
 | `forgeMode` | `comment`: always a COMMENT review. `verdict`: APPROVE when there is no blocker or major finding, REQUEST_CHANGES when there is. `none`: Slack only. |
 | `minSeverity` | `blocker`, `major`, `minor` or `nit`. Findings below this level are dropped before posting. |
+| `minConfidence` | `low` (keep all), `medium` or `high`. Findings the model is less sure of are dropped before posting; a blocker never is. Settings → Posting and severity → **Model confidence**. See [What a finding carries](#what-a-finding-carries). |
+| `skipCategories` | Finding categories never posted, from `bug`, `security`, `performance`, `tests`, `design` and `style` (e.g. `["style"]`). A blocker is posted whatever its category. Settings → Posting and severity → **Leave out**. Default `[]`. |
 | `repos` | `owner/repo` patterns with `*`. Links to other repos are ignored silently. |
 | `skipLabels` | PR labels (any case) that opt a PR out with a skipped reply. `[skip review]` / `[no review]` in the title always does. Default `["no-review", "skip-review"]`; `[]` turns labels off. See [Opting out and scoping](#opting-out-and-scoping). |
 | `baseBranches` | Base-branch globs (`main`, `release/*`). PRs into other branches are ignored silently. Empty = any. |
 | `allowedRequesters` | Slack member IDs who may post a link, ask for a re-review or retry, or ask a question. Others are ignored silently; dismissals stay open. Empty = anyone. |
 | `excludedUsers` | Slack member IDs whose posts, @-mentions and thread requests are never reviewed, even if they are in `allowedRequesters`. With `autoReview`, PRs by authors mapped to them in `authorSlackIds` are skipped too. Empty = none. |
-| `pathPrompts` | `[{ "glob", "prompt" }]`, at most 20, 2,000 characters each. Sent in the user message when the PR changes a matching file. See [Instructions per path](#instructions-per-path). |
+| `pathPrompts` | `[{ "glob", "prompt", "minSeverity"?, "verify"?, "providerId"?, "model"? }]`, at most 20, 2,000 characters each. The prompt is sent in the user message when the PR changes a matching file; the other fields set a floor for findings on matching files, force the double-check, or pick a model. See [Instructions per path](#instructions-per-path). |
+| `repoOverrides` | `[{ "repos", … }]`, at most 20: settings for the repos matching `repos`, first match wins. See [Settings per repo](#settings-per-repo). |
+| `autoTune` | `off` (default), `suggest` or `apply`: whether Accuracy hints are applied automatically (at most one a week, never `bug` / `security`, revertible). See [Applying hints and auto-tune](#applying-hints-and-auto-tune). |
+| `shadows` | Up to 2 `{ "id", "name", "override", "sampleRate", "maxUsdPerDay" }`: alternative settings that re-review live-reviewed PRs as dry runs. `override` takes the same keys as a benchmark run's override; `sampleRate` 0–1 (default 1), `maxUsdPerDay` 0.05–100 (default 1). Default `[]`. See [Shadow mode](#shadow-mode). |
+| `linkedRepoPrompt` | Send the matching linked repo's review prompt (Settings → Repos) with each review. Default true. |
+| `repoConfig` | Read `.locus/review.yml` from the base branch. It can only narrow the review. Default true. See [.locus/review.yml](#locusreviewyml). |
+| `guidelineFiles` | Repo-root guideline files, in the order they are read (up to 3 are sent). Default the six listed above. |
+| `guidelineBudgetChars` | Characters of guideline files per review, root and nested. 2,000–60,000, default 12,000. |
+| `modelRoutes` | `[{ "name"?, "when": { "maxDiffLines"?, "minDiffLines"?, "paths"? }, "providerId"?, "model" }]`, at most 20. See [Model routes](#model-routes). |
+| `requestModels` | `{ "alias": { "providerId"?, "model" } }`: models `with <alias>` in a request may pick. Default `{}`. See [Options in the request](#options-in-the-request). |
+| `specialistPasses` | Extra focused review passes besides the main one on PRs `specialistWhen` picks, merged with it. Default false. See [Specialist passes](#specialist-passes). |
+| `specialistPassesList` | Which passes run: `security`, `concurrency`, `contracts`, `tests`. Default all four; `[]` runs none. |
+| `specialistWhen` | `{ "minDiffLines"?, "maxDiffLines"?, "paths"? }`: when specialist passes run. Every condition set must hold; `{}` is every PR. Default `{ "minDiffLines": 200 }`. |
+| `triage` | Ask for the change's risk, a walkthrough and a test plan; show the risk in the final reply and all three on the PR. Default true. See [Risk, walkthrough and test plan](#risk-walkthrough-and-test-plan). |
+| `triageDetail` | With `triage`, post the walkthrough and test plan as a second reply after the final one. Default false. |
+| `suggestReviewers` | `off`, `names` (default) or `mention`: up to 3 suggested human reviewers in the final reply, from CODEOWNERS and recent authors. See [Suggested reviewers](#suggested-reviewers). |
 | `unlimitedTokens` | No token limits. The whole diff is sent with no per-file or total cap, the reply cap goes to the 32,000 maximum, and the call streams with a 10-minute timeout. Context trimming and the ignore list still apply. A PR larger than the model's context window fails instead of being reviewed in part, and daily budget caps still apply. Reviews → Reviewers → Token budget → **No token limits**. |
 | `rereviewOnThreadReply` | Watch review threads for a "re-review" / "review again" / "PTAL" reply and review again in that thread with the earlier findings. See [Re-review after feedback](#re-review-after-feedback). |
 | `cloneRepo` | Shallow-clone the PR head and check the change against the code around it before answering. See [Checking beyond the diff](#checking-beyond-the-diff). |
 | `maxToolRounds` | Lookup rounds (1–40) an API model may take in the clone before it must answer. CLI agents explore on their own and ignore it. |
+| `historyTools`, `historyDepth` | Give an API model `git_log` and `git_blame`, fetching up to `historyDepth` commits (10–1,000, default 200) on first use. Default on. See [History](#history). |
+| `languageServers` | Answer `find_definition` / `find_references` with a language server where one runs (TypeScript/JavaScript bundled; `pylsp`, `gopls`, `rust-analyzer` when installed), and add the `diagnostics` tool. Sandboxed; skipped without a sandbox. Default off. See [Language servers](#language-servers). |
+| `analyzers` | `{ "semgrep"?: { "configs": [absolute path or registry id, …] }, "astGrep"?: { "rulesDir": absolute path } }`. Semgrep / ast-grep with your rules over the changed files, sandboxed. Default `{}` (off). Not settable from `.locus/review.yml`. See [Trusted analyzers](#trusted-analyzers). |
 | `repoGuidelines`, `ciContext`, `ciLogs`, `prDiscussion`, `holdApprovalOnFailingCi`, `linkedIssues`, `suggestions` | See [Review context](#review-context). |
+| `productionContext` | `{ "enabled", "sentry", "incidents", "lookbackDays", "maxItems", "sentryProjects", "hotEvents", "strictOnHot" }`: Sentry issues and incident.io incidents for the changed files. Default on, both sources, 14 days (1–90), 5 items (1–10), no project map, hot at 100 events (1–1,000,000), `strictOnHot` false. `false` turns it off. See [Production context](#production-context). |
+| `crossRepoImpact` | `{ "enabled", "repos", "maxRepos", "maxContracts", "maxHits" }`: search the other linked repos for uses of exports, routes, events, schema fields and env keys the PR changes. `enabled` default false; `repos`: `owner/repo` patterns with `*`, empty = every linked repo but the PR's; `maxRepos` 1–20 (default 8); `maxContracts` 1–40 (default 15); `maxHits` 1–100 (default 30). `true` turns it on with the defaults. See [Cross-repo impact](#cross-repo-impact). |
 | `resolveFixedThreads` | Resolve the PR threads of findings a follow-up finds fixed. See [Re-review after feedback](#re-review-after-feedback). |
-| `dismissOnPr`, `learnFromDismissals` | See [In the thread](#in-the-thread). |
+| `dismissOnPr`, `learnFromDismissals`, `learnFromFixes` | See [In the thread](#in-the-thread). |
 | `splitLargePrs` | Review a PR over budget in up to 12 parts, posting each part as it finishes. See [Token budget](#token-budget). |
 | `autoReview` | Every 5 minutes, review PRs opened or marked ready in the repos in `repos`, posting each to the channel first. Needs a non-empty `repos`. See [Reviews without a Slack post](#reviews-without-a-slack-post). |
 | `reviewOnPrComment` | An `@locus review` comment on the PR asks for a review. See [Review on request from the PR](#review-on-request-from-the-pr). |
-| `reviewOnMention` | Tagging the reviewer with a review request or a PR link in a thread of its channel that it isn't watching reviews the PR there. Needs Socket Mode message events. See [Review when tagged in a thread](#review-when-tagged-in-a-thread). |
+| `reviewOnMention` | Tagging the reviewer with a review request or a PR link in a thread of its channel that it isn't watching reviews the PR there; a question there is answered (with `answerQuestions`), and any other tag, in a thread or a top-level post, gets a short reply saying what it can do. Thread replies need Socket Mode message events. Every tag is logged under **Mentions**. See [Review when tagged in a thread](#review-when-tagged-in-a-thread). |
 | `maxConcurrentReviews` | Reviews this reviewer runs at once, 1–4. Never two of the same PR. See [Token budget](#token-budget). |
-| `verifyFindings` | Double-check blocker and major findings against the code around them before posting, and drop or downgrade the ones it doesn't back up. See [Double-checking serious findings](#double-checking-serious-findings). |
+| `verifyFindings` | Double-check findings against the code around them before posting, and drop or downgrade the ones it doesn't back up. See [Double-checking serious findings](#double-checking-serious-findings). |
+| `verifyScope` | Which findings that check looks at: `serious` (blocker and major), `uncertain` (also `low`-confidence minor findings; the default) or `all` (every finding but nits). |
+| `verifyToolRounds` | Lookup rounds (0–10, default 3) the check may take in the clone with an API model. `0`: the code around each line only. |
 | `verifyProviderId`, `verifyModel` | Model for that check (a second opinion). Empty uses the review's own provider and model. |
 | `incrementalRereview` | Follow-up reviews send only the commits since the last review. See [Re-review after feedback](#re-review-after-feedback). |
+| `answerToolRounds` | Lookup rounds (0–10, default 4) a thread answer may take in a fresh clone with an API model and `cloneRepo`. `0`: one tool-less completion. See [In the thread](#in-the-thread). |
 | `dismissInThread`, `answerQuestions`, `mentionAuthor`, `authorSlackIds` | See [In the thread](#in-the-thread). `authorSlackIds` maps a Git login (any case) to a Slack member ID (`U…` or `W…`). |
+| `interactiveButtons` | Buttons on the final reply (👍 / 👎, Dismiss, Fix, Explain per finding; Re-review, Full re-review, Stop watching). Bot posts only. Default true. Settings → In the thread → **Buttons on the final reply**. See [Buttons](#buttons). |
+| `fixInThread` | "fix #2" / "fix all" in the thread, the Fix button, and `@locus fix #2` on the PR (with `reviewOnPrComment`) start a Locus agent on the PR head branch for a linked repo. Default true. Settings → In the thread → **Fix findings from the thread**. See [In the thread](#in-the-thread). |
+| `fixLoop` | `{ "enabled", "maxRounds", "requireProof", "waitMinutes" }`: after a fix starts, re-review the agent's push, check each picked finding and send what is still open back. `maxRounds` 1–5 (default 2, the first fix included), `requireProof` (default true: a proved finding must pass its failing test), `waitMinutes` 15–2,880 (default 240). Off by default; needs `fixInThread`. Settings → In the thread → **Fix until clean**. See [Fix until clean](#fix-until-clean). |
+| `digest` | `{ "enabled", "time", "weekdaysOnly" }`: a daily list of open PRs in the channel at `time` (`"HH:MM"`, this computer's time zone; default `09:00`), weekdays only by default. Off by default. See [Digest and nudges](#digest-and-nudges). |
+| `staleNudge` | `{ "enabled", "afterHours", "maxPerPr" }`: one reply in a review thread idle for `afterHours` (4–720, default 48), at most `maxPerPr` per PR (1–10, default 2). Off by default. See [Digest and nudges](#digest-and-nudges). |
 | `maxCostUsd` | Estimated USD at which a review stops reading the checkout and answers. `0` is no cap. Up to 100. |
 | `maxWatchedThreads` | Review threads watched per reviewer, newest first. 5–200. |
 | `reactions` | React on the original post as the review moves on. Uses the Slack user token (`reactions:write`). Which emoji is set by `reactionMap`; see [Reaction legend](#reaction-legend). |
 | `reactionMap` | `working`, `pickup`, `commented[]`, `changesRequested[]`, `approved`, `clean`, `failed`, `addressed[]`, `stop[]`, `rereviewOnAddressed`. Defaults to the classic set. |
-| `status.*` | Message templates for `started`, `commented`, `approved`, `changesRequested`, `clean`, `failed`, `skipped`, `queued`, `dismissed` and `partDone`. Placeholders: `{pr}` (a Slack link), `{url}`, `{title}`, `{author}`, `{sha}`, `{model}`, `{provider}`, `{files}`, `{tokens}`, `{checkout}` (on the started line: ", with the repo checked out to check callers and tests" or empty), `{comments}`, `{summary}`, `{progress}` (on a follow-up review, "Resolved 2 of 3 earlier findings. ", otherwise empty), `{findings}` (the numbered list, with a leading line break, or empty), `{usage}` (ends with the provider's current usage, see [Token budget](#token-budget)), `{providerUsage}` (that usage alone, or empty), `{reason}`, `{ahead}` (on `queued`: "2 reviews") `{dismissed}` (on `dismissed`: "#2 (`src/a.ts:12`)") and `{part}` (on `partDone`: "2 of 5"). |
+| `status.*` | Message templates for `started`, `commented`, `approved`, `changesRequested`, `clean`, `failed`, `skipped`, `queued`, `dismissed` and `partDone`. Placeholders: `{pr}` (a Slack link), `{url}`, `{title}`, `{author}`, `{sha}`, `{model}`, `{provider}`, `{files}`, `{tokens}`, `{checkout}` (on the started line: ", with the repo checked out to check callers and tests" or empty), `{options}` (on the started line: " Options: include nits, with opus." or empty, see [Options in the request](#options-in-the-request)), `{config}` (on the started line: " _(repo override acme/web · path rule migrations/**)_" or empty, see [Settings per repo](#settings-per-repo)), `{comments}`, `{summary}`, `{progress}` (on a follow-up review, "Resolved 2 of 3 earlier findings. ", otherwise empty), `{risk}` (with a leading line break: "🔴 *Risk: high*: …", or empty with `triage` off or no risk given), `{reviewers}` (with a leading line break: "👥 Suggested reviewers: …", or empty), `{walkthrough}` and `{testPlan}` (each with a leading line break and a heading, or empty; not in the default templates, see [Risk, walkthrough and test plan](#risk-walkthrough-and-test-plan)), `{findings}` (the numbered list, with a leading line break, or empty), `{usage}` (ends with the provider's current usage, see [Token budget](#token-budget)), `{providerUsage}` (that usage alone, or empty), `{reason}`, `{ahead}` (on `queued`: "2 reviews") `{dismissed}` (on `dismissed`: "#2 (`src/a.ts:12`)") and `{part}` (on `partDone`: "2 of 5"). |
 
-The verdict is derived from the findings that survive `minSeverity` and `maxComments`, not taken from the model. So "request changes" over nits never happens. A finding on a line the diff does not show goes in the review body instead of inline. If the forge rejects an inline anchor, every finding is folded into the body and the post is retried.
+The verdict is derived from the findings that survive `minSeverity`, `skipCategories`, `minConfidence` and `maxComments`, not taken from the model. So "request changes" over nits never happens. A finding on a line the diff does not show goes in the review body instead of inline. If the forge rejects an inline anchor, every finding is folded into the body and the post is retried.
 
 ## Reaction legend
 
@@ -406,13 +1157,31 @@ A `stop` reaction on a post means it is left alone: a new post that already carr
 
 | Method | Path | Role |
 | --- | --- | --- |
-| GET | `/api/slack/reviewers/runs` | `{ runs, feedback, active, threads, stats }`. The last 50 runs (kept across restarts): outcome, model, tokens, estimated cost, 👍 / 👎 on the final reply, what the double-check did (`verification`) and how many earlier findings it found resolved (`resolved`); per-reviewer vote totals; and each reviewer's 30-day accuracy summary. |
-| GET | `/api/slack/reviewers/logs?after=<seq>` | `{ entries, lastSeq }`: the reviewers' Slack and forge calls with `seq` above `after` (default 0), oldest first, at most the last 300. Each has `at`, `durationMs`, `service`, `method`, `endpoint`, `phase` (`channel`, `threads`, `autoReview` or `review`), `reviewerId`, `ok`, `summary`, and redacted `request` / `response` JSON. See [Live logs](#live-logs). |
-| GET | `/api/slack/reviewers/:id/stats?days=30` | Accuracy over the last `days` (1–90, default 30): reviews, findings posted by severity, dismissals by reason, precision per severity, resolve rate, double-check results, votes, tokens, cost and spend per week. See [Accuracy](#accuracy). |
-| GET | `/api/slack/reviewers/:id/notes` | Remembered dismissals by repo (`host/owner/repo` → notes). |
-| POST | `/api/slack/reviewers/:id/notes/forget` | `{ "repo"?, "index"? }`: forget one note, a repo's, or (empty body) all. Returns `{ removed }`. |
-| POST | `/api/slack/reviewers/:id/notes/propose` | `{ "repo": "host/owner/repo" }`: open a PR adding that repo's notes to its `REVIEW.md`. Returns `{ url, number, branch, notes }`. GitHub and GitLab only; 400 with the reason otherwise. See [Promote dismissals into REVIEW.md](#promote-dismissals-into-reviewmd). |
+| GET | `/api/slack/reviewers/runs` | `{ runs, feedback, active, threads, stats, today, polling }`. The last 50 runs (kept across restarts): outcome, model, tokens, estimated cost, 👍 / 👎 on the final reply, what the double-check did (`verification`), how many earlier findings it found resolved (`resolved`), the request's options (`options`), why its settings differed from the reviewer's (`effective`), the risk, walkthrough and test plan (`triage`), suggested reviewers (`suggestedReviewers`) and the specialist passes that ran (`specialists`); per-reviewer vote totals; each reviewer's 30-day accuracy summary; and each reviewer's reviews, failures and estimated spend today (UTC, `today`). |
+| GET | `/api/slack/reviewers/logs?after=<seq>` | `{ entries, lastSeq }`: the reviewers' Slack and forge calls with `seq` above `after` (default 0), oldest first, at most the last 300. Each has `at`, `durationMs`, `service`, `method`, `endpoint`, `phase` (`channel`, `threads`, `autoReview`, `digest` or `review`), `reviewerId`, `ok`, `summary`, and redacted `request` / `response` JSON. See [Live logs](#live-logs). |
+| GET | `/api/slack/reviewers/:id/stats?days=30` | Accuracy over the last `days` (1–90, default 30): reviews, findings posted by severity, dismissals by reason, precision per severity, resolve rate, double-check results, votes, tokens, cost and spend per week, and `byCategory`, `byConfidence` (precision, fix rate, per-finding votes) and `findingVotes`; plus `tuning`: `{ mode, hints, log, plan }` (30-day hints, newest-first change log, what auto-tune would do next). See [Accuracy](#accuracy). |
+| POST | `/api/slack/reviewers/:id/tune/apply` | `{ "kind": "skipCategory" \| "minConfidence", "value" }`: apply one of the reviewer's current hints to the saved config and log it. Returns `{ entry, patch }`. 404 when no such hint is open, 409 when the reviewer already follows it. |
+| POST | `/api/slack/reviewers/:id/tune/revert` | `{ "entryId" }`: undo a logged change. Returns `{ entry, patch }`. 404 for an unknown entry, 409 when it was reverted already or the setting has changed since. |
+| GET | `/api/slack/reviewers/:id/shadows` | `{ shadows, windows, recent, pending }`: the reviewer's shadows; for 7 and 30 days, the live reviews and each shadow against the live reviews it shadowed (`ran`, `failed`, `skipped`, and per side `findings`, `humanComments`, `matchedHuman`, `recall`, `falsePositives`, `fixed`, `up`, `down`, `usd`); the newest 20 records; and shadow runs waiting to start. 404 for an unknown reviewer. See [Shadow mode](#shadow-mode). |
+| GET | `/api/slack/reviewers/:id/notes` | Remembered dismissals by repo (`host/owner/repo` → notes), and, when there are any, `fixes`: remembered fixes by repo (`host/owner/repo` → `{ path, severity, category?, body, pr, at }`), and `misses`: people's comments the reviews missed, by repo (`{ path, line?, body, author?, pr, at }`). Repo keys always contain a `/`, so `fixes` and `misses` can't be one. |
+| POST | `/api/slack/reviewers/:id/notes/forget` | `{ "repo"?, "index"?, "fixes"?, "misses"? }`: forget one note, a repo's, or (empty body) all. With `"fixes": true` or `"misses": true` the same for remembered fixes or misses. Returns `{ removed }`. |
+| POST | `/api/slack/reviewers/:id/notes/propose` | `{ "repo": "host/owner/repo" }`: open a PR adding that repo's notes and misses to its `REVIEW.md`. Returns `{ url, number, branch, notes, misses }`. GitHub, GitLab, Bitbucket, Gitea and Forgejo; 400 with the reason otherwise. See [Promote dismissals into REVIEW.md](#promote-dismissals-into-reviewmd). |
+| POST | `/api/slack/reviewers/:id/digest` | Post the reviewer's digest now. Returns `{ posted, ts?, pulls, text?, reason? }`; `posted: false` with a `reason` when no PR is open. 400 when the reviewer isn't enabled with a channel or Slack is rate-limiting. See [Digest and nudges](#digest-and-nudges). |
+| GET | `/api/slack/reviewers/:id/health` | `{ reviewerId, at, status, checks }`: the setup health check, no model call. 404 for an unknown reviewer. See [Health check](#health-check). |
+| GET | `/api/slack/reviewers/:id/accuracy-watch` | `{ settings, results, running?, changedAt?, scheduledAt? }`: the accuracy watch settings, its last 20 runs newest first (`at`, `reason` `schedule` or `change`, `status` `done`, `skipped` or `failed`, `note`, `setId`, `setName`, `runId`, `recall`, `precision`, `usd`, `drops`), the run in progress, a change waiting for its run, and when the last scheduled run started. 404 for an unknown reviewer. See [Accuracy watch](#accuracy-watch). |
 | POST | `/api/slack/reviewers/:id/review` | `{ "url": "<PR url>", "threadTs"?: "<Slack ts>", "dryRun"?: true, "fullRereview"?: true }`. Reviews now under the same rules as a channel post. `fullRereview` uses the full PR diff and bypasses the already-reviewed and new-commit checks for a live run. Progress goes to `threadTs` when given, otherwise nothing is posted to Slack. `dryRun` uses the full PR diff, posts and records nothing, ignores the head-SHA skip, drafts and opt-out labels, and returns `findings` and `summary`. |
+| GET | `/api/slack/reviewers/:id/benchmarks` | `{ sets }`: each set's id, name, repo, case and expected-finding counts, and its newest run (`lastRun`) with its score. See [Benchmark](#benchmark). |
+| POST | `/api/slack/reviewers/:id/benchmarks` | `{ "name", "repo"?, "cases"? }`: a new set, empty or with cases (`{ url, baseSha, headSha, title?, expected? }`). At most 10 sets per reviewer (409 past it). |
+| POST | `/api/slack/reviewers/:id/benchmarks/build` | `{ "repo"?: "owner/repo" or URL, "count"?: 10, "urls"?: [...], "setId"?, "name"?, "tolerance"?: 5, "bugsOnly"?: false }`: add cases from merged PRs (`repo`, newest first, 1–20) or the given PR links (at most 20), into `setId` or a new set, with human comments, later fixes and later bugs as expected findings (`bugsOnly`: only PRs with later bugs). Returns `{ set, added, skipped: [{ url, reason }] }`. |
+| GET | `/api/slack/reviewers/:id/benchmarks/:setId` | `{ set, runs }`: the set with its cases and expected findings, and its runs newest first (header, progress and score without per-case rows). |
+| PATCH | `/api/slack/reviewers/:id/benchmarks/:setId` | `{ "name" }`: rename. |
+| DELETE | `/api/slack/reviewers/:id/benchmarks/:setId` | Delete the set and its runs, cancelling a run in progress. |
+| POST | `/api/slack/reviewers/:id/benchmarks/:setId/cases` | `{ "url", "baseSha", "headSha", "title"?, "expected"?: [{ "path", "line"?, "startLine"?, "note"?, "source"? }] }`: add a case. Returns the set. |
+| PUT | `/api/slack/reviewers/:id/benchmarks/:setId/cases/:caseId` | Any of `expected` (replaces the list; give an item's `id` to keep it), `baseSha`, `headSha`, `title`. Returns the set. `DELETE` on the same path removes the case. |
+| POST | `/api/slack/reviewers/:id/benchmarks/:setId/runs` | `{ "override"?: { "prompt"?, "providerId"?, "model"?, "minSeverity"?, "maxComments"?, "verifyFindings"?, … }, "maxUsd"?, "label"?, "tolerance"? }`: start a run and return it at once with every case `queued`. `override` changes reviewer settings for this run only and is parsed like saved settings; other keys are ignored. 409 while the set is already running. |
+| GET | `/api/slack/reviewers/:id/benchmarks/:setId/runs/:runId` | The run: `status` (`running`, `done`, `cancelled`, `stopped` at a budget cap, `failed`), `reason`, `override`, and per case `status`, `findings`, `usage`, `usd`, `elapsedMs`, `traceId` and the `expected` findings it is scored against; plus `score` (recall, `precisionProxy`, per severity, category and source, tokens, cost, time, and per case found / missed ids). |
+| POST | `/api/slack/reviewers/:id/benchmarks/:setId/runs/:runId/cancel` | Stop starting cases; running cases finish. Returns the run. |
+| GET | `/api/slack/reviewers/:id/benchmarks/:setId/compare?a=<runId>&b=<runId>` | Run B against run A: `metrics` (each with `a`, `b` and `delta` = b − a), `bySeverity`, and per case `newlyFound` / `newlyMissed` expected findings (only where the case ran in both). |
 
 ## Skills
 
@@ -437,18 +1206,31 @@ A reviewer can use Claude Code, Codex, Cursor CLI, Kiro or a custom CLI agent in
 
 ## State
 
-`<dataDir>/slack-reviewers/state.json` stores the Slack cursor per reviewer; the head SHA, outcome, last reviewed SHA, findings and dismissed findings for each reviewed PR (the last 500); the watched threads; the votes on final replies; the remembered dismissals per repo; the daily accuracy ledger (last 90 days); the last 50 runs; the reviews queued or running; and, for `autoReview` and `reviewOnPrComment`, the repos already primed, the open PRs seen (the last 1,000) and the newest PR comment checked per PR. When Locus starts, reviews that were queued or running when it stopped (less than a day ago) are queued again, so a restart doesn't lose a link whose post the cursor had already passed. Delete the file to re-prime.
+`<dataDir>/slack-reviewers/state.sqlite` stores the Slack cursor per reviewer; the head SHA, outcome, last reviewed SHA, findings and dismissed findings for each reviewed PR (the last 500); the watched threads (each with its [fix loop](#fix-until-clean), if any); the votes on final replies; the per-finding votes on each PR's last review (at most 200 per PR); the remembered dismissals and fixes per repo; the newest PR comment checked for `@locus fix` per PR; the daily accuracy ledger (last 90 days); the last 50 runs; the reviews queued or running; and, for `autoReview` and `reviewOnPrComment`, the repos already primed, the open PRs seen (the last 1,000) and the newest PR comment checked per PR; for `digest`, the local date of the last scheduled digest and the Slack ts of the last digest post (`digest: { lastDate, lastTs }`); and for `staleNudge`, the nudges sent and when, per PR (`nudges`, the newest 200). State without these reads as no digest yet and no nudges. It also keeps, per reviewer, the shadow records (`shadowRecords`: at most 150, 31 days; each with up to 20 short findings per side, 40 human comments and 40 outcomes), the tuning log (`tuneLog`, at most 20), the remembered misses per repo (`repoMisses`, at most 40 per repo), and the accuracy watch (`accuracyWatch`: the settings it last saw, the last scheduled run, the run in progress, the last 20 results and a drop waiting for the digest). Older state reads as having none. When Locus starts, reviews that were queued or running when it stopped (less than a day ago) are queued again, so a restart doesn't lose a link whose post the cursor had already passed. Delete `state.sqlite` (and its `-wal` / `-shm` files) to re-prime.
+
+The state is kept in memory and saved after each change. A save writes only what changed since the last one, in one transaction: one row per reviewer (everything but its reviewed PRs), one row per reviewed PR, and one each for the queue and the recent runs. A save asked for while another is waiting to start joins it. A `state.json` from an earlier version is imported on the first start and renamed to `state.json.migrated`. If the SQLite file can't be opened, the reviewer falls back to reading and writing `state.json` as before. The store is `ReviewerStateStore` in `apps/server/src/slack/reviewerStateStore.ts`. Benchmark sets are kept one JSON file per set in `<dataDir>/slack-reviewers/benchmarks/<reviewer>/sets/`, and their runs (newest 20 per set) in `…/<reviewer>/runs/<setId>/`; a run that was in progress when Locus stopped reads as failed.
 
 ## Security
 
 - PR titles, descriptions and diffs are written by the PR author. Description and diff are wrapped in `<untrusted-data kind="pr-text">` fences, and the contract tells the model they are data.
-- With an API provider the model's only tools read the clone of the PR head (or there are none, with `cloneRepo` off). Its only effects are the forge review and the thread replies, and both are built from parsed JSON, not free text. File contents it reads come from the PR author and are described to it as data. The clone is confined: paths can't leave it or enter `.git`, and symlinks are plain files.
+- With an API provider the model's only tools read the clone of the PR head (or there are none, with `cloneRepo` off). Its only effects are the forge review and the thread replies, and both are built from parsed JSON, not free text. File contents it reads come from the PR author and are described to it as data. The clone is confined: paths can't leave it or enter `.git`, and symlinks are plain files. `git_log`, `git_blame` and `find_references` take the same checked paths, as literal pathspecs or after `--`.
+- The history fetch sends the forge token the way the clone does: as an `http.extraHeader` in `GIT_CONFIG_*` environment variables, never on argv or on disk. It fetches more commits of the same ref only.
+- Nothing from the PR is executed on the server, and no tool that reads its config from the repo is run there (ESLint, tsc, Prettier, test runners: their config can load the PR's code). The one exception is [Proving findings](#proving-findings) (`proveFindings`, off by default), and it runs the PR's code only inside a Docker container: `--network none`, a read-only root filesystem with a `/tmp` tmpfs, `--cap-drop ALL`, `no-new-privileges`, 2 GB of memory, 2 CPUs and 512 processes, running as the server's user. The only mount is a throwaway copy of the clone at `/work`. The clone has no token in it, because git gets the token through environment variables during the clone. Nothing from the server's environment, home folder or `<LOCUS_HOME>` goes in: the container gets only `HOME=/tmp`, `CI=1` and toolchain cache paths. It stops itself after its lifetime, so a crash can't leave it running. The model can create new test files in the copy, and only at test-looking paths. It can't edit existing files. It can start only test runners and build tools, and each command runs under `timeout`. The optional dependency install (`installDependencies`) has network but runs package managers with scripts off (`npm ci --ignore-scripts`, `go mod download`, `cargo fetch`). It runs in a separate container with the same limits and no credentials, before the no-network one starts. The model's claims are checked against the runs the server saw, and a "reproduced" claim with no failing run is never shown as reproduced. The only analyzers are Semgrep and ast-grep with rules from paths you configured in Locus settings, copied into `.git`, never the repo's own `.semgrep.yml` or `sgconfig.yml`. They run sandboxed (or not at all, unless `LOCUS_CLI_SANDBOX=off`), with a timeout and an output cap, and their hits are fenced as untrusted data. `.locus/review.yml` and request options can't configure them.
 - A CLI agent keeps its own tools. It runs sandboxed: no home directory beyond its own login, no `<LOCUS_HOME>`, no host loopback, and the review fails rather than run it unsandboxed (unless `LOCUS_CLI_SANDBOX=off`). It can still read the clone and files outside `HOME`, and it has internet access, so a malicious PR could still use it to leak what it can read. A CLI is used only when you choose it, never as the silent fallback (see [CLI agents](#cli-agents)).
-- Repo guidelines come from the base branch, so a PR can't rewrite the rules it is reviewed against. From a clone (forges that can't read files), files the PR changes are skipped.
-- CI check names and logs, linked issues, existing PR comments, remembered dismissals and thread questions are fenced as untrusted data. Linked issues are only read from the PR's own repo.
+- [Cross-repo impact](#cross-repo-impact) fetches other linked repos with the same rules as the PR clone: the token for each repo's URL goes through `GIT_CONFIG_*` environment variables, never argv or disk; the operator's git config is ignored; hooks point at nothing; tags, submodules and LFS are skipped. Only the default branch is fetched, at depth 1, and only `git grep` reads it: nothing is checked out or run, and the model gets no tools over it. Each fetch is deleted when its search ends (and, after a crash, by the startup and 30-minute sweeps, as `review-xrepo-*`). The matching lines are fenced as untrusted data. Only repos linked in Settings → Repos are searched.
+- Repo guidelines, nested `AGENTS.md` / `REVIEW.md` files and `.locus/review.yml` come from the base branch, so a PR can't rewrite the rules it is reviewed against. From a clone (forges that can't read files), files the PR changes are skipped.
+- CI check names and logs, linked issues, existing PR comments, remembered dismissals and fixes, and thread questions are fenced as untrusted data. Linked issues are only read from the PR's own repo.
 - A suggested fix can't contain a code fence, so it can't break out of its suggestion block. Finding text in the Slack list has `<`, `>` and `&` escaped, so model output can't form Slack links or mentions.
 - An answer to a thread question is posted as plain text and can't change the verdict, post to the PR, or dismiss findings.
-- `pathPrompts` are operator text and go unfenced in the user message. Only people who can edit Locus settings can change them.
+- Button clicks arrive over Socket Mode, which Slack authenticates with the app token, so the clicker's Slack id is Slack's, not the message's. Clicks are only acted on for an enabled reviewer whose channel the button is in, and the same requester rules as the text commands apply. A click's `response_url` is used only when it is on `hooks.slack.com`.
+- **Fix** starts a Locus agent with write access to its own clone of the linked repo. The findings in its prompt are model output on PR code, fenced as untrusted data, and the agent is told to check each before changing anything. It works on the PR head branch, and `git_push` and merges wait for Approve in Locus like any agent's: nothing in Slack can approve them. Only requesters can start one; on the PR, with requester lists set, only commenters mapped to an allowed Slack id.
+- **Fix until clean** (`fixLoop`) only starts from a fix request, so only people `allowedRequesters` and `excludedUsers` let ask can start a loop; later rounds reuse that request. It never approves or merges: each round's push still waits for Approve in Locus, and a round is an ordinary review. A proving test is rerun only in the [proving](#proving-findings) container (no network, no credentials) against a throwaway clone of the new head. "Still open" reasons sent back to the agent are model text about PR code and go inside the fenced findings.
+- `pathPrompts`, `repoOverrides` prompts and the linked repo's review prompt are operator text and go unfenced (an override's prompt in the system prompt, the others in the user message). Only people who can edit Locus settings or linked repos can change them.
+- `.locus/review.yml` is repo text: it is read from the base branch (from the clone only when the PR doesn't change it), capped at 8 KB, parsed as JSON or a YAML subset with no anchors, aliases or tags, and its instructions are fenced as untrusted data. It can only narrow a review (ignore paths, raise the floor, skip categories, add guideline files and fenced instructions); it can't pick the model or provider, change `forgeMode`, turn off the double-check, or change budgets or caps. Keys it may not set are ignored with a note.
+- Request options come from Slack text and PR comments, and only from people `allowedRequesters` and `excludedUsers` let ask. `focus on …` is capped at 200 characters and fenced as untrusted Slack text. `with <alias>` only picks a model the operator listed in `requestModels`. `include nits` and `blockers only` change the floor for that run only, and in verdict mode the verdict still follows the findings that survive.
 - **Propose as REVIEW.md** writes to the repo with the forge token: one new branch, one file, one PR, never the default branch. The file text comes from remembered notes, which quote model findings on PR code; review the PR before merging.
+- Risk, walkthrough and test plan are model text about PR code. In Slack `<`, `>` and `&` are escaped; on the forge HTML tags are escaped and code fences broken, so they can't add links, mentions or markup to either.
+- `CODEOWNERS` is read from the base branch (from the clone only when the PR doesn't change it), so a PR can't name its own reviewers. Suggested reviewers are mentioned only with `suggestReviewers: "mention"` and only through `authorSlackIds`, which the operator sets; teams are never mentioned. Reading history fetches the base branch into the clone with the same token and environment-only header as the clone itself.
+- Specialist passes run the same read-only tools over the same clone as the main pass. `.locus/review.yml` can't turn them on, and `maxCostUsd` covers them.
 - `forgeMode: "verdict"` lets the reviewer approve PRs. Combine it with branch protection that still needs a human, or keep `comment`.
 - Posting as `user` puts unattended messages under your name. Prefer `bot`.

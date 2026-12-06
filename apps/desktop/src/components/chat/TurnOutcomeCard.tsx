@@ -2,6 +2,7 @@ import { verdictLabel, verdictTone } from "@/lib/riskGate";
 import { useState } from "react";
 import {
   formatTurnDuration,
+  splitUsageText,
   turnOutcomeHeadline,
   turnTestsLabel,
   type TurnOutcome,
@@ -39,7 +40,13 @@ export function TurnOutcomeCard({
   const [reviewing, setReviewing] = useState(false);
   const [merging, setMerging] = useState(false);
   const [mergeError, setMergeError] = useState<string>();
-  const meta = [usageText, formatTurnDuration(outcome.durationMs)].filter(Boolean).join(" · ");
+  const duration = formatTurnDuration(outcome.durationMs);
+  const meta = [usageText, duration].filter(Boolean).join(" · ");
+  // Tokens and time stay quiet until the card is hovered or focused; spend over $0 stays visible.
+  const usage = splitUsageText(usageText);
+  const quiet = [usage.tokens, usage.paid ? undefined : usage.cost, duration]
+    .filter(Boolean)
+    .join(" · ");
 
   async function merge() {
     if (!onMerge) return;
@@ -94,8 +101,22 @@ export function TurnOutcomeCard({
           </span>
         ) : null}
         {meta ? (
-          <span className="turn-outcome-meta turn-outcome-usage" data-testid="turn-outcome-usage">
-            {meta}
+          <span
+            className="turn-outcome-meta turn-outcome-usage"
+            data-testid="turn-outcome-usage"
+            title={meta}
+          >
+            {usage.paid ? (
+              <span className="turn-outcome-cost" data-testid="turn-outcome-cost">
+                {usage.cost}
+              </span>
+            ) : null}
+            {quiet ? (
+              <span className="usage-quiet" data-testid="turn-outcome-usage-detail">
+                {usage.paid ? " · " : ""}
+                {quiet}
+              </span>
+            ) : null}
           </span>
         ) : null}
       </header>

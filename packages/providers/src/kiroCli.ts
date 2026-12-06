@@ -3,6 +3,9 @@ import { cursorCliSpawnFailureMessage } from "@locus/shared/windowsCliSpawn";
 import { ProviderError, readTokenUsage, type TokenUsageEvent } from "./types.js";
 import type { CursorCliEvent, CursorCliSpawner } from "./cursorCli.js";
 import { spawnCursorCli } from "./cursorCli.js";
+import { reapCliProcess, streamCliLines } from "./cliStream.js";
+
+const KIRO_EXIT_GRACE_MS = 5_000;
 
 const CLI_TOOL_NAMES: Record<string, string> = {
   Read: "file_read",
@@ -698,35 +701,38 @@ export async function* streamKiroCli(input: {
     }
     return published;
   };
-  try {
-    for await (const line of handle.lines) {
-      if (input.signal?.aborted) break;
+  yield* streamCliLines({
+    command: argv.command,
+    handle,
+    signal: input.signal,
+    rewriteError: rewriteSpawnError,
+    onLine: (line) => {
+      const events: KiroCliEvent[] = [];
       for (const event of parseKiroCliEventsRaw(line)) {
         const published = publish(event);
-        if (published) yield published;
+        if (published) events.push(published);
       }
-      if (sawTerminal) break;
-    }
-    const done = await handle.wait();
-    if (!sawTerminal && !input.signal?.aborted) {
+      return { events, stop: sawTerminal };
+    },
+    reap: () => reapCliProcess(handle, KIRO_EXIT_GRACE_MS, "Kiro CLI did not exit"),
+    afterReap: (done, { sawTerminal: terminal }) => {
+      if (terminal) return [];
+      const extra: KiroCliEvent[] = [];
       if (!streamedText && !streamedTools) {
         for (const line of done.stderr.split(/\r?\n/)) {
           for (const event of parseKiroCliEventsRaw(line)) {
             const published = publish(event);
-            if (published) yield published;
+            if (published) extra.push(published);
           }
         }
       }
       if (!sawTerminal && !streamedText && !streamedTools) {
-        yield { type: "error", message: kiroEmptyReplyMessage(done.stderr, done.code) };
+        extra.push({ type: "error", message: kiroEmptyReplyMessage(done.stderr, done.code) });
       }
-    }
-    yield { type: "done" };
-  } catch (err) {
-    throw rewriteSpawnError(err, argv.command);
-  } finally {
-    handle.kill?.();
-  }
+      return extra;
+    },
+    doneEvent: { type: "done" },
+  });
 }
 
 export function spawnKiroCli(req: Parameters<KiroCliSpawner>[0]) {

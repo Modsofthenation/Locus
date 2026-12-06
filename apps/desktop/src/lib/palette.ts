@@ -645,10 +645,13 @@ export function paletteItems(input: {
       input.setup?.hasProvider ?? Boolean(input.config?.providers.some((row) => row.enabled));
     items.push({
       id: "sample-task",
-      title: "Try a sample task",
-      hint: ready ? "Host agent fixes a failing test" : "Add a provider first",
+      title: "Race three agents on a sample",
+      hint: ready
+        ? "Three Host agents fix a broken page, then you pick one"
+        : "Add a provider first",
       group: "Help",
-      keywords: "try sample task demo first run tutorial example failing test host onboarding",
+      keywords:
+        "try sample task race parallel compare demo first run tutorial example failing test host onboarding",
     });
   }
   if (input.setup && setupHasRemainingTodos(input.setup)) {

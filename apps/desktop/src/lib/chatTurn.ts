@@ -2,6 +2,7 @@ import {
   BUILTIN_SLASH_NAMES,
   formatSkillPrompt,
   lastUserMessage,
+  parseFixLocusCommand,
   parsePlanCommand,
   parseSkillCommand,
   pasteChipPromptMatches,
@@ -25,6 +26,7 @@ export type ComposerIntent =
   | { kind: "plan-mode" }
   | { kind: "plan-task"; task: string }
   | { kind: "slash"; command: SlashCommand }
+  | { kind: "fix-locus"; note?: string }
   | { kind: "skill"; prompt: string; skillName: string }
   | { kind: "chat"; content: string; plan: boolean; steer: boolean };
 
@@ -56,6 +58,9 @@ export function resolveComposerIntent(input: {
   if (planTask !== undefined) {
     return planTask ? { kind: "plan-task", task: planTask } : { kind: "plan-mode" };
   }
+  const fixNote = parseFixLocusCommand(input.text);
+  if (fixNote !== undefined)
+    return fixNote ? { kind: "fix-locus", note: fixNote } : { kind: "fix-locus" };
   const command = slashCommandFromInput(input.text, input.runtime);
   if (command) return { kind: "slash", command };
   const skillHit = parseSkillCommand(input.text, input.skills, BUILTIN_SLASH_NAMES);

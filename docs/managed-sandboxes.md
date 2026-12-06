@@ -2,18 +2,39 @@
 
 Locus can create a private, disposable sandbox on Daytona, E2B, Modal, or Runloop. Locus runs the agent and applies its model and tool settings. The provider hosts the Linux workspace and the Locus worker. Choose a configured worker under **New agent → Where**. Stop or expiry deletes the workspace, so commit or export work you want to keep.
 
-## E2B: set up entirely from Settings
+## Start from the composer
 
-E2B needs no Docker, registry, or CLI. Locus builds the worker template in your E2B team.
+Choose **New agent → Where → Set up cloud**, then choose **E2B**, **Daytona**, **Modal**, or **Runloop**. Locus keeps your task, repository, and model while you set up the provider. Choose **Back to task** to edit them. Enter the provider credentials and profile identifier, review the session compute limit, and choose **Verify and launch**. Locus checks access to the profile with your credentials before saving it. Starting the agent provisions the billable sandbox.
 
-1. Create an E2B project API key in the E2B dashboard with template build and read, and sandbox create, commands, list, and kill access. Optionally set a spend limit there.
-2. In **Settings → Workers**, add a worker, choose **E2B**, and paste the API key.
-3. Choose a template size and click **Build template**. Leave **Include Claude Code and Codex CLIs** on if chats use those CLI providers. Locus uploads its bundled worker (`<resources>/worker/locus-worker.mjs`, about 1 MB) and builds the `locus-worker` template on E2B's build service. The card shows the build log. A build usually takes 3 to 8 minutes, and the **Template ID** fills in when it finishes.
-4. Enter the maximum runtime, hourly upper bound, rate date, and session limit (see [Configure Locus](#configure-locus)), then click **Verify profile**.
+E2B can use a prebuilt release template or build one in the app. Daytona, Modal, and Runloop use profiles you prepare in your provider account. See [Prepare a profile](#prepare-a-profile).
 
-The template matches [`images/worker/Dockerfile`](../images/worker/Dockerfile): Node 22 on Debian bookworm, git, ripgrep, Python, Chromium, the git credential helper, and optionally the agent CLIs. It starts with `sleep infinity` so port 7421 stays free. Settings records the Locus version that built the template and asks for **Rebuild template** after an upgrade, so the worker always matches the control plane. Rebuilding replaces the `locus-worker` template's default build in place, and running sandboxes are unaffected. Pasting a different Template ID clears that record.
+## E2B quick setup
 
-In a repository checkout, Locus bundles the worker from source on each build into `<data dir>/cache/locus-worker.mjs`. `LOCUS_WORKER_BUNDLE` overrides the bundle path.
+1. In **New agent → Where**, select **Set up cloud**. In Lite UI, open **More options** first.
+2. Paste your E2B project API key. The key needs template read and sandbox create, commands, list, and kill access. Add template build access if you want to build your own.
+3. Review the hourly upper bound and session compute limit. If the release supplies a current reference rate, use it only if it covers your account's all-in rate. Open **Advanced options** to enter your own rate or change the compute limit. Locus estimates one 15-minute sandbox plus two minutes for teardown and defaults the session limit to that estimate.
+4. Choose **Verify and launch**. Locus checks your key, saves the worker, and starts your agent with the current prompt, repository, and model. The saved worker is available under **Where** for later agents.
+
+Locus uses the published template for your app release when available. If the release template is unavailable, the custom template fields appear automatically. To switch from a prebuilt template, open **Advanced options → Use a custom template**. Build in your E2B project or paste the ID of an existing template with the worker installed.
+
+### Custom E2B templates
+
+Custom templates are also available under **Settings → Workers → E2B**. Choose a size and select **Build template**. Keep **Include Claude Code and Codex CLIs** enabled for those providers. Locus uploads the bundled worker and shows the build log, then fills in the template ID. Builds typically take 3–8 minutes. Settings offers **Rebuild template** after an app upgrade for templates built in the app.
+
+The template uses Node 22 on Debian bookworm with git, ripgrep, Python, Chromium, and the git credential helper, with optional agent CLIs. In a checkout, Locus bundles the worker into its data cache. A packaged app ships the worker bundle. Use `LOCUS_WORKER_BUNDLE` to override the path.
+
+### Release publishing
+
+Set the GitHub repository variable `LOCUS_PUBLISH_E2B=true` and configure these Actions secrets and variables:
+
+| Setting | Value |
+| --- | --- |
+| `E2B_RELEASE_API_KEY` (secret) | Key for the project that builds and publishes the template |
+| `E2B_SMOKE_API_KEY` (secret) | Key for a separate consumer project with template read and sandbox lifecycle access |
+| `E2B_SMOKE_HOURLY_USD`, `E2B_SMOKE_LIMIT_USD` (variables) | Reviewed all-in hourly upper bound and maximum USD for the live five-minute smoke run |
+| `E2B_RELEASE_HOURLY_USD`, `E2B_RELEASE_RATE_VERIFIED_ON` (optional variables) | All-in reference hourly rate for the release's 2 vCPU, 2 GiB preset and date checked, in YYYY-MM-DD format |
+
+The tag workflow builds and publishes the template, then verifies access from the consumer project. It checks private gateway authentication, shell and file access, and confirmed teardown before attaching `e2b-worker.json` to the GitHub release. Its log reports time to the first shell command. The app offers manual rate entry when the reference rate is missing or over 30 days old.
 
 ## Prepare a profile
 

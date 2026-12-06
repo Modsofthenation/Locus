@@ -121,6 +121,8 @@ export interface WorkerBackend {
    * Empty uses the VPC default group.
    */
   securityGroup?: string;
+  /** Look up the public IPv4 address via EC2 for a Fargate worker reached over the internet. */
+  fargatePublicIp?: boolean;
   /** AWS access key id (secret key is `token`). */
   accessKeyId?: string;
   /** Optional ECS endpoint (PrivateLink or API Gateway). Empty uses `ecs.{region}.amazonaws.com`. */
@@ -246,6 +248,7 @@ export function parseWorkerBackend(raw: unknown): WorkerBackend | undefined {
     ...(taskDefinition ? { taskDefinition } : {}),
     ...(subnet ? { subnet } : {}),
     ...(optional("securityGroup") ? { securityGroup: optional("securityGroup") } : {}),
+    ...(kind === "fargate" && value.fargatePublicIp === true ? { fargatePublicIp: true } : {}),
     ...(accessKeyId ? { accessKeyId } : {}),
     ...(ecsUrl ? { ecsUrl } : {}),
     ...(sandbox ? { sandbox } : {}),
@@ -566,6 +569,9 @@ export function workerBackendError(backend: WorkerBackend): string | undefined {
   }
   if (kind === "fargate" && !backend.taskDefinition?.trim()) {
     return "Fargate workers need a task definition that already runs locus-worker";
+  }
+  if (kind === "fargate" && backend.fargatePublicIp && !backend.subnet?.trim()) {
+    return "Public Fargate workers need a public subnet";
   }
   if (kind === "fargate" && !backend.accessKeyId?.trim()) {
     return "Fargate workers need an AWS access key";

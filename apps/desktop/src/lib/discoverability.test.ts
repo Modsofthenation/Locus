@@ -4,6 +4,7 @@ import {
   capabilityTodos,
   chatNudgeForSession,
   featurePaletteItems,
+  lastTurnFailed,
   orderPaletteForBrowse,
   shouldShowFeatureChecklist,
   tryNextContext,
@@ -161,71 +162,72 @@ describe("orderPaletteForBrowse", () => {
 });
 
 describe("chatNudgeForSession", () => {
-  it("suggests compare after two assistant turns", () => {
-    const current = session({
-      id: "a",
-      title: "Fix",
-      messages: [
-        {
-          id: "u1",
-          role: "user",
-          content: "fix it",
-          createdAt: "2020-01-01T00:00:00.000Z",
-        },
-        {
-          id: "a1",
-          role: "assistant",
-          content: "done",
-          createdAt: "2020-01-01T00:00:01.000Z",
-        },
-        {
-          id: "u2",
-          role: "user",
-          content: "again",
-          createdAt: "2020-01-01T00:00:02.000Z",
-        },
-        {
-          id: "a2",
-          role: "assistant",
-          content: "ok",
-          createdAt: "2020-01-01T00:00:03.000Z",
-        },
-      ],
-    });
-    const nudge = chatNudgeForSession({
+  const at = "2020-01-01T00:00:00.000Z";
+  const twoTurns: AgentSession["messages"] = [
+    { id: "u1", role: "user", content: "fix it", createdAt: at },
+    { id: "a1", role: "assistant", content: "done", createdAt: at },
+    { id: "u2", role: "user", content: "again", createdAt: at },
+    { id: "a2", role: "assistant", content: "ok", createdAt: at },
+  ];
+
+  function nudgeFor(current: AgentSession) {
+    return chatNudgeForSession({
       session: current,
       sessions: [current],
       hasAutomations: true,
       dismissed: () => false,
     });
-    expect(nudge?.id).toBe("compare");
+  }
+
+  it("stays quiet after turns that went fine (the header already has Compare)", () => {
+    expect(nudgeFor(session({ id: "a", title: "Fix", messages: twoTurns }))).toBeNull();
   });
 
-  it("stays quiet after a single assistant turn", () => {
+  it("suggests compare after a turn that ended in an error", () => {
+    const nudge = nudgeFor(
+      session({ id: "a", title: "Fix", status: "error", error: "boom", messages: twoTurns }),
+    );
+    expect(nudge?.id).toBe("compare");
+    expect(nudge?.text).toMatch(/another model/);
+  });
+
+  it("suggests compare after a turn whose tests failed", () => {
     const current = session({
       id: "a",
       title: "Fix",
       messages: [
-        {
-          id: "u1",
-          role: "user",
-          content: "fix it",
-          createdAt: "2020-01-01T00:00:00.000Z",
-        },
+        { id: "u1", role: "user", content: "fix it", createdAt: at },
         {
           id: "a1",
           role: "assistant",
-          content: "done",
-          createdAt: "2020-01-01T00:00:01.000Z",
+          content: "Ran the tests.",
+          createdAt: at,
+          toolCalls: [
+            {
+              id: "c1",
+              name: "exec",
+              arguments: { command: "npm test" },
+              startedAt: at,
+              finishedAt: at,
+              result: "1 failed (exit 1)",
+            },
+          ],
         },
       ],
     });
-    const nudge = chatNudgeForSession({
-      session: current,
-      sessions: [current],
-      hasAutomations: false,
-      dismissed: () => false,
-    });
-    expect(nudge).toBeNull();
+    expect(lastTurnFailed(current)).toBe(true);
+    expect(nudgeFor(current)?.id).toBe("compare");
+  });
+
+  it("respects dismissal and an existing compare peer", () => {
+    const failed = session({ id: "a", title: "Fix", status: "error", messages: twoTurns });
+    expect(
+      chatNudgeForSession({
+        session: failed,
+        sessions: [failed],
+        hasAutomations: false,
+        dismissed: new Set(["compare"]),
+      }),
+    ).toBeNull();
   });
 });

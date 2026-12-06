@@ -5,8 +5,8 @@ import { openProviderSettings, runSampleTask, sampleTaskReady } from "@/lib/samp
 import { useStore } from "@/state/store";
 
 /**
- * Try a sample task: a Host agent on the bundled sample repo. Without a provider the
- * button reads Add a provider first and opens Settings → Providers instead.
+ * Race three agents on the bundled sample repo (or, with `race={false}`, run one). Without a
+ * provider the button reads Add a provider first and opens Settings → Providers instead.
  */
 export function SampleTaskButton(props: {
   className?: string;
@@ -14,12 +14,16 @@ export function SampleTaskButton(props: {
   productMode?: ProductMode;
   /** Runs first (the wizard saves setup here). Return the config to start with, or null to stop. */
   beforeStart?: () => Promise<LocusConfig | null>;
+  /** False runs one agent instead of the race. */
+  race?: boolean;
 }) {
+  const race = props.race !== false;
   const { state, dispatch } = useStore();
   const [busy, setBusy] = useState(false);
   const className = props.className ?? "btn small";
 
   if (!sampleTaskReady(state.setup, state.config)) {
+    if (!race) return null;
     return (
       <button
         type="button"
@@ -38,7 +42,7 @@ export function SampleTaskButton(props: {
     try {
       const config = props.beforeStart ? await props.beforeStart() : state.config;
       if (props.beforeStart && !config) return;
-      await runSampleTask({ config, dispatch, productMode: props.productMode });
+      await runSampleTask({ config, dispatch, productMode: props.productMode, race });
     } catch (err) {
       showErrorNotice(err, "Could not start the sample task");
     } finally {
@@ -50,11 +54,11 @@ export function SampleTaskButton(props: {
     <button
       type="button"
       className={className}
-      data-testid="sample-task"
+      data-testid={race ? "sample-task" : "sample-task-single"}
       disabled={busy || props.disabled}
       onClick={() => void start()}
     >
-      {busy ? t("sample.starting") : t("sample.cta")}
+      {busy ? t("sample.starting") : t(race ? "sample.cta" : "sample.single")}
     </button>
   );
 }

@@ -1,22 +1,31 @@
 /**
- * The Slack reviewer's persisted state (`<dataDir>/slack-reviewers/state.json`): per-reviewer
- * cursors, reviewed PRs, watched threads, votes, remembered dismissals, `autoReview` polling and
- * the accuracy ledger, plus the saved queue and recent runs. Also the queued job shapes, the
+ * The Slack reviewer's persisted state (`<dataDir>/slack-reviewers/state.sqlite`, see `reviewerStateStore.ts`): per-reviewer
+ * cursors, reviewed PRs, watched threads, votes, remembered dismissals, `autoReview` polling, the
+ * digest and nudges, and the accuracy ledger, plus the saved queue and recent runs. Also the queued job shapes, the
  * limits that keep the file bounded, and reading and writing it.
  */
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import {
   type SlackRepoNote,
+  type SlackRepoFix,
+  type SlackRepoMiss,
+  type SlackAccuracyWatchState,
+  type SlackFindingFeedback,
   type ParsedPullUrl,
   type SlackPriorFinding,
   type SlackReviewer,
+  type SlackReviewRequestOptions,
+  type SlackReviewerMention,
   type SlackReviewOutcome,
   type SlackReviewRun,
   addSlackReviewStats,
   type SlackReviewStatsDay,
   type SlackReviewStatsDelta,
   type SlackAutoSeenPull,
+  type SlackShadowRecord,
+  type SlackReviewTuneEntry,
+  type SlackFixLoopState,
 } from "@locus/shared";
 
 export interface ReviewedEntry {
@@ -36,6 +45,10 @@ export interface ReviewedEntry {
   forgeCursor?: string;
   /** Reviews of this PR that ran to the end, for per-round reactions (💬, 💬+1, 💬+2). */
   rounds?: number;
+  /** Per-finding 👍 / 👎 from thread replies ("#2 👍") on the findings made at its `sha`. */
+  feedback?: SlackFindingFeedback;
+  /** Newest PR comment already checked for misses (`learnFromMisses`). */
+  missCursor?: string;
 }
 
 /** A Slack thread the reviewer replied in, watched for "re-review" replies. */
@@ -60,6 +73,12 @@ export interface ThreadEntry {
    * label, an already reviewed commit): asking again here reviews anyway.
    */
   skipped?: true;
+  /**
+   * "Fix until clean" (`fixLoop`): the findings a fix agent is working on, the round, and the head
+   * it started from. Kept here because the loop reports in this thread, is polled by the thread
+   * watcher, and ends with the watch (merged, closed, "stop watching").
+   */
+  fixLoop?: SlackFixLoopState;
 }
 
 /** 👍 / 👎 on one final message. */
@@ -81,12 +100,36 @@ export interface ReviewerState {
   feedback?: Record<string, FeedbackEntry>;
   /** Findings dismissed on earlier PRs, by `slackRepoNotesKey`. Sent with later reviews of that repo. */
   repoNotes?: Record<string, SlackRepoNote[]>;
+  /** Findings a follow-up found fixed on earlier PRs, by `slackRepoNotesKey`. Sent with later reviews. */
+  repoFixes?: Record<string, SlackRepoFix[]>;
+  /**
+   * People's inline comments on reviewed PRs that no finding matched, by `slackRepoNotesKey`.
+   * Sent with later reviews of the same files (`learnFromMisses`).
+   */
+  repoMisses?: Record<string, SlackRepoMiss[]>;
   /** What `autoReview` polling has seen. */
   autoReview?: AutoReviewState;
   /** Newest PR comment checked for "@locus review", by PR key. */
   prCommands?: Record<string, string>;
+  /** Newest PR comment checked for "@locus fix #n", by PR key. */
+  prFixCommands?: Record<string, string>;
   /** Accuracy ledger: one bucket per UTC day, the last 90 days. */
   stats?: SlackReviewStatsDay[];
+  /** Messages that tagged the reviewer and what it did with each, newest first. */
+  mentions?: SlackReviewerMention[];
+  /** The daily digest: the local date it last went out, and its post (never a request). */
+  digest?: { lastDate?: string; lastTs?: string };
+  /** Stale-PR nudges posted, by PR key: how many and when the last one went out. */
+  nudges?: Record<string, { count: number; at: string }>;
+  /**
+   * Shadow mode: one record per live review with shadows, the shadow runs' findings and the live
+   * findings' later outcomes (`SLACK_SHADOW_RECORDS_MAX`, `SLACK_SHADOW_KEEP_DAYS`).
+   */
+  shadowRecords?: SlackShadowRecord[];
+  /** Settings changed from Accuracy hints, by hand or by auto-tune, newest first (at most 20). */
+  tuneLog?: SlackReviewTuneEntry[];
+  /** Scheduled and on-change benchmark runs (`accuracyWatch`) and their results. */
+  accuracyWatch?: SlackAccuracyWatchState;
 }
 
 /** `autoReview` polling state for one reviewer. */
@@ -106,6 +149,7 @@ export interface QueuedJob {
   rereview?: boolean;
   retry?: boolean;
   fullRereview?: boolean;
+  options?: SlackReviewRequestOptions;
   force?: boolean;
   at: string;
 }
@@ -116,6 +160,12 @@ export interface StateFile {
   queue?: QueuedJob[];
   /** The last runs, newest first, so Recent reviews survives a restart. */
   runs?: SlackReviewRun[];
+}
+
+/** The commits a benchmark case reviews. */
+export interface SlackReviewPin {
+  baseSha: string;
+  headSha: string;
 }
 
 export interface ReviewJob {
@@ -134,15 +184,33 @@ export interface ReviewJob {
   rereview?: boolean;
   /** Review the full PR diff, even if this head commit has already been reviewed. */
   fullRereview?: boolean;
+  /** Options in the request text ("include nits", "focus on auth", "with opus"). */
+  options?: SlackReviewRequestOptions;
   /** Settings "Try it" dry run: review, but post nothing and record nothing. */
   dryRun?: boolean;
+  /**
+   * Benchmark replay (always a dry run): review the diff from `baseSha` to `headSha` instead of
+   * the PR's current head, whatever state the PR is in now, without its discussion or CI. Not
+   * kept in Recent reviews.
+   */
+  pin?: SlackReviewPin;
   /** "retry" in the thread: review even a commit already reviewed. */
   retry?: boolean;
+  /**
+   * A shadow run (always a pinned dry run) for this shadow id: runs in the reviewer's shadow lane,
+   * beside its live reviews, never ahead of them.
+   */
+  shadowId?: string;
   /**
    * Asked for in a thread whose last reply was a skip: review even a draft, a PR with an opt-out
    * label or title marker, or a commit already reviewed. Closed PRs and other filters still apply.
    */
   force?: boolean;
+  /**
+   * Queued by a fix loop to check the agent's push (`fixLoop`). Any review of a PR whose loop
+   * has seen a push verifies it; this marks the one the loop asked for.
+   */
+  fixLoop?: { round: number };
 }
 
 export interface AnswerJob {
@@ -196,7 +264,12 @@ export function reviewerStateFor(state: StateFile, reviewer: SlackReviewer): Rev
     channelId: reviewer.channelId,
     reviewed: current?.reviewed ?? {},
     ...(current?.repoNotes ? { repoNotes: current.repoNotes } : {}),
+    ...(current?.repoFixes ? { repoFixes: current.repoFixes } : {}),
+    ...(current?.repoMisses ? { repoMisses: current.repoMisses } : {}),
     ...(current?.stats ? { stats: current.stats } : {}),
+    ...(current?.shadowRecords ? { shadowRecords: current.shadowRecords } : {}),
+    ...(current?.tuneLog ? { tuneLog: current.tuneLog } : {}),
+    ...(current?.accuracyWatch ? { accuracyWatch: current.accuracyWatch } : {}),
   };
   state.reviewers[reviewer.id] = next;
   return next;
@@ -224,9 +297,13 @@ export function slackReviewRounds(entry: ReviewedEntry | undefined): number {
   return entry.reviewedSha || legacyReviewedSha(entry) ? 1 : 0;
 }
 
-/** Channel posts `autoReview` made, so the channel scan doesn't take them for a request. */
+/**
+ * Channel posts `autoReview` and the digest made, so the channel scan doesn't take them (or the
+ * PR links in them) for a request.
+ */
 export function autoReviewPostTs(rs: ReviewerState): Set<string> {
   const out = new Set<string>();
   for (const row of Object.values(rs.autoReview?.pulls ?? {})) if (row.postTs) out.add(row.postTs);
+  if (rs.digest?.lastTs) out.add(rs.digest.lastTs);
   return out;
 }

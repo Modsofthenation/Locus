@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  exportSlackReviewTrace,
+  formatSlackReviewTraceMarkdown,
+  slackReviewTraceFilename,
   appendSlackReviewTraceStep,
   finishSlackReviewTraceTool,
   isSlackReviewTraceId,
@@ -79,5 +82,66 @@ describe("slack review trace", () => {
     expect(slackReviewTraceArgs({ path: "a.ts" })).toBe('{"path":"a.ts"}');
     expect(isSlackReviewTraceId("3f2b8c1e-1d2a-4c3b-9e8f-0a1b2c3d4e5f")).toBe(true);
     expect(isSlackReviewTraceId("../state")).toBe(false);
+  });
+});
+
+describe("trace export", () => {
+  const trace: SlackReviewTrace = {
+    id: "3f2b8c1e-1d2a-4c3b-9e8f-0a1b2c3d4e5f",
+    reviewerId: "r1",
+    pr: "acme/api#7",
+    kind: "review",
+    model: "claude-opus-5-5",
+    startedAt: "2026-11-21T10:00:00.000Z",
+    finishedAt: "2026-11-21T10:01:30.000Z",
+    steps: [
+      { kind: "prompt", text: "Review this\n```ts\nx\n```", at },
+      { kind: "thinking", text: "# not a heading", at },
+      { kind: "tool", id: "t1", tool: "read_file", args: '{"path":"a.ts"}', output: "", at },
+      { kind: "tool", id: "t2", tool: "run_shell", output: "no", refused: true, at },
+      { kind: "tool", id: "t3", tool: "grep", args: "not json", at },
+      { kind: "note", text: "Retrying", at },
+      { kind: "text", text: '{"verdict":"comment"}', at },
+    ],
+    truncated: true,
+  };
+
+  it("names the file after the run", () => {
+    expect(slackReviewTraceFilename(trace, "markdown")).toBe(
+      "slack-review-acme-api-7-20261121-1000.md",
+    );
+    expect(slackReviewTraceFilename({ ...trace, kind: "answer", startedAt: "?" }, "json")).toBe(
+      "slack-answer-acme-api-7.json",
+    );
+  });
+
+  it("writes every step as fenced Markdown with a header", () => {
+    const md = formatSlackReviewTraceMarkdown(trace);
+    expect(md).toContain("# Review trace: acme/api#7");
+    expect(md).toContain("- Model: claude-opus-5-5");
+    expect(md).toContain("- Finished: 2026-11-21T10:01:30.000Z (90s)");
+    expect(md).toContain("tool calls: 3 (1 refused)");
+    expect(md).toContain("- Trimmed:");
+    // A fence longer than the prompt's own, so its code block can't close ours.
+    expect(md).toContain("## 1. Prompt");
+    expect(md).toContain("````\nReview this\n```ts\nx\n```\n````");
+    expect(md).toContain("```\n# not a heading\n```");
+    expect(md).toContain('```json\n{\n  "path": "a.ts"\n}\n```');
+    expect(md).toContain("Output:\n\n```\n(empty)\n```");
+    expect(md).toContain("## 4. Tool: `run_shell` (refused)");
+    expect(md).toContain("## 5. Tool: `grep` (running)");
+    expect(md).toContain("```\nnot json\n```");
+    expect(md).toContain("## 6. Note");
+    expect(md).toContain("## 7. Reply");
+    expect(
+      formatSlackReviewTraceMarkdown({ ...trace, finishedAt: undefined, steps: [] }),
+    ).toContain("still running when exported");
+  });
+
+  it("exports JSON as the trace itself", () => {
+    const file = exportSlackReviewTrace(trace, "json");
+    expect(file.mime).toBe("application/json");
+    expect(JSON.parse(file.contents)).toEqual(trace);
+    expect(exportSlackReviewTrace(trace, "markdown").filename.endsWith(".md")).toBe(true);
   });
 });

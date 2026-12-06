@@ -42,6 +42,10 @@ Examples:
 - Issue plus stack: `{ "issue": "WEB-12" }`
 - Resolve after a fix: `{ "issue": "WEB-12", "status": "resolved" }` (Approve)
 
+## Slack PR reviewer
+
+A Slack PR reviewer with **Production context** on (`productionContext`, the default) searches this account for unresolved issues with a stack frame in the files a PR changes (`sentry_search` with `stack.filename`, at most 3 searches per review) and sends the busiest to the model, with their event and user counts. Set which projects each repo searches with `sentryProjects`. See [slack-pr-reviewer.md](slack-pr-reviewer.md#production-context).
+
 ## Automations
 
 On webhook jobs, list `sentry_search` (and any other `sentry_*` names) in **Allowed MCP / integration tools**. Empty means no first-party Sentry tools on that job. See [webhook-automations.md](webhook-automations.md).

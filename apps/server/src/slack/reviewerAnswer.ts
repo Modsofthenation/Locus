@@ -1,8 +1,11 @@
 /**
- * Answers to questions asked of the reviewer in its review thread: one small tool-less completion
- * over the last review's findings and the PR diff, posted as a thread reply.
+ * Answers to questions asked of the reviewer in its review thread: one small completion over the
+ * last review's findings and the PR diff, posted as a thread reply. With `cloneRepo` and an API
+ * model it may also read a fresh clone of the PR head with the review's read-only tools for up to
+ * `answerToolRounds` rounds; the clone is deleted when the answer is done.
  */
 import { randomUUID } from "node:crypto";
+import { join } from "node:path";
 import {
   buildSlackReviewAnswerMessage,
   compactPullDiff,
@@ -15,20 +18,34 @@ import {
   SLACK_REVIEW_ANSWER_DIFF_MAX,
   SLACK_REVIEW_ANSWER_MAX_TOKENS,
   SLACK_REVIEW_ANSWER_SYSTEM,
+  SLACK_REVIEW_ANSWER_BUDGET_SPENT,
+  reviewPlural,
+  slackReviewAnswerToolsNote,
+  slackAddedLines,
+  type GitForgeAccount,
   type SlackReviewRun,
   type TokenUsage,
 } from "@locus/shared";
 import type { SlackReviewTraceRecorder } from "./reviewTrace.js";
 import type { SlackReviewerContext, SlackReviewerForge } from "./reviewerDeps.js";
 import { type AnswerJob, type ReviewJob, reviewerStateFor } from "./reviewerState.js";
-import { CLI_REVIEW_TIMEOUT_MS, REVIEW_TIMEOUT_MS } from "./reviewModel.js";
+import {
+  CLI_REVIEW_TIMEOUT_MS,
+  REVIEW_TIMEOUT_MS,
+  reviewCheckoutTools,
+  runReviewModel,
+} from "./reviewModel.js";
+import { cloneReviewCheckout, type ReviewCheckout } from "./reviewCheckout.js";
+import { cliSandboxEnv } from "@locus/shared/cliSandbox";
 import { addUsage, errorText, modelCallFailure, pickReviewProvider } from "./reviewerHelpers.js";
 
 export const ANSWER_SLACK_MAX = 3_000;
 
 /**
  * Answer a question someone asked the reviewer in its thread: one small completion over the last
- * review's findings and the PR diff, posted as a thread reply. No tools.
+ * review's findings and the PR diff, posted as a thread reply. With `cloneRepo`, an API model and
+ * `answerToolRounds` > 0 it may first read a clone of the PR head (falling back to the diff alone
+ * when the clone fails). A CLI agent answers as before, tool-less.
  */
 export async function answerQuestion(
   ctx: SlackReviewerContext,
@@ -59,8 +76,9 @@ export async function answerQuestion(
   const pick = pickReviewProvider(config, reviewer);
   if (!pick) return fail("no provider can run it");
   let pull: Awaited<ReturnType<SlackReviewerForge["getPull"]>>;
+  let account: GitForgeAccount;
   try {
-    const account = await ctx.forgeAccount(config, pr);
+    account = await ctx.forgeAccount(config, pr);
     pull = await ctx.forge.getPull(account, pr.owner, pr.repo, pr.number);
   } catch (err) {
     return fail(`couldn't read the PR (${errorText(err)})`);
@@ -100,34 +118,84 @@ export async function answerQuestion(
   trace?.prompt(user);
   const usage: TokenUsage & { cacheWriteTokens?: number } = { inputTokens: 0, outputTokens: 0 };
   let text = "";
-  try {
-    for await (const event of ctx.complete(
-      {
-        provider: pick.provider,
-        model: pick.model,
-        system: SLACK_REVIEW_ANSWER_SYSTEM,
-        messages: [
-          {
-            id: `slack-review-${randomUUID()}`,
-            role: "user",
-            content: user,
-            createdAt: new Date().toISOString(),
-          },
-        ],
-        allowedTools: [],
-        maxTokens: SLACK_REVIEW_ANSWER_MAX_TOKENS,
-        signal: AbortSignal.timeout(pick.cli ? CLI_REVIEW_TIMEOUT_MS : REVIEW_TIMEOUT_MS),
-      },
-      trace && pick.cli ? { onTrace: (event) => trace.cli(event) } : undefined,
-    )) {
-      trace?.event(event);
-      if (event.type === "text") text += event.text;
-      else if (event.type === "usage") addUsage(usage, event);
+  // A clone to look beyond the diff, like the review had. A failed clone answers from the diff.
+  let checkout: ReviewCheckout | undefined;
+  if (reviewer.cloneRepo && !pick.cli && reviewer.answerToolRounds > 0) {
+    try {
+      checkout = await (ctx.deps.checkout ?? cloneReviewCheckout)({
+        parentDir: join(ctx.store.dataDir, "slack-reviewers", "checkouts"),
+        account,
+        pr,
+        headSha: pull.headSha,
+        headRef: pull.headRef,
+        historyDepth: reviewer.historyDepth,
+        ...(reviewer.languageServers
+          ? {
+              languageServers: {
+                changed: slackAddedLines(pull.files),
+                locusHome: ctx.store.dataDir,
+                env: ctx.deps.cliSandbox?.env ?? cliSandboxEnv(config.advanced?.cliSandbox),
+                ...(ctx.deps.cliSandbox?.detect ? { detect: ctx.deps.cliSandbox.detect } : {}),
+              },
+            }
+          : {}),
+      });
+    } catch (err) {
+      trace?.note(`Answering from the diff only, clone failed: ${errorText(err).slice(0, 120)}`);
     }
+  }
+  try {
+    if (checkout) {
+      const tools = reviewCheckoutTools(reviewer);
+      trace?.note(
+        `Answering with up to ${reviewPlural(reviewer.answerToolRounds, "lookup round")} in a clone of ${pull.headSha.slice(0, 7)}`,
+      );
+      const out = await runReviewModel(ctx.complete, {
+        reviewer: { ...reviewer, maxToolRounds: reviewer.answerToolRounds, unlimitedTokens: false },
+        pick,
+        system:
+          SLACK_REVIEW_ANSWER_SYSTEM + slackReviewAnswerToolsNote(tools.map((tool) => tool.name)),
+        user,
+        checkout,
+        usage,
+        trace,
+        maxTokens: SLACK_REVIEW_ANSWER_MAX_TOKENS,
+        timeoutMs: REVIEW_TIMEOUT_MS,
+        tools,
+        budgetSpentText: SLACK_REVIEW_ANSWER_BUDGET_SPENT,
+      });
+      text = out.text;
+      if (out.lookups)
+        trace?.note(`The answer read the clone ${reviewPlural(out.lookups, "time")}`);
+    } else
+      for await (const event of ctx.complete(
+        {
+          provider: pick.provider,
+          model: pick.model,
+          system: SLACK_REVIEW_ANSWER_SYSTEM,
+          messages: [
+            {
+              id: `slack-review-${randomUUID()}`,
+              role: "user",
+              content: user,
+              createdAt: new Date().toISOString(),
+            },
+          ],
+          allowedTools: [],
+          maxTokens: SLACK_REVIEW_ANSWER_MAX_TOKENS,
+          signal: AbortSignal.timeout(pick.cli ? CLI_REVIEW_TIMEOUT_MS : REVIEW_TIMEOUT_MS),
+        },
+        trace && pick.cli ? { onTrace: (event) => trace.cli(event) } : undefined,
+      )) {
+        trace?.event(event);
+        if (event.type === "text") text += event.text;
+        else if (event.type === "usage") addUsage(usage, event);
+      }
   } catch (err) {
     trace?.note(`Failed: ${modelCallFailure(err)}`);
     return fail(modelCallFailure(err), { model: modelLabel, usage });
   } finally {
+    await checkout?.dispose().catch(() => undefined);
     await ctx.deps.budgets
       ?.record(
         { id: `slack-reviewer:${reviewer.id}`, providerId: pick.provider.id, model: pick.model },
