@@ -100,6 +100,11 @@ export class LspClient {
     return this.diagnostics.get(uri) ?? [];
   }
 
+  /** Whether the server has published diagnostics for `uri` yet (an empty list counts). */
+  hasDiagnostics(uri: string): boolean {
+    return this.diagnostics.has(uri);
+  }
+
   async request(method: string, params: unknown, timeoutMs = 12_000): Promise<unknown> {
     const id = ++this.seq;
     this.send({ jsonrpc: "2.0", id, method, params });

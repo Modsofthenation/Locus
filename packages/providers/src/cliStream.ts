@@ -34,6 +34,11 @@ export async function* streamCliLines<TEvent>(opts: {
   onLine: (line: string) => { events: TEvent[]; stop?: boolean };
   reap: () => Promise<CliExit>;
   failedExit?: (done: CliExit) => TEvent | undefined;
+  /**
+   * Extra events after reap. Runs unless the Turn was aborted. When set, it replaces
+   * {@link failedExit} (stderr reparse, empty-reply, stray text, id-less continue).
+   */
+  afterReap?: (done: CliExit, info: { sawTerminal: boolean }) => TEvent[];
   doneEvent: TEvent;
 }): AsyncGenerator<TEvent> {
   let sawTerminal = false;
@@ -48,9 +53,13 @@ export async function* streamCliLines<TEvent>(opts: {
       }
     }
     const done = await opts.reap();
-    if (!sawTerminal && !opts.signal?.aborted) {
-      const fail = opts.failedExit?.(done);
-      if (fail) yield fail;
+    if (!opts.signal?.aborted) {
+      if (opts.afterReap) {
+        for (const event of opts.afterReap(done, { sawTerminal })) yield event;
+      } else if (!sawTerminal) {
+        const fail = opts.failedExit?.(done);
+        if (fail) yield fail;
+      }
     }
     yield opts.doneEvent;
   } catch (err) {

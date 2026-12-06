@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+## 0.33.0 — 2026-12-06
+
+Race three agents on first run and pick the winner, a live swarm on Home, a café-receipt sample you can see, 16 more crafted themes, and Slack reviewers that scan for secrets, prove findings, and follow fixes through. Settings → About is **0.33.0**.
+
+**First run and Home.** Try a sample task is now Race three agents: three Host agents take the same task at once, Compare opens when they finish, and you pick one. The sample is a café receipt page whose total is short, opened in the Files pane Browser view. Until anything has run, Home shows a quiet hive and Start your first swarm. Record 15s saves a clip of the live swarm. You can pair a phone during setup. A sample agent whose tests never passed no longer goes to Needs you; it offers another model or a three-attempt race.
+
+Home opens with a living picture of everything in flight: agents, reviews and jobs forage around a honeycomb hive, and a roster beside it is the keyboard and screen-reader path. Until you start, the hive stays idle. Answer from Home puts choices and a reply on a Needs-you card. Failed tests name what failed, with Retry with fix. Count tiles are gone; empty sections stay hidden. Notifications fire whenever the window is not focused. New agent puts the task first, then runtime and model, with cloud setup from Where without leaving the dialog.
+
+**Appearance.** Sixteen more Crafted themes (Monsoon, Sunprint, Foxtrot, Scriptorium, High Score, Poolside, Broadsheet, Safelight, Botanica, Midsummer, Drafting Table, Operator, Souk, Quartz, Smoulder, Polaroid) use mesh, grain, dashed borders, outline panes, extra fonts and colour expressions. Palettes grow in OKLCH, colours can mix and rotate, and components get hover, active, focus and disabled states. Accessibility covers contrast, colour-blind-safe status colours and APCA. Import VS Code, TextMate, iTerm2, Alacritty, Windows Terminal and base16 themes; export CSS, Tailwind, design tokens or a VS Code theme. Context overlays tint the chrome by workspace, branch or agent state. Settings → Appearance opens on recommended themes.
+
+**Agents.** A coding agent that tries to stop while its last test, lint or typecheck failed is sent back up to twice. Naming a test runner no longer counts as running tests. Fix in Locus starts a Host agent on the Locus source when an agent fails, and only edits Locus when the cause is a Locus bug. Chats are quieter: speaker labels appear once, token counts sit on hover, Compare suggestions appear after a failed turn, Send uses the accent when there is something to send, and the context chip warns from 80% full.
+
+**Slack reviewers.** Before the model runs, added lines are scanned for credentials and dependency changes are checked, including known vulnerabilities. Reviewers can use language servers, prove findings with a failing test in a no-network container, read production Sentry and incident.io context, search other linked repos when a contract changes, and watch a fix agent until findings are clean. Findings carry confidence, kind and line ranges. Thread replies get buttons; fix #n starts a Locus agent on the PR. Linked tickets, missed comments, remembered fixes, shadow models, later-bug benchmarks, auto-tune, per-repo settings, specialist passes, git history, trusted analyzers, a digest, stale nudges, presets and a health check are all available. Reviewer state moves to SQLite. Slack runs attach the PR's repo. Tagging the reviewer is never met with silence.
+
+**Security.** Settings → Advanced → Rotate master key re-encrypts saved secrets. CLI agents never see Locus secrets, even when the CLI sandbox is off.
+
 ## 0.30.0 — 2026-11-26
 
 A more powerful theme engine, 16 crafted themes plus 12 more across four style families, Lite UI by default with a Reviews workspace, Slack reviewers that no longer loop, and a turn-tick chat scrollbar. Settings → About is **0.30.0**.

@@ -69,6 +69,9 @@ describe.skipIf(!hasGit)("git tool scenarios (real git)", () => {
       PATH: process.env.PATH,
       HOME: home,
       GIT_CONFIG_NOSYSTEM: "1",
+      // NOSYSTEM does not stop an explicit `git config --system` (the isolation prelude reads
+      // it), and GitHub runners ship `safe.directory = *` in /etc/gitconfig.
+      GIT_CONFIG_SYSTEM: "/dev/null",
       GIT_AUTHOR_NAME: "t",
       GIT_AUTHOR_EMAIL: "t@example.com",
       GIT_COMMITTER_NAME: "t",

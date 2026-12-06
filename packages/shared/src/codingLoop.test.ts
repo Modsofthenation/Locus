@@ -19,6 +19,10 @@ import {
   CODING_VERIFY_NEEDS_HUMAN,
   CODING_FAILED_VERIFY_NEEDS_HUMAN,
   matchesVerifyCommand,
+  MAX_RED_VERIFY_NUDGES,
+  codingTurnVerifyFlags,
+  shellSegments,
+  shouldNudgeRedVerify,
 } from "./codingLoop.js";
 import { isWorkspaceSearchTool } from "./opsRouting.js";
 
@@ -58,13 +62,13 @@ describe("coding loop walls", () => {
         { name: "apply_patch", arguments: { patch: "diff" } },
         { name: "exec", arguments: { command: "npm test" } },
       ]),
-    ).toEqual({ mutated: true, verified: true });
+    ).toEqual({ mutated: true, verified: true, verifyFailed: false });
     expect(
       foldCodingVerifyFlags([{ name: "apply_patch", arguments: { patch: "more" } }], {
         mutated: true,
         verified: true,
       }),
-    ).toEqual({ mutated: true, verified: false });
+    ).toEqual({ mutated: true, verified: false, verifyFailed: false });
     expect(
       foldCodingVerifyFlags(
         [
@@ -75,7 +79,7 @@ describe("coding loop walls", () => {
         ],
         { mutated: true, verified: true },
       ),
-    ).toEqual({ mutated: true, verified: true });
+    ).toEqual({ mutated: true, verified: true, verifyFailed: false });
     expect(
       isDeleteOnlyCodingMutate({
         name: "apply_patch",
@@ -123,7 +127,7 @@ describe("coding loop walls", () => {
         },
         { name: "apply_patch", arguments: { path: "/tmp/pr-body.md", text: "body" } },
       ]),
-    ).toEqual({ mutated: true, verified: true });
+    ).toEqual({ mutated: true, verified: true, verifyFailed: false });
     expect(isWorkspaceSearchTool("grep")).toBe(true);
     expect(isWorkspaceSearchTool("Grep")).toBe(true);
     expect(isWorkspaceSearchTool("search")).toBe(true);
@@ -371,10 +375,15 @@ describe("configured verify commands", () => {
       { name: "apply_patch", arguments: { patch: "diff" } },
       { name: "exec", arguments: { command: "bazel test //pkg:all" } },
     ];
-    expect(foldCodingVerifyFlags(calls)).toEqual({ mutated: true, verified: false });
+    expect(foldCodingVerifyFlags(calls)).toEqual({
+      mutated: true,
+      verified: false,
+      verifyFailed: false,
+    });
     expect(foldCodingVerifyFlags(calls, {}, { verifyCommands })).toEqual({
       mutated: true,
       verified: true,
+      verifyFailed: false,
     });
     const messages = [
       { role: "user", content: "fix it" },
@@ -394,5 +403,99 @@ describe("configured verify commands", () => {
         { verifyCommands },
       ),
     ).toBe(CODING_FAILED_VERIFY_NEEDS_HUMAN);
+  });
+});
+
+describe("verify means running tests, not naming them", () => {
+  it("splits on unquoted separators only", () => {
+    expect(shellSegments("cd app && npm test | tee out.txt; echo done")).toEqual([
+      "cd app",
+      "npm test",
+      "tee out.txt",
+      "echo done",
+    ]);
+    expect(shellSegments('grep -E "jest|vitest" package.json || true')).toEqual([
+      'grep -E "jest|vitest" package.json',
+      "true",
+    ]);
+  });
+
+  it("does not count searches, prints or git that mention a test runner", () => {
+    expect(looksLikeVerifyCommand("grep -rn vitest src")).toBe(false);
+    expect(looksLikeVerifyCommand('grep -E "jest|vitest" package.json')).toBe(false);
+    expect(looksLikeVerifyCommand("cat jest.config.js")).toBe(false);
+    expect(looksLikeVerifyCommand('echo "run npm test next"')).toBe(false);
+    expect(looksLikeVerifyCommand('git commit -m "fix pytest fixture"')).toBe(false);
+    expect(looksLikeVerifyCommand("ls node_modules/.bin/vitest")).toBe(false);
+    expect(isCodingVerifyCall("exec", { command: "rg -l jest ." })).toBe(false);
+  });
+
+  it("still counts real runs, including after cd, env and wrappers", () => {
+    expect(looksLikeVerifyCommand("cd packages/core && npm test")).toBe(true);
+    expect(looksLikeVerifyCommand("CI=1 npx vitest run src/a.test.ts")).toBe(true);
+    expect(looksLikeVerifyCommand("npm test 2>&1 | tail -40")).toBe(true);
+    expect(looksLikeVerifyCommand("sudo -E pytest -q")).toBe(true);
+    expect(looksLikeVerifyCommand("bash -lc 'cd app && go test ./...'")).toBe(true);
+  });
+});
+
+describe("red tests: the done contract", () => {
+  const edit = { name: "apply_patch", arguments: { patch: "diff" } };
+  const red = {
+    name: "exec",
+    arguments: { command: "npm test" },
+    error: "FAIL a.test.js (exit 1)",
+  };
+  const green = { name: "exec", arguments: { command: "npm test" } };
+
+  it("tracks whether the last test run since the last edit failed", () => {
+    expect(foldCodingVerifyFlags([edit, red])).toEqual({
+      mutated: true,
+      verified: true,
+      verifyFailed: true,
+    });
+    expect(foldCodingVerifyFlags([edit, red, green]).verifyFailed).toBe(false);
+    // Editing after red hands over to the plain verify nudge.
+    expect(foldCodingVerifyFlags([edit, red, edit])).toEqual({
+      mutated: true,
+      verified: false,
+      verifyFailed: false,
+    });
+    // Prior state carries across rounds.
+    expect(
+      foldCodingVerifyFlags([], { mutated: true, verified: true, verifyFailed: true }),
+    ).toEqual({ mutated: true, verified: true, verifyFailed: true });
+    // A failed push is the test gate's business, not a red test run.
+    expect(
+      foldCodingVerifyFlags([edit, green, { name: "git_push", error: "rejected" }]).verifyFailed,
+    ).toBe(false);
+  });
+
+  it("reads the whole turn since the last user message", () => {
+    expect(
+      codingTurnVerifyFlags([
+        { role: "user", content: "old" },
+        { role: "assistant", toolCalls: [edit, red] },
+        { role: "user", content: "fix add" },
+        { role: "assistant", toolCalls: [edit] },
+        { role: "assistant", toolCalls: [red] },
+      ]).verifyFailed,
+    ).toBe(true);
+    expect(
+      codingTurnVerifyFlags([
+        { role: "user", content: "fix add" },
+        { role: "assistant", toolCalls: [edit, green] },
+      ]).verifyFailed,
+    ).toBe(false);
+  });
+
+  it("nudges a stop on red, bounded", () => {
+    const base = { isCoding: true, verified: true, verifyFailed: true, nudges: 0 };
+    expect(shouldNudgeRedVerify(base)).toBe(true);
+    expect(shouldNudgeRedVerify({ ...base, nudges: MAX_RED_VERIFY_NUDGES })).toBe(false);
+    expect(shouldNudgeRedVerify({ ...base, verifyFailed: false })).toBe(false);
+    expect(shouldNudgeRedVerify({ ...base, isCoding: false })).toBe(false);
+    expect(shouldNudgeRedVerify({ ...base, planTurn: true })).toBe(false);
+    expect(shouldNudgeRedVerify({ ...base, stopped: true })).toBe(false);
   });
 });

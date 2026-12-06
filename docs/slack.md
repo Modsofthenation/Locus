@@ -58,7 +58,7 @@ Empty state (same voice as Codebase): **Sign in with Slack** in Settings → Int
 7. **Catch me up, locally.** A per-channel digest of messages since the last catch-up (capped excerpt). The run stays on this machine; it does not `slack_post` unless you ask. History never leaves for Slack’s cloud.
 8. **Subscribe from the Slack pane.** Pin a channel or thread onto an agent from the conversation row (or the thread header). The row shows **Listening**. Same `subscribe` path as a coding chat — Locus does not post a “now listening” notice.
 9. **Cite and jump.** When a Slack message mentions a `/workspace/…` file, a GitHub/GitLab/Bitbucket PR URL, or a Locus session id, those become chips that open Files, Codebase, or the bound chat.
-10. Jump from the Locus agent chip to the Agents section. Slack action buttons may Approve / Deny `slack_post` and `slack_upload` only. Do not approve `git_push` from Slack.
+10. Jump from the Locus agent chip to the Agents section. Slack action buttons may Approve / Deny `slack_post` and `slack_upload` only. Do not approve `git_push` from Slack. Slack PR reviewer buttons (`locus_rv_*` action ids: 👍 / 👎, Dismiss, Fix, Explain, Re-review, Stop watching) go to the reviewer service instead; a Fix there starts an agent whose push still waits for Approve in Locus (see [slack-pr-reviewer.md](slack-pr-reviewer.md#buttons)).
 
 There is no @Locus bot to invite, mention, or DM. Teammates ask *you*; you run Locus. `/locus` is something **you** type.
 
@@ -260,7 +260,7 @@ User scopes (the product): `channels:history`, `channels:read`, `groups:history`
 
 Bot scopes: **`commands`**, **`chat:write`**, **`chat:write.public`**, **`files:write`**. No `app_mentions:read`. No `channels:join`.
 
-Socket Mode: on. Subscribe to slash command / shortcut interactivity. `message.channels` / `message.groups` bot events are optional: they need the bot in the room, and only Slack PR reviewers use them, to react to posts and thread replies straight away instead of on the next poll (see [slack-pr-reviewer.md](slack-pr-reviewer.md#re-review-after-feedback)).
+Socket Mode: on. Subscribe to slash command / shortcut interactivity (the manifest turns interactivity on; Slack PR reviewer buttons need it too). `message.channels` / `message.groups` bot events are optional: they need the bot in the room, and only Slack PR reviewers use them, to react to posts and thread replies straight away instead of on the next poll (see [slack-pr-reviewer.md](slack-pr-reviewer.md#re-review-after-feedback)).
 
 Slash command: `/locus` → `{text}` is the instruction. Exact `stop` or `stop now` (`/locus stop`, `/locus stop now`) aborts the bound thread. The slash line already appears in Slack as the operator. Message shortcut: **Run with Locus**. Replies go through `slack_post` after approval (user token by default, or `as="bot"`).
 

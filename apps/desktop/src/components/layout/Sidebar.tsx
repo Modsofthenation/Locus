@@ -111,6 +111,7 @@ import { Select } from "@/components/layout/Select";
 import { Splitter } from "@/components/layout/Splitter";
 import { FilterChips } from "@/components/layout/sidebar/FilterChips";
 import { InboxList } from "@/components/layout/sidebar/InboxList";
+import { HomeRecentList } from "@/components/layout/sidebar/HomeRecentList";
 import {
   SideRail,
   shortcutCaption,
@@ -1311,7 +1312,7 @@ export function Sidebar() {
         ) : null}
         {(
           inboxOpen
-            ? inboxAll.length > 0 || Boolean(query)
+            ? (lite ? state.sessions.length > 0 : inboxAll.length > 0) || Boolean(query)
             : state.section !== "settings" &&
               state.section !== "reviews" &&
               state.section !== "brain" &&
@@ -1320,7 +1321,11 @@ export function Sidebar() {
           <SearchField
             className="search"
             placeholder={
-              inboxOpen ? "Search needs you" : sectionSearchPlaceholder(state.section, productMode)
+              inboxOpen
+                ? lite
+                  ? "Search recent"
+                  : "Search needs you"
+                : sectionSearchPlaceholder(state.section, productMode)
             }
             value={query}
             onChange={(e: FormEvent<HTMLInputElement>) =>
@@ -1557,7 +1562,10 @@ export function Sidebar() {
             className="session-list"
             aria-label={inboxOpen ? "Home" : sectionLabel(state.section, productMode)}
           >
-            {inboxOpen ? (
+            {inboxOpen && lite ? (
+              // Lite Home: the main pane lists what needs you; the sidebar lists recent agents.
+              <HomeRecentList query={query} mode={productMode} />
+            ) : inboxOpen ? (
               <InboxList
                 rows={inboxRows}
                 sessions={state.sessions}

@@ -6,6 +6,7 @@ import type { AgentSession, ChatMessage, LocusConfig } from "@locus/shared";
 import { spawnGenericCli, type CursorCliSpawnRequest } from "@locus/providers";
 import {
   cliThreadState,
+  mapCliSpawnControl,
   runHostCliTurn,
   type HostCliTurnInput,
   type HostCliKind,
@@ -81,14 +82,10 @@ function ports(overrides: Partial<HostCliTurnPorts> = {}): HostCliTurnPorts {
     spawnOnWorker: () => {
       throw new Error("unused");
     },
-    primeGameTurn: async () => "",
-    snapshotStudioBaseline: async () => undefined,
-    primeAssetTurn: async () => "",
-    primeDesignTurn: async () => "",
+    primeStudioTurn: async () => undefined,
     cursorCliAttachmentNote: async () => "",
     recordCursorCliContext: async () => undefined,
-    spawnAborts: new Map(),
-    cliGitTurns: new Map(),
+    spawnControl: { begin: () => undefined, end: () => undefined },
     traces: { write: async () => undefined },
     appendThinking: async () => undefined,
     clearThinking: () => undefined,
@@ -102,6 +99,25 @@ function ports(overrides: Partial<HostCliTurnPorts> = {}): HostCliTurnPorts {
     ...overrides,
   };
 }
+
+describe("mapCliSpawnControl", () => {
+  it("begins and ends spawn Maps without leaking a stale abort", () => {
+    const spawnAborts = new Map<string, AbortController>();
+    const cliGitTurns = new Map<string, AbortSignal>();
+    const control = mapCliSpawnControl(spawnAborts, cliGitTurns);
+    const first = new AbortController();
+    const second = new AbortController();
+    control.begin("s1", first, true);
+    expect(spawnAborts.get("s1")).toBe(first);
+    expect(cliGitTurns.get("s1")).toBe(first.signal);
+    control.begin("s1", second, false);
+    control.end("s1", first);
+    expect(spawnAborts.get("s1")).toBe(second);
+    expect(cliGitTurns.size).toBe(0);
+    control.end("s1", second);
+    expect(spawnAborts.size).toBe(0);
+  });
+});
 
 describe("runHostCliTurn", () => {
   it("appends a missing-provider note and stops", async () => {

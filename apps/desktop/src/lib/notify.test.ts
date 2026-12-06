@@ -7,6 +7,7 @@ import {
   shouldNotifyAutomationRun,
   shouldNotifyNeedsYou,
   shouldNotifyTurn,
+  windowInBackground,
 } from "./notify";
 
 describe("turn-done notifications", () => {
@@ -107,5 +108,13 @@ describe("notifyTurnDone permission", () => {
       body: "Turn finished",
       silent: false,
     });
+  });
+});
+
+describe("windowInBackground", () => {
+  it("counts a hidden window or one without focus as backgrounded", () => {
+    expect(windowInBackground({ hidden: true, hasFocus: () => true })).toBe(true);
+    expect(windowInBackground({ hidden: false, hasFocus: () => false })).toBe(true);
+    expect(windowInBackground({ hidden: false, hasFocus: () => true })).toBe(false);
   });
 });

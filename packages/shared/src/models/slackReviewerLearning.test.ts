@@ -44,7 +44,11 @@ describe("new reviewer settings", () => {
       resolveFixedThreads: true,
       dismissOnPr: true,
       learnFromDismissals: true,
+      learnFromFixes: true,
       splitLargePrs: false,
+    });
+    expect(parseSlackReviewer({ id: "r", channelId: "C1", learnFromFixes: false })).toMatchObject({
+      learnFromFixes: false,
     });
     expect(
       parseSlackReviewer({ id: "r", channelId: "C1", splitLargePrs: true, ciLogs: false }),

@@ -1,6 +1,6 @@
 {
   "name": "@locus/server",
-  "version": "0.30.0",
+  "version": "0.33.0",
   "private": true,
   "description": "Locus control plane — loopback Hono API, WebSocket hub, and session services",
   "type": "module",
@@ -12,7 +12,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@hono/node-server": "^2.1.5",
+    "@hono/node-server": "^2.1.11",
     "@locus/alb": "*",
     "@locus/compute": "*",
     "@locus/guest-agent": "*",
@@ -22,7 +22,7 @@
     "@locus/worker": "*",
     "@vscode/ripgrep": "^1.18.0",
     "hono": "^4.13.19",
-    "pixelmatch": "^7.2.0",
+    "pixelmatch": "^8.0.0",
     "playwright-core": "^1.65.0",
     "pngjs": "^7.0.0",
     "typescript-ls": "npm:typescript@^5.9.3",
@@ -33,7 +33,7 @@
     "ws": "^8.22.0"
   },
   "devDependencies": {
-    "@types/node": "^26.6.5",
+    "@types/node": "^26.6.6",
     "@types/pngjs": "^6.0.5",
     "@types/ws": "^8.18.2",
     "tsx": "^4.23.15",

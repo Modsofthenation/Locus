@@ -7,8 +7,10 @@ import {
   type AgentRuntime,
   type WorkerBackend,
 } from "@locus/shared";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type Ref } from "react";
 import { api } from "@/lib/api";
+import { IconContainer, IconFolder, IconFrame } from "@/components/layout/Icons";
+import type { ReactNode } from "react";
 
 const RUNTIME_LABEL: Record<AgentRuntime, string> = {
   docker: "Docker",
@@ -58,17 +60,79 @@ export function RuntimeToggle({
   );
 }
 
+const RUNTIME_CARD: Record<AgentRuntime, { icon: ReactNode; blurb: string }> = {
+  docker: { icon: <IconContainer />, blurb: "Isolated container. The everyday choice." },
+  vm: { icon: <IconFrame />, blurb: "Full QEMU desktop for Windows and installer QA." },
+  host: { icon: <IconFolder />, blurb: "A folder on this machine. No sandbox." },
+};
+
+/** Runtime choice as described cards; same tablist contract as RuntimeToggle. */
+export function RuntimeCards({
+  value,
+  onChange,
+  disabledRuntimes = [],
+  notes = {},
+}: {
+  value: AgentRuntime;
+  onChange: (runtime: AgentRuntime) => void;
+  disabledRuntimes?: AgentRuntime[];
+  /** Short status under a card's blurb, e.g. "Not detected". */
+  notes?: Partial<Record<AgentRuntime, string>>;
+}) {
+  return (
+    <div className="runtime-cards" role="tablist" aria-label="Agent runtime">
+      {AGENT_RUNTIMES.map((runtime) => {
+        const disabled = disabledRuntimes.includes(runtime);
+        const note = disabled ? "Blocked by policy" : notes[runtime];
+        return (
+          <button
+            key={runtime}
+            type="button"
+            role="tab"
+            aria-selected={value === runtime}
+            className={`runtime-card${value === runtime ? " active" : ""}`}
+            disabled={disabled}
+            onClick={() => onChange(runtime)}
+          >
+            <span className="runtime-card-head">
+              <span className="runtime-card-icon" aria-hidden="true">
+                {RUNTIME_CARD[runtime].icon}
+              </span>
+              {RUNTIME_LABEL[runtime]}
+            </span>
+            <span className="runtime-card-blurb">{RUNTIME_CARD[runtime].blurb}</span>
+            {note ? <span className="runtime-card-note">{note}</span> : null}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 type WhereLive = "checking" | "live" | "unreachable";
 
 export function PlacementToggle({
   workers,
   value,
   onChange,
+  settingUpCloud = false,
+  cloudButtonRef,
+  onSetUpCloud,
 }: {
   workers: WorkerBackend[];
   value: string;
   onChange: (backendId: string) => void;
+  settingUpCloud?: boolean;
+  cloudButtonRef?: Ref<HTMLButtonElement>;
+  onSetUpCloud?: () => void;
 }) {
+  const cloudButton = useRef<HTMLButtonElement>(null);
+  const wasSettingUpCloud = useRef(false);
+  useEffect(() => {
+    if (!settingUpCloud && wasSettingUpCloud.current) cloudButton.current?.focus();
+    wasSettingUpCloud.current = settingUpCloud;
+  }, [settingUpCloud]);
+
   const [live, setLive] = useState<Record<string, WhereLive>>({});
   const probeKey = workers
     .filter((row) => workerKind(row) !== "fargate" && row.url)
@@ -103,50 +167,63 @@ export function PlacementToggle({
     };
   }, [probeKey]);
 
-  if (!workers.length) return null;
+  if (settingUpCloud) return null;
+  if (!workers.length && !onSetUpCloud) return null;
   return (
     <div className="where-picker">
       <p className="where-label">Where</p>
-      <div className="runtime-toggle" role="tablist" aria-label="Where">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={!value}
-          className={!value ? "active" : ""}
-          onClick={() => onChange("")}
-        >
-          This machine
-        </button>
-        {workers.map((worker) => {
-          const status = live[worker.id];
-          return (
-            <button
-              key={worker.id}
-              type="button"
-              role="tab"
-              data-worker-id={worker.id}
-              aria-selected={value === worker.id}
-              className={value === worker.id ? "active" : ""}
-              title={
-                status === "live"
-                  ? "Reachable"
-                  : status === "unreachable"
-                    ? "Unreachable"
-                    : status === "checking"
-                      ? "Checking…"
-                      : undefined
-              }
-              onClick={() => onChange(worker.id)}
-            >
-              {workerWhereLabel(worker)}
-              {status === "live" ? (
-                <span className="where-live"> live</span>
-              ) : status === "unreachable" ? (
-                <span className="where-unreachable"> unreachable</span>
-              ) : null}
-            </button>
-          );
-        })}
+      <div className={onSetUpCloud ? "where-actions has-cloud-setup" : "where-actions"}>
+        <div className="runtime-toggle" role="tablist" aria-label="Where">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={!value}
+            className={!value ? "active" : ""}
+            onClick={() => onChange("")}
+          >
+            This machine
+          </button>
+          {workers.map((worker) => {
+            const status = live[worker.id];
+            return (
+              <button
+                key={worker.id}
+                type="button"
+                role="tab"
+                data-worker-id={worker.id}
+                aria-selected={value === worker.id}
+                className={value === worker.id ? "active" : ""}
+                title={
+                  status === "live"
+                    ? "Reachable"
+                    : status === "unreachable"
+                      ? "Unreachable"
+                      : status === "checking"
+                        ? "Checking…"
+                        : undefined
+                }
+                onClick={() => onChange(worker.id)}
+              >
+                {workerWhereLabel(worker)}
+                {status === "live" ? (
+                  <span className="where-live"> live</span>
+                ) : status === "unreachable" ? (
+                  <span className="where-unreachable"> unreachable</span>
+                ) : null}
+              </button>
+            );
+          })}
+        </div>
+        {onSetUpCloud ? (
+          <button
+            ref={cloudButtonRef ?? cloudButton}
+            type="button"
+            className="btn small ghost"
+            onClick={onSetUpCloud}
+          >
+            Set up cloud
+          </button>
+        ) : null}
       </div>
     </div>
   );

@@ -656,6 +656,11 @@ export function formatFixPrompt(input: {
   loadpath?: { markdown: string };
   /** Failing CI section (`formatCiFixPrompt`). When set, CI comes first and the review is context. */
   ci?: string;
+  /**
+   * Picked review findings (`formatSlackFixFindings`), from "fix #2" in a Slack review thread. When
+   * set (and no CI section), they come first and the agent fixes only those.
+   */
+  findings?: string;
 }): string {
   const verdict = input.verdict
     ? `Reviewer ${input.verdict.verdict} (risk ${input.verdict.risk}): ${
@@ -673,6 +678,20 @@ export function formatFixPrompt(input: {
       `#${input.number} ${input.pull.title}`,
       `${input.pull.headRef} → ${input.pull.baseRef}`,
       verdict,
+      input.loadpath?.markdown ? `\n${input.loadpath.markdown}` : undefined,
+    ]
+      .filter((line): line is string => line !== undefined)
+      .join("\n");
+  }
+  if (input.findings?.trim()) {
+    return [
+      input.findings.trim(),
+      "",
+      "Work on the PR head branch and stay on it. Commit the fix there, and wait for Approve / Deny before push or merge.",
+      "",
+      `PR: ${input.pull.url}`,
+      `#${input.number} ${input.pull.title}`,
+      `${input.pull.headRef} → ${input.pull.baseRef}`,
       input.loadpath?.markdown ? `\n${input.loadpath.markdown}` : undefined,
     ]
       .filter((line): line is string => line !== undefined)

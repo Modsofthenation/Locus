@@ -11,7 +11,8 @@ build/
 coverage/
 .vite/
 *.tsbuildinfo
-.locus/
+.locus/*
+!.locus/worktree.json
 data/
 apps/desktop/dist-electron/
 apps/server/dist/

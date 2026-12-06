@@ -158,6 +158,8 @@ const slackReviewers = new SlackReviewerService(store, {
   slack,
   budgets: sessions.budgets,
   readProviderUsage,
+  // "fix #2" in a review thread starts a fix agent on the PR's linked repo.
+  startFix: (repoId, number, opts) => repos.startFixSession(repoId, number, opts),
 });
 const agentTerminals = new AgentTerminalRegistry({
   resolve: (sessionId) => sessions.agentTerminalTarget(sessionId),

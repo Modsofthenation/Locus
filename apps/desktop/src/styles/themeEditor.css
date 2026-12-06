@@ -368,3 +368,23 @@ html[data-workspace-accent] :is(.topbar-title, .mobile-top-title, .project-fleet
   margin: var(--space-2) 0;
   color: var(--muted);
 }
+
+.theme-overlays {
+  display: grid;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+.theme-overlay {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: var(--space-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+}
+.theme-overlay-title {
+  font-weight: var(--weight-semibold);
+}
+.theme-overlay .theme-editor-stop[data-unset] input[type="color"] {
+  opacity: 0.35;
+}

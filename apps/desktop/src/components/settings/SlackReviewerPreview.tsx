@@ -3,6 +3,11 @@ import {
   applySlackEmoji,
   formatSlackReviewFindings,
   formatSlackReviewUsage,
+  formatSlackRiskVar,
+  formatSlackSuggestedReviewers,
+  formatSlackTestPlanVar,
+  formatSlackTriageDetail,
+  formatSlackWalkthroughVar,
   renderSlackReviewerStatus,
   reviewPlural,
   slackMrkdwnToMarkdown,
@@ -10,6 +15,8 @@ import {
   slackReviewOutcomesFor,
   type SlackReviewer,
   type SlackReviewOutcome,
+  type SlackReviewTriage,
+  type SlackSuggestReviewersMode,
 } from "@locus/shared";
 import { formatMarkdown } from "@/lib/markdown";
 
@@ -29,13 +36,124 @@ const OUTCOME_CHIPS: Record<SlackReviewOutcome, string> = {
   answered: "Answered",
 };
 
+/** The sample review's findings, in the order the final reply numbers them. */
+const SAMPLE_FINDINGS = [
+  {
+    path: "src/auth/refresh.ts",
+    line: 42,
+    severity: "major" as const,
+    body: "Refresh runs after logout clears the session, so it can mint a token for a signed-out user.",
+  },
+  {
+    path: "src/http/retry.ts",
+    line: 18,
+    severity: "minor" as const,
+    body: "Retries 401s with no backoff.",
+  },
+  {
+    path: "src/http/retry.ts",
+    line: 31,
+    severity: "nit" as const,
+    body: "Name the retry limit.",
+  },
+];
+
+/** Findings the sample reply shows for an outcome. */
+function sampleFindingCount(outcome: SlackReviewOutcome): number {
+  return outcome === "changesRequested" ? 2 : outcome === "commented" ? 3 : 0;
+}
+
+/** One row of the final reply's buttons: a finding's label (none for the footer) and its buttons. */
+export interface SlackPreviewButtonRow {
+  label?: string;
+  buttons: string[];
+}
+
+/**
+ * The buttons the final reply carries with this reviewer's settings, as `buildSlackReviewBlocks`
+ * lays them out: a row per finding and a footer. Empty when it posts text only.
+ */
+export function slackPreviewButtons(
+  reviewer: Pick<
+    SlackReviewer,
+    | "interactiveButtons"
+    | "postAs"
+    | "dismissInThread"
+    | "fixInThread"
+    | "answerQuestions"
+    | "rereviewOnThreadReply"
+  >,
+  outcome: SlackReviewOutcome,
+): SlackPreviewButtonRow[] {
+  if (!reviewer.interactiveButtons || reviewer.postAs !== "bot") return [];
+  if (outcome === "skipped" || outcome === "failed" || outcome === "answered") return [];
+  const perFinding = [
+    "👍",
+    "👎",
+    ...(reviewer.dismissInThread ? ["Dismiss…"] : []),
+    ...(reviewer.fixInThread ? ["🔧 Fix"] : []),
+    ...(reviewer.answerQuestions ? ["Explain"] : []),
+  ];
+  const rows: SlackPreviewButtonRow[] = SAMPLE_FINDINGS.slice(0, sampleFindingCount(outcome)).map(
+    (row, i) => ({
+      label: `#${i + 1} · ${row.severity} · ${row.path}:${row.line}`,
+      buttons: perFinding,
+    }),
+  );
+  rows.push({
+    buttons: [
+      ...(reviewer.rereviewOnThreadReply ? ["Re-review", "Full re-review"] : []),
+      "Stop watching",
+    ],
+  });
+  return rows;
+}
+
+/** Sample triage the preview shows: risk follows the outcome. */
+export function slackPreviewTriage(outcome: SlackReviewOutcome): SlackReviewTriage {
+  return {
+    risk:
+      outcome === "changesRequested"
+        ? { level: "high", reason: "Changes how tokens are refreshed and revoked." }
+        : outcome === "commented"
+          ? { level: "medium", reason: "Touches token refresh and HTTP retries." }
+          : { level: "low", reason: "Small change with tests." },
+    walkthrough: [
+      { path: "src/auth/refresh.ts", note: "Refreshes the access token on a 401." },
+      { path: "src/http/retry.ts", note: "Retries a failed request once after refreshing." },
+    ],
+    testPlan: [
+      "Log out while a refresh is in flight; no new token is issued.",
+      "Unit test: a second 401 after refresh is not retried.",
+    ],
+  };
+}
+
+/** Sample suggested reviewers the preview shows. */
+const PREVIEW_SUGGESTED = [
+  { name: "bob", login: "bob", reason: "owns `src/auth/**`" },
+  { name: "carol", login: "carol", reason: "last changed `retry.ts`" },
+];
+
 /** Values for every template placeholder, as one sample review would fill them. */
 export function slackPreviewVars(
   outcome: SlackReviewOutcome,
   model: { model: string; provider: string },
-  opts: { cloneRepo?: boolean } = {},
+  opts: {
+    cloneRepo?: boolean;
+    /** Off: `{risk}`, `{walkthrough}` and `{testPlan}` are empty, as in a real review. */
+    triage?: boolean;
+    suggestReviewers?: SlackSuggestReviewersMode;
+    /** Slack ids by login, so `mention` shows who would be tagged. */
+    authorSlackIds?: Record<string, string>;
+  } = {},
 ): Record<string, string> {
-  const comments = outcome === "changesRequested" ? 2 : outcome === "commented" ? 3 : 0;
+  const triage = opts.triage === false ? undefined : slackPreviewTriage(outcome);
+  const suggested = PREVIEW_SUGGESTED.map((row) => ({
+    ...row,
+    ...(opts.authorSlackIds?.[row.login] ? { slackId: opts.authorSlackIds[row.login] } : {}),
+  }));
+  const comments = sampleFindingCount(outcome);
   const summary =
     outcome === "changesRequested"
       ? "The refresh endpoint skips the session check, so a revoked token can still mint new ones."
@@ -51,34 +169,20 @@ export function slackPreviewVars(
     files: "6 files (2 generated/lockfile skipped)",
     tokens: "9,840",
     checkout: opts.cloneRepo ? ", with the repo checked out to check callers and tests" : "",
+    // Request options and per-repo settings only show when a request or repo applies them.
+    options: "",
+    config: "",
     comments: reviewPlural(comments, "comment"),
     summary,
     // A first review has no earlier findings; the preview shows the plain reply.
     progress: "",
     findings: formatSlackReviewFindings(
-      [
-        {
-          path: "src/auth/refresh.ts",
-          line: 42,
-          severity: "major" as const,
-          body: "Refresh runs after logout clears the session, so it can mint a token for a signed-out user.",
-        },
-        {
-          path: "src/http/retry.ts",
-          line: 18,
-          severity: "minor" as const,
-          body: "Retries 401s with no backoff.",
-        },
-        {
-          path: "src/http/retry.ts",
-          line: 31,
-          severity: "nit" as const,
-          body: "Name the retry limit.",
-        },
-      ]
-        .slice(0, comments)
-        .map((row, i) => ({ ...row, id: i + 1 })),
+      SAMPLE_FINDINGS.slice(0, comments).map((row, i) => ({ ...row, id: i + 1 })),
     ),
+    risk: formatSlackRiskVar(triage),
+    walkthrough: formatSlackWalkthroughVar(triage),
+    testPlan: formatSlackTestPlanVar(triage),
+    reviewers: formatSlackSuggestedReviewers(suggested, opts.suggestReviewers ?? "names"),
     ahead: "1 review",
     dismissed: "#2 (`src/http/retry.ts:18`)",
     part: "2 of 4",
@@ -120,6 +224,8 @@ function PreviewMessage(props: {
   you?: boolean;
   app?: boolean;
   reactions?: string[];
+  /** Block Kit buttons under the text, drawn inert. */
+  buttons?: SlackPreviewButtonRow[];
   testId?: string;
 }) {
   return (
@@ -141,6 +247,24 @@ function PreviewMessage(props: {
           className="slack-md pr-md"
           dangerouslySetInnerHTML={{ __html: slackPreviewHtml(props.text) }}
         />
+        {props.buttons?.length ? (
+          <div className="slack-reviewer-preview-blocks" aria-label="Buttons on the reply">
+            {props.buttons.map((row, i) => (
+              <div key={row.label ?? `footer-${i}`} className="slack-reviewer-preview-block">
+                {row.label ? (
+                  <div className="slack-reviewer-preview-block-label">{row.label}</div>
+                ) : null}
+                <div className="slack-reviewer-preview-block-buttons">
+                  {row.buttons.map((name) => (
+                    <span key={name} className="slack-reviewer-preview-button">
+                      {name}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : null}
         {props.reactions?.length ? (
           <div className="slack-reactions">
             {props.reactions.map((name) => (
@@ -182,9 +306,19 @@ export function SlackReviewerPreview(props: {
     shown !== "failed"
       ? "*@alice* "
       : "";
-  const vars = slackPreviewVars(shown, props.model, { cloneRepo: reviewer.cloneRepo });
+  const vars = slackPreviewVars(shown, props.model, {
+    cloneRepo: reviewer.cloneRepo,
+    triage: reviewer.triage,
+    suggestReviewers: reviewer.suggestReviewers,
+    authorSlackIds: reviewer.authorSlackIds,
+  });
+  // `triageDetail`: walkthrough and test plan follow the final reply in their own message.
+  const detail =
+    reviewer.triage && reviewer.triageDetail && shown !== "skipped" && shown !== "failed"
+      ? formatSlackTriageDetail(slackPreviewTriage(shown))
+      : "";
   // Skips are decided before the review starts, so they post no "started" line.
-  const replies: Array<{ key: string; text: string }> = [
+  const replies: Array<{ key: string; text: string; buttons?: SlackPreviewButtonRow[] }> = [
     ...(shown === "skipped"
       ? []
       : [
@@ -196,7 +330,9 @@ export function SlackReviewerPreview(props: {
     {
       key: shown,
       text: `${mention}${renderSlackReviewerStatus(reviewer.status[shown], SLACK_PREVIEW_PR, vars)}`,
+      buttons: slackPreviewButtons(reviewer, shown),
     },
+    ...(detail ? [{ key: "triage-detail", text: detail }] : []),
   ];
   const asMe = reviewer.postAs === "user";
   const replyName = asMe ? props.me?.name || "You" : "Locus";
@@ -252,6 +388,7 @@ export function SlackReviewerPreview(props: {
             you={asMe}
             app={!asMe}
             text={reply.text}
+            buttons={reply.buttons}
             testId={`slack-reviewer-preview-reply-${reply.key}`}
           />
         ))}
@@ -260,6 +397,9 @@ export function SlackReviewerPreview(props: {
         Sample PR and numbers. Real replies carry each review&apos;s model, files, findings, and
         usage.
         {reviewer.reactions ? " Reactions use your Slack account." : ""}
+        {reviewer.interactiveButtons && reviewer.postAs === "user"
+          ? " Buttons are only added to bot posts."
+          : ""}
       </p>
     </div>
   );

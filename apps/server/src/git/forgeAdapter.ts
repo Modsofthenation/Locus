@@ -5,6 +5,8 @@ import type {
   IssueDetail,
   IssueListState,
   IssueRef,
+  PullComment,
+  PullCommit,
   PullFile,
   PullListState,
   PullRequestDetail,
@@ -34,7 +36,10 @@ export interface PostIssueCommentInput {
 
 export interface ReviewCommentInput {
   path: string;
+  /** The commented line, or the last line of a range. */
   line: number;
+  /** First line of a multi-line comment, below `line`. Forges without ranges comment on `line`. */
+  startLine?: number;
   body: string;
   side?: "LEFT" | "RIGHT";
 }
@@ -66,6 +71,20 @@ export interface CommitFileInput {
 /** Largest file `readFile` returns; bigger files read as undefined. */
 export const READ_FILE_MAX_BYTES = 256 * 1024;
 
+/**
+ * What the benchmark builds a case from (`reviewHistory`): a PR's inline review comments with the
+ * commit each was made on (`commitId`) and its line there (`originalLine`), and its commits oldest
+ * first with their parents.
+ */
+export interface PullReviewHistory {
+  title?: string;
+  author?: string;
+  comments: PullComment[];
+  commits: PullCommit[];
+  /** The PR's base commit when the oldest commit's parent isn't known (a long commit list). */
+  baseSha?: string;
+}
+
 /** First comment of a review thread, as `resolveReviewThreads` shows it to `pick`. */
 export interface ReviewThreadInfo {
   path?: string;
@@ -73,6 +92,21 @@ export interface ReviewThreadInfo {
   body: string;
   author?: string;
 }
+
+/** An inline review comment with the 👍 / 👎 reactions on it, for `reviewCommentReactions`. */
+export interface ReviewCommentReactions {
+  commentId: string;
+  body: string;
+  path?: string;
+  line?: number;
+  author?: string;
+  /** Commit the comment was posted on (GitHub `original_commit_id`, GitLab `position.head_sha`). */
+  commitId?: string;
+  reactions: Array<{ user: string; vote: "up" | "down"; bot?: boolean }>;
+}
+
+/** Inline comments whose reactions `reviewCommentReactions` reads at most, per call. */
+export const REVIEW_COMMENT_REACTIONS_MAX = 20;
 
 export interface ForgeAdapter {
   listRepos(account: GitForgeAccount): Promise<ForgeRepoHint[]>;
@@ -167,6 +201,16 @@ export interface ForgeAdapter {
     head: string,
   ): Promise<PullFile[] | undefined>;
   /**
+   * Commits on branch `ref` from `since` to `until` (ISO times), oldest first, at most `max`
+   * (one page). Optional: GitHub. Benchmark builds read reverts and fixes of a merged PR here.
+   */
+  listCommits?(
+    account: GitForgeAccount,
+    owner: string,
+    repo: string,
+    input: { ref: string; since: string; until?: string; max: number },
+  ): Promise<PullCommit[]>;
+  /**
    * Text of one file at a ref, or undefined when it doesn't exist or exceeds
    * `READ_FILE_MAX_BYTES`. Optional: GitHub-compatible forges, GitLab, Bitbucket.
    */
@@ -189,8 +233,21 @@ export interface ForgeAdapter {
     pick: (thread: ReviewThreadInfo) => boolean,
   ): Promise<number>;
   /**
+   * 👍 / 👎 reactions on the inline review comments of a pull that `pick` selects (at most
+   * `REVIEW_COMMENT_REACTIONS_MAX`). Optional: GitHub (comment reactions) and GitLab (award emoji
+   * on notes).
+   */
+  reviewCommentReactions?(
+    account: GitForgeAccount,
+    owner: string,
+    repo: string,
+    number: number,
+    pick: (comment: ReviewThreadInfo) => boolean,
+  ): Promise<ReviewCommentReactions[]>;
+  /**
    * Create `branch` from `base` and commit one file (created or replaced) on it. Optional:
-   * GitHub and GitLab. Throws on failure, including when the branch already exists.
+   * GitHub, GitLab, Gitea / Forgejo and Bitbucket. Throws on failure, including when the branch
+   * already exists.
    */
   commitFileToNewBranch?(
     account: GitForgeAccount,
@@ -198,6 +255,16 @@ export interface ForgeAdapter {
     repo: string,
     input: CommitFileInput,
   ): Promise<void>;
+  /**
+   * Inline review comments pinned to commits, and commits with parents, for building benchmark
+   * cases from history. Optional: GitHub and GitLab.
+   */
+  reviewHistory?(
+    account: GitForgeAccount,
+    owner: string,
+    repo: string,
+    number: number,
+  ): Promise<PullReviewHistory>;
   /** CI jobs / check runs for a pull head. Forges without it fall back to `getPull().checks`. */
   listCheckRuns?(
     account: GitForgeAccount,

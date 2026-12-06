@@ -6,6 +6,7 @@ import {
   DEFAULT_DOCKER_IMAGE,
   formatSlackExcerpt,
   formatSlackRunPrompt,
+  resolveSlackRunRepo,
   isSlackChannelMessage,
   isSlackPrivateFileUrl,
   isSlackStopText,
@@ -17,6 +18,8 @@ import {
   slackChannelAllowed,
   slackClientReady,
   slackThreadTs,
+  isSlackReviewerActionId,
+  type SlackReviewerActionEvent,
   type IntegrationAccount,
   type SlackPostAs,
   type SlackPostMetadata,
@@ -34,7 +37,7 @@ import {
 import type { Hub } from "../core/hub.js";
 import type { SessionService } from "../session/sessions.js";
 import type { BrainService } from "../brain/brain.js";
-import { SlackApi } from "./slackApi.js";
+import { SlackApi, type SlackTokenProbe } from "./slackApi.js";
 import { SlackCache } from "./slackCache.js";
 import { SlackSocket, type SlackSocketConnect, type SlackSocketEnvelope } from "./slackSocket.js";
 import type { JsonStore } from "../core/store.js";
@@ -54,6 +57,7 @@ export class SlackGateway {
   private users = new Map<string, { at: number; rows: SlackMember[] }>();
   private readonly historyRefresh = new Map<string, Promise<void>>();
   private readonly messageListeners = new Set<(event: SlackMessageEvent) => void>();
+  private readonly reviewerActionListeners = new Set<(event: SlackReviewerActionEvent) => void>();
 
   constructor(
     private readonly store: JsonStore,
@@ -229,6 +233,22 @@ export class SlackGateway {
     this.assertChannelAllowed(account, channelId);
     const rows = await this.api.history(account, channelId, opts);
     return rows.map(rewriteSlackMessageMedia);
+  }
+
+  /**
+   * For the reviewer health check: the user and (when stored) bot token's scopes and channel
+   * membership. Empty when Slack isn't signed in. Never throws.
+   */
+  async reviewerProbe(
+    channelId: string,
+  ): Promise<{ user?: SlackTokenProbe; bot?: SlackTokenProbe }> {
+    const account = await this.account();
+    if (!account) return {};
+    const [user, bot] = await Promise.all([
+      this.api.probeChannel(account, channelId, "user"),
+      slackBotReady(account) ? this.api.probeChannel(account, channelId, "bot") : undefined,
+    ]);
+    return { user, ...(bot ? { bot } : {}) };
   }
 
   async replies(channelId: string, ts: string): Promise<SlackMessage[]> {
@@ -474,14 +494,21 @@ export class SlackGateway {
           .filter(Boolean)
           .join("\n\n")
       : instruction;
+    // Attach the repo the PR link points at, so git_pr_get / git_pr_review can resolve it.
+    const repos = await this.store.loadRepos();
+    const target = resolveSlackRunRepo({
+      instruction,
+      thread: excerpt,
+      repos,
+      defaultRepoId: account.defaultRepoId,
+    });
+    const targetUrl = target.repoId
+      ? repos.find((row) => row.id === target.repoId)?.checkout.url
+      : target.repo?.url;
     let orient = "";
     if (this.brain) {
       try {
-        const repoUrl = account.defaultRepoId
-          ? (await this.store.loadRepos()).find((row) => row.id === account.defaultRepoId)?.checkout
-              .url
-          : undefined;
-        orient = await this.brain.orient(repoUrl);
+        orient = await this.brain.orient(targetUrl);
       } catch {
         orient = "";
       }
@@ -506,6 +533,9 @@ export class SlackGateway {
         if (provider.id !== existing.providerId || model !== existing.model) {
           await this.sessions.patchMeta(existing.id, { providerId: provider.id, model });
         }
+      }
+      if (!existing.repo?.url && targetUrl) {
+        await this.sessions.attachRepoIfMissing(existing.id, target);
       }
       await this.sessions.sendChat(existing.id, prompt);
       this.hub?.broadcast({
@@ -543,7 +573,8 @@ export class SlackGateway {
       allowedTools: recipe?.allowedTools,
       providerId: provider.id,
       model,
-      repoId: account.defaultRepoId,
+      repoId: target.repoId,
+      repo: target.repo,
       startVm: true,
       prompt,
       slack: {
@@ -570,6 +601,77 @@ export class SlackGateway {
   onChannelMessage(listener: (event: SlackMessageEvent) => void): () => void {
     this.messageListeners.add(listener);
     return () => this.messageListeners.delete(listener);
+  }
+
+  /**
+   * Clicks on Slack PR reviewer buttons (`block_actions` whose action id starts with
+   * `SLACK_REVIEWER_ACTION_PREFIX`), as Socket Mode delivers them. Returns an unsubscribe.
+   */
+  onReviewerAction(listener: (event: SlackReviewerActionEvent) => void): () => void {
+    this.reviewerActionListeners.add(listener);
+    return () => this.reviewerActionListeners.delete(listener);
+  }
+
+  /** Hand a reviewer button click to the reviewer service, with a way to answer only the clicker. */
+  private routeReviewerAction(payload: Record<string, unknown>): void {
+    const action = (
+      payload.actions as
+        | Array<{
+            action_id?: string;
+            value?: string;
+            block_id?: string;
+            action_ts?: string;
+            selected_option?: { value?: string };
+          }>
+        | undefined
+    )?.[0];
+    const user = payload.user as { id?: string; username?: string; name?: string } | undefined;
+    const channel = payload.channel as { id?: string } | undefined;
+    const container = payload.container as
+      { message_ts?: string; thread_ts?: string; channel_id?: string } | undefined;
+    const message = payload.message as { ts?: string; thread_ts?: string } | undefined;
+    const channelId = channel?.id ?? container?.channel_id ?? "";
+    if (!action?.action_id || !user?.id || !channelId) return;
+    const responseUrl = payloadString(payload.response_url);
+    const event: SlackReviewerActionEvent = {
+      actionId: action.action_id,
+      value: action.selected_option?.value ?? action.value,
+      ...(action.block_id ? { blockId: action.block_id } : {}),
+      userId: user.id,
+      ...(user.username || user.name ? { userName: user.username ?? user.name } : {}),
+      channelId,
+      ...(message?.ts || container?.message_ts
+        ? { messageTs: message?.ts ?? container?.message_ts }
+        : {}),
+      ...(message?.thread_ts || container?.thread_ts
+        ? { threadTs: message?.thread_ts ?? container?.thread_ts }
+        : {}),
+      ...(action.action_ts ? { actionTs: action.action_ts } : {}),
+      // Only Slack's own hook host: the URL comes from Slack, but never post anywhere else.
+      ...(responseUrl && /^https:\/\/hooks\.slack\.com\//.test(responseUrl)
+        ? {
+            respond: async (text: string) => {
+              const res = await this.fetchFn(responseUrl, {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({
+                  response_type: "ephemeral",
+                  replace_original: false,
+                  text,
+                }),
+              });
+              if (!res.ok) throw new Error(`Slack response_url ${res.status}`);
+            },
+          }
+        : {}),
+    };
+    for (const listener of this.reviewerActionListeners) {
+      try {
+        listener(event);
+      } catch {
+        /* a listener's failure must not stop the others */
+      }
+    }
   }
 
   private async onEnvelope(envelope: SlackSocketEnvelope): Promise<void> {
@@ -609,6 +711,11 @@ export class SlackGateway {
       return;
     }
     if (type === "block_actions") {
+      const first = (payload.actions as Array<{ action_id?: string }> | undefined)?.[0];
+      if (isSlackReviewerActionId(first?.action_id)) {
+        this.routeReviewerAction(payload);
+        return;
+      }
       const action = (
         payload.actions as Array<{ action_id?: string; value?: string }> | undefined
       )?.[0];

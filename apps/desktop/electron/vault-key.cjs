@@ -15,12 +15,25 @@ async function wrapMasterKey(safeStorage, opts = {}) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const wrapped = join(dir, "master.key.safe");
   const raw = join(dir, "master.key");
+  const next = join(dir, "master.key.next");
   try {
+    // Settings → Advanced → Rotate master key leaves the new key here for us to wrap.
+    if (existsSync(next)) {
+      const key = readFileSync(next, "utf8").trim();
+      if (/^[0-9a-fA-F]{64}$/.test(key)) {
+        await writeWrapped(safeStorage, wrapped, key);
+        // A kept plaintext key (dev builds) would still hold the old, replaced key.
+        if (existsSync(raw)) writeFileSync(raw, `${key}\n`, { encoding: "utf8", mode: 0o600 });
+        unlinkSync(next);
+        unlinkPlaintextKey(raw, opts.unlinkPlaintext);
+        return keyEnv(key);
+      }
+    }
     if (existsSync(wrapped)) {
       const { key, shouldReEncrypt } = await decrypt(safeStorage, readFileSync(wrapped));
       if (shouldReEncrypt) await writeWrapped(safeStorage, wrapped, key);
       unlinkPlaintextKey(raw, opts.unlinkPlaintext);
-      return { LOCUS_MASTER_KEY: key };
+      return keyEnv(key);
     }
     let key;
     if (existsSync(raw)) {
@@ -31,10 +44,15 @@ async function wrapMasterKey(safeStorage, opts = {}) {
     }
     await writeWrapped(safeStorage, wrapped, key);
     unlinkPlaintextKey(raw, opts.unlinkPlaintext);
-    return { LOCUS_MASTER_KEY: key };
+    return keyEnv(key);
   } catch {
     return {};
   }
+}
+
+/** The server rotates a safeStorage key by handing the new one back through master.key.next. */
+function keyEnv(key) {
+  return { LOCUS_MASTER_KEY: key, LOCUS_MASTER_KEY_SOURCE: "safeStorage" };
 }
 
 // Electron deprecated the synchronous safeStorage calls; use the async API.

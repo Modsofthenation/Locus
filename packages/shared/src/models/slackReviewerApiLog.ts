@@ -5,7 +5,7 @@
  */
 
 /** Which loop made the call. Calls made outside a poll (by a running review or answer) are `review`. */
-export type SlackReviewerApiPhase = "channel" | "threads" | "autoReview" | "review";
+export type SlackReviewerApiPhase = "channel" | "threads" | "autoReview" | "digest" | "review";
 
 /** One Slack or forge call, as `GET /api/slack/reviewers/logs` returns it. */
 export interface SlackReviewerApiLogEntry {
@@ -62,6 +62,7 @@ export const SLACK_REVIEWER_API_ENDPOINTS: Record<string, string> = {
   "forge.listBranches": "GET branches",
   "forge.createPull": "POST pull",
   "forge.commitFileToNewBranch": "commit file",
+  "forge.reviewHistory": "GET review comments + commits",
 };
 
 const SECRET_KEY = /token|secret|password|authorization|cookie|apikey|api_key|credential/i;

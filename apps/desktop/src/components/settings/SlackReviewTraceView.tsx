@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 import {
+  exportSlackReviewTrace,
   summarizeSlackReviewTrace,
+  type SlackReviewTraceExportFormat,
   type SlackReviewTrace,
   type SlackReviewTraceStep,
 } from "@locus/shared";
 import { api } from "@/lib/api";
+import { downloadTextFile } from "@/lib/chatExport";
 import { InlineError } from "@/components/layout/Skeleton";
 
 /** How often a live trace (run still going) is fetched again. */
@@ -72,6 +75,18 @@ export function SlackReviewTraceView(props: { traceId: string }) {
     );
   }
   const counts = summarizeSlackReviewTrace(trace);
+  // Fetch again first so a live run exports every step it has so far, not the last poll's.
+  const saveTrace = async (format: SlackReviewTraceExportFormat) => {
+    let latest = trace;
+    try {
+      latest = await api.slackReviewerTrace(props.traceId);
+      setTrace(latest);
+    } catch {
+      // Export what is on screen.
+    }
+    const file = exportSlackReviewTrace(latest, format);
+    downloadTextFile(file.contents, file.filename, file.mime);
+  };
   return (
     <div className="slack-reviewer-trace" data-testid="slack-reviewer-trace">
       <p className="slack-reviewer-trace-summary">
@@ -86,6 +101,25 @@ export function SlackReviewTraceView(props: { traceId: string }) {
           .filter(Boolean)
           .join(" · ")}
       </p>
+      <div className="slack-reviewer-trace-export" role="group" aria-label="Export trace">
+        <button
+          type="button"
+          className="btn small ghost"
+          data-testid="slack-reviewer-trace-export-md"
+          onClick={() => void saveTrace("markdown")}
+          title={live ? "Saves the steps so far; the run is still going" : undefined}
+        >
+          Export Markdown
+        </button>
+        <button
+          type="button"
+          className="btn small ghost"
+          data-testid="slack-reviewer-trace-export-json"
+          onClick={() => void saveTrace("json")}
+        >
+          Export JSON
+        </button>
+      </div>
       {trace.steps.length === 0 ? (
         <p className="hint">Nothing traced yet.</p>
       ) : (

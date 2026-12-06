@@ -14,6 +14,7 @@ const PHASE_LABEL: Record<SlackReviewerApiPhase, string> = {
   channel: "Channel poll",
   threads: "Thread poll",
   autoReview: "Auto-review poll",
+  digest: "Digest and nudges",
   review: "Review",
 };
 

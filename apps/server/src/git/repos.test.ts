@@ -226,6 +226,62 @@ describe("repos api", () => {
     expect(prBody.output).toMatch(/No repository is attached/i);
   });
 
+  it("resolves git_pr_get pull_url against a linked repo when the session has none", async () => {
+    const calls: string[] = [];
+    const fetchFn: typeof fetch = async (input) => {
+      calls.push(String(input));
+      return json({});
+    };
+    const ctx = await setup(fetchFn);
+    cleanup.push(ctx.dir);
+    const config = await ctx.store.loadConfig();
+    config.forges = config.forges.map((row) =>
+      row.kind === "bitbucket" ? { ...row, token: "bb", username: "me" } : row,
+    );
+    await ctx.store.saveConfig(config);
+    const created = await ctx.app.request("/api/sessions", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        os: "ubuntu",
+        templateId: config.templates[0]!.id,
+        providerId: config.providers[0]!.id,
+        model: config.providers[0]!.defaultModel,
+        startVm: false,
+      }),
+    });
+    const session = (await created.json()) as { id: string };
+    const tool = async (args: Record<string, unknown>) => {
+      const res = await ctx.app.request(`/api/sessions/${session.id}/tools`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: "git_pr_get", args }),
+      });
+      return (await res.json()) as { output: string };
+    };
+
+    const unlinked = await tool({
+      pull_url: "https://bitbucket.org/acme/mobile/pull-requests/7",
+      include: ["summary"],
+    });
+    expect(unlinked.output).toMatch(/not linked in Settings → Repos/);
+    expect(calls).toHaveLength(0);
+
+    await ctx.app.request("/api/repos", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ url: "https://bitbucket.org/acme/mobile" }),
+    });
+    const linked = await tool({
+      pull_url: "https://bitbucket.org/acme/mobile/pull-requests/7",
+      include: ["summary"],
+    });
+    expect(linked.output).not.toMatch(/No repository is attached/);
+    expect(calls.some((url) => url.includes("/repositories/acme/mobile/pullrequests/7"))).toBe(
+      true,
+    );
+  });
+
   it("uses the origin of a host folder that already holds a clone for forge tools", async () => {
     const calls: string[] = [];
     const fetchFn: typeof fetch = async (input) => {

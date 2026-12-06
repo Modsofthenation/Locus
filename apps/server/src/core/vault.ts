@@ -54,6 +54,17 @@ export function emptySecrets(): SecretBundle {
   };
 }
 
+let keyEpoch = 0;
+
+/** Bumped when the master key is rotated, so callers that cache the key reload it. */
+export function masterKeyEpoch(): number {
+  return keyEpoch;
+}
+
+export function bumpMasterKeyEpoch(): void {
+  keyEpoch += 1;
+}
+
 export async function loadOrCreateMasterKey(dataDir: string): Promise<Buffer> {
   await mkdir(dataDir, { recursive: true, mode: 0o700 });
   const fromEnv = process.env.LOCUS_MASTER_KEY?.trim();

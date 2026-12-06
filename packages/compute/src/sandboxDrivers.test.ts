@@ -118,6 +118,22 @@ function pages<T>(items: T[]) {
   };
 }
 
+it("checks the consumer key for a public release template through the sandbox API", async () => {
+  const release = { ...profile, template: "locus/locus-worker-v0-30-0" };
+  mock.e2bList.mockReturnValueOnce(pages([]));
+  await sandboxDrivers.e2b.verify(worker("e2b"), release);
+  expect(mock.e2bList).toHaveBeenCalledWith(
+    expect.objectContaining({
+      apiKey: "provider-key",
+      limit: 1,
+    }),
+  );
+  mock.e2bList.mockReturnValueOnce({
+    nextItems: vi.fn().mockRejectedValue(new Error("Forbidden")),
+  });
+  await expect(sandboxDrivers.e2b.verify(worker("e2b"), release)).rejects.toThrow("Forbidden");
+});
+
 describe("managed sandbox provider contracts", () => {
   beforeEach(() => vi.resetAllMocks());
 

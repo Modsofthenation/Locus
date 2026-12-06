@@ -61,6 +61,27 @@ export class FargateComputeBackend implements ComputeBackend {
     return quoteCloudSize(backend, size, "Fargate");
   }
 
+  async verify(backend: WorkerBackend): Promise<void> {
+    const [result] = await Promise.all([
+      this.ecs<{ taskDefinition?: { containerDefinitions?: { name?: string }[] } }>(
+        backend,
+        "DescribeTaskDefinition",
+        { taskDefinition: backend.taskDefinition },
+      ),
+      this.ecs(backend, "ListTasks", {
+        cluster: backend.cluster || DEFAULT_FARGATE_CLUSTER,
+        maxResults: 1,
+      }),
+    ]);
+    if (
+      !result.taskDefinition?.containerDefinitions?.some(
+        (entry) => entry.name === FARGATE_WORKER_CONTAINER,
+      )
+    ) {
+      throw new Error("The task definition needs a container named worker");
+    }
+  }
+
   async provision(req: ProvisionRequest): Promise<ComputeHandle> {
     const quoted = this.quote(req.backend, req.size);
     const resources = fargateResources(quoted.size);
@@ -340,10 +361,63 @@ export class FargateComputeBackend implements ComputeBackend {
       });
       const stopped = stoppedReasonFrom(described);
       if (stopped) throw new Error(`Fargate task stopped before it was reachable: ${stopped}`);
-      const ip = workerIpFrom(described);
-      if (ip) return ip;
+      const network = workerNetworkFrom(described);
+      if (network.publicIp) return network.publicIp;
+      if (!backend.fargatePublicIp && network.privateIp) return network.privateIp;
+      if (backend.fargatePublicIp && network.eni) {
+        const ip = await this.describePublicIp(backend, network.eni);
+        if (ip) return ip;
+      }
     }
-    throw new Error("Fargate task did not get an ENI address within 3 minutes");
+    throw new Error(
+      backend.fargatePublicIp
+        ? "Fargate task did not get a public IPv4 address within 3 minutes"
+        : "Fargate task did not get an ENI address within 3 minutes",
+    );
+  }
+
+  private async describePublicIp(backend: WorkerBackend, eni: string): Promise<string | undefined> {
+    const { region, accessKeyId, token: secret } = backend;
+    if (!region || !accessKeyId || !secret)
+      throw new Error("Fargate workers need an AWS access key");
+    const url = resolveAwsServiceUrl({ service: "ec2", region });
+    const payload = new URLSearchParams({
+      Action: "DescribeNetworkInterfaces",
+      Version: "2016-11-15",
+      "NetworkInterfaceId.1": eni,
+    }).toString();
+    const headers = signAwsV4({
+      method: "POST",
+      url,
+      region,
+      service: "ec2",
+      payload,
+      accessKeyId,
+      secret,
+      extra: { "content-type": "application/x-www-form-urlencoded; charset=utf-8" },
+    });
+    const response = await this.fetchFn(url, {
+      method: "POST",
+      headers,
+      body: payload,
+      redirect: "error",
+      signal: AbortSignal.timeout(15_000),
+    });
+    const xml = await response.text();
+    if (!response.ok) {
+      if (
+        response.status === 400 &&
+        xml.includes("<Code>InvalidNetworkInterfaceID.NotFound</Code>")
+      ) {
+        return undefined;
+      }
+      throw new Error(
+        `Fargate public address lookup failed (HTTP ${response.status}). Check ec2:DescribeNetworkInterfaces access.`,
+      );
+    }
+    const association = /<association>([\s\S]*?)<\/association>/.exec(xml)?.[1];
+    const publicIp = association && /<publicIp>([^<]+)<\/publicIp>/.exec(association)?.[1];
+    return publicIp && isIP(publicIp) === 4 ? publicIp : undefined;
   }
 
   private async ecs<T>(
@@ -451,26 +525,31 @@ function stoppedReasonFrom(body: Record<string, unknown>): string | undefined {
   return [stopped, containerReason].filter(Boolean).join(" — ") || "task stopped";
 }
 
-function workerIpFrom(body: Record<string, unknown>): string | undefined {
+function workerNetworkFrom(body: Record<string, unknown>): {
+  eni?: string;
+  publicIp?: string;
+  privateIp?: string;
+} {
   const tasks = body.tasks;
-  if (!Array.isArray(tasks) || !tasks[0] || typeof tasks[0] !== "object") return undefined;
+  if (!Array.isArray(tasks) || !tasks[0] || typeof tasks[0] !== "object") return {};
   const attachments = (tasks[0] as { attachments?: unknown }).attachments;
-  if (!Array.isArray(attachments)) return undefined;
-  let privateIp: string | undefined;
+  if (!Array.isArray(attachments)) return {};
+  const network: ReturnType<typeof workerNetworkFrom> = {};
   for (const row of attachments) {
     if (!row || typeof row !== "object") continue;
     const details = (row as { details?: unknown }).details;
     if (!Array.isArray(details)) continue;
     for (const detail of details) {
       if (!detail || typeof detail !== "object") continue;
-      const name = (detail as { name?: unknown }).name;
-      const value = (detail as { value?: unknown }).value;
-      if (typeof value !== "string" || isIP(value) !== 4) continue;
-      if (name === "publicIPv4Address") return value;
-      if (name === "privateIPv4Address") privateIp = value;
+      const { name, value } = detail as { name?: unknown; value?: unknown };
+      if (typeof value !== "string") continue;
+      if (name === "networkInterfaceId" && /^eni-[a-f0-9]+$/.test(value)) network.eni = value;
+      if (isIP(value) !== 4) continue;
+      if (name === "publicIPv4Address") network.publicIp = value;
+      if (name === "privateIPv4Address") network.privateIp = value;
     }
   }
-  return privateIp;
+  return network;
 }
 
 function ecsError(text: string, action: string, status: number): string {

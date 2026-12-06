@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, open, readdir, realpath, rm, stat } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
+  SLACK_REVIEW_HISTORY_FORMAT,
   forgeWebOrigin,
   gitHttpsAuthUser,
   pullHeadRefspec,
@@ -10,19 +11,50 @@ import {
   type ForgeKind,
   type GitForgeAccount,
   type ParsedPullUrl,
+  type SlackReviewDiagnostic,
 } from "@locus/shared";
+import {
+  REVIEW_LSP_TOOL_NAMES,
+  ReviewLanguageServers,
+  type ReviewLanguageServersOptions,
+} from "./reviewLanguageServers.js";
+import { REVIEW_HISTORY_TOOL_NAMES, ReviewHistory } from "./reviewHistory.js";
+import { REVIEW_SYMBOL_TOOL_NAMES, ReviewSymbols, SYMBOL_INDEX_PREFIX } from "./reviewSymbols.js";
 
 /**
  * A shallow, read-only clone of a PR's head commit that a Slack review can look around in.
- * The model gets `read_file`, `list_dir`, `find_files` and `grep` over it; nothing in it runs.
+ * The model gets `read_file`, `list_dir`, `find_files` and `grep` over it, plus
+ * `find_definition` / `find_references` (a symbol index) and `git_log` / `git_blame` (history,
+ * fetched on first use); nothing in it runs.
  */
 export interface ReviewCheckout {
   dir: string;
   /** Commit checked out. Normally the PR head SHA the diff came from. */
   sha: string;
-  run(name: string, args: Record<string, unknown>): Promise<{ ok: boolean; output: string }>;
+  /** `note`: something the trace should say, e.g. that history was fetched for this call. */
+  run(
+    name: string,
+    args: Record<string, unknown>,
+  ): Promise<{ ok: boolean; output: string; note?: string }>;
   dispose(): Promise<void>;
+  /**
+   * Recent commits that touched `paths` on the base branch, as `git log` prints them with
+   * `SLACK_REVIEW_HISTORY_FORMAT` and `--name-only`, for suggested reviewers. Fetches the base
+   * branch at a modest depth first; falls back to the clone's own (shallow) history. Optional:
+   * clones made elsewhere (tests) may not have it.
+   */
+  history?(paths: string[], opts: { baseRef?: string }): Promise<string>;
+  /**
+   * With `languageServers`: language-server diagnostics on the lines the PR added, computed once,
+   * for the double-check. Absent when no language servers were asked for.
+   */
+  diagnostics?(): Promise<SlackReviewDiagnostic[]>;
+  /** With `languageServers`: what the usage line should say (e.g. no sandbox), if anything. */
+  languageServerNote?(): string | undefined;
 }
+
+/** `languageServers` for a clone: everything but the clone and its index, which it makes. */
+export type ReviewCheckoutLanguageServers = Omit<ReviewLanguageServersOptions, "root" | "symbols">;
 
 export interface ReviewCheckoutInput {
   /** Folder that holds every review clone (`<dataDir>/slack-reviewers/checkouts`). */
@@ -33,6 +65,10 @@ export interface ReviewCheckoutInput {
   /** PR source branch. Fetched when neither the SHA nor the forge's PR ref can be. */
   headRef?: string;
   signal?: AbortSignal;
+  /** Commits `git_log` / `git_blame` may fetch behind the head on first use. Default 200. */
+  historyDepth?: number;
+  /** Start language servers for the symbol tools and `diagnostics` on first use. */
+  languageServers?: ReviewCheckoutLanguageServers;
 }
 
 const CLONE_TIMEOUT_MS = 180_000;
@@ -62,7 +98,10 @@ export async function sweepReviewCheckouts(
   }
   let removed = 0;
   for (const entry of entries) {
-    if (!entry.isDirectory() || !entry.name.startsWith(CHECKOUT_PREFIX)) continue;
+    // Clones, and the symbol indexes cached per repo and commit beside them.
+    const clone = entry.isDirectory() && entry.name.startsWith(CHECKOUT_PREFIX);
+    const index = entry.isFile() && entry.name.startsWith(SYMBOL_INDEX_PREFIX);
+    if (!clone && !index) continue;
     const path = join(parentDir, entry.name);
     try {
       const info = await stat(path);
@@ -85,7 +124,7 @@ const FIND_MAX = 200;
 const GREP_MAX = 150;
 const GREP_LINE_MAX = 300;
 
-function gitEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+export function gitEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
   return {
     ...process.env,
     GIT_TERMINAL_PROMPT: "0",
@@ -99,7 +138,7 @@ function gitEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
   };
 }
 
-function git(
+export function git(
   args: string[],
   opts: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number; signal?: AbortSignal } = {},
 ): Promise<{ code: number; stdout: string; stderr: string }> {
@@ -191,6 +230,11 @@ const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
 const SHORT_SHA = /^[0-9a-f]{7,64}$/i;
 /** How far back a branch fetch looks for the PR head when the branch has moved past it. */
 const BRANCH_DEEPEN = 50;
+/** Base-branch commits fetched for suggested reviewers, and how many of them are read. */
+const HISTORY_DEPTH = 100;
+const HISTORY_COMMITS = 200;
+const HISTORY_PATHS = 100;
+const HISTORY_TIMEOUT_MS = 30_000;
 
 /** A branch name that is safe as `refs/heads/<name>` in a fetch refspec, or undefined. */
 export function safeBranchName(raw?: string): string | undefined {
@@ -300,11 +344,82 @@ export async function cloneReviewCheckout(input: ReviewCheckoutInput): Promise<R
     await gitOk(["-c", "advice.detachedHead=false", "checkout", "-q", "--detach", target], opts);
     const sha = (await gitOk(["rev-parse", "HEAD"], opts)).trim();
     const root = await realpath(dir);
+    const history = async (paths: string[], hopts: { baseRef?: string }) => {
+      const quick = { ...opts, timeoutMs: HISTORY_TIMEOUT_MS };
+      const base = safeBranchName(hopts.baseRef);
+      let rev = "HEAD";
+      if (base) {
+        const res = await git(
+          [
+            "fetch",
+            "-q",
+            "--depth",
+            String(HISTORY_DEPTH),
+            "--no-tags",
+            "--no-recurse-submodules",
+            "origin",
+            `refs/heads/${base}`,
+          ],
+          quick,
+        ).catch(() => undefined);
+        if (res?.code === 0) rev = "FETCH_HEAD";
+      }
+      const list = paths.filter((path) => path && !path.startsWith("-")).slice(0, HISTORY_PATHS);
+      const res = await git(
+        [
+          "log",
+          "--no-merges",
+          "-n",
+          String(HISTORY_COMMITS),
+          `--format=${SLACK_REVIEW_HISTORY_FORMAT}`,
+          "--name-only",
+          rev,
+          "--",
+          ...list,
+        ],
+        quick,
+      );
+      return res.code === 0 ? res.stdout : "";
+    };
+    // History is fetched only when the model first asks for it, with the same token env.
+    const historyTools = new ReviewHistory({
+      root,
+      env,
+      spec: fetchedSpec,
+      depth: input.historyDepth ?? 200,
+    });
+    const symbols = new ReviewSymbols({
+      root,
+      sha,
+      repoKey: `${input.pr.host}/${input.pr.owner}/${input.pr.repo}`.toLowerCase(),
+      cacheDir: input.parentDir,
+    });
+    // Language servers start only when the model first asks a symbol or diagnostics question.
+    const lsp = input.languageServers
+      ? new ReviewLanguageServers({ ...input.languageServers, root, symbols })
+      : undefined;
     return {
       dir: root,
       sha,
-      run: (name, args) => runReviewTool(root, name, args),
-      dispose,
+      run: (name, args) =>
+        REVIEW_HISTORY_TOOL_NAMES.has(name)
+          ? historyTools.run(name, args)
+          : lsp && REVIEW_LSP_TOOL_NAMES.has(name)
+            ? lsp.run(name, args)
+            : REVIEW_SYMBOL_TOOL_NAMES.has(name)
+              ? symbols.run(name, args)
+              : runReviewTool(root, name, args),
+      dispose: async () => {
+        await lsp?.dispose().catch(() => undefined);
+        await dispose();
+      },
+      history,
+      ...(lsp
+        ? {
+            diagnostics: () => lsp.changedLineDiagnostics(),
+            languageServerNote: () => lsp.usageNote(),
+          }
+        : {}),
     };
   } catch (err) {
     await dispose();

@@ -29,7 +29,7 @@ Below, `<data dir>` is whichever of the two applies and `<workspace>` is the ses
 
 - **Linux:** `bwrap --die-with-parent --new-session --unshare-pid --dev-bind / / --proc /proc --tmpfs <data dir> --bind <workspace> <workspace>`. `<data dir>` becomes an empty tmpfs, the workspace is bound back read-write, and a private PID namespace with a fresh `/proc` stops `/proc/<locus-pid>/root` and `/proc/<pid>/environ` from walking around the tmpfs or reading the parent's env.
 - **macOS:** `sandbox-exec` with a profile that denies `file-read*` / `file-write*` under `<data dir>` and allows them again under the workspace.
-- **Env:** `LOCUS_*KEY` / `*TOKEN` / `*SECRET` / `*PASSWORD` (for example `LOCUS_MASTER_KEY`, `LOCUS_WORKER_TOKEN`) are dropped from the CLI env. Provider keys the CLI needs (`CURSOR_API_KEY`, …) and `LOCUS_GIT_MCP_URL` are kept.
+- **Env:** `LOCUS_*KEY` / `*TOKEN` / `*SECRET` / `*PASSWORD` (for example `LOCUS_MASTER_KEY`, `LOCUS_WORKER_TOKEN`) are dropped from the CLI env. Provider keys the CLI needs (`CURSOR_API_KEY`, …) and `LOCUS_GIT_MCP_URL` are kept. This scrub also applies when the sandbox is off or the session runs on the Host runtime, so a CLI that prints `env` never shows the vault key.
 
 What stays visible on purpose: the CLI binary, its own config and login (`~/.claude`, `~/.cursor`, `~/.codex`, `~/.kiro`, `~/.gemini`), and the rest of the home directory. The CLI needs its login. On a worker the CLI also keeps the worker's network, including loopback, because it reaches Locus MCP through the worker's loopback MCP proxy.
 

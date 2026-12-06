@@ -24,7 +24,6 @@ import {
   forgeHasToken,
   forgesWithTokens,
   isDraftPull,
-  isIdeSession,
   isOpenInboxPull,
   parseRepoUrl,
   parseIssueListState,
@@ -57,7 +56,6 @@ import {
   type PullRequestDetail,
   type PullRequestRef,
   type CloneProgress,
-  type AgentSession,
 } from "@locus/shared";
 import { api } from "@/lib/api";
 import { askConfirm } from "@/lib/dialog";
@@ -65,12 +63,13 @@ import { CloneProgressCard } from "@/components/chat/CloneProgressCard";
 import { peekPullDetail, peekPullList } from "@/lib/pullCache";
 import { peekIssueDetail, peekIssueList } from "@/lib/issueCache";
 import { formatMarkdown } from "@/lib/markdown";
-import { loadLastAgent, resolveAgentDefaults, saveLastAgent } from "@/lib/lastAgent";
+import { saveLastAgent } from "@/lib/lastAgent";
 import { openSettings, useStore } from "@/state/store";
 import { startHostRepoAgent } from "@/lib/hostAgent";
+import { ideSessionCreateInput, ideSessionFor, prIdeOpenDetail } from "@/lib/codebaseLaunch";
+import { requestWorkspaceOpenPr } from "@/lib/workspaceOpenPr";
 import { isDockerDownError } from "@/lib/automations";
 import { DockerDownCallout, dockerIsDown } from "@/components/layout/DockerDownCallout";
-import { firstHunkLine, prCommentMarks, requestWorkspaceOpenPr } from "@/lib/workspaceOpenPr";
 import {
   buildWorkspaceTree,
   countWorkspaceTreeNodes,
@@ -189,11 +188,6 @@ const IDE_CLONE_WAIT = "The IDE opens when this clone finishes.";
 const PR_CLONE_WAIT = "This pull request opens in the IDE when the clone finishes.";
 
 type IdeOpen = { label: string; cloning: boolean; waitHint: string };
-
-function ideSessionFor(sessions: AgentSession[], repoId: string | undefined) {
-  if (!repoId) return undefined;
-  return sessions.find((row) => isIdeSession(row) && row.repoId === repoId && !row.archived);
-}
 
 function IdeOpenBanner({ open, progress }: { open: IdeOpen; progress?: CloneProgress }) {
   const live = open.cloning ? (progress ?? { percent: 0, phase: "Starting" }) : undefined;
@@ -867,27 +861,13 @@ export function CodebasePane() {
       setError("Control plane is still loading");
       return null;
     }
-    const defaults = resolveAgentDefaults(state.config, "ubuntu", loadLastAgent());
-    const session = await api.createSession({
-      title: shortRepoName(repo.checkout.url, repo.name),
-      os: "ubuntu",
-      templateId:
-        defaults.templateId ||
-        state.config.templates.find((row) => row.os === "ubuntu")?.id ||
-        "host",
-      kind: "ide",
-      runtime: "host",
-      providerId: defaults.providerId,
-      model: defaults.model,
-      startVm: false,
-      vision: "off",
-      repoId: repo.id,
-    });
+    const created = ideSessionCreateInput(repo, state.config);
+    const session = await api.createSession(created);
     saveLastAgent({
       os: "ubuntu",
       runtime: "host",
-      providerId: defaults.providerId,
-      model: defaults.model,
+      providerId: created.providerId,
+      model: created.model,
     });
     dispatch({ type: "session", session });
     dispatch({ type: "select", id: session.id });
@@ -947,18 +927,15 @@ export function CodebasePane() {
         });
         await api.workspaceGitCheckout(session.id, pull.headRef);
       }
-      const files = pullFiles.map((file) => file.path).filter(Boolean);
-      const focusPath = focus?.path ?? files[0];
-      const patch = pull.files.find((file) => file.path === focusPath)?.patch;
-      const fromHunk = pullFiles.find((file) => file.path === focusPath)?.hunks[0]?.newStart;
-      requestWorkspaceOpenPr({
-        sessionId: session.id,
-        files: files.length ? files : focusPath ? [focusPath] : [],
-        comments: prCommentMarks(pull.comments),
-        focus: focusPath
-          ? { path: focusPath, line: focus?.line ?? firstHunkLine(patch) ?? fromHunk }
-          : undefined,
-      });
+      requestWorkspaceOpenPr(
+        prIdeOpenDetail({
+          sessionId: session.id,
+          pull,
+          pullFiles,
+          comments: pull.comments,
+          focus,
+        }),
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not open PR in IDE");
     } finally {

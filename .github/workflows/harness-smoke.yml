@@ -1,6 +1,8 @@
 name: harness-smoke
 
-# Daily regression for wrapping, redaction, supply-chain gates, and prompt variants.
+# Daily regression for wrapping, redaction, supply-chain gates, and prompt variants, plus the
+# keyless core loop eval (parallel worktree attempts → verify → rank → merge), whose stage
+# timings are uploaded as core-loop-report.json and shown in the run summary.
 # This is the offline half of model-drift detection (no provider keys).
 # Pin model ids in Settings; use Compare models to A/B harness changes against a fixed model.
 
@@ -29,6 +31,12 @@ on:
       - "apps/server/src/session/agentTurn.ts"
       - "apps/server/src/evals/coding.eval.test.ts"
       - "apps/server/src/evals/generation.eval.test.ts"
+      - "apps/server/src/evals/coreLoop.eval.test.ts"
+      - "apps/server/src/session/parallelWorkers.ts"
+      - "apps/server/src/session/workerRank.ts"
+      - "apps/server/src/session/sampleTask.ts"
+      - "packages/shared/src/models/workerCompare.ts"
+      - "packages/shared/src/models/worktree.ts"
       - "apps/server/fixtures/coding-eval/**"
       - ".github/workflows/harness-smoke.yml"
 
@@ -47,3 +55,14 @@ jobs:
       - run: npm test --workspace=@locus/shared
       - run: npm test --workspace=@locus/providers
       - run: npm test --workspace=@locus/server -- src/evals/coding.eval.test.ts src/evals/harness.eval.test.ts src/evals/generation.eval.test.ts
+      - name: Core loop eval
+        run: npm test --workspace=@locus/server -- src/evals/coreLoop.eval.test.ts
+        env:
+          LOCUS_CORE_LOOP_REPORT: ${{ github.workspace }}/core-loop-report.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: core-loop-report
+          path: core-loop-report.json
+          if-no-files-found: warn
+          retention-days: 90

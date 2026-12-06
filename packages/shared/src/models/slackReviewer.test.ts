@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  addSlackMention,
+  slackMentionsReviewer,
+  SLACK_MENTIONS_MAX,
+  SLACK_MENTION_TEXT_MAX,
   isSlackMentionReviewAsk,
   slackMentionPulls,
   activeSlackReviewers,
@@ -273,7 +277,9 @@ describe("result parsing and settling", () => {
       'Sure:\n```json\n{"verdict":"comment","summary":"ok {not}","comments":[{"path":"a.ts","line":5,"severity":"major","body":"bug"},{"path":"","body":"x"}]}\n```',
     );
     expect(parsed.summary).toBe("ok {not}");
-    expect(parsed.comments).toEqual([{ path: "a.ts", line: 5, severity: "major", body: "bug" }]);
+    expect(parsed.comments).toEqual([
+      { path: "a.ts", line: 5, severity: "major", confidence: "medium", body: "bug" },
+    ]);
     expect(() => parseSlackReviewResult("no json")).toThrow();
   });
 
@@ -524,9 +530,18 @@ describe("repo checkout", () => {
     const row = { prompt: "", maxComments: 5 };
     const plain = sr.buildSlackReviewSystem(row);
     expect(plain).not.toContain("checked out");
+    expect(plain).toContain(sr.SLACK_REVIEW_DIFF_ONLY_NOTE);
     const tools = sr.buildSlackReviewSystem(row, [], { checkout: "tools" });
-    expect(tools.startsWith(plain)).toBe(true);
-    expect(tools).toContain("read_file, list_dir, find_files and grep");
+    expect(tools.startsWith(plain.replace(sr.SLACK_REVIEW_DIFF_ONLY_NOTE, ""))).toBe(true);
+    expect(tools).not.toContain("Only cite line numbers");
+    expect(tools).toContain(sr.slackReviewCheckoutToolsNote());
+    expect(tools).toContain("find_definition and find_references");
+    expect(tools).not.toContain("git_log");
+    const history = sr.buildSlackReviewSystem({ ...row, historyTools: true }, [], {
+      checkout: "tools",
+    });
+    expect(history).toContain("find_definition, find_references, git_log and git_blame");
+    expect(history).toContain("Reverting an earlier fix");
     expect(tools).toContain("find the callers");
     const cli = sr.buildSlackReviewSystem(row, [], { checkout: "cli" });
     expect(cli).toContain("current working folder");
@@ -855,9 +870,25 @@ describe("review context, thread replies and feedback", () => {
       progress: "",
       summary: "Fine.",
       findings: "",
+      risk: "",
+      reviewers: "",
       usage: "u",
     });
     expect(empty).toBe(":memo: Left 0 comments on <https://x/pull/1|a/b#1>. Fine.\n_u_");
+    // The risk and suggested reviewers lines go under the summary, above the findings.
+    expect(
+      renderSlackReviewerStatus(DEFAULT_SLACK_REVIEWER_STATUS.commented, pr, {
+        comments: "1 comment",
+        progress: "",
+        summary: "Fine.",
+        findings: "\n1. *nit* `a.ts:1` x",
+        risk: "\n:large_green_circle: *Risk: low*",
+        reviewers: "\n:busts_in_silhouette: Suggested reviewers: bob (owns `src/**`)",
+        usage: "u",
+      }),
+    ).toBe(
+      ":memo: Left 1 comment on <https://x/pull/1|a/b#1>. Fine.\n:large_green_circle: *Risk: low*\n:busts_in_silhouette: Suggested reviewers: bob (owns `src/**`)\n1. *nit* `a.ts:1` x\n_u_",
+    );
     expect(
       renderSlackReviewerStatus(DEFAULT_SLACK_REVIEWER_STATUS.queued, pr, { ahead: "2 reviews" }),
     ).toContain("behind 2 reviews");
@@ -931,5 +962,274 @@ describe("tagged review requests in a thread", () => {
     const own = { ts: "4.0", text: `<@UBOT> ${URL}` };
     expect(slackMentionPulls(rooted, "1.0", own).pulls.map((pr) => pr.number)).toEqual([7]);
     expect(slackMentionPulls([{ ts: "1.0", text: "x" }], "1.0", thread[3]!).pulls).toEqual([]);
+  });
+});
+
+describe("mention log", () => {
+  it("spots a mention of the reviewer only", () => {
+    expect(slackMentionsReviewer("<@UBOT> hi", ["UBOT"])).toBe(true);
+    expect(slackMentionsReviewer("hi <@UBOT|locus>", ["UBOT"])).toBe(true);
+    expect(slackMentionsReviewer("<@UOTHER> hi", ["UBOT"])).toBe(false);
+    expect(slackMentionsReviewer("UBOT hi", ["UBOT"])).toBe(false);
+    expect(slackMentionsReviewer("<@UBOT>", [])).toBe(false);
+    expect(slackMentionsReviewer(undefined, ["UBOT"])).toBe(false);
+  });
+
+  it("keeps the newest first, once per message, capped and trimmed", () => {
+    const base = { at: "2026-11-30T00:00:00.000Z", channelId: "C1", outcome: "help" as const };
+    let log = addSlackMention(undefined, { ...base, ts: "1.0", text: "  a\n b " });
+    expect(log).toEqual([{ ...base, ts: "1.0", text: "a b" }]);
+    log = addSlackMention(log, { ...base, ts: "2.0", text: "x".repeat(400) });
+    expect(log[0]!.text).toHaveLength(SLACK_MENTION_TEXT_MAX);
+    log = addSlackMention(log, { ...base, ts: "1.0", outcome: "answer" });
+    expect(log.map((row) => [row.ts, row.outcome])).toEqual([
+      ["1.0", "answer"],
+      ["2.0", "help"],
+    ]);
+    for (let i = 0; i < SLACK_MENTIONS_MAX + 5; i++) {
+      log = addSlackMention(log, { ...base, ts: `${10 + i}.0` });
+    }
+    expect(log).toHaveLength(SLACK_MENTIONS_MAX);
+  });
+});
+
+describe("confidence, category and line ranges", () => {
+  const settle = (
+    comments: unknown[],
+    over: Partial<SlackReviewer> = {},
+    commentable = new Map([["a.ts", new Set([1, 2, 3, 4, 5, 8])]]),
+  ) =>
+    settleSlackReview(
+      parseSlackReviewResult(JSON.stringify({ verdict: "comment", summary: "s", comments })),
+      { commentable },
+      reviewer({ minSeverity: "nit", ...over }),
+    );
+
+  it("parses confidence and category leniently", () => {
+    const parsed = parseSlackReviewResult(
+      JSON.stringify({
+        verdict: "comment",
+        summary: "s",
+        comments: [
+          { path: "a.ts", line: 1, body: "a", confidence: " HIGH ", category: "Security" },
+          { path: "a.ts", line: 2, body: "b", confidence: "sure", category: "naming" },
+          { path: "a.ts", line: 3, body: "c" },
+        ],
+      }),
+    );
+    expect(parsed.comments.map((row) => [row.confidence, row.category])).toEqual([
+      ["high", "security"],
+      ["medium", undefined],
+      ["medium", undefined],
+    ]);
+    expect(parsed.comments[1]).not.toHaveProperty("category");
+  });
+
+  it("keeps a start_line only when it is a whole number above the line", () => {
+    const parsed = parseSlackReviewResult(
+      JSON.stringify({
+        verdict: "comment",
+        summary: "s",
+        comments: [
+          { path: "a.ts", line: 5, start_line: 3, body: "range" },
+          { path: "a.ts", line: 5, start_line: 5, body: "same" },
+          { path: "a.ts", line: 5, start_line: 7, body: "after" },
+          { path: "a.ts", line: 5, start_line: "x", body: "junk" },
+          { path: "a.ts", start_line: 2, body: "no line" },
+        ],
+      }),
+    );
+    expect(parsed.comments.map((row) => row.startLine)).toEqual([
+      3,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+    ]);
+  });
+
+  it("ranks by severity, then confidence, before the cap", () => {
+    const settled = settle(
+      [
+        { path: "a.ts", line: 1, severity: "minor", confidence: "high", body: "minor high" },
+        { path: "a.ts", line: 2, severity: "major", confidence: "low", body: "major low" },
+        { path: "a.ts", line: 3, severity: "major", confidence: "high", body: "major high" },
+        { path: "a.ts", line: 4, severity: "major", body: "major medium" },
+      ],
+      { maxComments: 3 },
+    );
+    expect(settled.findings.map((row) => [row.id, row.body])).toEqual([
+      [1, "major high"],
+      [2, "major medium"],
+      [3, "major low"],
+    ]);
+  });
+
+  it("drops findings below minConfidence and in skipCategories, but never a blocker", () => {
+    const comments = [
+      {
+        path: "a.ts",
+        line: 1,
+        severity: "blocker",
+        confidence: "low",
+        category: "style",
+        body: "b",
+      },
+      { path: "a.ts", line: 2, severity: "major", confidence: "low", body: "low" },
+      { path: "a.ts", line: 3, severity: "minor", confidence: "medium", body: "medium" },
+      { path: "a.ts", line: 4, severity: "minor", category: "style", body: "style" },
+      {
+        path: "a.ts",
+        line: 5,
+        severity: "nit",
+        confidence: "high",
+        category: "tests",
+        body: "test",
+      },
+    ];
+    const bodies = (over: Partial<SlackReviewer>) =>
+      settle(comments, over).findings.map((row) => row.body);
+    expect(bodies({})).toEqual(["b", "low", "medium", "style", "test"]);
+    expect(bodies({ minConfidence: "medium" })).toEqual(["b", "medium", "style", "test"]);
+    expect(bodies({ minConfidence: "high" })).toEqual(["b", "test"]);
+    expect(bodies({ skipCategories: ["style", "tests"] })).toEqual(["b", "low", "medium"]);
+  });
+
+  it("keeps a range only when the diff shows every line of it", () => {
+    const settled = settle([
+      { path: "a.ts", line: 4, start_line: 2, severity: "minor", body: "shown", suggestion: "x" },
+      { path: "a.ts", line: 8, start_line: 5, severity: "minor", body: "gap" },
+      { path: "a.ts", line: 40, start_line: 38, severity: "minor", body: "outside" },
+    ]);
+    expect(settled.inline.map((row) => [row.body, row.startLine, row.line])).toEqual([
+      ["shown", 2, 4],
+      ["gap", undefined, 8],
+    ]);
+    expect(settled.inline[0]!.suggestion).toBe("x");
+    expect(settled.general).toEqual([expect.objectContaining({ body: "outside", line: 40 })]);
+    expect(settled.general[0]).not.toHaveProperty("startLine");
+  });
+
+  it("still matches dismissals on the last line of a range", () => {
+    const settled = settleSlackReview(
+      {
+        verdict: "comment",
+        summary: "s",
+        comments: [{ path: "a.ts", line: 4, startLine: 2, severity: "minor", body: "Same bug" }],
+      },
+      { commentable: new Map([["a.ts", new Set([2, 3, 4])]]) },
+      reviewer(),
+      { dismissed: [{ path: "a.ts", line: 4, severity: "minor", body: "Same bug" }] },
+    );
+    expect(settled.findings).toEqual([]);
+  });
+
+  it("tags findings with their category and low confidence, and shows ranges", () => {
+    const row = {
+      id: 2,
+      path: "a.ts",
+      line: 12,
+      startLine: 10,
+      severity: "major" as const,
+      confidence: "low" as const,
+      category: "security" as const,
+      body: "Token leaks",
+      suggestion: "safe()",
+    };
+    expect(sr.formatSlackReviewFindings([row])).toBe(
+      "\n2. *major* _security, low confidence_ `a.ts:10-12` Token leaks",
+    );
+    expect(sr.formatSlackReviewComment(row)).toBe(
+      "**#2 · major · security · low confidence**: Token leaks\n\n```suggestion\nsafe()\n```",
+    );
+    expect(sr.formatSlackReviewComment(row, "gitlab")).toContain("```suggestion:-2+0\n");
+    expect(sr.formatSlackReviewComment({ ...row, startLine: undefined }, "gitlab")).toContain(
+      "```suggestion:-0+0\n",
+    );
+    expect(sr.formatSlackReviewBody({ summary: "s", general: [row], footer: "f" })).toContain(
+      "- **#2 · major · security · low confidence** `a.ts:10-12`",
+    );
+    // A medium-confidence finding without a category reads as before.
+    expect(
+      sr.formatSlackReviewFindings([{ ...row, confidence: "medium", category: undefined }]),
+    ).toBe("\n2. *major* `a.ts:10-12` Token leaks");
+  });
+
+  it("still recognises its own tagged inline comments on the PR", () => {
+    const body = "**#2 · major · security · low confidence**: Token leaks";
+    expect(sr.isLocusReviewComment(body)).toBe(true);
+    const pick = sr.slackResolvedThreadPicker([
+      { path: "a.ts", line: 12, severity: "major", body: "Token leaks" },
+    ]);
+    expect(pick({ path: "a.ts", line: 12, body })).toBe(true);
+  });
+
+  it("carries confidence, category and ranges through the merge of parts and into state", () => {
+    const part = (body: string, extra: Record<string, unknown>) =>
+      parseSlackReviewResult(
+        JSON.stringify({
+          verdict: "comment",
+          summary: body,
+          comments: [{ path: "a.ts", line: 4, severity: "minor", body, ...extra }],
+        }),
+      );
+    const merged = sr.mergeSlackReviewResults([
+      part("one", { confidence: "low", category: "tests" }),
+      part("two", { start_line: 2, category: "performance" }),
+    ]);
+    expect(merged.comments).toEqual([
+      expect.objectContaining({ body: "one", confidence: "low", category: "tests" }),
+      expect.objectContaining({ body: "two", startLine: 2, category: "performance" }),
+    ]);
+    expect(priorForTest(merged.comments)[0]).toMatchObject({
+      confidence: "low",
+      category: "tests",
+    });
+  });
+
+  it("normalizes minConfidence and skipCategories", () => {
+    expect(parseSlackReviewer({ channelId: "C1" })).toMatchObject({
+      minConfidence: "low",
+      skipCategories: [],
+    });
+    expect(
+      parseSlackReviewer({
+        channelId: "C1",
+        minConfidence: "certain",
+        skipCategories: ["Style", "style", "naming", 3, " tests "],
+      }),
+    ).toMatchObject({ minConfidence: "low", skipCategories: ["style", "tests"] });
+    expect(parseSlackReviewer({ channelId: "C1", minConfidence: "high" })!.minConfidence).toBe(
+      "high",
+    );
+  });
+});
+
+describe("contract variants", () => {
+  const row = { prompt: "Be strict.", maxComments: 5, suggestions: true };
+
+  it("keeps the base contract neutral about what the model can see", () => {
+    expect(SLACK_REVIEW_CONTRACT).not.toContain("Only cite line numbers");
+    expect(SLACK_REVIEW_CONTRACT).not.toContain("cannot see");
+    expect(SLACK_REVIEW_CONTRACT).toContain('"confidence":"high"|"medium"|"low"');
+    expect(SLACK_REVIEW_CONTRACT).toContain('"category":"bug"|"security"');
+    expect(SLACK_REVIEW_CONTRACT).toContain('"start_line"');
+  });
+
+  it("adds the diff-only note only without a checkout, each variant byte-stable", () => {
+    const plain = buildSlackReviewSystem(row);
+    const tools = buildSlackReviewSystem(row, [], { checkout: "tools" });
+    const cli = buildSlackReviewSystem(row, [], { checkout: "cli" });
+    expect(plain).toContain(sr.SLACK_REVIEW_DIFF_ONLY_NOTE);
+    expect(plain).toContain("Only cite line numbers that appear in the diff");
+    for (const text of [tools, cli]) {
+      expect(text).not.toContain(sr.SLACK_REVIEW_DIFF_ONLY_NOTE);
+      expect(text).toContain("Findings may be anywhere in the repo");
+    }
+    expect(buildSlackReviewSystem(row)).toBe(plain);
+    expect(buildSlackReviewSystem(row, [], { checkout: "tools" })).toBe(tools);
+    expect(buildSlackReviewSystem(row, [], { checkout: "cli" })).toBe(cli);
+    // The operator's prompt comes after the note.
+    expect(plain.indexOf(sr.SLACK_REVIEW_DIFF_ONLY_NOTE)).toBeLessThan(plain.indexOf("Be strict."));
   });
 });

@@ -9,6 +9,7 @@ import {
   PROCESS_DONE_NUDGE,
   SEARCH_WANDER_NUDGE,
   SELF_CORRECT_PATCH_NUDGE,
+  RED_VERIFY_NUDGE,
   SELF_CORRECT_TEST_NUDGE,
   DESIGN_QUALITY_NUDGE,
   HOST_FALLBACK_NUDGE,
@@ -479,9 +480,13 @@ describe("cursor cli chat loop", () => {
         Boolean(session.needsHuman) &&
         session.messages.some((m) => m.content === "tests failed but I am done"),
     );
-    expect(calls).toBe(2);
+    // Self-correct once, then two red-test pushbacks, then a human gets the red turn.
+    expect(calls).toBe(4);
     expect(fresh?.messages.some((m) => m.content === SELF_CORRECT_TEST_NUDGE)).toBe(true);
     expect(captured[1]?.args.at(-1)).toBe(SELF_CORRECT_TEST_NUDGE);
+    expect(captured[2]?.args.at(-1)).toBe(RED_VERIFY_NUDGE);
+    expect(captured[3]?.args.at(-1)).toBe(RED_VERIFY_NUDGE);
+    expect(fresh?.messages.filter((m) => m.nudge === "red_verify")).toHaveLength(2);
     expect(fresh?.needsHuman).toMatch(/never passed/);
     hypervisor.shutdown();
   });
@@ -1011,7 +1016,8 @@ describe("cursor cli chat loop", () => {
     const fresh = await waitFor(
       sessions,
       created.id,
-      (session) => session.status !== "running" && Boolean(session.cursorCli?.sessionId),
+      // sessionId lands on the first init line, mid-turn; needsHuman is the post-turn verdict.
+      (session) => session.status !== "running" && calls >= 3 && Boolean(session.needsHuman),
     );
     expect(calls).toBe(3);
     expect(
@@ -1065,7 +1071,13 @@ describe("cursor cli chat loop", () => {
       startVm: false,
     });
     await sessions.sendChat(created.id, "Make a page");
-    await waitFor(sessions, created.id, (session) => session.status !== "running");
+    // `status !== "running"` alone also matches before the turn starts and between CLI rounds;
+    // the look nudge is the second spawn, after the first reply was harvested.
+    await waitFor(
+      sessions,
+      created.id,
+      (session) => session.status !== "running" && captured.length >= 2,
+    );
     const canvas = await sessions.design.readCanvas(created.id);
     expect(canvas.html).toContain("Harvested");
     expect(captured[1]?.args.at(-1)).toMatch(/Design canvas snapshot/);
@@ -1556,7 +1568,9 @@ describe("cursor cli chat loop", () => {
     expect(
       formatContextUsage(fresh!.context!.used, fresh!.context!.window, { measured: true }),
     ).toBe("256k / 256k");
-    expect(fresh?.usage?.inputTokens).toBe(275_312);
+    // Cursor reports cache reads/writes on top of inputTokens; usage counts the whole prompt.
+    expect(fresh?.usage?.inputTokens).toBe(275_312 + 636_000 + 40_000);
+    expect(fresh?.usage?.cachedInputTokens).toBe(636_000);
     hypervisor.shutdown();
   });
 

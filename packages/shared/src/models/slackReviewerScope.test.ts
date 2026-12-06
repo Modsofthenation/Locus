@@ -267,7 +267,9 @@ describe("REVIEW.md conventions", () => {
     expect(parseSlackRepoNotesKey("github.com/acme")).toBeUndefined();
     expect(slackReviewProposeSupported("github")).toBe(true);
     expect(slackReviewProposeSupported("gitlab")).toBe(true);
-    expect(slackReviewProposeSupported("bitbucket")).toBe(false);
-    expect(slackReviewProposeSupported("gitea")).toBe(false);
+    expect(slackReviewProposeSupported("bitbucket")).toBe(true);
+    expect(slackReviewProposeSupported("gitea")).toBe(true);
+    expect(slackReviewProposeSupported("forgejo")).toBe(true);
+    expect(slackReviewProposeSupported("azuredevops")).toBe(false);
   });
 });

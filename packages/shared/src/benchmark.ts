@@ -44,6 +44,8 @@ export interface BenchmarkCaseResult {
   language?: string;
   /** Copy of the run's harness key, so a result row stands on its own. */
   harnessVersion?: string;
+  /** Hidden harness nudges the agent got, by name (`verify: 1`, `red_verify: 2`). */
+  nudges?: Record<string, number>;
 }
 
 export type BenchmarkRunStatus = "running" | "done" | "cancelled" | "error";
@@ -62,6 +64,8 @@ export interface BenchmarkRun {
   harness?: BenchmarkHarness;
   /** Suite path the spec cases came from, when not the built-in suite. */
   suite?: string;
+  /** Nudges switched off for this run (`LOCUS_NUDGES_OFF`), for ablation. */
+  nudgesOff?: string[];
 }
 
 export interface BenchmarkHarness {
@@ -82,6 +86,49 @@ export interface BenchmarkTargetSummary {
   usd?: number;
   medianMs?: number;
   tokens: number;
+  /** Per nudge: how many scored cases it fired in, and how many of those passed. */
+  nudges?: BenchmarkNudgeSummary[];
+}
+
+export interface BenchmarkNudgeSummary {
+  nudge: string;
+  /** Scored cases where the nudge fired at least once. */
+  cases: number;
+  passed: number;
+  /** Times it fired across those cases. */
+  fired: number;
+}
+
+/** Count hidden harness nudges in a session transcript by name. */
+export function countTranscriptNudges(
+  messages: ReadonlyArray<{ nudge?: string }>,
+): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const message of messages) {
+    if (message.nudge) out[message.nudge] = (out[message.nudge] ?? 0) + 1;
+  }
+  return out;
+}
+
+/**
+ * Which nudges fire and how those cases end. A nudge that fires often in cases that still
+ * fail is a candidate to switch off (`LOCUS_NUDGES_OFF`) and compare.
+ */
+export function summarizeNudges(
+  rows: ReadonlyArray<Pick<BenchmarkCaseResult, "status" | "nudges">>,
+): BenchmarkNudgeSummary[] {
+  const byName = new Map<string, BenchmarkNudgeSummary>();
+  for (const row of rows) {
+    for (const [nudge, count] of Object.entries(row.nudges ?? {})) {
+      if (!count) continue;
+      const entry = byName.get(nudge) ?? { nudge, cases: 0, passed: 0, fired: 0 };
+      entry.cases += 1;
+      entry.fired += count;
+      if (row.status === "passed") entry.passed += 1;
+      byName.set(nudge, entry);
+    }
+  }
+  return [...byName.values()].sort((a, b) => b.cases - a.cases || a.nudge.localeCompare(b.nudge));
 }
 
 const PKG = (name: string, test: string) =>
@@ -340,6 +387,9 @@ export function summarizeBenchmark(
       usd: costs.length ? costs.reduce((a, b) => a + b, 0) : undefined,
       medianMs: median(rows.map((row) => row.durationMs ?? 0).filter((ms) => ms > 0)),
       tokens: rows.reduce((sum, row) => sum + (row.inputTokens ?? 0) + (row.outputTokens ?? 0), 0),
+      ...(rows.some((row) => row.nudges && Object.keys(row.nudges).length)
+        ? { nudges: summarizeNudges(rows) }
+        : {}),
     };
   });
 }

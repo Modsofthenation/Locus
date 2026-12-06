@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AgentSession } from "@locus/shared";
-import { executeForgeTool, executeSessionForgeTool, isForgeToolName } from "./sessionForgeTools.js";
+import {
+  executeForgeTool,
+  executeSessionForgeTool,
+  isForgeToolName,
+  withPullUrlArgs,
+} from "./sessionForgeTools.js";
 
 function session(patch: Partial<AgentSession> = {}): AgentSession {
   return {
@@ -460,5 +465,50 @@ describe("git_ci_logs", () => {
     const missing = await executeForgeTool(deps, session(), "git_ci_logs", {});
     expect(missing).toMatchObject({ ok: false });
     expect(missing.output).toContain("branch lonely");
+  });
+});
+
+describe("withPullUrlArgs", () => {
+  it("fills url and pull_number from a Bitbucket PR link", () => {
+    expect(
+      withPullUrlArgs({
+        pull_url: "https://bitbucket.org/signiq/signiq8/pull-requests/11163",
+        include: ["files"],
+      }),
+    ).toEqual({
+      pull_url: "https://bitbucket.org/signiq/signiq8/pull-requests/11163",
+      include: ["files"],
+      url: "https://bitbucket.org/signiq/signiq8",
+      pull_number: 11163,
+      pr: 11163,
+    });
+  });
+
+  it("keeps an explicit pull_number and ignores non-PR links", () => {
+    expect(
+      withPullUrlArgs({ pull_url: "https://github.com/a/b/pull/7", pull_number: 9 }).pull_number,
+    ).toBe(9);
+    const args = { pull_url: "https://github.com/a/b" };
+    expect(withPullUrlArgs(args)).toBe(args);
+  });
+
+  it("passes the repo from pull_url to requireForge", async () => {
+    const requireForge = vi.fn(async () => ({ ok: false, output: "stop" }));
+    await executeForgeTool(
+      {
+        forge: {} as never,
+        attachPull: async () => undefined,
+        requireForge,
+        resolveGitHeadBranch: async () => undefined,
+        loadLoadPathNotes: async () => undefined,
+      },
+      session(),
+      "git_pr_get",
+      { pull_url: "https://bitbucket.org/signiq/signiq8/pull-requests/11163" },
+    );
+    expect(requireForge).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ url: "https://bitbucket.org/signiq/signiq8", pull_number: 11163 }),
+    );
   });
 });

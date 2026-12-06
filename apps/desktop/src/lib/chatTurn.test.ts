@@ -25,6 +25,14 @@ describe("resolveComposerIntent", () => {
     skills: [skill],
   };
 
+  it("routes /fix-locus with an optional note", () => {
+    expect(resolveComposerIntent({ ...base, text: "/fix-locus" })).toEqual({ kind: "fix-locus" });
+    expect(resolveComposerIntent({ ...base, text: "/fix-locus fails on boot" })).toEqual({
+      kind: "fix-locus",
+      note: "fails on boot",
+    });
+  });
+
   it("is noop when both the box and files are empty", () => {
     expect(resolveComposerIntent({ ...base, text: "   " })).toEqual({ kind: "noop" });
   });

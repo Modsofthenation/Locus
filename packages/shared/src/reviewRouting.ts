@@ -16,13 +16,25 @@ export function shouldNudgeReviewRouting(obs: {
   stopped?: boolean;
   applyThisTurn?: boolean;
   toolCallCount?: number;
+  /** A forge tool already said no repo is attached: retrying git_pr_get cannot help. */
+  forgeUnavailable?: boolean;
 }): boolean {
   if (!obs.isReview || obs.calledReview || obs.planTurn || obs.stopped) return false;
+  if (obs.forgeUnavailable) return false;
   if (obs.nudges >= MAX_REVIEW_ROUTING_NUDGES) return false;
   const searchedWithoutReview = obs.searchRounds >= REVIEW_ROUTING_SEARCH_ROUNDS;
   const finishingWithoutInspect = Boolean(obs.applyThisTurn);
   return searchedWithoutReview || finishingWithoutInspect;
 }
+
+/** True when a tool result this turn was the forge "No repository is attached" refusal. */
+export function sawNoRepoAttached(calls: Array<{ result?: string; error?: string }>): boolean {
+  return calls.some(
+    (call) => NO_REPO_RE.test(call.error ?? "") || NO_REPO_RE.test(call.result ?? ""),
+  );
+}
+
+const NO_REPO_RE = /No repository is attached/i;
 
 export function calledReviewProgress(names: string[]): boolean {
   return names.some((name) => isReviewProgressTool(name));

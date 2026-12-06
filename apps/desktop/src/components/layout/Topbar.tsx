@@ -52,6 +52,7 @@ import { WorkersModal } from "@/components/settings/WorkersModal";
 import { TraceModal } from "@/components/chat/TraceModal";
 import { WorkerConnection } from "@/components/chat/WorkerConnection";
 import { ExpandableLog } from "@/components/chat/ExpandableLog";
+import { FixLocusButton } from "@/components/chat/FixLocusButton";
 import { dockerIsDown } from "./DockerDownCallout";
 import { isDockerDownError } from "@/lib/automations";
 import { PersonaAvatar } from "@/components/layout/PersonaAvatar";
@@ -673,7 +674,10 @@ export function Topbar() {
             <WorkerConnection key={session.id} session={session} />
           ) : null}
           {session.error && !isDockerDownError(session.error) ? (
-            <ExpandableLog compact danger text={session.error} />
+            <>
+              <ExpandableLog compact danger text={session.error} />
+              <FixLocusButton session={session} />
+            </>
           ) : null}
           <PanelToggle label="Canvas" />
           {vm && (vm.status === "running" || vm.status === "ready" || vm.status === "paused") ? (
@@ -934,7 +938,10 @@ export function Topbar() {
           <WorkerConnection key={session.id} session={session} />
         ) : null}
         {session.error && !isDockerDownError(session.error) ? (
-          <ExpandableLog compact danger text={session.error} />
+          <>
+            <ExpandableLog compact danger text={session.error} />
+            <FixLocusButton session={session} />
+          </>
         ) : null}
         {hubMode ? (
           <Tooltip label={state.vmCollapsed ? "Show computer" : "Hide computer"}>

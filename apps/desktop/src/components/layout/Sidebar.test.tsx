@@ -1040,6 +1040,65 @@ describe("Sidebar", () => {
     expect(host.querySelector(".side-foot")?.textContent).toBe("");
   });
 
+  it("lists recent agents in the Lite Home sidebar instead of repeating Needs you", () => {
+    const dispatch = vi.fn();
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    act(() => {
+      root.render(
+        <Store.Provider
+          value={{
+            state: {
+              ...initialState,
+              interfaceMode: "lite",
+              inboxOpen: true,
+              sessions: [
+                { ...session, needsHuman: "Approve git_push" },
+                {
+                  ...session,
+                  id: "p1",
+                  title: "Billing",
+                  kind: "project",
+                  projectId: "billing",
+                  updatedAt: "2020-01-01T00:02:00.000Z",
+                },
+                {
+                  ...session,
+                  id: "p2",
+                  title: "Billing",
+                  kind: "project",
+                  projectId: "billing",
+                  updatedAt: "2020-01-01T00:01:00.000Z",
+                },
+                { ...session, id: "old", title: "Old", archived: true },
+              ],
+            },
+            dispatch,
+          }}
+        >
+          <Sidebar />
+        </Store.Provider>,
+      );
+    });
+    expect(host.querySelector(".inbox-row")).toBeNull();
+    const list = host.querySelector("[data-testid='home-recent']");
+    const titles = Array.from(list?.querySelectorAll(".title-text") ?? []).map(
+      (el) => el.textContent,
+    );
+    expect(titles).toEqual(["Billing", "Build the agent"]);
+    expect(list?.querySelector(".session-item.needs-you")?.textContent).toContain(
+      "Build the agent",
+    );
+    expect(host.querySelector(".brand p")?.textContent).toBe("1 waiting");
+    expect(host.querySelector(".search")?.getAttribute("placeholder")).toBe("Search recent");
+    act(() => {
+      (list?.querySelector(".session-item button") as HTMLButtonElement).click();
+    });
+    expect(dispatch).toHaveBeenCalledWith({ type: "select", id: "p1" });
+    expect(dispatch).toHaveBeenCalledWith({ type: "inbox", open: false });
+  });
+
   it("keeps the previous section's controls out of Home", () => {
     renderLive({ ...initialState, section: "docker" });
     expect(host.querySelector("[aria-label='Docker view']")).toBeTruthy();

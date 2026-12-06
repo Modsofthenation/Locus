@@ -9,6 +9,9 @@ import {
 } from "react";
 import {
   activeSlackReviewers,
+  policyAllowsHostAgents,
+  askUserItems,
+  canonicalToolCall,
   clipFact,
   parseProductMode,
   repoDisplayName,
@@ -37,6 +40,7 @@ import {
   REVIEW_OUTCOME_LABEL,
   activeAgents,
   agentActivity,
+  recentIdentity,
   agentRuntimeLabel,
   automationActivity,
   isActiveSession,
@@ -49,7 +53,10 @@ import {
   sessionOutcome,
 } from "@/lib/dashboard";
 import { formatAgo } from "@/lib/timeAgo";
+import { verifyFailure, verifyFailureLabel, verifyRetryPrompt } from "@/lib/verifyFailure";
 import { useStore, type Action } from "@/state/store";
+import { AgentSwarm } from "./AgentSwarm";
+import { SampleTaskButton } from "@/components/settings/SampleTaskButton";
 import { EmptyHero } from "./EmptyHero";
 import { IconPlus } from "./Icons";
 import { ModelUsagePanel } from "./ModelUsagePanel";
@@ -290,30 +297,6 @@ function openSlackThread(dispatch: Dispatch<Action>, channelId: string, threadTs
   dispatch({ type: "slackThread", ts: threadTs });
 }
 
-function StatTile(props: {
-  label: string;
-  value: number;
-  hint?: string;
-  tone?: "attention" | "live" | "danger";
-  /** Panel this tile jumps to. */
-  target: string;
-  onJump: (target: string) => void;
-}) {
-  return (
-    <button
-      type="button"
-      className={`dash-stat ${props.tone ?? ""}`}
-      aria-controls={props.target}
-      title={`Go to ${props.label.toLowerCase()}`}
-      onClick={() => props.onJump(props.target)}
-    >
-      <span className="dash-stat-value">{props.value}</span>
-      <span className="dash-stat-label">{props.label}</span>
-      {props.hint ? <span className="dash-stat-hint">{props.hint}</span> : null}
-    </button>
-  );
-}
-
 function DashPanel(props: {
   title: string;
   /** Badge beside the title, e.g. "3" or "2 running". Omitted when empty. */
@@ -424,10 +407,96 @@ function SessionLine(props: {
 }
 
 /**
- * Main pane while the rail Inbox is open: a dashboard with counts up top, the decision card for
- * the focused Needs-you item, and side panels for active agents, reviewers, jobs, and recent chats.
- * Approvals show the command, files, and the agent's reason, and can be decided
- * here. J/K (or ↑/↓) move, A approves, D denies, Enter opens the chat.
+ * Answer a Needs-you question without opening the chat: a single ask_user question resolves its
+ * pending call (choices or typed answer); a "Needs a human" stop sends the reply as the next chat
+ * message, the same request the composer makes. A multi-part ask_user form still opens the chat.
+ */
+function InboxReply(props: { row: InboxRow; session?: AgentSession }) {
+  const { dispatch } = useStore();
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const sessionId = props.row.sessionId;
+  const call = props.row.callId
+    ? findPendingCall(props.session, props.row.callId)?.call
+    : undefined;
+  const ask = call && !isBatchableApproval(call.name) ? call : undefined;
+  const items = ask ? askUserItems(canonicalToolCall(ask.name, ask.arguments).arguments) : [];
+  const item = items[0];
+  const stopped = !call && props.row.key.startsWith("h:");
+  if (!sessionId || (!stopped && (!ask || items.length > 1))) return null;
+  const allowFree = stopped || !item || item.allowFreeText;
+
+  async function send(answer: string) {
+    const value = answer.trim();
+    if (!value || busy || !sessionId) return;
+    setBusy(true);
+    try {
+      if (ask) {
+        const updated = await api.resolveApproval(sessionId, ask.id, "approved", value);
+        dispatch({ type: "session", session: updated });
+      } else {
+        await api.chat(sessionId, value);
+      }
+      setText("");
+    } catch (err) {
+      showErrorNotice(err, "Could not send reply");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="inbox-reply" data-testid="inbox-reply">
+      {item?.choices.length ? (
+        <div className="inbox-reply-choices">
+          {item.choices.map((choice) => (
+            <button
+              key={choice}
+              type="button"
+              className="btn small"
+              disabled={busy}
+              onClick={() => void send(choice)}
+            >
+              {choice}
+            </button>
+          ))}
+        </div>
+      ) : null}
+      {allowFree ? (
+        <form
+          className="inbox-reply-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void send(text);
+          }}
+        >
+          <input
+            value={text}
+            disabled={busy}
+            onChange={(event) => setText(event.target.value)}
+            placeholder={ask ? "Type an answer" : "Reply to the agent"}
+            aria-label={ask ? "Answer" : "Reply"}
+            data-testid="inbox-reply-input"
+          />
+          <button
+            type="submit"
+            className="btn small primary"
+            disabled={busy || !text.trim()}
+            data-testid="inbox-reply-send"
+          >
+            {busy ? "Sending…" : "Send"}
+          </button>
+        </form>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * Main pane while the rail Inbox is open: the decision card for the focused Needs-you item, and
+ * side panels (each with its count, hidden while empty) for active agents, reviewers, jobs, and
+ * recent chats. Approvals show the command, files, and the agent's reason, and can be decided
+ * here; questions can be answered here. J/K (or ↑/↓) move, A approves, D denies, Enter opens.
  */
 export function InboxPane() {
   const { state, dispatch } = useStore();
@@ -480,8 +549,23 @@ export function InboxPane() {
     () => new Set(rows.map((row) => row.sessionId).filter(Boolean)),
     [rows],
   );
+  const failure = current?.key.startsWith("h:") ? verifyFailure(session) : undefined;
+  const failureLabel = failure ? verifyFailureLabel(failure) : undefined;
+  const [retrying, setRetrying] = useState(false);
   const selectedRun = state.runs.find((run) => run.id === current?.runId);
   const selectedJob = state.automations.find((job) => job.id === current?.automationId);
+
+  async function retryWithFix() {
+    if (!failure || !session || retrying) return;
+    setRetrying(true);
+    try {
+      await api.chat(session.id, verifyRetryPrompt(failure));
+    } catch (err) {
+      showErrorNotice(err, "Could not ask the agent to retry");
+    } finally {
+      setRetrying(false);
+    }
+  }
 
   async function replaySelectedRun() {
     if (!selectedJob || !selectedRun || replayingRef.current) return;
@@ -610,6 +694,9 @@ export function InboxPane() {
   );
   const showActivity = active.length > 0 || showReviews || showJobs;
   const jobWord = mode === "swarm" ? "Routines" : "Jobs";
+  // Nothing has ever run: Home leads with the hive and one way to fill it.
+  const firstRun = sessions.length === 0 && state.runs.length === 0 && !slack.active.length;
+  const offerRace = policyAllowsHostAgents(state.config?.managedPolicy);
   const agentWord = mode === "swarm" ? "teammates" : "agents";
   const openSession = (id: string) => {
     dispatch({ type: "select", id });
@@ -617,22 +704,9 @@ export function InboxPane() {
   };
   const openRun = (run: AutomationRun) =>
     dispatch({ type: "selectAutomation", id: run.automationId, runId: run.id });
-  const jump = (target: string) => {
-    const el = document.getElementById(target);
-    if (!el) return;
-    el.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
-    el.focus({ preventScroll: true });
-  };
   const shownActive = active.slice(0, PANEL_LIMIT);
   const hiddenActive = active.length - shownActive.length;
   const label = current ? inboxRowLabel(current, Boolean(preview?.batchable), mode) : "";
-  const jobHint = [
-    queuedJobs ? `${queuedJobs} queued` : "",
-    blockedJobs ? `${blockedJobs} need you` : "",
-    failingJobs ? `${failingJobs} failing` : "",
-  ]
-    .filter(Boolean)
-    .join(" · ");
   const jobNames = new Map(state.automations.map((job) => [job.id, job.name]));
   const outcomes = [
     ...sessions.flatMap((row) => {
@@ -641,6 +715,7 @@ export function InboxPane() {
         ? [
             {
               key: `chat:${row.id}`,
+              identity: recentIdentity(row),
               title: row.title,
               dot: row.status,
               ...outcome,
@@ -666,6 +741,7 @@ export function InboxPane() {
       return [
         {
           key: `job:${run.id}`,
+          identity: `job:${run.id}`,
           title: name,
           dot: RUN_DOT[run.status],
           at: run.finishedAt ?? run.startedAt,
@@ -684,6 +760,7 @@ export function InboxPane() {
       return [
         {
           key: `review:${run.reviewerId}:${run.url}:${run.at}`,
+          identity: `review:${run.reviewerId}:${run.url}:${run.at}`,
           title: run.pr,
           at: run.at,
           dot: run.outcome === "failed" ? "error" : "idle",
@@ -700,7 +777,11 @@ export function InboxPane() {
     }),
   ]
     .filter((row) => !sinceVisit || !previousVisit || Date.parse(row.at) > previousVisit)
-    .sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+    .sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
+    // The same project or workspace can have several chats; Recent lists it once, newest first.
+    .filter(
+      (row, index, all) => all.findIndex((other) => other.identity === row.identity) === index,
+    );
 
   return (
     <div className="inbox-pane inbox-dashboard" data-testid="inbox-pane">
@@ -725,53 +806,45 @@ export function InboxPane() {
           {mode === "swarm" ? "Create a teammate" : "Start an agent"}
         </button>
       </header>
-      {showActivity ? (
-        <div className="dash-stats" data-testid="dash-stats">
-          <StatTile
-            label="Needs you"
-            value={rows.length}
-            tone={rows.length ? "attention" : undefined}
-            target="dash-needs"
-            onJump={jump}
-          />
-          {active.length > 0 ? (
-            <StatTile
-              label={`Active ${agentWord}`}
-              value={active.length}
-              hint={subagents ? `+${subagents} subagent${subagents === 1 ? "" : "s"}` : undefined}
-              tone={active.length ? "live" : undefined}
-              target="dash-active"
-              onJump={jump}
-            />
-          ) : null}
-          {showReviews ? (
-            <StatTile
-              label="Reviews running"
-              value={runningReviews}
-              hint={
-                slack.error
-                  ? "Slack status unavailable"
-                  : queuedReviews
-                    ? `${queuedReviews} queued`
-                    : undefined
-              }
-              tone={runningReviews ? "live" : undefined}
-              target="dash-reviewers"
-              onJump={jump}
-            />
-          ) : null}
-          {showJobs ? (
-            <StatTile
-              label={`${jobWord} running`}
-              value={runningJobs}
-              hint={jobHint || undefined}
-              tone={failingJobs ? "danger" : runningJobs ? "live" : undefined}
-              target="dash-jobs"
-              onJump={jump}
-            />
-          ) : null}
-        </div>
-      ) : null}
+      <AgentSwarm
+        sessions={sessions}
+        waitingIds={waitingIds}
+        slackActive={slack.active}
+        runs={state.runs}
+        automations={state.automations}
+        agentWord={agentWord}
+        idle={
+          firstRun ? (
+            <>
+              <h2>Start your first swarm</h2>
+              <p>
+                {offerRace
+                  ? `Three ${agentWord} race to fix a broken receipt page, each on its own git branch. Watch them work here, then compare the attempts and pick the winner. Nothing is pushed.`
+                  : `Start an ${mode === "swarm" ? "teammate" : "agent"} and it shows up here, working around the hive.`}
+              </p>
+              <div className="swarm-idle-actions">
+                {offerRace ? <SampleTaskButton className="btn primary" /> : null}
+                <button
+                  type="button"
+                  className={offerRace ? "btn ghost" : "btn primary"}
+                  onClick={() => {
+                    dispatch({ type: "section", section: "agents" });
+                    dispatch({ type: "select", id: null });
+                  }}
+                >
+                  {mode === "swarm" ? "Create a teammate" : "Start an agent"}
+                </button>
+              </div>
+            </>
+          ) : undefined
+        }
+        onOpen={(target) => {
+          if (target.type === "session") openSession(target.id);
+          else if (target.type === "run") {
+            dispatch({ type: "selectAutomation", id: target.automationId, runId: target.runId });
+          } else openSlackThread(dispatch, target.channelId, target.threadTs);
+        }}
+      />
       <div className={`dash-grid${showActivity ? "" : " dash-grid-single"}`}>
         <div className="dash-main">
           <section className="dash-needs" id="dash-needs" tabIndex={-1} aria-label="Needs you">
@@ -854,11 +927,26 @@ export function InboxPane() {
                     >
                       <p className="inbox-next-kind">{label}</p>
                       <p className="inbox-next-title">{current.title}</p>
-                      {preview ? (
+                      {preview?.batchable ? (
                         <ApprovalDetail preview={preview} />
                       ) : (
                         <p className="inbox-next-detail">{current.summary}</p>
                       )}
+                      {failure && failureLabel ? (
+                        <p className="inbox-verify-failure" data-testid="inbox-verify-failure">
+                          {failure.tests.length ? "Failing: " : "Failed: "}
+                          <code>
+                            {failure.tests.length ? failure.tests.join(", ") : failure.command}
+                          </code>
+                          {failure.tests.length && failure.command ? (
+                            <span className="inbox-verify-command">
+                              {" "}
+                              in <code>{failure.command}</code>
+                            </span>
+                          ) : null}
+                        </p>
+                      ) : null}
+                      <InboxReply key={current.key} row={current} session={session} />
                       <div className="inbox-decision-actions">
                         {preview?.batchable ? (
                           <>
@@ -891,12 +979,31 @@ export function InboxPane() {
                             </button>
                           </>
                         ) : null}
+                        {failure ? (
+                          <button
+                            type="button"
+                            className="btn primary"
+                            disabled={retrying}
+                            data-testid="inbox-retry-fix"
+                            title="Ask the agent to fix the failure and run the tests again"
+                            onClick={() => void retryWithFix()}
+                          >
+                            {retrying ? "Sending…" : "Retry with fix"}
+                          </button>
+                        ) : null}
                         <button
                           type="button"
-                          className={`btn ${preview?.batchable ? "ghost" : "primary"}`}
+                          className={`btn ${preview?.batchable || failure ? "ghost" : "primary"}`}
+                          data-testid="inbox-open"
                           onClick={() => openInboxRow(current, dispatch)}
                         >
-                          {current.runId ? "View run" : current.sessionId ? "Open chat" : "Open"}
+                          {current.runId
+                            ? "View run"
+                            : failure
+                              ? "Show failure"
+                              : current.sessionId
+                                ? "Open chat"
+                                : "Open"}
                         </button>
                         {selectedRun?.status === "failed" && selectedJob?.enabled ? (
                           <button
@@ -1009,7 +1116,16 @@ export function InboxPane() {
           <DashPanel
             show={active.length > 0}
             title={`Active ${agentWord}`}
-            count={active.length ? String(active.length) : undefined}
+            count={
+              active.length
+                ? [
+                    String(active.length),
+                    subagents ? `+${subagents} subagent${subagents === 1 ? "" : "s"}` : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")
+                : undefined
+            }
             testId="dash-active"
             id="dash-active"
             empty={`No ${agentWord} working right now.`}
@@ -1051,7 +1167,14 @@ export function InboxPane() {
           <DashPanel
             title="Reviews"
             show={showReviews}
-            count={runningReviews ? `${runningReviews} running` : undefined}
+            count={
+              [
+                runningReviews ? `${runningReviews} running` : "",
+                queuedReviews ? `${queuedReviews} queued` : "",
+              ]
+                .filter(Boolean)
+                .join(" · ") || undefined
+            }
             testId="dash-reviewers"
             id="dash-reviewers"
             empty="No review chats or Slack reviewers yet."
@@ -1135,6 +1258,8 @@ export function InboxPane() {
               [
                 runningJobs ? `${runningJobs} running` : "",
                 queuedJobs ? `${queuedJobs} queued` : "",
+                blockedJobs ? `${blockedJobs} need you` : "",
+                failingJobs ? `${failingJobs} failing` : "",
               ]
                 .filter(Boolean)
                 .join(" · ") || undefined

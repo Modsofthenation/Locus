@@ -1,8 +1,12 @@
 import { useId, useState } from "react";
 import {
+  MAX_THEME_OVERLAYS,
   THEME_OPTIONS,
+  THEME_OVERLAY_AGENT_STATES,
   themeFitsScheme,
   type CustomTheme,
+  type ThemeOverlay,
+  type ThemeOverlayPatch,
   type ThemeScheduleSlot,
   type ThemePreferences as Preferences,
   type ThemeRef,
@@ -11,6 +15,192 @@ import {
 export interface ThemeWorkspace {
   key: string;
   label: string;
+}
+
+const OVERLAY_COLORS: { key: keyof ThemeOverlayPatch; label: string; fallback: string }[] = [
+  { key: "accent", label: "Accent", fallback: "#8169c3" },
+  { key: "topbar", label: "Top bar", fallback: "#2b2b31" },
+  { key: "frame", label: "Frame", fallback: "#e5484d" },
+  { key: "stripe", label: "Stripe", fallback: "#e5484d" },
+];
+
+const AGENT_STATE_LABELS = {
+  running: "Running",
+  waiting: "Waiting on you",
+  error: "Error",
+  idle: "Idle",
+} as const;
+
+function newOverlayId(overlays: readonly ThemeOverlay[]): string {
+  const taken = new Set(overlays.map(({ id }) => id));
+  for (let n = overlays.length + 1; ; n += 1) {
+    const id = `overlay-${n}`;
+    if (!taken.has(id)) return id;
+  }
+}
+
+function ContextOverlays({
+  overlays,
+  workspaces,
+  onChange,
+}: {
+  overlays: readonly ThemeOverlay[];
+  workspaces: readonly ThemeWorkspace[];
+  onChange: (overlays: ThemeOverlay[]) => void;
+}) {
+  const update = (index: number, next: Partial<ThemeOverlay>) =>
+    onChange(overlays.map((row, i) => (i === index ? { ...row, ...next } : row)));
+  const add = (overlay: Omit<ThemeOverlay, "id">) =>
+    onChange([...overlays, { id: newOverlayId(overlays), ...overlay }]);
+  const full = overlays.length >= MAX_THEME_OVERLAYS;
+
+  return (
+    <div className="theme-overlays" data-testid="theme-overlays">
+      <span className="theme-overlay-title">Context overlays</span>
+      <p className="theme-editor-hint">
+        Tint parts of any theme while every condition holds. Later overlays win.
+      </p>
+      {overlays.map((overlay, index) => {
+        const n = index + 1;
+        const states = overlay.when.agentState ?? [];
+        const setWhen = (when: ThemeOverlay["when"]) =>
+          update(index, { when: { ...overlay.when, ...when } });
+        const setColor = (key: keyof ThemeOverlayPatch, value?: string) => {
+          const patch = { ...overlay.patch };
+          if (value) patch[key] = value;
+          else delete patch[key];
+          update(index, { patch });
+        };
+        return (
+          <fieldset className="theme-overlay" key={overlay.id}>
+            <div className="theme-schedule-row">
+              <label>
+                <input
+                  type="checkbox"
+                  aria-label={`Overlay ${n} on`}
+                  checked={overlay.enabled !== false}
+                  onChange={(event) =>
+                    update(index, { enabled: event.target.checked ? undefined : false })
+                  }
+                />
+                On
+              </label>
+              <input
+                type="text"
+                aria-label={`Overlay ${n} name`}
+                maxLength={40}
+                value={overlay.name}
+                onChange={(event) => update(index, { name: event.target.value })}
+              />
+              <button
+                type="button"
+                className="btn small ghost"
+                aria-label={`Remove overlay ${n}`}
+                onClick={() => onChange(overlays.filter((_, i) => i !== index))}
+              >
+                Remove
+              </button>
+            </div>
+            <div className="theme-schedule-row">
+              {workspaces.length || overlay.when.workspace ? (
+                <select
+                  aria-label={`Overlay ${n} workspace`}
+                  value={overlay.when.workspace ?? ""}
+                  onChange={(event) => setWhen({ workspace: event.target.value || undefined })}
+                >
+                  <option value="">Any workspace</option>
+                  {overlay.when.workspace &&
+                  !workspaces.some(({ key }) => key === overlay.when.workspace) ? (
+                    <option value={overlay.when.workspace}>{overlay.when.workspace}</option>
+                  ) : null}
+                  {workspaces.map(({ key, label }) => (
+                    <option key={key} value={key}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              ) : null}
+              <input
+                type="text"
+                aria-label={`Overlay ${n} branch`}
+                placeholder="Any branch, or main, release/*"
+                maxLength={128}
+                value={overlay.when.branch ?? ""}
+                onChange={(event) => setWhen({ branch: event.target.value || undefined })}
+              />
+            </div>
+            <div className="theme-schedule-row" role="group" aria-label={`Overlay ${n} agent`}>
+              {THEME_OVERLAY_AGENT_STATES.map((state) => (
+                <label key={state}>
+                  <input
+                    type="checkbox"
+                    checked={states.includes(state)}
+                    onChange={(event) => {
+                      const next = THEME_OVERLAY_AGENT_STATES.filter((s) =>
+                        s === state ? event.target.checked : states.includes(s),
+                      );
+                      setWhen({ agentState: next.length ? next : undefined });
+                    }}
+                  />
+                  {AGENT_STATE_LABELS[state]}
+                </label>
+              ))}
+            </div>
+            <div className="theme-editor-stops">
+              {OVERLAY_COLORS.map(({ key, label, fallback }) => {
+                const value = overlay.patch[key];
+                return (
+                  <span className="theme-editor-stop" key={key} data-unset={value ? undefined : ""}>
+                    <input
+                      type="color"
+                      aria-label={`Overlay ${n} ${label.toLowerCase()}`}
+                      value={value ?? fallback}
+                      onChange={(event) => setColor(key, event.target.value)}
+                    />
+                    {label}
+                    {value ? (
+                      <button
+                        type="button"
+                        className="btn small ghost"
+                        aria-label={`Clear overlay ${n} ${label.toLowerCase()}`}
+                        onClick={() => setColor(key)}
+                      >
+                        Clear
+                      </button>
+                    ) : null}
+                  </span>
+                );
+              })}
+            </div>
+          </fieldset>
+        );
+      })}
+      {full ? null : (
+        <div className="theme-schedule-row">
+          <button
+            type="button"
+            className="btn small"
+            onClick={() => add({ name: "Overlay", when: {}, patch: {} })}
+          >
+            Add an overlay
+          </button>
+          <button
+            type="button"
+            className="btn small"
+            onClick={() =>
+              add({
+                name: "Warn on main",
+                when: { branch: "main" },
+                patch: { stripe: "#e5484d", frame: "#e5484d" },
+              })
+            }
+          >
+            Warn on main
+          </button>
+        </div>
+      )}
+    </div>
+  );
 }
 
 export function ThemePreferences({
@@ -230,6 +420,11 @@ export function ThemePreferences({
           ) : null}
         </div>
       ) : null}
+      <ContextOverlays
+        overlays={preferences?.overlays ?? []}
+        workspaces={workspaces}
+        onChange={(overlays) => onChange({ ...preferences, overlays })}
+      />
     </details>
   );
 }

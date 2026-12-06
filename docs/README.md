@@ -11,6 +11,7 @@ Operator guides for running Locus. Screenshots used by the README gallery are in
 | [../README.md](../README.md) | Product overview, install, screenshots |
 | [../SECURITY.md](../SECURITY.md) | Threat model, vault, jail, vulnerability reporting |
 | [architecture.md](architecture.md) | Control plane, repo layout, where code lives |
+| [product-focus.md](product-focus.md) | Proposal: what Locus is best at, core vs Labs, measured targets |
 | [../CONTEXT.md](../CONTEXT.md) | Domain vocabulary (Agent, Guest, Forge, Turn) |
 | [../CONTRIBUTING.md](../CONTRIBUTING.md) | Setup, checks, PR expectations |
 

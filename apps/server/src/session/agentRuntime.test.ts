@@ -15,6 +15,8 @@ import {
   LLM_COMPACT_SYSTEM,
   SEARCH_WANDER_NUDGE,
   VERIFY_NUDGE,
+  RED_VERIFY_NUDGE,
+  SAMPLE_TASK_TITLE,
   supportsOneShotCompletion,
   type ChatMessage,
 } from "@locus/shared";
@@ -1217,7 +1219,10 @@ describe("agent runtime loop", () => {
     hypervisor.shutdown();
   });
 
-  it("does not ship a coding turn whose last tests failed", async () => {
+  it.each([
+    { name: "goes to a human", title: undefined },
+    { name: "stays out of Needs you on a sample run", title: SAMPLE_TASK_TITLE },
+  ])("does not ship a coding turn whose last tests failed: $name", async ({ title }) => {
     const dir = await mkdtemp(join(tmpdir(), "locus-"));
     const workspace = await mkdtemp(join(tmpdir(), "locus-fail-tests-"));
     cleanup.push(dir, workspace);
@@ -1273,14 +1278,23 @@ describe("agent runtime loop", () => {
       model: provider.defaultModel,
       autonomy: "autonomous",
       startVm: false,
+      ...(title ? { title } : {}),
     });
     await sessions.sendChat(created.id, "clean up TODOs");
     const fresh = await waitFor(
       sessions,
       created.id,
-      (session) => session.status !== "running" && Boolean(session.needsHuman),
+      (session) =>
+        session.status !== "running" &&
+        session.messages.some((m) => m.content === "tests failed but I am done"),
     );
-    expect(fresh?.needsHuman).toMatch(/never passed/);
+    // Stopping on red is pushed back twice, then the turn goes to a human.
+    const red = fresh?.messages.filter((m) => m.nudge === "red_verify") ?? [];
+    expect(red).toHaveLength(2);
+    expect(red[0]?.content).toBe(RED_VERIFY_NUDGE);
+    expect(red.every((m) => m.hidden && m.role === "system")).toBe(true);
+    if (title) expect(fresh?.needsHuman).toBeUndefined();
+    else expect(fresh?.needsHuman).toMatch(/never passed/);
     hypervisor.shutdown();
   });
 });

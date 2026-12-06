@@ -1,6 +1,8 @@
+import { parsePullUrl } from "../ci.js";
 import { wrapUntrusted } from "../untrusted.js";
-import { forgeOauthCallbackUrl } from "./git.js";
+import { forgeOauthCallbackUrl, parseRepoUrl, type RepoCheckout } from "./git.js";
 import type { IntegrationAccount } from "./integration.js";
+import { matchLinkedRepo, type LinkedRepo } from "./repo.js";
 import type { AiProvider } from "./provider.js";
 import { parseForgePullUrl, type SessionSubscription } from "./subscribe.js";
 import type { AgentRuntime } from "./vm.js";
@@ -1364,6 +1366,39 @@ export function sessionsListeningOnSlack<
       !row.archived &&
       (row.subscriptions ?? []).some((sub) => subscriptionMatchesSlack(sub, channelId, threadTs)),
   );
+}
+
+/**
+ * Repo a Slack run should attach, so forge tools (git_pr_get, git_pr_review) know where a PR
+ * lives. A PR/MR link wins: its repo when linked in Settings → Repos. A link in the operator's own
+ * instruction may also name an unlinked repo on a known forge host; a link only in the thread
+ * (other people's text) may not. Then the Slack account's default repo, when it still exists.
+ * Without one the session starts with no repo and every PR tool fails "No repository is attached".
+ */
+export function resolveSlackRunRepo(input: {
+  instruction: string;
+  thread?: string;
+  repos: LinkedRepo[];
+  defaultRepoId?: string;
+}): { repoId?: string; repo?: RepoCheckout } {
+  const scan = [
+    { text: input.instruction, trusted: true },
+    { text: input.thread ?? "", trusted: false },
+  ];
+  for (const { text, trusted } of scan) {
+    for (const match of text.matchAll(/https?:\/\/[^\s<>|"'`]+/g)) {
+      const pull = parsePullUrl(match[0].replace(/[).,;:!?\]]+$/, ""));
+      if (!pull) continue;
+      const linked = matchLinkedRepo(input.repos, pull.repoUrl);
+      if (linked) return { repoId: linked.id };
+      const parsed = trusted ? parseRepoUrl(pull.repoUrl) : null;
+      if (parsed) return { repo: { forge: parsed.forge, url: parsed.url } };
+    }
+  }
+  const fallback = input.defaultRepoId
+    ? input.repos.find((row) => row.id === input.defaultRepoId)
+    : undefined;
+  return fallback ? { repoId: fallback.id } : {};
 }
 
 export function formatSlackRunPrompt(input: {

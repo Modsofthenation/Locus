@@ -1,9 +1,18 @@
 /**
  * Watching review threads: re-review, retry and question replies, "won't fix" dismissals (in
- * Slack and on the PR), 👍 / 👎 counts, and which threads are watched. Reaches the service's queue
+ * Slack and on the PR), 👍 / 👎 counts on the final reply and per finding ("#2 👍"), and which
+ * threads are watched. Reaches the service's queue
  * and Slack posts through `SlackReviewerContext`.
  */
 import {
+  applySlackFindingVotes,
+  mergeSlackReviewStatsDeltas,
+  parseSlackFindingFeedback,
+  slackReviewFindingStats,
+  dropSlackShadowOutcome,
+  noteSlackShadowOutcome,
+  SLACK_FINDING_FEEDBACK_REACTION,
+  type SlackFindingVote,
   isSlackFullRereviewRequest,
   isSlackRetryRequest,
   mergeSlackRepoNotes,
@@ -32,7 +41,11 @@ import {
   type SlackMessage,
   type SlackPriorFinding,
   type SlackReviewer,
+  type SlackReviewRequestOptions,
   slackReviewerRequesterAllowed,
+  slackMentionsReviewer,
+  parseSlackFixRequest,
+  type SlackMentionOutcome,
 } from "@locus/shared";
 import type { SlackReviewerContext } from "./reviewerDeps.js";
 import {
@@ -48,6 +61,11 @@ import {
 } from "./reviewerState.js";
 import { reviewerMentionIds, isFinishedPullState, isHumanReply } from "./reviewerHelpers.js";
 import { reviewOnPrCommand } from "./reviewerAutoReview.js";
+import { mentionHelpReply, recordMention } from "./reviewerMentions.js";
+import { requestOptionsFor } from "./reviewerRepoContext.js";
+import { countForgeReactions, fixOnPrCommand, startReviewFix } from "./reviewerActions.js";
+import { learnMissesFromPull } from "./reviewerMisses.js";
+import { checkFixLoop, dropFixLoopFindings, fixLoopPollMs } from "./reviewerFixLoop.js";
 
 /** One forge call per watched thread this often, so a merged PR's thread stops being polled. */
 export const DEFAULT_PULL_STATE_POLL_MS = 10 * 60_000;
@@ -95,9 +113,23 @@ export async function scanThreads(
       channelId: reviewer.channelId,
       messageTs: thread.ts,
     };
-    const pullStatePollMs = ctx.deps.pullStatePollMs ?? DEFAULT_PULL_STATE_POLL_MS;
+    // A thread whose fix loop waits for the agent's push is checked more often.
+    const pullStatePollMs = Math.min(
+      ctx.deps.pullStatePollMs ?? DEFAULT_PULL_STATE_POLL_MS,
+      thread.fixLoop ? fixLoopPollMs(ctx) : Infinity,
+    );
     if (!thread.checked || ctx.now() - Date.parse(thread.checked) >= pullStatePollMs) {
       const pull = await ctx.readPull(pr);
+      // People's comments no finding matched, read before a merge ends the watch.
+      if (
+        pull &&
+        learnMissesFromPull(rs, reviewer, pr, pull, {
+          self: resolveForgeAccount(config.forges ?? [], { url: pr.repoUrl })?.username,
+          now: ctx.now(),
+        }).changed
+      ) {
+        dirty = true;
+      }
       if (isFinishedPullState(pull?.state)) {
         // Merged or closed: nothing left to re-review, so stop polling the thread.
         delete threads[key];
@@ -110,8 +142,12 @@ export async function scanThreads(
         if (await dismissFromForge(ctx, rs, job, pull.comments)) dirty = true;
         const since = rs.reviewed[slackReviewPullKey(pr)]?.at ?? thread.at;
         const self = resolveForgeAccount(config.forges ?? [], { url: pr.repoUrl })?.username;
+        // 👍 / 👎 on the reviewer's inline comments count as votes on those findings.
+        if (await countForgeReactions(ctx, rs, job, config, self)) dirty = true;
         if (await reviewOnPrCommand(ctx, rs, reviewer, pr, thread.url, pull, since, self))
           dirty = true;
+        if (await fixOnPrCommand(ctx, rs, job, pull.comments, since, self)) dirty = true;
+        if (await checkFixLoop(ctx, rs, job, thread, pull)) dirty = true;
       }
     }
     let rows: SlackMessage[];
@@ -144,21 +180,41 @@ export async function scanThreads(
     let newest = thread.cursor;
     let retry = false;
     let fullRereview = false;
+    let requestOptions: SlackReviewRequestOptions | undefined;
     let question: { text: string; asker?: string } | undefined;
     let stop = false;
     const dismissals: Array<{
       request: NonNullable<ReturnType<typeof parseSlackDismissRequest>>;
       text: string;
     }> = [];
+    const ratings: Array<{
+      votes: Array<{ id: number; vote: SlackFindingVote }>;
+      message: SlackMessage;
+    }> = [];
+    const fixes: Array<{
+      request: NonNullable<ReturnType<typeof parseSlackFixRequest>>;
+      message: SlackMessage;
+    }> = [];
+    // Replies that tagged the reviewer, for the mention log; outcomes settle after the loop.
+    const tags: Array<{ message: SlackMessage; outcome: SlackMentionOutcome }> = [];
+    let questionTag: { outcome: SlackMentionOutcome } | undefined;
+    let helpWanted = false;
     for (const message of rows) {
       if (message.ts === thread.ts || Number(message.ts) <= Number(thread.cursor)) continue;
       if (Number(message.ts) > Number(newest)) newest = message.ts;
       if (!isHumanReply(message) || ctx.ownPosts.has(message.ts)) continue;
+      const tagged = slackMentionsReviewer(message.text, mentionIds);
+      const tag = (outcome: SlackMentionOutcome) => {
+        const row = { message, outcome };
+        if (tagged) tags.push(row);
+        return row;
+      };
       // Re-review, retry and questions spend tokens: only listed people may ask. Dismissals
       // cost nothing and stay open to anyone in the thread.
       const mayAsk = slackReviewerRequesterAllowed(reviewer, message.userId);
       if (mayAsk && isSlackStopWatchingRequest(message.text, mentionIds)) {
         stop = true;
+        tag("stop");
         continue;
       }
       const dismiss = reviewer.dismissInThread ? parseSlackDismissRequest(message.text) : undefined;
@@ -171,21 +227,109 @@ export async function scanThreads(
         (mayRereview &&
           (isSlackRereviewRequest(message.text) ||
             isSlackMentionReviewRequest(message.text, mentionIds)));
-      if (rereview) asked = true;
+      if (rereview) {
+        asked = true;
+        // "re-review with nits", "@Locus review again, focus on auth": the newest request wins.
+        requestOptions = requestOptionsFor(reviewer, message.text) ?? requestOptions;
+        if (requestOptions?.full) fullRereview = true;
+      }
       const again = mayRereview && !rereview && isSlackRetryRequest(message.text);
       if (again) retry = true;
-      if (dismiss || rereview || again || question || !reviewer.answerQuestions || !mayAsk) {
+      if (dismiss) {
+        tag("dismiss");
         continue;
       }
+      if (rereview || again) {
+        tag("rereview");
+        continue;
+      }
+      // "fix #2", "fix all": starts an agent, so only people who may ask. Logged as `fix`.
+      const fix = mayAsk && reviewer.fixInThread ? parseSlackFixRequest(message.text) : undefined;
+      if (fix) {
+        fixes.push({ request: fix, message });
+        continue;
+      }
+      // "#2 👍", "#3 not useful": like dismissals, free and open to anyone in the thread. A
+      // reply that dismisses is a dismissal, not a rating.
+      const votes = parseSlackFindingFeedback(message.text);
+      if (votes) {
+        ratings.push({ votes, message });
+        tag("feedback");
+        continue;
+      }
+      if (!mayAsk) {
+        tag("not-allowed");
+        continue;
+      }
+      if (!tagged) continue;
       const text = slackReviewerQuestion(message.text, mentionIds);
-      if (text) question = { text, asker: message.userName };
+      if (!text || !reviewer.answerQuestions) {
+        // Tagged with nothing the reviewer can act on: say what it can do (once per scan).
+        helpWanted = true;
+        tag("help");
+        continue;
+      }
+      if (question) {
+        // One answer per scan: a second question in the same batch waits for the next tag.
+        tag("limit");
+        continue;
+      }
+      question = { text, asker: message.userName };
+      questionTag = tag("answer");
     }
     if (newest !== thread.cursor) {
       thread.cursor = newest;
       dirty = true;
     }
+    // What this scan does, in the order below: stop, else re-review, else answer, else help.
+    const main: SlackMentionOutcome | undefined = stop
+      ? "stop"
+      : asked || retry
+        ? "rereview"
+        : question
+          ? (thread.answers ?? 0) < MAX_ANSWERS_PER_THREAD
+            ? "answer"
+            : "limit"
+          : undefined;
+    if (questionTag && main !== "answer") questionTag.outcome = main ?? "limit";
+    const postHelp = helpWanted && !main;
+    if (!postHelp) {
+      for (const row of tags) if (row.outcome === "help") row.outcome = main ?? "help";
+    }
+    for (const { message, outcome } of tags) {
+      recordMention(ctx, rs, {
+        channelId: reviewer.channelId,
+        message,
+        threadTs: thread.ts,
+        mentionIds,
+        outcome,
+        ...(outcome === "dismiss" ||
+        outcome === "feedback" ||
+        outcome === "help" ||
+        outcome === "not-allowed"
+          ? {}
+          : { prs: [pr] }),
+      });
+      dirty = true;
+    }
+    if (postHelp) {
+      await ctx.postInThread(reviewer, thread.ts, mentionHelpReply(reviewer, { pr: true }));
+    }
     for (const { request, text } of dismissals) {
       if (await dismiss(ctx, rs, job, request, text)) dirty = true;
+    }
+    for (const { votes, message } of ratings) {
+      if (await rateFindings(ctx, rs, job, votes, message)) dirty = true;
+    }
+    for (const { request, message } of fixes) {
+      const who = {
+        source: "thread" as const,
+        ...(message.userId ? { userId: message.userId } : {}),
+        ...(message.userName ? { userName: message.userName } : {}),
+        ts: message.ts,
+        text: slackReviewerQuestion(message.text, mentionIds) ?? message.text ?? "",
+      };
+      if (await startReviewFix(ctx, rs, job, request, who)) dirty = true;
     }
     if (stop) {
       // "stop watching this thread": drop it now, ahead of any re-review or question in the
@@ -205,6 +349,7 @@ export async function scanThreads(
         rereview: true,
         ...(retry ? { retry: true } : {}),
         ...(fullRereview ? { fullRereview: true } : {}),
+        ...(requestOptions ? { options: requestOptions } : {}),
         ...(thread.skipped ? { force: true } : {}),
       });
     } else if (question && (thread.answers ?? 0) < MAX_ANSWERS_PER_THREAD) {
@@ -246,8 +391,63 @@ function countVotes(ctx: SlackReviewerContext, rs: ReviewerState, rows: SlackMes
   return dirty;
 }
 
+/**
+ * "#2 👍", "#3 👎": record each vote on the last review's finding (one per person per finding; a
+ * changed vote replaces the earlier one) in the PR entry and the accuracy ledger. A 👎 doesn't
+ * dismiss. Acknowledged with a reaction on the reply when the reviewer uses reactions, never with
+ * a message; numbers the last review didn't have are ignored.
+ */
+async function rateFindings(
+  ctx: SlackReviewerContext,
+  rs: ReviewerState,
+  job: ReviewJob,
+  votes: Array<{ id: number; vote: SlackFindingVote }>,
+  message: SlackMessage,
+): Promise<boolean> {
+  const entry = rs.reviewed[slackReviewPullKey(job.pr)];
+  const findings = entry?.findings ?? [];
+  const known = votes.filter((row) => findings[row.id - 1]);
+  if (!entry || !known.length) return false;
+  const user = message.userId ?? message.userName ?? "someone";
+  const { feedback, changes } = applySlackFindingVotes(
+    entry.feedback,
+    entry.findingsSha ?? entry.sha,
+    user,
+    known,
+  );
+  entry.feedback = feedback;
+  for (const change of changes) {
+    const finding = findings[change.id - 1]!;
+    const delta = slackReviewFindingStats([finding], change.vote);
+    const prKey = slackReviewPullKey(job.pr);
+    if (change.from) dropSlackShadowOutcome(rs.shadowRecords, prKey, finding, change.from);
+    noteSlackShadowOutcome(
+      rs.shadowRecords,
+      prKey,
+      finding,
+      change.vote,
+      new Date(ctx.now()).toISOString(),
+    );
+    recordReviewerStats(
+      rs,
+      change.from
+        ? mergeSlackReviewStatsDeltas(delta, slackReviewFindingStats([finding], change.from, -1))
+        : delta,
+      ctx.now(),
+    );
+  }
+  if (job.reviewer.reactions) {
+    try {
+      await ctx.deps.slack.react(job.channelId, message.ts, SLACK_FINDING_FEEDBACK_REACTION);
+    } catch {
+      /* already reacted / missing scope */
+    }
+  }
+  return true;
+}
+
 /** "won't fix #2": remember the finding as dismissed and say so in the thread. No model call. */
-async function dismiss(
+export async function dismiss(
   ctx: SlackReviewerContext,
   rs: ReviewerState,
   job: ReviewJob,
@@ -301,7 +501,15 @@ function recordDismissals(
     if (!known) {
       dismissed.push(finding);
       const reason = slackDismissReason(reasonText(id));
-      recordReviewerStats(rs, { dismissed: { [reason]: { [finding.severity]: 1 } } }, ctx.now());
+      noteSlackShadowOutcome(rs.shadowRecords, slackReviewPullKey(job.pr), finding, reason, at);
+      recordReviewerStats(
+        rs,
+        mergeSlackReviewStatsDeltas(
+          { dismissed: { [reason]: { [finding.severity]: 1 } } },
+          slackReviewFindingStats([finding], reason),
+        ),
+        ctx.now(),
+      );
     }
     notes.push({
       path: finding.path,
@@ -313,6 +521,7 @@ function recordDismissals(
     });
   }
   entry.dismissed = dismissed.slice(-SLACK_DISMISSED_MAX);
+  dropFixLoopFindings(rs, job, picked);
   if (job.reviewer.learnFromDismissals && notes.length) {
     const key = slackRepoNotesKey(job.pr);
     const repoNotes = (rs.repoNotes ??= {});

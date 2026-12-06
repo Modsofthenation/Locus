@@ -1,0 +1,164 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Locus Fargate workers with a public subnet and inbound access from the Locus operator.
+
+Parameters:
+  OperatorCidr:
+    Type: String
+    AllowedPattern: '^(?:[0-9]{1,3}\.){3}[0-9]{1,3}/32$'
+    ConstraintDescription: Enter the public IPv4 address of the machine running Locus with /32.
+    Description: The public IPv4 address of the machine running Locus, with /32.
+  WorkerImage:
+    Type: String
+    Description: Release worker image, ideally pinned by digest. Accepts public images or same-account ECR images.
+    AllowedPattern: "^[a-zA-Z0-9._:/@-]+$"
+  OperatorUser:
+    Type: String
+    Default: ""
+    Description: Optional existing IAM user to attach the Locus operator policy to.
+    AllowedPattern: "^[a-zA-Z0-9+=,.@_-]*$"
+
+Conditions:
+  AttachOperator: !Not [!Equals [!Ref OperatorUser, ""]]
+
+Resources:
+  WorkerVpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.42.0.0/24
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+  GatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      InternetGatewayId: !Ref InternetGateway
+      VpcId: !Ref WorkerVpc
+  WorkerSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      CidrBlock: 10.42.0.0/26
+      VpcId: !Ref WorkerVpc
+  PublicRoutes:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref WorkerVpc
+  InternetRoute:
+    Type: AWS::EC2::Route
+    DependsOn: GatewayAttachment
+    Properties:
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+      RouteTableId: !Ref PublicRoutes
+  WorkerRoutes:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      RouteTableId: !Ref PublicRoutes
+      SubnetId: !Ref WorkerSubnet
+  WorkerSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Allow Locus desktop to connect to the worker over pinned HTTPS.
+      VpcId: !Ref WorkerVpc
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 7421
+          ToPort: 7421
+          CidrIp: !Ref OperatorCidr
+  WorkerCluster:
+    Type: AWS::ECS::Cluster
+  WorkerLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: 7
+  TaskExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
+  WorkerTask:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      Cpu: "1024"
+      Memory: "2048"
+      RuntimePlatform:
+        CpuArchitecture: X86_64
+        OperatingSystemFamily: LINUX
+      ExecutionRoleArn: !GetAtt TaskExecutionRole.Arn
+      ContainerDefinitions:
+        - Name: worker
+          Image: !Ref WorkerImage
+          Essential: true
+          PortMappings:
+            - ContainerPort: 7421
+              Protocol: tcp
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref WorkerLogs
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: worker
+  OperatorPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      Users: !If [AttachOperator, [!Ref OperatorUser], !Ref "AWS::NoValue"]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action: ecs:RunTask
+            Resource: !Ref WorkerTask
+            Condition:
+              ArnEquals:
+                ecs:cluster: !GetAtt WorkerCluster.Arn
+          - Effect: Allow
+            Action: ecs:DescribeTaskDefinition
+            Resource: "*"
+            Condition:
+              StringEquals:
+                aws:RequestedRegion: !Ref AWS::Region
+          - Effect: Allow
+            Action: [ecs:DescribeTasks, ecs:StopTask]
+            Resource: !Sub arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task/${WorkerCluster}/*
+          - Effect: Allow
+            Action: ecs:ListTasks
+            Resource: "*"
+            Condition:
+              ArnEquals:
+                ecs:cluster: !GetAtt WorkerCluster.Arn
+          - Effect: Allow
+            Action: ecs:TagResource
+            Resource: !Sub arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task/${WorkerCluster}/*
+            Condition:
+              StringEquals:
+                ecs:CreateAction: RunTask
+          - Effect: Allow
+            Action: ec2:DescribeNetworkInterfaces
+            Resource: "*"
+            Condition:
+              StringEquals:
+                aws:RequestedRegion: !Ref AWS::Region
+          - Effect: Allow
+            Action: iam:PassRole
+            Resource: !GetAtt TaskExecutionRole.Arn
+            Condition:
+              StringEquals:
+                iam:PassedToService: ecs-tasks.amazonaws.com
+
+Outputs:
+  WorkerConfig:
+    Description: Paste this JSON into Settings > Workers in Locus.
+    Value: !Sub >-
+      {"schema":"locus-fargate-worker/v1","name":"${AWS::StackName}","region":"${AWS::Region}","cluster":"${WorkerCluster.Arn}","taskDefinition":"${WorkerTask}","subnet":"${WorkerSubnet}","securityGroup":"${WorkerSecurityGroup}","allowedSizes":["1-2"]}
+  OperatorPolicyArn:
+    Description: Attach this policy to the IAM identity used by Locus if OperatorUser was left blank.
+    Value: !Ref OperatorPolicy

@@ -67,6 +67,7 @@ import {
   parseBootHistory,
 } from "@locus/shared";
 import { replaceFile } from "./atomic.js";
+import { recoverMasterKeyRotation, rotateMasterKey, type RotateResult } from "./vaultRotate.js";
 import {
   assertWipeableDataDir,
   builtinProviders,
@@ -206,6 +207,7 @@ export class JsonStore {
   private configCache: LocusConfig | undefined;
   private configEpoch = 0;
   private configSave: Promise<void> | undefined;
+  private keyRotation: Promise<unknown> | undefined;
   private sessionCache = new Map<string, AgentSession>();
   private sessionDirty = new Set<string>();
   private sessionWriteHash = new Map<string, string>();
@@ -241,6 +243,8 @@ export class JsonStore {
     await mkdir(join(this.dataDir, "recordings"), { recursive: true });
     await mkdir(join(this.dataDir, "screenshots"), { recursive: true });
     await mkdir(this.sessionsDir, { recursive: true, mode: 0o700 });
+    // Finish (or sweep) a master-key rotation a crash interrupted, before the key is read.
+    await recoverMasterKeyRotation(this.dataDir);
     await this.migrateLegacySessions();
     if (!(await this.exists(this.configPath))) {
       await this.saveConfig(defaultConfig(this.dataDir));
@@ -285,6 +289,7 @@ export class JsonStore {
   }
 
   async loadConfig(): Promise<LocusConfig> {
+    if (this.keyRotation) await this.keyRotation.catch(() => undefined);
     if (this.configSave) await this.configSave;
     if (this.configCache) return structuredClone(this.configCache);
     const epoch = this.configEpoch;
@@ -322,6 +327,25 @@ export class JsonStore {
       );
     } finally {
       if (this.configSave === work) this.configSave = undefined;
+    }
+  }
+
+  /**
+   * Re-encrypt the vault and sealed caches under a new random master key. Config saves wait for
+   * it, so nothing writes secrets.enc under the old key mid-rotation.
+   */
+  async rotateMasterKey(): Promise<RotateResult> {
+    if (this.keyRotation) throw new Error("A master key rotation is already running");
+    if (this.configSave) await this.configSave;
+    const work = rotateMasterKey(this.dataDir);
+    this.keyRotation = work;
+    try {
+      const result = await work;
+      this.configCache = undefined;
+      this.configEpoch += 1;
+      return result;
+    } finally {
+      this.keyRotation = undefined;
     }
   }
 
@@ -376,6 +400,7 @@ export class JsonStore {
   }
 
   private async persistConfig(config: LocusConfig): Promise<void> {
+    if (this.keyRotation) await this.keyRotation.catch(() => undefined);
     const key = await loadOrCreateMasterKey(this.dataDir);
     try {
       await readVaultFile(this.dataDir, key);

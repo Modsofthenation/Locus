@@ -6,7 +6,7 @@ import {
   craftedThemesCss,
   remixCraftedTheme,
 } from "./craftedThemes.js";
-import { customThemeContrastIssues, customThemeSwatches } from "./customTheme.js";
+import { customThemeContrastIssues, customThemeSwatches, themeSpecCss } from "./customTheme.js";
 import { CRAFTED_THEME_IDS, THEME_OPTIONS, isThemeId, themeFamily } from "./theme.js";
 
 describe("crafted themes", () => {
@@ -67,6 +67,14 @@ describe("crafted themes", () => {
     expect(css.split("{").length).toBe(css.split("}").length);
     expect(craftedThemeWebFonts("terracotta")).toContain("Zilla Slab");
     expect(craftedThemeWebFonts("ember")).toEqual([]);
+  });
+
+  it("keep a filled primary button under the shine hover", () => {
+    // Foxtrot builds on Art Deco, whose gradient button the shine highlight replaces.
+    const css = themeSpecCss(craftedTheme("foxtrot")!, "foxtrot");
+    expect(css).toMatch(
+      /\.btn\.primary \{\n\s*background-color: #d4af5a;\n\s*background-image: linear-gradient\(110deg/,
+    );
   });
 
   it("remix into an editable generated theme", () => {

@@ -104,10 +104,41 @@ export function reviewSessions(sessions: AgentSession[], limit = 4): AgentSessio
 
 /** Idle chats touched most recently, to pick back up. */
 export function recentSessions(sessions: AgentSession[], limit = 5): AgentSession[] {
-  return newestFirst(
-    sessions.filter((s) => !s.archived && !isActiveSession(s) && s.status !== "draft"),
-    (s) => s.updatedAt,
+  return dedupeRecent(
+    newestFirst(
+      sessions.filter((s) => !s.archived && !isActiveSession(s) && s.status !== "draft"),
+      (s) => s.updatedAt,
+    ),
   ).slice(0, limit);
+}
+
+/**
+ * What a Recent row stands for: a project or board chat is that project / board (kind + id),
+ * a named workspace chat (IDE, design, …) without one falls back to kind + name, and a plain
+ * agent chat is itself.
+ */
+export function recentIdentity(
+  session: Pick<AgentSession, "id" | "kind" | "title" | "projectId" | "boardId">,
+): string {
+  const kind = session.kind ?? "agent";
+  const owner =
+    kind === "project" ? session.projectId : kind === "board" ? session.boardId : undefined;
+  if (owner) return `${kind}:${owner}`;
+  if (kind !== "agent" && kind !== "review" && session.title.trim()) {
+    return `${kind}:name:${session.title.trim().toLowerCase()}`;
+  }
+  return `${kind}:${session.id}`;
+}
+
+/** Drops repeat rows for the same item, keeping the first (callers sort newest first). */
+export function dedupeRecent<T extends Parameters<typeof recentIdentity>[0]>(rows: T[]): T[] {
+  const seen = new Set<string>();
+  return rows.filter((row) => {
+    const key = recentIdentity(row);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
 export type DashboardRun = { run: AutomationRun; name: string };

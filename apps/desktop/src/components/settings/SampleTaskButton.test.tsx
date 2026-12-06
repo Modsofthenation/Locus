@@ -97,7 +97,7 @@ const setup: SetupStatus = {
 
 const sample: AgentSession = {
   id: "sample-1",
-  title: "Sample task: fix sum",
+  title: "Sample race: fix the receipt",
   os: "ubuntu",
   templateId: "ubuntu-24.04",
   runtime: "host",
@@ -108,6 +108,12 @@ const sample: AgentSession = {
   createdAt: "2020-01-01T00:00:00.000Z",
   updatedAt: "2020-01-01T00:00:00.000Z",
 };
+
+const racers: AgentSession[] = [1, 2, 3].map((n) => ({
+  ...sample,
+  id: `racer-${n}`,
+  title: `Sample race: fix the receipt · ${n} OpenAI`,
+}));
 
 function buttonByText(host: HTMLElement, text: string): HTMLButtonElement | undefined {
   return [...host.querySelectorAll("button")].find((btn) => btn.textContent === text);
@@ -124,7 +130,7 @@ describe("Try a sample task", () => {
 
   beforeEach(() => {
     vi.mocked(api.startSampleTask).mockReset();
-    vi.mocked(api.startSampleTask).mockResolvedValue(sample);
+    vi.mocked(api.startSampleTask).mockResolvedValue({ session: sample, workers: racers });
     vi.mocked(api.saveConfig).mockClear();
     vi.mocked(api.setup).mockResolvedValue({ ...setup, setupCompleted: true, needsWizard: false });
     host = document.createElement("div");
@@ -163,7 +169,7 @@ describe("Try a sample task", () => {
     act(() => {
       (host.querySelector("[data-testid='setup-mode-swarm']") as HTMLButtonElement).click();
     });
-    const btn = buttonByText(host, "Try a sample task");
+    const btn = buttonByText(host, "Race three agents");
     expect(btn).toBeTruthy();
     await act(async () => {
       btn!.click();
@@ -180,11 +186,24 @@ describe("Try a sample task", () => {
       providerId: "p1",
       model: "gpt-4.1",
       surface: "swarm",
+      race: true,
     });
     expect(state.setupOpen).toBe(false);
     expect(state.section).toBe("agents");
     expect(state.selectedId).toBe("sample-1");
-    expect(state.sessions.map((row) => row.id)).toEqual(["sample-1"]);
+    expect(state.sessions.map((row) => row.id).sort()).toEqual([
+      "racer-1",
+      "racer-2",
+      "racer-3",
+      "sample-1",
+    ]);
+    // The broken receipt opens beside the chat in its Browser preview.
+    expect(state.vmCollapsed).toBe(false);
+    expect(state.workspaceOpen).toMatchObject({
+      sessionId: "sample-1",
+      path: "index.html",
+      view: "browser",
+    });
   });
 
   it("routes to Settings → Providers when no provider is ready", () => {
@@ -195,7 +214,7 @@ describe("Try a sample task", () => {
       },
       <SampleTaskButton />,
     );
-    expect(buttonByText(host, "Try a sample task")).toBeUndefined();
+    expect(buttonByText(host, "Race three agents")).toBeUndefined();
     act(() => {
       buttonByText(host, "Add a provider first")!.click();
     });
@@ -208,17 +227,29 @@ describe("Try a sample task", () => {
   it("offers the sample on the empty Agents state and marks the first task done", async () => {
     mount({ config: { ...config, setupFirstTask: "pending" }, dockerKind: "mock" }, <EmptyState />);
     const card = host.querySelector("[data-testid='first-task-card']") as HTMLElement;
-    expect(card.querySelector("h3")?.textContent).toBe("Try a sample task");
+    expect(card.querySelector("h3")?.textContent).toBe("Race three agents");
     await act(async () => {
-      buttonByText(card, "Try a sample task")!.click();
+      buttonByText(card, "Race three agents")!.click();
       await flush();
     });
     expect(api.startSampleTask).toHaveBeenCalledWith(
-      expect.objectContaining({ providerId: "p1", surface: "developer" }),
+      expect.objectContaining({ providerId: "p1", surface: "developer", race: true }),
     );
     expect(api.saveConfig).toHaveBeenCalledWith(
       expect.objectContaining({ setupFirstTask: "done" }),
     );
+    expect(state.selectedId).toBe("sample-1");
+  });
+
+  it("runs one agent instead from the empty Agents state", async () => {
+    vi.mocked(api.startSampleTask).mockResolvedValue({ session: sample });
+    mount({ config: { ...config, setupFirstTask: "pending" }, dockerKind: "mock" }, <EmptyState />);
+    const card = host.querySelector("[data-testid='first-task-card']") as HTMLElement;
+    await act(async () => {
+      buttonByText(card, "Run one agent instead")!.click();
+      await flush();
+    });
+    expect(vi.mocked(api.startSampleTask).mock.calls[0]?.[0]).not.toHaveProperty("race");
     expect(state.selectedId).toBe("sample-1");
   });
 
@@ -241,14 +272,14 @@ describe("Try a sample task", () => {
     );
     const card = host.querySelector("[data-testid='first-task-card']") as HTMLElement;
     expect(card.textContent).toContain("acme/app");
-    expect(buttonByText(card, "Try a sample task")).toBeUndefined();
+    expect(buttonByText(card, "Race three agents")).toBeUndefined();
   });
 
-  it("lists Try a sample task in the command palette", () => {
+  it("lists the sample race in the command palette", () => {
     const items = paletteItems({ sessions: [], setup, config });
     expect(items.find((row) => row.id === "sample-task")).toMatchObject({
-      title: "Try a sample task",
-      hint: "Host agent fixes a failing test",
+      title: "Race three agents on a sample",
+      hint: "Three Host agents fix a broken page, then you pick one",
     });
     const noProvider = paletteItems({
       sessions: [],

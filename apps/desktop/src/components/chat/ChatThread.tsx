@@ -260,6 +260,22 @@ const MarkdownBubble = memo(function MarkdownBubble({ content }: { content: stri
 
 type TurnDiff = { checkpointId: string; fileCount: number; path?: string; line?: number };
 
+/** Speaker identity for label runs: tool rows belong to the assistant that called them. */
+function speakerKey(message: ChatMessage): string {
+  const role = message.role === "tool" ? "assistant" : message.role;
+  return `${role}:${message.speaker?.displayName ?? ""}`;
+}
+
+/**
+ * Same speaker as the previous painted row, so the "Agent" / "You" label is not
+ * repeated. Compact notices, team events and steers always keep their label.
+ */
+export function continuesSpeakerRun(prev: ChatMessage | undefined, message: ChatMessage): boolean {
+  if (!prev || message.compact || prev.compact) return false;
+  if (message.teamEvent || message.steer) return false;
+  return speakerKey(prev) === speakerKey(message);
+}
+
 const CHAT_THREAD_ROW_PX = 140;
 
 export const ChatThread = memo(function ChatThread({
@@ -470,6 +486,26 @@ export const ChatThread = memo(function ChatThread({
   }, [session.id, threadRef]);
 
   const painted = clusters.slice(chatWin.start, chatWin.end);
+  /** Rows the map below renders as nothing (or only a divider): they do not break a speaker run. */
+  function paintsNothing(block: ChatCluster): boolean {
+    const m = block.message;
+    if (hideLifecycleIds.has(m.id)) return true;
+    const tools = block.kind === "turn" ? block.tools : [];
+    return (
+      m.role === "assistant" &&
+      isBlankAssistant(m) &&
+      !(thoughtTraces && thinkingTraceText(m)) &&
+      !tools.length &&
+      m.id !== workingOnBlank
+    );
+  }
+  function previousPainted(index: number): ChatMessage | undefined {
+    for (let i = index - 1; i >= 0; i--) {
+      const block = clusters[i];
+      if (block && !paintsNothing(block)) return block.message;
+    }
+    return undefined;
+  }
   const turnMarks = useMemo(
     () =>
       chatTurnMarks(clusters, listSizePrefix(sizes), {
@@ -554,14 +590,50 @@ export const ChatThread = memo(function ChatThread({
           const cloneCard = m.id === cloneStartId && cloneProgress ? cloneProgress : undefined;
           const buildCard = m.id === buildStartId && imageProgress ? imageProgress : undefined;
           const prev = index > 0 ? blocks[index - 1]?.message : undefined;
-          const continued =
-            swarmMode &&
-            prev &&
-            !m.compact &&
-            !prev.compact &&
-            (prev.role === "tool" ? "assistant" : prev.role) ===
-              (m.role === "tool" ? "assistant" : m.role) &&
-            (prev.speaker?.displayName ?? "") === (m.speaker?.displayName ?? "");
+          const continued = swarmMode
+            ? Boolean(
+                prev &&
+                !m.compact &&
+                !prev.compact &&
+                (prev.role === "tool" ? "assistant" : prev.role) ===
+                  (m.role === "tool" ? "assistant" : m.role) &&
+                (prev.speaker?.displayName ?? "") === (m.speaker?.displayName ?? ""),
+              )
+            : continuesSpeakerRun(previousPainted(index), m);
+          const msgActions =
+            m.role === "user" && visible.trim() ? (
+              <span className="msg-actions">
+                {m.id === lastUserId && !turning && !viewing ? (
+                  <>
+                    <button type="button" className="btn small ghost" onClick={onEditLast}>
+                      Edit
+                    </button>
+                    <button type="button" className="btn small ghost" onClick={onRetryLast}>
+                      Retry
+                    </button>
+                  </>
+                ) : null}
+                <button
+                  type="button"
+                  className="btn small ghost"
+                  title="Copy"
+                  onClick={() => onCopyText(visible)}
+                >
+                  <IconCopy /> Copy
+                </button>
+              </span>
+            ) : m.role === "assistant" && visible.trim() ? (
+              <span className="msg-actions">
+                <button
+                  type="button"
+                  className="btn small ghost"
+                  title="Copy"
+                  onClick={() => onCopyText(visible)}
+                >
+                  <IconCopy /> Copy
+                </button>
+              </span>
+            ) : null;
           return (
             <div key={m.id} className="thread-row" data-thread-row={m.id}>
               {showNew ? <NewMessagesDivider /> : null}
@@ -573,6 +645,10 @@ export const ChatThread = memo(function ChatThread({
                 data-find-active={findActiveId === m.id ? "true" : undefined}
                 data-pending={m.id === outboundId ? "true" : undefined}
               >
+                {continued && !swarmMode && !m.compact && msgActions ? (
+                  // Same speaker as the row above: no repeated label, but keep Copy/Edit on hover.
+                  <div className="who who-continued">{msgActions}</div>
+                ) : null}
                 {m.compact || continued ? null : (
                   <div className={`who ${m.id === workingOnBlank ? "working-who" : ""}`}>
                     {whoInfo.speaker ? (
@@ -597,40 +673,7 @@ export const ChatThread = memo(function ChatThread({
                       <span className="team-event-chip">{teamEventLabel}</span>
                     ) : null}
                     {m.steer ? <span className="steer-chip">Steer</span> : null}
-                    {m.role === "user" && visible.trim() ? (
-                      <span className="msg-actions">
-                        {m.id === lastUserId && !turning && !viewing ? (
-                          <>
-                            <button type="button" className="btn small ghost" onClick={onEditLast}>
-                              Edit
-                            </button>
-                            <button type="button" className="btn small ghost" onClick={onRetryLast}>
-                              Retry
-                            </button>
-                          </>
-                        ) : null}
-                        <button
-                          type="button"
-                          className="btn small ghost"
-                          title="Copy"
-                          onClick={() => onCopyText(visible)}
-                        >
-                          <IconCopy /> Copy
-                        </button>
-                      </span>
-                    ) : null}
-                    {m.role === "assistant" && visible.trim() ? (
-                      <span className="msg-actions">
-                        <button
-                          type="button"
-                          className="btn small ghost"
-                          title="Copy"
-                          onClick={() => onCopyText(visible)}
-                        >
-                          <IconCopy /> Copy
-                        </button>
-                      </span>
-                    ) : null}
+                    {msgActions}
                   </div>
                 )}
                 {m.id === workingOnBlank ? (

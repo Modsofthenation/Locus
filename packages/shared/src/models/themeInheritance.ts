@@ -7,7 +7,11 @@
 import { craftedTheme } from "./craftedThemes.js";
 import {
   applyThemeManageActionRows,
+  CUSTOM_THEME_COLOR_LABELS,
+  CUSTOM_THEME_COMPONENT_LABELS,
+  CUSTOM_THEME_EXTRA_COLOR_LABELS,
   customThemeFromInput,
+  defaultCustomThemeColors,
   isCustomThemeId,
   mergeDeep,
   normalizeCustomThemeRows,
@@ -19,7 +23,15 @@ import { isCraftedThemeId, themeOption, isThemeId } from "./theme.js";
 import { isTokenThemeId, tokenThemeSpec } from "./tokenThemes.js";
 
 /** Bookkeeping fields that never take part in a merge or a diff. */
-const META = new Set(["id", "createdAt", "updatedAt", "origin", "extends", "overrides"]);
+const META = new Set([
+  "id",
+  "createdAt",
+  "updatedAt",
+  "origin",
+  "extends",
+  "overrides",
+  "specVersion",
+]);
 const MAX_DEPTH = 6;
 
 function isPlain(value: unknown): value is Record<string, unknown> {
@@ -49,7 +61,10 @@ export function themeBaseSpec(
 ): Record<string, unknown> | undefined {
   if (typeof ref !== "string" || seen.has(ref) || seen.size >= MAX_DEPTH) return undefined;
   if (isCraftedThemeId(ref)) return themeAsSpec(craftedTheme(ref)!);
-  if (isTokenThemeId(ref)) return tokenThemeSpec(ref);
+  // Token data is colour-only; normalize it so derived colours are part of the base.
+  if (isTokenThemeId(ref)) {
+    return themeAsSpec(customThemeFromInput(tokenThemeSpec(ref), { fixContrast: false }));
+  }
   const found = isCustomThemeId(ref) ? themes.find((t) => t.id === ref) : undefined;
   if (!found) return undefined;
   return themeAsSpec(materializeTheme(found, themes, new Set([...seen, ref])));
@@ -147,6 +162,98 @@ export function remixTheme(
   );
 }
 
+const SECTION_LABELS: Record<string, string> = {
+  colors: "",
+  extraColors: "",
+  layout: "Layout",
+  type: "Type",
+  motion: "Motion",
+  effects: "Effects",
+  code: "Code",
+  components: "",
+  accessibility: "Accessibility",
+  palette: "Palette",
+  variants: "Variant",
+};
+
+/** "paneAccent" → "pane accent". */
+function words(key: string): string {
+  return key.replace(/([a-z])([A-Z0-9])/g, "$1 $2").toLowerCase();
+}
+
+/** A spec path in plain words: colors.accent → "Accent", layout.pane → "Layout: pane". */
+function pathLabel(path: string[]): string {
+  const [head, key, ...rest] = path;
+  if (head === "colors" && key)
+    return CUSTOM_THEME_COLOR_LABELS[key as keyof typeof CUSTOM_THEME_COLOR_LABELS] ?? words(key);
+  if (head === "extraColors" && key) {
+    return (
+      CUSTOM_THEME_EXTRA_COLOR_LABELS[key as keyof typeof CUSTOM_THEME_EXTRA_COLOR_LABELS] ??
+      words(key)
+    );
+  }
+  if (head === "components" && key) {
+    const label =
+      CUSTOM_THEME_COMPONENT_LABELS[key as keyof typeof CUSTOM_THEME_COMPONENT_LABELS] ?? key;
+    return `${label}: ${rest.map(words).join(" ")}`;
+  }
+  const section = SECTION_LABELS[head ?? ""] ?? words(head ?? "");
+  const tail = [key, ...rest]
+    .filter(Boolean)
+    .map((k) => words(k!))
+    .join(" ");
+  return section ? `${section}: ${tail}` : tail;
+}
+
+function show(value: unknown): string {
+  if (value === null || value === undefined) return "unset";
+  if (typeof value === "string") return value;
+  return JSON.stringify(value);
+}
+
+/**
+ * What makes one theme different from another, in plain lines. With no
+ * `against`, a theme is compared with what it extends, or else with the
+ * engine's default colours for its scheme.
+ */
+export function explainThemeDifferences(
+  theme: CustomTheme,
+  themes: readonly CustomTheme[],
+  against?: string,
+): string {
+  const ref = against ?? theme.extends;
+  const base = ref
+    ? themeBaseSpec(ref, themes, new Set([theme.id]))
+    : themeAsSpec(
+        customThemeFromInput(
+          { name: "Default", scheme: theme.scheme, colors: defaultCustomThemeColors(theme.scheme) },
+          { fixContrast: false },
+        ),
+      );
+  if (!base) return `Cannot compare with ${String(ref)}: no such theme.`;
+  const diff = diffThemeSpec(themeAsSpec(theme), base);
+  delete diff.name;
+  delete diff.summary;
+  delete diff.refs;
+  const lines: string[] = [];
+  const walk = (value: unknown, path: string[]) => {
+    if (isPlain(value)) {
+      for (const [k, v] of Object.entries(value)) walk(v, [...path, k]);
+      return;
+    }
+    const before = path.reduce<unknown>(
+      (at, k) => (isPlain(at) ? (at as Record<string, unknown>)[k] : undefined),
+      base,
+    );
+    lines.push(`- ${pathLabel(path)}: ${show(value)} (was ${show(before)})`);
+  };
+  walk(diff, []);
+  const name = ref ? (typeof base.name === "string" ? base.name : ref) : "the default colours";
+  if (!lines.length) return `${theme.name} looks the same as ${name}.`;
+  const shown = lines.slice(0, 40);
+  return `${theme.name} compared with ${name} (${lines.length} difference${lines.length === 1 ? "" : "s"}):\n${shown.join("\n")}${lines.length > shown.length ? `\n…and ${lines.length - shown.length} more` : ""}`;
+}
+
 /** Load-side normalizer for config.customThemes, with inheritance re-applied. */
 export function normalizeCustomThemes(raw: unknown): CustomTheme[] {
   const rows = normalizeCustomThemeRows(raw);
@@ -171,6 +278,21 @@ export function applyThemeManageAction(
     }
   })();
   const action = args.action;
+  if (action === "explain") {
+    const theme = themes.find((t) => t.id === args.id || t.name === args.id);
+    if (!theme)
+      return {
+        ok: false,
+        output: `No generated theme ${String(args.id ?? "")}.`,
+        themes: [...themes],
+      };
+    const against = typeof args.against === "string" && args.against ? args.against : undefined;
+    return {
+      ok: true,
+      output: explainThemeDifferences(theme, themes, against),
+      themes: [...themes],
+    };
+  }
   if (action === "create" && spec && typeof spec.extends === "string") {
     const base = themeBaseSpec(spec.extends, themes);
     if (!base) {

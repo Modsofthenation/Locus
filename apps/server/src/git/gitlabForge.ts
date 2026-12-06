@@ -27,6 +27,8 @@ import {
 } from "./forgeHttp.js";
 import {
   READ_FILE_MAX_BYTES,
+  REVIEW_COMMENT_REACTIONS_MAX,
+  type ReviewCommentReactions,
   type CommitFileInput,
   type CreatePullInput,
   type CreatedPull,
@@ -37,6 +39,7 @@ import {
   type ReviewThreadInfo,
 } from "./forgeAdapter.js";
 import { fetchGitlabCheckLog, listGitlabCheckRuns } from "./forgeCi.js";
+import { gitlabReviewHistory } from "./gitlabReviewHistory.js";
 
 function gitlabJson<T>(
   fetchFn: ForgeFetcher,
@@ -691,6 +694,59 @@ export async function resolveGitlabReviewThreads(
   return resolved;
 }
 
+/**
+ * 👍 / 👎 award emoji on the MR's diff notes that `pick` selects, one call per picked note. GitLab
+ * notes carry no emoji counts, so every picked note is read.
+ */
+export async function gitlabReviewCommentReactions(
+  fetchFn: ForgeFetcher,
+  account: GitForgeAccount,
+  owner: string,
+  repo: string,
+  number: number,
+  pick: (comment: ReviewThreadInfo) => boolean,
+): Promise<ReviewCommentReactions[]> {
+  const base = `/projects/${gitlabProject(owner, repo)}/merge_requests/${number}/notes`;
+  const notes = await gitlabJson<
+    Array<{
+      id?: number;
+      body?: string;
+      system?: boolean;
+      author?: { username?: string };
+      position?: { new_path?: string | null; new_line?: number | null; head_sha?: string } | null;
+    }>
+  >(fetchFn, account, `${base}?per_page=100&sort=asc`);
+  if (!notes.ok || !Array.isArray(notes.json)) return [];
+  const out: ReviewCommentReactions[] = [];
+  for (const note of notes.json) {
+    if (out.length >= REVIEW_COMMENT_REACTIONS_MAX) break;
+    if (!note.id || !note.body || note.system || !note.position) continue;
+    const info = {
+      path: note.position.new_path ?? undefined,
+      line: note.position.new_line ?? undefined,
+      body: note.body,
+      author: note.author?.username,
+    };
+    if (!pick(info)) continue;
+    const awards = await gitlabJson<
+      Array<{ name?: string; user?: { username?: string; bot?: boolean } | null }>
+    >(fetchFn, account, `${base}/${note.id}/award_emoji?per_page=100`);
+    if (!awards.ok || !Array.isArray(awards.json)) continue;
+    out.push({
+      commentId: String(note.id),
+      ...info,
+      ...(note.position.head_sha ? { commitId: note.position.head_sha } : {}),
+      reactions: awards.json.flatMap((award) => {
+        const vote = award.name === "thumbsup" ? "up" : award.name === "thumbsdown" ? "down" : "";
+        const user = award.user?.username;
+        if (!vote || !user) return [];
+        return [{ user, vote: vote as "up" | "down", ...(award.user?.bot ? { bot: true } : {}) }];
+      }),
+    });
+  }
+  return out;
+}
+
 /** Cut `branch` from `base` and create or replace one file, in one commits-API call. */
 export async function commitGitlabFileToNewBranch(
   fetchFn: ForgeFetcher,
@@ -762,9 +818,13 @@ export function createGitlabForgeAdapter(fetchFn: ForgeFetcher): ForgeAdapter {
       compareGitlabCommits(fetchFn, account, owner, repo, base, head),
     readFile: (account, owner, repo, path, ref) =>
       readGitlabFile(fetchFn, account, owner, repo, path, ref),
+    reviewCommentReactions: (account, owner, repo, number, pick) =>
+      gitlabReviewCommentReactions(fetchFn, account, owner, repo, number, pick),
     resolveReviewThreads: (account, owner, repo, number, pick) =>
       resolveGitlabReviewThreads(fetchFn, account, owner, repo, number, pick),
     commitFileToNewBranch: (account, owner, repo, input) =>
       commitGitlabFileToNewBranch(fetchFn, account, owner, repo, input),
+    reviewHistory: (account, owner, repo, number) =>
+      gitlabReviewHistory(fetchFn, account, owner, repo, number),
   };
 }

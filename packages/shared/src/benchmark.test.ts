@@ -5,9 +5,12 @@ import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   BENCHMARK_CASES,
+  countTranscriptNudges,
   parseBenchmarkTarget,
   scoreBenchmarkCase,
   summarizeBenchmark,
+  summarizeNudges,
+  type BenchmarkCaseResult,
 } from "./benchmark.js";
 
 /** Known-good fixes, so a broken fixture fails here and not as a model's "failure". */
@@ -116,5 +119,43 @@ describe("benchmark scoring", () => {
     expect(sa).toMatchObject({ passed: 1, total: 2, passRate: 0.5, medianMs: 2000 });
     expect(sa!.usd).toBeCloseTo(0.04);
     expect(sb).toMatchObject({ passed: 0, total: 0, passRate: 0 });
+  });
+});
+
+describe("nudge accounting", () => {
+  it("counts hidden nudges in a transcript", () => {
+    expect(
+      countTranscriptNudges([
+        { nudge: "verify" },
+        {},
+        { nudge: "red_verify" },
+        { nudge: "verify" },
+      ]),
+    ).toEqual({ verify: 2, red_verify: 1 });
+  });
+
+  it("summarizes how cases end when each nudge fired", () => {
+    const rows: Array<Pick<BenchmarkCaseResult, "status" | "nudges">> = [
+      { status: "passed" as const, nudges: { verify: 1 } },
+      { status: "failed" as const, nudges: { verify: 2, red_verify: 2 } },
+      { status: "failed" as const, nudges: { red_verify: 1 } },
+      { status: "passed" as const },
+    ];
+    expect(summarizeNudges(rows)).toEqual([
+      { nudge: "red_verify", cases: 2, passed: 0, fired: 3 },
+      { nudge: "verify", cases: 2, passed: 1, fired: 3 },
+    ]);
+    const target = { providerId: "p", model: "m" };
+    const [summary] = summarizeBenchmark({
+      targets: [target],
+      results: rows.map((row, i) => ({ ...row, caseId: `c${i}`, target, attempt: 1 })),
+    });
+    expect(summary?.nudges?.map((n) => n.nudge)).toEqual(["red_verify", "verify"]);
+    expect(
+      summarizeBenchmark({
+        targets: [target],
+        results: [{ caseId: "c", target, attempt: 1, status: "passed" }],
+      })[0]?.nudges,
+    ).toBeUndefined();
   });
 });

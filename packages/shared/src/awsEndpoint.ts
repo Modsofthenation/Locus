@@ -1,6 +1,6 @@
 import { invalidHttpUrl, isLoopbackHost } from "./security.js";
 
-export type AwsQueryService = "iam" | "sts" | "ecs";
+export type AwsQueryService = "iam" | "sts" | "ecs" | "ec2";
 
 export type AwsSigV4Credentials = {
   accessKeyId: string;
@@ -29,9 +29,8 @@ export function defaultAwsServiceUrl(service: AwsQueryService, region: string): 
     if (trimmed.startsWith("us-gov-")) return `https://sts.${trimmed}.amazonaws.com/`;
     return `https://sts.${trimmed}.amazonaws.com/`;
   }
-  if (trimmed.startsWith("cn-")) return `https://ecs.${trimmed}.amazonaws.com.cn/`;
-  if (trimmed.startsWith("us-gov-")) return `https://ecs.${trimmed}.amazonaws.com/`;
-  return `https://ecs.${trimmed}.amazonaws.com/`;
+  const suffix = trimmed.startsWith("cn-") ? "amazonaws.com.cn" : "amazonaws.com";
+  return `https://${service}.${trimmed}.${suffix}/`;
 }
 
 export function iamSigningRegion(host: string): string {

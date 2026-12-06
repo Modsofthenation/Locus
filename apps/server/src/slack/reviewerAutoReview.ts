@@ -31,6 +31,7 @@ import {
 } from "@locus/shared";
 import { withFreshForgeToken } from "../git/forgeOauth.js";
 import type { SlackReviewerContext } from "./reviewerDeps.js";
+import { requestOptionsFor } from "./reviewerRepoContext.js";
 import {
   type ReviewerState,
   type StateFile,
@@ -145,7 +146,7 @@ export async function pollAutoReview(
  * The repos `autoReview` polls: exact `owner/repo` entries, plus the repos the account can see
  * that match a `*` in a repo name (listed at most hourly). At most `SLACK_AUTO_REVIEW_MAX_REPOS`.
  */
-async function autoReviewRepoList(
+export async function autoReviewRepoList(
   ctx: SlackReviewerContext,
   reviewer: SlackReviewer,
   account: GitForgeAccount,
@@ -243,6 +244,8 @@ export async function reviewOnPrCommand(
     dirty = true;
   }
   if (!found.request || ctx.pending.has(`${reviewer.id}:${key}`)) return dirty;
+  // "@locus review include nits", "@locus review with opus".
+  const options = requestOptionsFor(reviewer, found.request.body);
   const thread = rs.threads?.[key];
   if (thread) {
     const job: ReviewJob = {
@@ -253,7 +256,12 @@ export async function reviewOnPrCommand(
       messageTs: thread.ts,
     };
     await ctx.postText(job, formatSlackPrCommandReply(found.request.author));
-    void ctx.enqueue({ ...job, rereview: true });
+    void ctx.enqueue({
+      ...job,
+      rereview: true,
+      ...(options ? { options } : {}),
+      ...(options?.full ? { fullRereview: true } : {}),
+    });
     return true;
   }
   if (!reviewer.autoReview) return dirty;
@@ -276,6 +284,8 @@ export async function reviewOnPrCommand(
     channelId: reviewer.channelId,
     messageTs: ts,
     rereview: true,
+    ...(options ? { options } : {}),
+    ...(options?.full ? { fullRereview: true } : {}),
   });
   return true;
 }

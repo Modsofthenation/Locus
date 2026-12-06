@@ -83,7 +83,7 @@ vi.mock("@/lib/api", () => ({
     rotateChromeExtension: vi.fn(),
     checkUpdates: vi.fn(async () => ({
       status: "unavailable",
-      current: "0.30.0",
+      current: "0.33.0",
       message: "No GitHub release found yet. Check for updates works after a v* tag is published.",
     })),
     refreshCursorCli: vi.fn(async () => ({ changed: false, models: [] })),
@@ -408,7 +408,7 @@ describe("Settings", () => {
       navButton("Appearance")!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
     const seeAll = [...host!.querySelectorAll("button")].find((btn) =>
-      btn.textContent?.includes("See all"),
+      btn.textContent?.includes("Browse all"),
     );
     if (seeAll) {
       await act(async () => {
@@ -554,7 +554,7 @@ describe("Settings", () => {
       navButton("Appearance")!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
     const seeAll = [...host!.querySelectorAll("button")].find((btn) =>
-      btn.textContent?.includes("See all"),
+      btn.textContent?.includes("Browse all"),
     );
     if (seeAll) {
       await act(async () => {
@@ -588,7 +588,7 @@ describe("Settings", () => {
       navButton("Appearance")!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
     const seeAll = [...host!.querySelectorAll("button")].find((btn) =>
-      btn.textContent?.includes("See all"),
+      btn.textContent?.includes("Browse all"),
     );
     if (seeAll) {
       await act(async () => {
@@ -704,7 +704,7 @@ describe("Settings", () => {
       navButton("Appearance")!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
     const seeAll = [...host!.querySelectorAll("button")].find((btn) =>
-      btn.textContent?.includes("See all"),
+      btn.textContent?.includes("Browse all"),
     );
     if (seeAll) {
       await act(async () => {

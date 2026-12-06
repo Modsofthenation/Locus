@@ -3,7 +3,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { MockHypervisor } from "@locus/hypervisor";
-import { SAMPLE_TASK_PROMPT, type GuestOs } from "@locus/shared";
+import {
+  SAMPLE_RACE_SIZE,
+  SAMPLE_RACE_TITLE,
+  SAMPLE_TASK_PROMPT,
+  type GuestOs,
+} from "@locus/shared";
 import type { GuestRuntime, ToolRequest, ToolResult } from "@locus/guest-agent";
 import { GuestHub } from "../core/guests.js";
 import { Hub } from "../core/hub.js";
@@ -52,7 +57,7 @@ describe("startSampleTask with SessionService", () => {
       new StubHostHub(),
     );
 
-    const session = await startSampleTask({
+    const { session } = await startSampleTask({
       dataDir: store.dataDir,
       loadConfig: () => store.loadConfig(),
       create: (input, worktreeSource) =>
@@ -63,8 +68,8 @@ describe("startSampleTask with SessionService", () => {
     expect(session.worktree?.source).toBe(sampleRepoDir(store.dataDir));
     expect(session.worktree?.baseBranch).toBe("main");
     expect(session.hostDir).toBe(session.worktree?.path);
-    expect(await readFile(join(session.hostDir!, "sum.test.js"), "utf8")).toBe(
-      SAMPLE_REPO_FILES["sum.test.js"],
+    expect(await readFile(join(session.hostDir!, "cart.test.js"), "utf8")).toBe(
+      SAMPLE_REPO_FILES["cart.test.js"],
     );
     const deadline = Date.now() + 8000;
     while (Date.now() < deadline && (await sessions.get(session.id))?.status === "running") {
@@ -74,5 +79,69 @@ describe("startSampleTask with SessionService", () => {
     expect(
       stored?.messages.some((row) => row.role === "user" && row.content === SAMPLE_TASK_PROMPT),
     ).toBe(true);
+  });
+  it("races several agents on worktrees branched from the sample parent", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "locus-sample-race-"));
+    cleanup.push(dir);
+    const store = new JsonStore(join(dir, "data"));
+    await store.init();
+    const config = await store.loadConfig();
+    config.providers = config.providers.map((row, index) => ({
+      ...row,
+      enabled: index < 2,
+      apiKey: index < 2 ? "sk-test" : "",
+    }));
+    await store.saveConfig(config);
+    const sessions = new SessionService(
+      store,
+      new MockHypervisor(dir),
+      new Hub(),
+      async function* () {
+        yield { type: "text" as const, text: "done" };
+      },
+      new StubHostHub(),
+    );
+
+    const out = await startSampleTask(
+      {
+        dataDir: store.dataDir,
+        loadConfig: () => store.loadConfig(),
+        create: (input, worktreeSource) =>
+          sessions.create(input, { waitUntilStarted: false, worktreeSource }),
+        spawnWorkers: (id, body) => sessions.spawnWorkers(id, body),
+        sendChat: (id, prompt) => sessions.sendChat(id, prompt),
+        getSession: (id) => sessions.get(id),
+      },
+      { race: true },
+    );
+
+    expect(out.raceError).toBeUndefined();
+    expect(out.session.title).toBe(SAMPLE_RACE_TITLE);
+    expect(out.session.compare).toMatchObject({ kind: "workers", role: "parent" });
+    expect(out.workers).toHaveLength(SAMPLE_RACE_SIZE);
+    const branches = new Set(out.workers!.map((row) => row.worktree?.branch));
+    expect(branches.size).toBe(SAMPLE_RACE_SIZE);
+    for (const worker of out.workers!) {
+      expect(worker.compare).toMatchObject({ kind: "workers", parentId: out.session.id });
+      expect(worker.worktree?.source).toBe(out.session.worktree?.path);
+      expect(await readFile(join(worker.hostDir!, "index.html"), "utf8")).toBe(
+        SAMPLE_REPO_FILES["index.html"],
+      );
+    }
+    // Two ready providers race first; the third racer reruns the picked one.
+    expect(new Set(out.workers!.map((row) => row.providerId)).size).toBe(2);
+    // The parent takes no prompt of its own: the racers do the work.
+    expect(out.session.messages.some((row) => row.role === "user")).toBe(false);
+
+    // Let the racers' turns settle before the temp dir goes.
+    const deadline = Date.now() + 8000;
+    const busy = async () =>
+      (await Promise.all(out.workers!.map((row) => sessions.get(row.id)))).some(
+        (row) => row?.status === "running",
+      );
+    while (Date.now() < deadline && (await busy())) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    await new Promise((r) => setTimeout(r, 200));
   });
 });

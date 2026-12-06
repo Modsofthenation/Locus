@@ -244,6 +244,8 @@ import {
   gitCredentialInstallCommand,
   LOCUS_CODE_SERVER_PORT,
   matchLinkedRepo,
+  NO_REPO_ATTACHED,
+  repoDisplayName,
   sessionRepoCheckouts,
   destRelativeToWorkspace,
   matchWorkspaceCheckout,
@@ -269,7 +271,7 @@ import {
   applyMcpServerManageAction,
   DEFAULT_THEME,
   isThemeId,
-  applyThemeManageAction,
+  applyThemeToolAction,
   normalizeThemePreferences,
   selectFixedTheme,
   applySlackPostApprovalText,
@@ -316,7 +318,6 @@ import {
   formatLinkedAssetsPrompt,
   LINKED_ASSETS_INDEX,
   looksLikeUnusedLinkedAssets,
-  unusedLinkedAssetsNudge,
   chatMessageImages,
   parseGameLastRun,
   canvasFilesPreviewUrl,
@@ -374,7 +375,6 @@ import {
   isStartPromptResumeTail,
   lastUserMessageIndex,
   startPromptLooksIgnored,
-  studioLoopNudge,
   compactLoopWallNotes,
 } from "./sessionBootNotes.js";
 import {
@@ -434,12 +434,17 @@ import {
 } from "./controlPlaneTools.js";
 import { executeGuestCatalogTool, type GuestCatalogExecutePorts } from "./guestCatalogExecute.js";
 import { GuestBoot } from "./guestBoot.js";
-import { MachineLifecycle } from "./machineLifecycle.js";
+import { MachineLifecycle, sessionBootReadiness } from "./machineLifecycle.js";
 import { BootTracker } from "./bootSteps.js";
 import { SessionPreview } from "./sessionPreview.js";
 import { ParallelWorkers } from "./parallelWorkers.js";
 import { continueAfterCliRound, type CliTurnContinuePorts } from "./cliTurnContinue.js";
-import { runHostCliTurn, type HostCliKind, type HostCliTurnPorts } from "./hostCliTurn.js";
+import {
+  mapCliSpawnControl,
+  runHostCliTurn,
+  type HostCliKind,
+  type HostCliTurnPorts,
+} from "./hostCliTurn.js";
 import { executeSwarmTeamTool, swarmSpeakerFrom } from "./swarmTeamTools.js";
 import type { ControlPlane } from "../core/controlPlane.js";
 import { BRAIN_DISTILL_IDLE_MS } from "../brain/distiller.js";
@@ -548,6 +553,12 @@ import {
   refundLastRoundSlot,
 } from "./agentTurn.js";
 import {
+  applyPlannedNudge,
+  emptyTurnNudgeCounts,
+  planModelNudge,
+  planToolNudge,
+} from "./turnNudge.js";
+import {
   formatVerifyGateFailure,
   isBlockingVerifyFailure,
   lintOutputLooksLikeMissingDeps,
@@ -614,32 +625,26 @@ import {
   effectiveBypassGates,
   policyRejectsGateBypass,
   looksLikeFixableFailure,
-  selfCorrectNudge,
   EMPTY_CANVAS_NUDGE,
   DESIGN_MUTATE_NUDGE,
-  canvasQualityNudge,
   looksHostFallbackCanvas,
-  GAME_JUICE_NUDGE,
-  ASSET_SCULPT_NUDGE,
   looksGenericDesign,
-  SEARCH_WANDER_NUDGE,
-  VERIFY_NUDGE,
+  firedNudgeCounts,
   foldCodingVerifyFlags,
+  nudgesOffFromEnv,
+  nudgesOffList,
   wroteAgentCanvas,
   codingTurnNeedsHuman,
+  isSampleSession,
   MAX_CANVAS_NUDGES,
   INCOMPLETE_CANVAS_NUDGE,
-  GAME_CANVAS_RESTORE_NOTE,
   GAME_CANVAS_IFRAME_NUDGE,
   ASSET_CANVAS_IFRAME_NUDGE,
   PROVIDER_TURN_RECOVERY,
-  OPS_ROUTING_NUDGE,
   looksLikeOpsPrompt,
   isOpsProgressTool,
   isWorkspaceSearchTool,
   formatCursorOpsRoutingCard,
-  REVIEW_VERDICT_NUDGE,
-  REVIEW_ROUTING_NUDGE,
   parseReviewSessionVerdict,
   isCleanPass,
   formatVerdictFailure,
@@ -648,6 +653,7 @@ import {
   shouldApplyReviewVerdict,
   generationQualityNeedsHuman,
   isReviewProgressTool,
+  sawNoRepoAttached,
   forgeToolNameFromCall,
   integrationsWithTokens,
   redactedTraceArgs,
@@ -923,12 +929,16 @@ export class SessionService {
       engine: (session) => this.engine(session),
       installGuestGitAuth: (vm) => this.installGuestGitAuth(vm),
       keepGuestOrDestroy: (id, vmId, engine) => this.keepGuestOrDestroy(id, vmId, engine),
-      applyWorkspaceEnvironment: (id, vm) => this.applyWorkspaceEnvironment(id, vm),
-      landStudioWorkspace: (id) => this.landStudioWorkspace(id),
+      workspaceSetup: {
+        landStudio: (id) => this.landStudioWorkspace(id),
+        applyEnv: (id, vm) => this.applyWorkspaceEnvironment(id, vm),
+      },
       sessionForge: (config, session) => this.sessionForge(config, session),
-      ensureProxy: (id) => this.ensureProxy(id),
-      closeProxy: (id) => this.closeProxy(id),
-      closeIdeTunnel: (id) => this.closeIdeTunnel(id),
+      network: {
+        ensureProxy: (id) => this.ensureProxy(id),
+        closeProxy: (id) => this.closeProxy(id),
+        closeIdeTunnel: (id) => this.closeIdeTunnel(id),
+      },
       hypervisor: () => this.hypervisor,
       docker: () => this.docker,
       fetchFn: () => this.fetchFn,
@@ -940,10 +950,12 @@ export class SessionService {
       workers: this.workers,
       boots: this.boots,
       computeReadyTimeoutMs: () => this.computeReadyTimeoutMs,
-      cloned: this.cloned,
-      cloneInflight: this.cloneInflight,
-      envApplied: this.envApplied,
-      bootSetupPending: this.bootSetupPending,
+      bootReadiness: sessionBootReadiness({
+        cloned: this.cloned,
+        cloneInflight: this.cloneInflight,
+        envApplied: this.envApplied,
+        bootSetupPending: this.bootSetupPending,
+      }),
       store: this.store,
       hub: this.hub,
     });
@@ -1415,8 +1427,9 @@ export class SessionService {
     }
   }
 
-  async verifySandboxWorker(backend: WorkerBackend): Promise<void> {
-    if (!this.compute.verify) throw new Error("Sandbox workers are unavailable on this server");
+  async verifyComputeWorker(backend: WorkerBackend): Promise<void> {
+    if (!this.compute.verify)
+      throw new Error("Cloud worker verification is unavailable on this server");
     await this.compute.verify(backend);
   }
 
@@ -2591,33 +2604,18 @@ export class SessionService {
   ): Promise<void> {
     let lastReplyId = "";
     let usedAllRounds = false;
-    let emptyRetries = 0;
-    let canvasNudges = 0;
-    let canvasIncompleteNudges = 0;
-    let gameUnplayableNudges = 0;
-    let gamePlaywrightNudges = 0;
-    let gameWipeNudges = 0;
-    let unusedLinkedAssetNudges = 0;
-    let designMutateNudges = 0;
-    let designQualityNudges = 0;
-    let gameJuiceNudges = 0;
-    let assetSculptNudges = 0;
-    let adherenceNudges = 0;
+    const nudges = emptyTurnNudgeCounts();
     let canvasMutatedThisTurn = false;
-    let selfCorrects = 0;
     let approvals = 0;
     let searchRounds = 0;
     let calledOps = false;
-    let opsRoutingNudges = 0;
     let mutatedThisTurn = false;
     let verifiedThisTurn = false;
-    let searchWanderNudges = 0;
-    let verifyNudges = 0;
+    let verifyFailedThisTurn = false;
     let calledPlaywrightThisTurn = false;
     let calledReview = false;
+    let forgeUnavailable = false;
     let workerInterrupted = false;
-    let reviewRoutingNudges = 0;
-    let reviewVerdictNudges = 0;
     const namedOps = looksLikeOpsPrompt(userText);
     const startedAtMs = Date.now();
     const turnId = `${epoch}`;
@@ -3058,29 +3056,31 @@ export class SessionService {
           compactLoopWallNotes({
             canvasSnapshot:
               !planTurn && isCanvasSession(session) ? await this.liveCanvasSnapshot(session) : "",
-            canvasNudges,
-            canvasIncompleteNudges,
-            designMutateNudges,
-            gamePlaywrightNudges,
-            gameUnplayableNudges,
-            designQualityNudges,
+            canvasNudges: nudges.canvasNudges,
+            canvasIncompleteNudges: nudges.canvasIncompleteNudges,
+            designMutateNudges: nudges.designMutateNudges,
+            gamePlaywrightNudges: nudges.gamePlaywrightNudges,
+            gameUnplayableNudges: nudges.gameUnplayableNudges,
+            designQualityNudges: nudges.designQualityNudges,
             hostFallback:
               !planTurn && isCanvasSession(session)
                 ? looksHostFallbackCanvas(
                     (await this.design.readCanvas(sessionId).catch(() => ({ html: null }))).html,
                   )
                 : false,
-            unusedLinkedAssetNudges,
+            unusedLinkedAssetNudges: nudges.unusedLinkedAssetNudges,
             unusedAssetSlugs: (session.assetRefs ?? []).map((row) => row.slug),
-            gameJuiceNudges,
-            assetSculptNudges,
-            adherenceNote: adherenceNudges ? (this.canvasAdherence.get(sessionId) ?? "") : "",
-            gameWipeNudges,
-            searchWanderNudges,
-            verifyNudges,
-            reviewVerdictNudges,
-            reviewRoutingNudges,
-            opsRoutingNudges,
+            gameJuiceNudges: nudges.gameJuiceNudges,
+            assetSculptNudges: nudges.assetSculptNudges,
+            adherenceNote: nudges.adherenceNudges
+              ? (this.canvasAdherence.get(sessionId) ?? "")
+              : "",
+            gameWipeNudges: nudges.gameWipeNudges,
+            searchWanderNudges: nudges.searchWanderNudges,
+            verifyNudges: nudges.verifyNudges,
+            reviewVerdictNudges: nudges.reviewVerdictNudges,
+            reviewRoutingNudges: nudges.reviewRoutingNudges,
+            opsRoutingNudges: nudges.opsRoutingNudges,
             isAsset: isAssetSession(session),
             isDesignOnly:
               isDesignSession(session) && !isGameSession(session) && !isAssetSession(session),
@@ -3173,48 +3173,49 @@ export class SessionService {
                   ...(parentModelToolChoice({
                     canvasEmpty,
                     canvasIncomplete,
-                    canvasNudges,
-                    canvasIncompleteNudges,
-                    designMutateNudges,
+                    canvasNudges: nudges.canvasNudges,
+                    canvasIncompleteNudges: nudges.canvasIncompleteNudges,
+                    designMutateNudges: nudges.designMutateNudges,
                     isDesign: isCanvasSession(session),
                     guestReady,
                     planTurn,
                     canvasMutatedThisTurn,
                     calledPlaywrightThisTurn,
-                    gamePlaywrightNudges,
+                    gamePlaywrightNudges: nudges.gamePlaywrightNudges,
                     isCoding: isCodingLoopSession(session),
                     mutatedThisTurn,
                     verifiedThisTurn,
-                    verifyNudges,
-                    searchWanderNudges,
+                    verifyNudges: nudges.verifyNudges,
+                    searchWanderNudges: nudges.searchWanderNudges,
                     genericDesign:
                       isDesignSession(session) &&
                       !isGameSession(session) &&
                       !isAssetSession(session) &&
                       looksGenericDesign(canvasHtml),
                     hostFallback: isCanvasSession(session) && looksHostFallbackCanvas(canvasHtml),
-                    designQualityNudges,
+                    designQualityNudges: nudges.designQualityNudges,
                     isGame: isGameSession(session),
                     isAsset: isAssetSession(session),
                     dryGame: isGameSession(session) && looksDryGame(canvasHtml),
-                    gameJuiceNudges,
+                    gameJuiceNudges: nudges.gameJuiceNudges,
                     placeholderAsset: isAssetSession(session) && looksPlaceholderAsset(canvasHtml),
-                    assetSculptNudges,
+                    assetSculptNudges: nudges.assetSculptNudges,
                     adherenceIssues: this.canvasAdherence.has(sessionId),
-                    adherenceNudges,
+                    adherenceNudges: nudges.adherenceNudges,
                     unusedLinkedAssets:
                       isGameSession(session) &&
                       looksLikeUnusedLinkedAssets(
                         canvasHtml,
                         (session.assetRefs ?? []).map((row) => row.slug),
                       ),
-                    unusedLinkedAssetNudges,
+                    unusedLinkedAssetNudges: nudges.unusedLinkedAssetNudges,
                     gameUnplayable: isGameSession(session) && !looksPlayableGame(canvasHtml),
                     assetUnwired: isAssetSession(session) && looksUnwiredAsset(canvasHtml),
-                    gameUnplayableNudges,
+                    gameUnplayableNudges: nudges.gameUnplayableNudges,
                     isReview: isReviewSession(session),
                     calledReview,
-                    reviewRoutingNudges,
+                    forgeUnavailable,
+                    reviewRoutingNudges: nudges.reviewRoutingNudges,
                   })
                     ? { toolChoice: "required" as const }
                     : {}),
@@ -3269,7 +3270,7 @@ export class SessionService {
         } catch (err) {
           if (stop()) break;
           if (await this.hasSteerAfter(sessionId, replyId)) {
-            emptyRetries = 0;
+            nudges.emptyRetries = 0;
             continue;
           }
           const message = formatProviderError(err);
@@ -3352,406 +3353,105 @@ export class SessionService {
           hasText: Boolean(replyNow?.content.trim()),
           planTurn,
           stopped: stop(),
-          emptyRetries,
+          emptyRetries: nudges.emptyRetries,
           isDesign: isCanvasSession(session),
           guestReady,
           canvasEmpty,
           canvasIncomplete,
-          canvasNudges,
-          canvasIncompleteNudges,
+          canvasNudges: nudges.canvasNudges,
+          canvasIncompleteNudges: nudges.canvasIncompleteNudges,
           canvasMutatedThisTurn,
-          designMutateNudges,
+          designMutateNudges: nudges.designMutateNudges,
           isGame: isGameSession(session),
           isAsset: isAssetSession(session),
           isReview: isReviewSession(session),
           hasReviewVerdict: Boolean(parseReviewSessionVerdict(liveAfterModel.messages)),
           applyReviewVerdict: shouldApplyReviewVerdict(liveAfterModel.messages),
-          reviewVerdictNudges,
+          reviewVerdictNudges: nudges.reviewVerdictNudges,
           calledReview,
-          reviewRoutingNudges,
+          forgeUnavailable,
+          reviewRoutingNudges: nudges.reviewRoutingNudges,
           isCoding: isCodingLoopSession(session),
           mutatedThisTurn,
           verifiedThisTurn,
-          verifyNudges,
+          verifyNudges: nudges.verifyNudges,
+          verifyFailedThisTurn,
+          redVerifyNudges: nudges.redVerifyNudges,
           namedOps,
           searchRounds,
-          searchWanderNudges,
+          searchWanderNudges: nudges.searchWanderNudges,
           calledPlaywrightThisTurn,
-          gamePlaywrightNudges,
+          gamePlaywrightNudges: nudges.gamePlaywrightNudges,
           genericDesign:
             isDesignSession(session) &&
             !isGameSession(session) &&
             !isAssetSession(session) &&
             looksGenericDesign(canvasHtml),
           hostFallback: isCanvasSession(session) && looksHostFallbackCanvas(canvasHtml),
-          designQualityNudges,
+          designQualityNudges: nudges.designQualityNudges,
           dryGame: isGameSession(session) && looksDryGame(canvasHtml),
-          gameJuiceNudges,
+          gameJuiceNudges: nudges.gameJuiceNudges,
           placeholderAsset: isAssetSession(session) && looksPlaceholderAsset(canvasHtml),
-          assetSculptNudges,
+          assetSculptNudges: nudges.assetSculptNudges,
           adherenceIssues: this.canvasAdherence.has(sessionId),
-          adherenceNudges,
+          adherenceNudges: nudges.adherenceNudges,
           unusedLinkedAssets:
             isGameSession(session) &&
             looksLikeUnusedLinkedAssets(
               canvasHtml,
               (session.assetRefs ?? []).map((row) => row.slug),
             ),
-          unusedLinkedAssetNudges,
+          unusedLinkedAssetNudges: nudges.unusedLinkedAssetNudges,
           gameUnplayable: isGameSession(session) && !looksPlayableGame(canvasHtml),
           assetUnwired: isAssetSession(session) && looksUnwiredAsset(canvasHtml),
-          gameUnplayableNudges,
+          gameUnplayableNudges: nudges.gameUnplayableNudges,
         });
-        if (afterModel.kind === "retryEmpty") {
-          emptyRetries += 1;
-          if (!replyNow?.thinking?.trim()) await this.dropAssistantMessage(sessionId, replyId);
-          await this.waitForGuestIfStarting(sessionId, abort);
-          round -= 1;
-          continue;
-        }
-        if (afterModel.kind === "canvasNudge") {
-          canvasNudges += 1;
-          if (afterModel.dropBlank && !replyNow?.thinking?.trim()) {
-            await this.dropAssistantMessage(sessionId, replyId);
-          }
-          await this.appendMessage(sessionId, {
-            id: randomUUID(),
-            role: "system",
-            content: EMPTY_CANVAS_NUDGE,
-            hidden: true,
-            createdAt: now(),
-          });
-          round -= 1;
-          continue;
-        }
-        if (afterModel.kind === "canvasIncompleteNudge") {
-          canvasIncompleteNudges += 1;
-          if (afterModel.dropBlank && !replyNow?.thinking?.trim()) {
-            await this.dropAssistantMessage(sessionId, replyId);
-          }
-          await this.traces.write({
-            t: now(),
-            kind: "selfCorrect",
-            sessionId,
-            turnId,
-            round,
-            name: "incomplete_canvas",
-            detail: INCOMPLETE_CANVAS_NUDGE,
-          });
-          await this.appendMessage(sessionId, {
-            id: randomUUID(),
-            role: "system",
-            content: INCOMPLETE_CANVAS_NUDGE,
-            hidden: true,
-            createdAt: now(),
-          });
-          round -= 1;
-          continue;
-        }
-        if (afterModel.kind === "designMutateNudge") {
-          designMutateNudges += 1;
-          if (afterModel.dropBlank && !replyNow?.thinking?.trim()) {
-            await this.dropAssistantMessage(sessionId, replyId);
-          }
-          const mutate = studioLoopNudge(
-            "designMutateNudge",
-            isAssetSession(session),
-            isDesignSession(session) && !isGameSession(session) && !isAssetSession(session),
+        const modelNudge = planModelNudge(afterModel, {
+          isAsset: isAssetSession(session),
+          isDesign: isDesignSession(session) && !isGameSession(session) && !isAssetSession(session),
+          hostFallback: looksHostFallbackCanvas(canvasHtml),
+          unusedSlugs: (session.assetRefs ?? []).map((row) => row.slug),
+          adherenceDetail: this.canvasAdherence.get(sessionId),
+        });
+        if (modelNudge) {
+          await applyPlannedNudge(
+            {
+              traces: this.traces,
+              appendMessage: (id, message) => this.appendMessage(id, message),
+              now,
+              dropAssistantMessage: (id, reply) => this.dropAssistantMessage(id, reply),
+            },
+            modelNudge,
+            {
+              sessionId,
+              turnId,
+              round,
+              replyId,
+              replyHasThinking: Boolean(replyNow?.thinking?.trim()),
+              counts: nudges,
+            },
           );
-          await this.traces.write({
-            t: now(),
-            kind: "selfCorrect",
-            sessionId,
-            turnId,
-            round,
-            name: mutate.name,
-            detail: mutate.prompt,
-          });
-          await this.appendMessage(sessionId, {
-            id: randomUUID(),
-            role: "system",
-            content: mutate.prompt,
-            hidden: true,
-            createdAt: now(),
-          });
-          round -= 1;
-          continue;
-        }
-        if (afterModel.kind === "designLookNudge") {
-          gamePlaywrightNudges += 1;
-          if (afterModel.dropBlank && !replyNow?.thinking?.trim()) {
-            await this.dropAssistantMessage(sessionId, replyId);
+          if (modelNudge.waitGuest) await this.waitForGuestIfStarting(sessionId, abort);
+          if (modelNudge.fillEmpty) {
+            await this.appendDelta(sessionId, replyId, EMPTY_MODEL_REPLY);
+            break;
           }
-          const look = studioLoopNudge(
-            "gamePlaywrightNudge",
-            isAssetSession(session),
-            isDesignSession(session) && !isGameSession(session) && !isAssetSession(session),
-          );
-          await this.traces.write({
-            t: now(),
-            kind: "selfCorrect",
-            sessionId,
-            turnId,
-            round,
-            name: look.name,
-            detail: look.prompt,
-          });
-          await this.appendMessage(sessionId, {
-            id: randomUUID(),
-            role: "system",
-            content: look.prompt,
-            hidden: true,
-            createdAt: now(),
-          });
-          round -= 1;
-          continue;
-        }
-        if (afterModel.kind === "gameUnplayableNudge") {
-          gameUnplayableNudges += 1;
-          if (afterModel.dropBlank && !replyNow?.thinking?.trim()) {
-            await this.dropAssistantMessage(sessionId, replyId);
-          }
-          const unplayable = studioLoopNudge("gameUnplayableNudge", isAssetSession(session));
-          await this.traces.write({
-            t: now(),
-            kind: "selfCorrect",
-            sessionId,
-            turnId,
-            round,
-            name: unplayable.name,
-            detail: unplayable.prompt,
-          });
-          await this.appendMessage(sessionId, {
-            id: randomUUID(),
-            role: "system",
-            content: unplayable.prompt,
-            hidden: true,
-            createdAt: now(),
-          });
-          round -= 1;
-          continue;
-        }
-        if (afterModel.kind === "designQualityNudge") {
-          designQualityNudges += 1;
-          if (afterModel.dropBlank && !replyNow?.thinking?.trim()) {
-            await this.dropAssistantMessage(sessionId, replyId);
-          }
-          const quality = canvasQualityNudge(looksHostFallbackCanvas(canvasHtml));
-          await this.traces.write({
-            t: now(),
-            kind: "selfCorrect",
-            sessionId,
-            turnId,
-            round,
-            name: "design_quality",
-            detail: quality,
-          });
-          await this.appendMessage(sessionId, {
-            id: randomUUID(),
-            role: "system",
-            content: quality,
-            hidden: true,
-            createdAt: now(),
-          });
-          round -= 1;
-          continue;
-        }
-        if (afterModel.kind === "unusedLinkedAssetsNudge") {
-          unusedLinkedAssetNudges += 1;
-          if (afterModel.dropBlank && !replyNow?.thinking?.trim()) {
-            await this.dropAssistantMessage(sessionId, replyId);
-          }
-          const prompt = unusedLinkedAssetsNudge((session.assetRefs ?? []).map((row) => row.slug));
-          await this.traces.write({
-            t: now(),
-            kind: "selfCorrect",
-            sessionId,
-            turnId,
-            round,
-            name: "unused_linked_assets",
-            detail: prompt,
-          });
-          await this.appendMessage(sessionId, {
-            id: randomUUID(),
-            role: "system",
-            content: prompt,
-            hidden: true,
-            createdAt: now(),
-          });
-          round -= 1;
-          continue;
-        }
-        if (afterModel.kind === "gameJuiceNudge") {
-          gameJuiceNudges += 1;
-          if (afterModel.dropBlank && !replyNow?.thinking?.trim()) {
-            await this.dropAssistantMessage(sessionId, replyId);
-          }
-          await this.traces.write({
-            t: now(),
-            kind: "selfCorrect",
-            sessionId,
-            turnId,
-            round,
-            name: "game_juice",
-            detail: GAME_JUICE_NUDGE,
-          });
-          await this.appendMessage(sessionId, {
-            id: randomUUID(),
-            role: "system",
-            content: GAME_JUICE_NUDGE,
-            hidden: true,
-            createdAt: now(),
-          });
-          round -= 1;
-          continue;
-        }
-        if (afterModel.kind === "assetSculptNudge") {
-          assetSculptNudges += 1;
-          if (afterModel.dropBlank && !replyNow?.thinking?.trim()) {
-            await this.dropAssistantMessage(sessionId, replyId);
-          }
-          await this.traces.write({
-            t: now(),
-            kind: "selfCorrect",
-            sessionId,
-            turnId,
-            round,
-            name: "asset_sculpt",
-            detail: ASSET_SCULPT_NUDGE,
-          });
-          await this.appendMessage(sessionId, {
-            id: randomUUID(),
-            role: "system",
-            content: ASSET_SCULPT_NUDGE,
-            hidden: true,
-            createdAt: now(),
-          });
-          round -= 1;
-          continue;
-        }
-        if (afterModel.kind === "adherenceNudge") {
-          adherenceNudges += 1;
-          if (afterModel.dropBlank && !replyNow?.thinking?.trim()) {
-            await this.dropAssistantMessage(sessionId, replyId);
-          }
-          const detail = this.canvasAdherence.get(sessionId) ?? formatAdherenceNudge([]);
-          await this.traces.write({
-            t: now(),
-            kind: "selfCorrect",
-            sessionId,
-            turnId,
-            round,
-            name: "design_adherence",
-            detail,
-          });
-          await this.appendMessage(sessionId, {
-            id: randomUUID(),
-            role: "system",
-            content: detail,
-            hidden: true,
-            createdAt: now(),
-          });
-          round -= 1;
-          continue;
-        }
-        if (afterModel.kind === "searchWander") {
-          searchWanderNudges += 1;
-          await this.traces.write({
-            t: now(),
-            kind: "selfCorrect",
-            sessionId,
-            turnId,
-            round,
-            name: "search_wander",
-            detail: SEARCH_WANDER_NUDGE,
-          });
-          await this.appendMessage(sessionId, {
-            id: randomUUID(),
-            role: "system",
-            content: SEARCH_WANDER_NUDGE,
-            hidden: true,
-            createdAt: now(),
-          });
-          round -= 1;
-          continue;
-        }
-        if (afterModel.kind === "verifyNudge") {
-          verifyNudges += 1;
-          await this.traces.write({
-            t: now(),
-            kind: "selfCorrect",
-            sessionId,
-            turnId,
-            round,
-            name: "verify",
-            detail: VERIFY_NUDGE,
-          });
-          await this.appendMessage(sessionId, {
-            id: randomUUID(),
-            role: "system",
-            content: VERIFY_NUDGE,
-            hidden: true,
-            createdAt: now(),
-          });
-          round -= 1;
-          continue;
-        }
-        if (afterModel.kind === "reviewRouting") {
-          reviewRoutingNudges += 1;
-          await this.traces.write({
-            t: now(),
-            kind: "selfCorrect",
-            sessionId,
-            turnId,
-            round,
-            name: "review_routing",
-            detail: REVIEW_ROUTING_NUDGE,
-          });
-          await this.appendMessage(sessionId, {
-            id: randomUUID(),
-            role: "system",
-            content: REVIEW_ROUTING_NUDGE,
-            hidden: true,
-            createdAt: now(),
-          });
-          round -= 1;
-          continue;
-        }
-        if (afterModel.kind === "reviewVerdictNudge") {
-          reviewVerdictNudges += 1;
-          await this.traces.write({
-            t: now(),
-            kind: "selfCorrect",
-            sessionId,
-            turnId,
-            round,
-            name: "review_verdict",
-            detail: REVIEW_VERDICT_NUDGE,
-          });
-          await this.appendMessage(sessionId, {
-            id: randomUUID(),
-            role: "system",
-            content: REVIEW_VERDICT_NUDGE,
-            hidden: true,
-            createdAt: now(),
-          });
-          round -= 1;
-          continue;
-        }
-        if (afterModel.kind === "fillEmpty") {
-          await this.appendDelta(sessionId, replyId, EMPTY_MODEL_REPLY);
-          break;
-        }
-        if (afterModel.kind === "stop") {
-          if (
-            !stop() &&
-            !planTurn &&
-            !toolCalls.length &&
-            (await this.hasSteerAfter(sessionId, replyId))
-          ) {
+          if (modelNudge.loop === "continue") {
+            round -= 1;
             continue;
           }
-          break;
+          if (modelNudge.loop === "break") {
+            if (
+              modelNudge.steerThenContinue &&
+              !stop() &&
+              !planTurn &&
+              !toolCalls.length &&
+              (await this.hasSteerAfter(sessionId, replyId))
+            ) {
+              continue;
+            }
+            break;
+          }
         }
 
         if (!stop() && !planTurn && (await this.hasSteerAfter(sessionId, replyId))) {
@@ -3952,9 +3652,17 @@ export class SessionService {
           searchRounds += 1;
         }
         if (wroteAgentCanvas(toolCalls)) searchRounds = 0;
-        ({ mutated: mutatedThisTurn, verified: verifiedThisTurn } = foldCodingVerifyFlags(
+        ({
+          mutated: mutatedThisTurn,
+          verified: verifiedThisTurn,
+          verifyFailed: verifyFailedThisTurn,
+        } = foldCodingVerifyFlags(
           toolCalls,
-          { mutated: mutatedThisTurn, verified: verifiedThisTurn },
+          {
+            mutated: mutatedThisTurn,
+            verified: verifiedThisTurn,
+            verifyFailed: verifyFailedThisTurn,
+          },
           await verifyOpts(),
         ));
         if (
@@ -3973,6 +3681,7 @@ export class SessionService {
         ) {
           calledReview = true;
         }
+        if (sawNoRepoAttached(toolCalls)) forgeUnavailable = true;
         const afterCanvasHtml = isCanvasSession(session)
           ? (await this.design.readCanvas(sessionId).catch(() => ({ html: null }))).html
           : null;
@@ -3984,9 +3693,9 @@ export class SessionService {
           isAsset,
           wroteCanvas: wroteLiveCanvas(toolCalls),
           canvasIncomplete: canvasHtmlIncomplete(afterCanvasHtml),
-          canvasIncompleteNudges,
+          canvasIncompleteNudges: nudges.canvasIncompleteNudges,
           gameUnplayable: isGame && !looksPlayableGame(afterCanvasHtml),
-          gameUnplayableNudges,
+          gameUnplayableNudges: nudges.gameUnplayableNudges,
           assetUnwired: isAsset && looksUnwiredAsset(afterCanvasHtml),
           calledPlaywright:
             calledPlaywright(toolCalls) &&
@@ -3996,7 +3705,7 @@ export class SessionService {
             calledFakeGamePlaytest(toolCalls) ||
             (isAsset && calledFakeAssetPlaytest(toolCalls)) ||
             (isGame && calledHudOnlyGamePlaytest(toolCalls)),
-          gamePlaywrightNudges,
+          gamePlaywrightNudges: nudges.gamePlaywrightNudges,
           canvasWiped:
             (isGame || isAsset) &&
             canvasLooksWiped(this.gameCanvasBaseline.get(sessionId), afterCanvasHtml),
@@ -4012,14 +3721,14 @@ export class SessionService {
             afterCanvasHtml,
             sessionId,
           ),
-          designMutateNudges,
-          gameWipeNudges,
+          designMutateNudges: nudges.designMutateNudges,
+          gameWipeNudges: nudges.gameWipeNudges,
           hasToolError: toolCalls.some((call) => Boolean(call.error)),
           planTurn,
           stopped: stop(),
           budgetOk: afterVerdict.ok,
           budgetMessage: afterVerdict.message ?? "",
-          selfCorrects,
+          selfCorrects: nudges.selfCorrects,
           fixableFailure: failed?.error
             ? { name: failed.name, id: failed.id, error: failed.error }
             : undefined,
@@ -4027,33 +3736,34 @@ export class SessionService {
           namedOps,
           calledOps,
           searchRounds,
-          opsRoutingNudges,
+          opsRoutingNudges: nudges.opsRoutingNudges,
           adherenceIssues: this.canvasAdherence.has(sessionId),
-          adherenceNudges,
+          adherenceNudges: nudges.adherenceNudges,
           isReview: isReviewSession(session),
           calledReview,
+          forgeUnavailable,
           applyThisTurn: shouldApplyReviewVerdict(afterTools.messages),
-          reviewRoutingNudges,
+          reviewRoutingNudges: nudges.reviewRoutingNudges,
           unusedLinkedAssets:
             isGame &&
             looksLikeUnusedLinkedAssets(
               afterCanvasHtml,
               (afterTools.assetRefs ?? []).map((row) => row.slug),
             ),
-          unusedLinkedAssetNudges,
+          unusedLinkedAssetNudges: nudges.unusedLinkedAssetNudges,
           isCoding: isCodingLoopSession(session),
           mutatedThisTurn,
           verifiedThisTurn,
-          verifyNudges,
-          searchWanderNudges,
+          verifyNudges: nudges.verifyNudges,
+          searchWanderNudges: nudges.searchWanderNudges,
           genericDesign:
             isCanvasSession(session) && !isGame && !isAsset && looksGenericDesign(afterCanvasHtml),
           hostFallback: isCanvasSession(session) && looksHostFallbackCanvas(afterCanvasHtml),
-          designQualityNudges,
+          designQualityNudges: nudges.designQualityNudges,
           dryGame: isGame && looksDryGame(afterCanvasHtml),
-          gameJuiceNudges,
+          gameJuiceNudges: nudges.gameJuiceNudges,
           placeholderAsset: isAsset && looksPlaceholderAsset(afterCanvasHtml),
-          assetSculptNudges,
+          assetSculptNudges: nudges.assetSculptNudges,
         });
         if (
           (isGame || isAsset) &&
@@ -4065,369 +3775,50 @@ export class SessionService {
         if (wroteLiveCanvas(toolCalls) && isCanvasSession(session)) {
           await this.design.syncExploredVariants(sessionId).catch(() => undefined);
         }
-        if (afterTool.kind === "canvasDone") {
-          canvasMutatedThisTurn = true;
-          break;
-        }
-        if (afterTool.kind === "canvasIncompleteNudge") {
-          canvasIncompleteNudges += 1;
-          await this.traces.write({
-            t: now(),
-            kind: "selfCorrect",
-            sessionId,
-            turnId,
-            round,
-            name: "incomplete_canvas",
-            detail: INCOMPLETE_CANVAS_NUDGE,
-          });
-          await this.appendMessage(sessionId, {
-            id: randomUUID(),
-            role: "system",
-            content: INCOMPLETE_CANVAS_NUDGE,
-            hidden: true,
-            createdAt: now(),
-          });
-          round = refundLastRoundSlot(round, MAX_ROUNDS);
-          continue;
-        }
-        if (afterTool.kind === "gameUnplayableNudge") {
-          gameUnplayableNudges += 1;
-          const unplayable = studioLoopNudge("gameUnplayableNudge", isAssetSession(session));
-          await this.traces.write({
-            t: now(),
-            kind: "selfCorrect",
-            sessionId,
-            turnId,
-            round,
-            name: unplayable.name,
-            detail: unplayable.prompt,
-          });
-          await this.appendMessage(sessionId, {
-            id: randomUUID(),
-            role: "system",
-            content: unplayable.prompt,
-            hidden: true,
-            createdAt: now(),
-          });
-          round = refundLastRoundSlot(round, MAX_ROUNDS);
-          continue;
-        }
-        if (afterTool.kind === "unusedLinkedAssetsNudge") {
-          unusedLinkedAssetNudges += 1;
-          const slugs = (afterTools.assetRefs ?? []).map((row) => row.slug);
-          const prompt = unusedLinkedAssetsNudge(slugs);
-          await this.traces.write({
-            t: now(),
-            kind: "selfCorrect",
-            sessionId,
-            turnId,
-            round,
-            name: "unused_linked_assets",
-            detail: prompt,
-          });
-          await this.appendMessage(sessionId, {
-            id: randomUUID(),
-            role: "system",
-            content: prompt,
-            hidden: true,
-            createdAt: now(),
-          });
-          round = refundLastRoundSlot(round, MAX_ROUNDS);
-          continue;
-        }
-        if (afterTool.kind === "designQualityNudge") {
-          designQualityNudges += 1;
-          const quality = canvasQualityNudge(looksHostFallbackCanvas(afterCanvasHtml));
-          await this.traces.write({
-            t: now(),
-            kind: "selfCorrect",
-            sessionId,
-            turnId,
-            round,
-            name: "design_quality",
-            detail: quality,
-          });
-          await this.appendMessage(sessionId, {
-            id: randomUUID(),
-            role: "system",
-            content: quality,
-            hidden: true,
-            createdAt: now(),
-          });
-          round = refundLastRoundSlot(round, MAX_ROUNDS);
-          continue;
-        }
-        if (afterTool.kind === "gameJuiceNudge") {
-          gameJuiceNudges += 1;
-          await this.traces.write({
-            t: now(),
-            kind: "selfCorrect",
-            sessionId,
-            turnId,
-            round,
-            name: "game_juice",
-            detail: GAME_JUICE_NUDGE,
-          });
-          await this.appendMessage(sessionId, {
-            id: randomUUID(),
-            role: "system",
-            content: GAME_JUICE_NUDGE,
-            hidden: true,
-            createdAt: now(),
-          });
-          round = refundLastRoundSlot(round, MAX_ROUNDS);
-          continue;
-        }
-        if (afterTool.kind === "assetSculptNudge") {
-          assetSculptNudges += 1;
-          await this.traces.write({
-            t: now(),
-            kind: "selfCorrect",
-            sessionId,
-            turnId,
-            round,
-            name: "asset_sculpt",
-            detail: ASSET_SCULPT_NUDGE,
-          });
-          await this.appendMessage(sessionId, {
-            id: randomUUID(),
-            role: "system",
-            content: ASSET_SCULPT_NUDGE,
-            hidden: true,
-            createdAt: now(),
-          });
-          round = refundLastRoundSlot(round, MAX_ROUNDS);
-          continue;
-        }
-        if (afterTool.kind === "gamePlaywrightNudge") {
-          gamePlaywrightNudges += 1;
-          const playtest = studioLoopNudge(
-            "gamePlaywrightNudge",
-            isAssetSession(session),
-            isDesignSession(session),
+        const toolNudge = planToolNudge(afterTool, {
+          isAsset: isAssetSession(session),
+          isDesign: isDesignSession(session) && !isGame && !isAsset,
+          hostFallback: looksHostFallbackCanvas(afterCanvasHtml),
+          unusedSlugs: (afterTools.assetRefs ?? []).map((row) => row.slug),
+          adherenceDetail: this.canvasAdherence.get(sessionId),
+        });
+        if (toolNudge) {
+          await applyPlannedNudge(
+            {
+              traces: this.traces,
+              appendMessage: (id, message) => this.appendMessage(id, message),
+              now,
+            },
+            toolNudge,
+            {
+              sessionId,
+              turnId,
+              round,
+              replyId,
+              replyHasThinking: false,
+              counts: nudges,
+            },
           );
-          await this.traces.write({
-            t: now(),
-            kind: "selfCorrect",
-            sessionId,
-            turnId,
-            round,
-            name: playtest.name,
-            detail: playtest.prompt,
-          });
-          await this.appendMessage(sessionId, {
-            id: randomUUID(),
-            role: "system",
-            content: playtest.prompt,
-            hidden: true,
-            createdAt: now(),
-          });
-          round = refundLastRoundSlot(round, MAX_ROUNDS);
-          continue;
+          if (toolNudge.restoreWiped) await this.restoreWipedCanvas(sessionId);
+          if (toolNudge.canvasMutated) canvasMutatedThisTurn = true;
+          if (toolNudge.usedAllRounds) usedAllRounds = true;
+          if (toolNudge.budgetMessage) {
+            await this.reportBudgetStop(
+              sessionId,
+              turnId,
+              round,
+              afterTools,
+              toolNudge.budgetMessage,
+            );
+            break;
+          }
+          if (toolNudge.breakIfWipeMax && nudges.gameWipeNudges >= MAX_CANVAS_NUDGES) break;
+          if (toolNudge.loop === "continue") {
+            round = refundLastRoundSlot(round, MAX_ROUNDS);
+            continue;
+          }
+          if (toolNudge.loop === "break") break;
         }
-        if (afterTool.kind === "gameWipeNudge") {
-          gameWipeNudges += 1;
-          const wipe = studioLoopNudge("gameWipeNudge", isAssetSession(session));
-          await this.traces.write({
-            t: now(),
-            kind: "selfCorrect",
-            sessionId,
-            turnId,
-            round,
-            name: wipe.name,
-            detail: wipe.prompt,
-          });
-          await this.appendMessage(sessionId, {
-            id: randomUUID(),
-            role: "system",
-            content: wipe.prompt,
-            hidden: true,
-            createdAt: now(),
-          });
-          round = refundLastRoundSlot(round, MAX_ROUNDS);
-          continue;
-        }
-        if (afterTool.kind === "gameWipeRestore") {
-          await this.restoreWipedCanvas(sessionId);
-          gameWipeNudges += 1;
-          await this.traces.write({
-            t: now(),
-            kind: "selfCorrect",
-            sessionId,
-            turnId,
-            round,
-            name: "game_restore",
-            detail: GAME_CANVAS_RESTORE_NOTE,
-          });
-          await this.appendMessage(sessionId, {
-            id: randomUUID(),
-            role: "system",
-            content: GAME_CANVAS_RESTORE_NOTE,
-            hidden: true,
-            createdAt: now(),
-          });
-          if (gameWipeNudges >= MAX_CANVAS_NUDGES) break;
-          round = refundLastRoundSlot(round, MAX_ROUNDS);
-          continue;
-        }
-        if (afterTool.kind === "designMutateNudge") {
-          designMutateNudges += 1;
-          const mutate = studioLoopNudge(
-            "designMutateNudge",
-            isAssetSession(session),
-            isDesignSession(session) && !isGameSession(session) && !isAssetSession(session),
-          );
-          await this.traces.write({
-            t: now(),
-            kind: "selfCorrect",
-            sessionId,
-            turnId,
-            round,
-            name: mutate.name,
-            detail: mutate.prompt,
-          });
-          await this.appendMessage(sessionId, {
-            id: randomUUID(),
-            role: "system",
-            content: mutate.prompt,
-            hidden: true,
-            createdAt: now(),
-          });
-          round = refundLastRoundSlot(round, MAX_ROUNDS);
-          continue;
-        }
-        if (afterTool.kind === "adherenceNudge") {
-          adherenceNudges += 1;
-          const detail = this.canvasAdherence.get(sessionId) ?? formatAdherenceNudge([]);
-          await this.traces.write({
-            t: now(),
-            kind: "selfCorrect",
-            sessionId,
-            turnId,
-            round,
-            name: "design_adherence",
-            detail,
-          });
-          await this.appendMessage(sessionId, {
-            id: randomUUID(),
-            role: "system",
-            content: detail,
-            hidden: true,
-            createdAt: now(),
-          });
-          round = refundLastRoundSlot(round, MAX_ROUNDS);
-          continue;
-        }
-        if (afterTool.kind === "verifyNudge") {
-          verifyNudges += 1;
-          await this.traces.write({
-            t: now(),
-            kind: "selfCorrect",
-            sessionId,
-            turnId,
-            round,
-            name: "verify",
-            detail: VERIFY_NUDGE,
-          });
-          await this.appendMessage(sessionId, {
-            id: randomUUID(),
-            role: "system",
-            content: VERIFY_NUDGE,
-            hidden: true,
-            createdAt: now(),
-          });
-          round = refundLastRoundSlot(round, MAX_ROUNDS);
-          continue;
-        }
-        if (afterTool.kind === "budgetStop") {
-          await this.reportBudgetStop(sessionId, turnId, round, afterTools, afterTool.message);
-          break;
-        }
-        if (afterTool.kind === "continue" && afterTool.reviewRouting) {
-          reviewRoutingNudges += 1;
-          await this.traces.write({
-            t: now(),
-            kind: "selfCorrect",
-            sessionId,
-            turnId,
-            round,
-            name: "review_routing",
-            detail: REVIEW_ROUTING_NUDGE,
-          });
-          await this.appendMessage(sessionId, {
-            id: randomUUID(),
-            role: "system",
-            content: REVIEW_ROUTING_NUDGE,
-            hidden: true,
-            createdAt: now(),
-          });
-        } else if (afterTool.kind === "continue" && afterTool.opsRouting) {
-          opsRoutingNudges += 1;
-          await this.traces.write({
-            t: now(),
-            kind: "selfCorrect",
-            sessionId,
-            turnId,
-            round,
-            name: "ops_routing",
-            detail: OPS_ROUTING_NUDGE,
-          });
-          await this.appendMessage(sessionId, {
-            id: randomUUID(),
-            role: "system",
-            content: OPS_ROUTING_NUDGE,
-            hidden: true,
-            createdAt: now(),
-          });
-        } else if (afterTool.kind === "continue" && afterTool.searchWander) {
-          searchWanderNudges += 1;
-          await this.traces.write({
-            t: now(),
-            kind: "selfCorrect",
-            sessionId,
-            turnId,
-            round,
-            name: "search_wander",
-            detail: SEARCH_WANDER_NUDGE,
-          });
-          await this.appendMessage(sessionId, {
-            id: randomUUID(),
-            role: "system",
-            content: SEARCH_WANDER_NUDGE,
-            hidden: true,
-            createdAt: now(),
-          });
-        } else if (afterTool.kind === "continue" && afterTool.selfCorrect) {
-          selfCorrects += 1;
-          await this.traces.write({
-            t: now(),
-            kind: "selfCorrect",
-            sessionId,
-            turnId,
-            round,
-            name: afterTool.selfCorrect.name,
-            id: afterTool.selfCorrect.id,
-            detail: afterTool.selfCorrect.error,
-          });
-          await this.appendMessage(sessionId, {
-            id: randomUUID(),
-            role: "system",
-            content: selfCorrectNudge(afterTool.selfCorrect.error),
-            hidden: true,
-            createdAt: now(),
-          });
-        }
-        if (
-          afterTool.kind === "continue" &&
-          (afterTool.reviewRouting ||
-            afterTool.opsRouting ||
-            afterTool.searchWander ||
-            afterTool.selfCorrect)
-        ) {
-          round = refundLastRoundSlot(round, MAX_ROUNDS);
-          continue;
-        }
-        if (afterTool.kind === "continue" && afterTool.usedAllRounds) usedAllRounds = true;
       }
       if (!stop() && planTurn) await this.finishPlanTurn(sessionId, taskListAtPlanStart);
       if (!stop() && usedAllRounds && MAX_ROUNDS != null) {
@@ -4463,7 +3854,7 @@ export class SessionService {
         this.turnSubagents.delete(sessionId);
         this.turnStartedAt.delete(sessionId);
       }
-      let turnSelfCorrects = selfCorrects;
+      let turnSelfCorrects = nudges.selfCorrects;
       try {
         const events = await this.traces.read(sessionId);
         const counted = events.filter(
@@ -4483,14 +3874,16 @@ export class SessionService {
           args: {
             selfCorrects: turnSelfCorrects,
             canvasNudges:
-              canvasNudges +
-              canvasIncompleteNudges +
-              gameWipeNudges +
-              gamePlaywrightNudges +
-              gameUnplayableNudges +
-              designMutateNudges +
-              unusedLinkedAssetNudges,
+              nudges.canvasNudges +
+              nudges.canvasIncompleteNudges +
+              nudges.gameWipeNudges +
+              nudges.gamePlaywrightNudges +
+              nudges.gameUnplayableNudges +
+              nudges.designMutateNudges +
+              nudges.unusedLinkedAssetNudges,
             approvals,
+            nudges: firedNudgeCounts(nudges),
+            ...(nudgesOffFromEnv().size ? { nudgesOff: nudgesOffList(nudgesOffFromEnv()) } : {}),
             ...reviewTurnEndArgs(await this.get(sessionId)),
           },
         })
@@ -4960,15 +4353,20 @@ export class SessionService {
           identityFile: vm.ssh.identityFile,
         };
       },
-      primeGameTurn: (id, text) => this.primeGameTurn(id, text),
-      snapshotStudioBaseline: (id) => this.snapshotStudioBaseline(id),
-      primeAssetTurn: (id, text) => this.primeAssetTurn(id, text),
-      primeDesignTurn: (id) => this.primeDesignTurn(id),
+      primeStudioTurn: async (id, text) => {
+        const live = await this.require(id);
+        if (isGameSession(live)) return this.primeGameTurn(id, text);
+        if (isAssetSession(live)) {
+          await this.snapshotStudioBaseline(id);
+          return this.primeAssetTurn(id, text);
+        }
+        if (isDesignSession(live)) return this.primeDesignTurn(id);
+        return undefined;
+      },
       cursorCliAttachmentNote: (id, workspace, user, promptText, worker) =>
         this.cursorCliAttachmentNote(id, workspace, user, promptText, worker),
       recordCursorCliContext: (id, prompt) => this.recordCursorCliContext(id, prompt),
-      spawnAborts: this.cursorCliSpawnAborts,
-      cliGitTurns: this.cliGitTurns,
+      spawnControl: mapCliSpawnControl(this.cursorCliSpawnAborts, this.cliGitTurns),
       traces: this.traces,
       appendThinking: (id, messageId, text) => this.appendThinking(id, messageId, text),
       clearThinking: (id) => this.clearThinking(id),
@@ -7089,9 +6487,9 @@ export class SessionService {
   /** manage_theme: edit generated themes in config and push the change to open windows. */
   private async executeManageTheme(args: Record<string, unknown>): Promise<ToolResult> {
     const config = await this.store.loadConfig();
-    const result = applyThemeManageAction(config.customThemes ?? [], args);
+    const result = applyThemeToolAction(config.customThemes ?? [], args);
     if (!result.ok) return { ok: false, output: result.output };
-    const listed = args.action === "list";
+    const listed = args.action === "list" || args.action === "explain" || args.action === "export";
     if (!listed) {
       let theme = result.theme ?? config.theme;
       // Deleting the active theme falls back to the default.
@@ -9458,10 +8856,18 @@ export class SessionService {
   ): Promise<
     { account: import("@locus/shared").GitForgeAccount; owner: string; repo: string } | ToolResult
   > {
-    const checkout = matchWorkspaceCheckout(session, {
-      path: typeof args?.path === "string" ? args.path : undefined,
-      url: typeof args?.url === "string" ? args.url : undefined,
-    });
+    const argUrl = typeof args?.url === "string" && args.url.trim() ? args.url.trim() : undefined;
+    let explicit: import("@locus/shared").RepoCheckout | undefined;
+    if (argUrl) {
+      const resolved = await this.explicitRepoTarget(session, argUrl);
+      if ("output" in resolved) return resolved;
+      explicit = resolved.checkout;
+    }
+    const checkout =
+      explicit ??
+      matchWorkspaceCheckout(session, {
+        path: typeof args?.path === "string" ? args.path : undefined,
+      });
     // A session started in a folder that already holds a clone has no attached repo;
     // fall back to that clone's origin so PR and issue tools still work.
     const target = checkout ?? session.repo ?? (await this.originCheckout(session));
@@ -9470,8 +8876,7 @@ export class SessionService {
     if (!url) {
       return {
         ok: false,
-        output:
-          "No repository is attached to this agent. git_clone a GitHub, GitLab, or Bitbucket URL to check out the code (that attaches this session), or pick a linked repo when creating the agent. git_pr_list and git_issue_list will not work until then.",
+        output: NO_REPO_ATTACHED,
       };
     }
     const account = this.sessionForge(config, session, target);
@@ -9482,6 +8887,26 @@ export class SessionService {
     const parsed = parseOwnerRepo(url);
     if (!parsed) return { ok: false, output: `Could not parse repo URL: ${url}` };
     return { account: fresh, owner: parsed.owner, repo: parsed.repo };
+  }
+
+  /**
+   * A repo the agent named by URL (`url`, or `pull_url` via withPullUrlArgs). Only the session's
+   * own checkouts and repos linked in Settings → Repos are allowed, so text in a PR or a Slack
+   * thread cannot point the operator's forge token at an arbitrary repository.
+   */
+  private async explicitRepoTarget(
+    session: AgentSession,
+    rawUrl: string,
+  ): Promise<{ checkout: import("@locus/shared").RepoCheckout } | ToolResult> {
+    const key = normalizeRepoUrl(rawUrl);
+    const own = sessionRepoCheckouts(session).find((row) => normalizeRepoUrl(row.url) === key);
+    if (own) return { checkout: own };
+    const linked = matchLinkedRepo(await this.store.loadRepos(), rawUrl);
+    if (linked) return { checkout: linked.checkout };
+    return {
+      ok: false,
+      output: `No repository is attached for ${repoDisplayName(rawUrl)}: it is not this session's repo and not linked in Settings → Repos. Ask the operator to link it there, then retry.`,
+    };
   }
 
   private async noteGitHead(sessionId: string, raw: string): Promise<void> {
@@ -9534,6 +8959,28 @@ export class SessionService {
       if (match) current.repoId = current.repoId ?? match.id;
     });
     if (updated) this.hub.broadcast({ type: "session.updated", session: updated });
+  }
+
+  /**
+   * Give a session with no repo one, e.g. a Slack thread whose first message had no PR link.
+   * A session that already has a repo keeps it.
+   */
+  async attachRepoIfMissing(
+    sessionId: string,
+    target: { repoId?: string; repo?: import("@locus/shared").RepoCheckout },
+  ): Promise<void> {
+    const repos = await this.store.loadRepos();
+    const linked = target.repoId ? repos.find((row) => row.id === target.repoId) : undefined;
+    const checkout = linked?.checkout ?? target.repo;
+    if (!checkout?.url) return;
+    const updated = await this.store.mutateSession(sessionId, (current) => {
+      if (current.repo?.url) return;
+      current.repo = { ...checkout };
+      if (linked) current.repoId = current.repoId ?? linked.id;
+    });
+    if (updated?.repo?.url === checkout.url) {
+      this.hub.broadcast({ type: "session.updated", session: updated });
+    }
   }
 
   async flagNeedsHuman(id: string, message: string): Promise<AgentSession> {
@@ -10448,6 +9895,8 @@ export class SessionService {
       ok: false,
       detail: message,
     });
+    // A sample run that misses is not a question for a person: its chat offers another model.
+    if (isSampleSession(session)) return;
     await this.store.mutateSession(sessionId, (current) => {
       current.needsHuman = message;
     });

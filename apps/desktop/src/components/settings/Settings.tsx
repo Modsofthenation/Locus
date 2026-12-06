@@ -32,6 +32,7 @@ import {
   defaultNetworking,
   parseCheckForUpdates,
   parseProductMode,
+  parseFargateWorkerImport,
   sandboxWorkerKind,
   type AgentSkill,
   type AiProvider,
@@ -46,6 +47,7 @@ import {
   type VmTemplate,
   type WorkerBackend,
   newSlackReviewer,
+  applySlackReviewerPreset,
 } from "@locus/shared";
 import { api, type HypervisorStatus } from "@/lib/api";
 import { installAppUpdate, installOutcomeMessage, updateVersionLabel } from "@/lib/appUpdate";
@@ -167,6 +169,8 @@ export function Settings({
   } | null>(null);
   const [funnelBusy, setFunnelBusy] = useState(false);
   const [resetting, setResetting] = useState(false);
+  const [rotatingKey, setRotatingKey] = useState(false);
+  const [rotateNote, setRotateNote] = useState("");
   const [expandedProvider, setExpandedProvider] = useState<string | null>(null);
   const [providerFilter, setProviderFilter] = useState("");
   const [expandedForge, setExpandedForge] = useState<string | null>(null);
@@ -793,6 +797,36 @@ export function Settings({
     setDraft((current) => (current ? appendConfigList(current, key, row) : current));
   }
 
+  async function rotateMasterKey() {
+    if (
+      !(await askConfirm({
+        title: "Rotate the master key?",
+        body: "Locus re-encrypts your saved secrets and encrypted caches with a new random key and retires the old one. Sessions keep running. Do this if the key may have leaked (for example it showed up in a log or agent transcript).",
+        confirmLabel: "Rotate key",
+        danger: true,
+      }))
+    ) {
+      return;
+    }
+    setError(null);
+    setRotateNote("");
+    setRotatingKey(true);
+    try {
+      const result = await api.rotateMasterKey();
+      setRotateNote(
+        `Master key rotated; ${result.files} encrypted file${result.files === 1 ? "" : "s"} re-encrypted.${
+          result.source === "safeStorage"
+            ? " The desktop app stores the new key in the OS keychain the next time it starts the control plane."
+            : ""
+        } If the old key leaked along with secrets.enc, also revoke and re-enter the API keys and tokens it protected.`,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Master key rotation failed");
+    } finally {
+      setRotatingKey(false);
+    }
+  }
+
   async function resetAll() {
     const dir = state.config?.advanced.dataDir ?? current.advanced.dataDir;
     if (
@@ -1088,6 +1122,32 @@ export function Settings({
   async function addWorkerFromBlob() {
     const blob = workerBlob.trim();
     if (!blob || workerAddBusy) return;
+    if (blob.startsWith("{")) {
+      const imported = parseFargateWorkerImport(blob);
+      if (!imported) {
+        setWorkerAddHint("Paste the WorkerConfig JSON from the Fargate stack outputs.");
+        return;
+      }
+      const existing = current.workers?.find(
+        (row) => row.kind === "fargate" && row.cluster === imported.cluster,
+      );
+      const id = existing?.id ?? crypto.randomUUID();
+      setDraft((config) => {
+        if (!config) return config;
+        const workers = config.workers ?? [];
+        const worker = { ...existing, ...imported, id };
+        return {
+          ...config,
+          workers: existing
+            ? workers.map((row) => (row.id === id ? worker : row))
+            : [...workers, worker],
+        };
+      });
+      setExpandedWorker(id);
+      setWorkerBlob("");
+      setWorkerAddHint("Fargate settings imported. Enter your AWS credentials and save.");
+      return;
+    }
     setWorkerAddBusy(true);
     setWorkerAddHint("Testing…");
     setError(null);
@@ -1203,9 +1263,10 @@ export function Settings({
           skills={current.skills ?? []}
           expanded={expandedReviewer}
           onToggleExpand={(id) => setExpandedReviewer((open) => (open === id ? null : id))}
-          onAdd={() => {
+          onAdd={(preset) => {
             const rows = current.slackReviewers ?? [];
-            const next = newSlackReviewer(crypto.randomUUID(), rows.length);
+            const blank = newSlackReviewer(crypto.randomUUID(), rows.length);
+            const next = preset ? applySlackReviewerPreset(blank, preset) : blank;
             appendList("slackReviewers", next);
             setExpandedReviewer(next.id);
           }}
@@ -1737,7 +1798,7 @@ export function Settings({
               <input
                 value={workerBlob}
                 spellCheck={false}
-                placeholder="Paste locus-worker:add?url=…"
+                placeholder="Paste a worker add line or Fargate WorkerConfig"
                 aria-label="Worker add line"
                 onChange={(e) => setWorkerBlob(e.target.value)}
                 onKeyDown={(e) => {
@@ -1760,7 +1821,7 @@ export function Settings({
             {(draft.workers ?? []).length === 0 ? (
               <SettingsEmpty
                 title="No workers yet"
-                hint="Paste a locus-worker:add line above, or use Add worker to fill one in by hand."
+                hint="Paste a worker add line or Fargate WorkerConfig above, or use Add worker to enter settings."
               />
             ) : (
               (draft.workers ?? []).map((row, i) => (
@@ -2016,6 +2077,7 @@ export function Settings({
               <IntegrationCard
                 key={row.id}
                 account={row}
+                repos={state.repos}
                 expanded={expandedIntegration === row.id}
                 oauthBusy={oauthBusy === row.id}
                 oauthPending={
@@ -3068,6 +3130,25 @@ export function Settings({
             <BackupSettings />
             <details className="advanced" open>
               <summary>Danger zone</summary>
+              <div className="field">
+                <label>Rotate master key</label>
+                <p className="hint">
+                  Replaces the key that encrypts saved secrets (provider keys, forge and Slack
+                  tokens) and re-encrypts them. A <code>LOCUS_MASTER_KEY</code> you set yourself has
+                  to be changed where you set it.
+                </p>
+                <BusyButton
+                  type="button"
+                  className="btn danger"
+                  busy={rotatingKey}
+                  busyLabel="Rotating…"
+                  disabled={saving || resetting}
+                  onClick={() => void rotateMasterKey()}
+                >
+                  Rotate master key
+                </BusyButton>
+                {rotateNote ? <p role="status">{rotateNote}</p> : null}
+              </div>
               <div className="field">
                 <label>Reset all data</label>
                 <p className="hint">

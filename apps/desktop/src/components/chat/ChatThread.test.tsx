@@ -138,4 +138,38 @@ describe("ChatThread", () => {
     expect(who.nextElementSibling).toBe(bubble);
     expect(css).toMatch(/\.msg \.who \{[\s\S]*?width:\s*100%;[\s\S]*?min-height:\s*24px;/);
   });
+
+  it("labels only the first row in a run of the same speaker", () => {
+    const at = "2020-01-01T00:00:00.000Z";
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    act(() => {
+      root.render(
+        <Shell
+          docker
+          messages={[
+            { id: "u1", role: "user", content: "fix the test", createdAt: at },
+            { id: "a1", role: "assistant", content: "Reading sum.js", createdAt: at },
+            { id: "a2", role: "assistant", content: "", createdAt: at },
+            { id: "a3", role: "assistant", content: "Fixed the bound.", createdAt: at },
+            { id: "u2", role: "user", content: "thanks", createdAt: at },
+            { id: "a4", role: "assistant", content: "Anytime.", createdAt: at },
+          ]}
+        />,
+      );
+    });
+    const label = (id: string) =>
+      host.querySelector(`[data-msg-id='${id}'] .who:not(.who-continued)`)?.textContent ?? null;
+    expect(label("u1")).toMatch(/^You/);
+    expect(label("a1")).toMatch(/^Agent/);
+    // A blank row in between does not restart the run.
+    expect(label("a3")).toBeNull();
+    expect(host.querySelector("[data-msg-id='a3']")?.classList.contains("continued")).toBe(true);
+    // Copy stays reachable on the continued row.
+    expect(host.querySelector("[data-msg-id='a3'] .who-continued .msg-actions")).toBeTruthy();
+    // A user message breaks the run, so the next reply is labelled again.
+    expect(label("u2")).toMatch(/^You/);
+    expect(label("a4")).toMatch(/^Agent/);
+  });
 });

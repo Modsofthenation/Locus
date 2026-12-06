@@ -6,6 +6,7 @@ import {
   parseSlackReviewer,
   type AgentSkill,
   type AiProvider,
+  type DailyBudgetStatus,
   type GitForgeAccount,
   type IntegrationAccount,
   type SlackReviewer,
@@ -22,7 +23,12 @@ const apiMock = vi.hoisted(() => ({
   slackReviewerReview: vi.fn(),
   slackReviewerTrace: vi.fn(),
   slackReviewerNotes: vi.fn(),
+  slackReviewerForgetNotes: vi.fn(),
   slackReviewerProposeNotes: vi.fn(),
+  slackReviewerHealth: vi.fn(),
+  budgets: vi.fn(async (): Promise<{ status: Partial<DailyBudgetStatus> }> => ({
+    status: { day: "2026-11-21", spentUsd: 0, spentTokens: 0 },
+  })),
 }));
 vi.mock("@/lib/api", () => ({ api: apiMock }));
 
@@ -281,6 +287,22 @@ describe("SlackReviewerSettings", () => {
     expect(onOpenChat).toHaveBeenLastCalledWith("C1", "101.0");
   });
 
+  it("labels a review that checked a fix loop round", async () => {
+    apiMock.slackReviewerRuns.mockResolvedValue({
+      runs: [
+        {
+          ...run,
+          fixLoop: { round: 1, fixed: 1, unverified: 0, open: 1, next: "next-round" },
+        },
+      ],
+    });
+    mount([reviewer()]);
+    await flush();
+    const runs = q('[data-testid="slack-reviewer-runs"]');
+    expect(runs.textContent).toContain("Verified a fix");
+    expect(runs.textContent).toContain("fix round 1: 1 fixed, 1 still open, sent back");
+  });
+
   it("opens a run's trace with its reasoning, tool calls and their output", async () => {
     apiMock.slackReviewerRuns.mockResolvedValue({
       runs: [
@@ -340,6 +362,39 @@ describe("SlackReviewerSettings", () => {
     expect(tools[0]!.textContent).toContain("src/b.ts");
     expect(tools[0]!.textContent).toContain("9  use(a.b)");
     expect(tools[1]!.textContent).toContain("refused");
+
+    // Export: fetched fresh, then saved as a file named after the PR.
+    const saved: Array<{ name: string; type: string; text: string }> = [];
+    const create = vi.fn((blob: Blob) => {
+      void blob.text().then((text) => saved.push({ name: "", type: blob.type, text }));
+      return "blob:trace";
+    });
+    const clicks: string[] = [];
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+      this: HTMLAnchorElement,
+    ) {
+      clicks.push(this.download);
+    });
+    Object.assign(URL, { createObjectURL: create, revokeObjectURL: vi.fn() });
+    try {
+      const calls = apiMock.slackReviewerTrace.mock.calls.length;
+      act(() => q<HTMLButtonElement>('[data-testid="slack-reviewer-trace-export-md"]').click());
+      await flush();
+      act(() => q<HTMLButtonElement>('[data-testid="slack-reviewer-trace-export-json"]').click());
+      await flush();
+      expect(apiMock.slackReviewerTrace.mock.calls.length).toBe(calls + 2);
+      expect(clicks).toEqual([
+        "slack-review-acme-api-7-20261121-1000.md",
+        "slack-review-acme-api-7-20261121-1000.json",
+      ]);
+      expect(saved[0]!.type).toBe("text/markdown");
+      expect(saved[0]!.text).toContain("# Review trace: acme/api#7");
+      expect(saved[0]!.text).toContain("## 3. Tool: `read_file`");
+      expect(saved[1]!.type).toBe("application/json");
+      expect(JSON.parse(saved[1]!.text).steps).toHaveLength(5);
+    } finally {
+      click.mockRestore();
+    }
     act(() => toggles[0]!.click());
     expect(host.querySelector('[data-testid="slack-reviewer-trace"]')).toBeNull();
   });
@@ -463,6 +518,73 @@ describe("SlackReviewerSettings", () => {
     expect(q('[data-testid="slack-reviewer-preview-reply-clean"]').textContent).toContain(
       "✅ Looks good, no issues found in acme/api#482.",
     );
+  });
+
+  it("previews the final reply's buttons, and none when they are off", async () => {
+    const { seen } = mount([reviewer()]);
+    await flush();
+    const done = q('[data-testid="slack-reviewer-preview-reply-commented"]');
+    const buttons = [...done.querySelectorAll(".slack-reviewer-preview-button")].map(
+      (el) => el.textContent,
+    );
+    expect(buttons.filter((name) => name === "🔧 Fix")).toHaveLength(3);
+    expect(buttons).toContain("Dismiss…");
+    expect(buttons).toContain("Full re-review");
+    expect(buttons).toContain("Stop watching");
+    expect(done.textContent).toContain("#1 · major · src/auth/refresh.ts:42");
+    // The started line has none.
+    expect(
+      q('[data-testid="slack-reviewer-preview-reply-started"]').querySelector(
+        ".slack-reviewer-preview-button",
+      ),
+    ).toBeNull();
+
+    act(() => q<HTMLButtonElement>('[data-testid="slack-reviewer-buttons-r1"]').click());
+    expect(seen.rows[0]!.interactiveButtons).toBe(false);
+    expect(
+      q('[data-testid="slack-reviewer-preview-reply-commented"]').querySelector(
+        ".slack-reviewer-preview-button",
+      ),
+    ).toBeNull();
+    act(() => q<HTMLButtonElement>('[data-testid="slack-reviewer-fix-r1"]').click());
+    expect(seen.rows[0]!.fixInThread).toBe(false);
+  });
+
+  it("previews the risk line, suggested reviewers and the walkthrough follow-up", async () => {
+    const { seen } = mount([reviewer({ triageDetail: true })]);
+    await flush();
+    const done = q('[data-testid="slack-reviewer-preview-reply-commented"]');
+    expect(done.textContent).toContain("Risk: medium");
+    expect(done.textContent).toContain("Suggested reviewers: bob (owns src/auth/**)");
+    const detail = q('[data-testid="slack-reviewer-preview-reply-triage-detail"]');
+    expect(detail.textContent).toContain("Walkthrough");
+    expect(detail.textContent).toContain("Test plan");
+
+    act(() => q<HTMLButtonElement>('[data-testid="slack-reviewer-triage-r1"]').click());
+    expect(seen.rows[0]!.triage).toBe(false);
+    expect(q('[data-testid="slack-reviewer-preview-reply-commented"]').textContent).not.toContain(
+      "Risk",
+    );
+    expect(
+      host.querySelector('[data-testid="slack-reviewer-preview-reply-triage-detail"]'),
+    ).toBeNull();
+  });
+
+  it("turns on specialist passes and picks which run", async () => {
+    const { seen } = mount([reviewer()]);
+    await flush();
+    expect(host.querySelector('[data-testid="slack-reviewer-specialist-security-r1"]')).toBeNull();
+    act(() => q<HTMLButtonElement>('[data-testid="slack-reviewer-specialists-r1"]').click());
+    expect(seen.rows[0]!.specialistPasses).toBe(true);
+    act(() =>
+      q<HTMLButtonElement>('[data-testid="slack-reviewer-specialist-concurrency-r1"]').click(),
+    );
+    expect(seen.rows[0]!.specialistPassesList).toEqual(["security", "contracts", "tests"]);
+    const min = q<HTMLInputElement>('[data-testid="slack-reviewer-specialist-min-r1"]');
+    expect(min.value).toBe("200");
+    act(() => setValue(min, "50"));
+    act(() => min.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+    expect(seen.rows[0]!.specialistWhen).toEqual({ minDiffLines: 50 });
   });
 
   it("previews skips without a started reply, and verdict outcomes in verdict mode", async () => {
@@ -798,6 +920,61 @@ describe("previewReviewerModel", () => {
     expect(seen.rows[0]!.maxCostUsd).toBe(0.33);
   });
 
+  it("edits production context: lookback, hot threshold, strict mode and Sentry projects", async () => {
+    const { seen } = mount([reviewer()]);
+    await flush();
+    act(() => q<HTMLButtonElement>('[data-testid="slack-reviewer-production-strict-r1"]').click());
+    const days = q<HTMLInputElement>('[data-testid="slack-reviewer-production-days-r1"]');
+    act(() => setValue(days, "200"));
+    act(() => days.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+    const hot = q<HTMLInputElement>('[data-testid="slack-reviewer-production-hot-r1"]');
+    act(() => setValue(hot, "500"));
+    act(() => hot.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+    const projects = q<HTMLTextAreaElement>(
+      '[data-testid="slack-reviewer-production-projects-r1"]',
+    );
+    act(() => setValue(projects, "Acme/API = api, worker\nnot a mapping"));
+    act(() => projects.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+    expect(seen.rows[0]!.productionContext).toMatchObject({
+      enabled: true,
+      strictOnHot: true,
+      lookbackDays: 90,
+      hotEvents: 500,
+      sentryProjects: { "acme/api": ["api", "worker"] },
+    });
+    act(() => q<HTMLButtonElement>('[data-testid="slack-reviewer-production-r1"]').click());
+    expect(seen.rows[0]!.productionContext.enabled).toBe(false);
+    expect(host.querySelector('[data-testid="slack-reviewer-production-days-r1"]')).toBeNull();
+  });
+
+  it("turns on fix until clean with its rounds, and disables it without fixes from the thread", async () => {
+    const { seen } = mount([reviewer()]);
+    await flush();
+    expect(host.querySelector('[data-testid="slack-reviewer-fix-loop-rounds-r1"]')).toBeNull();
+    act(() => q<HTMLButtonElement>('[data-testid="slack-reviewer-fix-loop-r1"]').click());
+    expect(seen.rows[0]!.fixLoop).toEqual({
+      enabled: true,
+      maxRounds: 2,
+      requireProof: true,
+      waitMinutes: 240,
+    });
+    const rounds = q<HTMLInputElement>('[data-testid="slack-reviewer-fix-loop-rounds-r1"]');
+    act(() => setValue(rounds, "9"));
+    act(() => rounds.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+    expect(seen.rows[0]!.fixLoop.maxRounds).toBe(5);
+    const wait = q<HTMLInputElement>('[data-testid="slack-reviewer-fix-loop-wait-r1"]');
+    act(() => setValue(wait, "60"));
+    act(() => wait.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+    expect(seen.rows[0]!.fixLoop.waitMinutes).toBe(60);
+    act(() => q<HTMLButtonElement>('[data-testid="slack-reviewer-fix-loop-proof-r1"]').click());
+    expect(seen.rows[0]!.fixLoop.requireProof).toBe(false);
+
+    act(() => q<HTMLButtonElement>('[data-testid="slack-reviewer-fix-r1"]').click());
+    expect(q<HTMLButtonElement>('[data-testid="slack-reviewer-fix-loop-r1"]').disabled).toBe(true);
+    expect(host.textContent).toContain('Needs "Fix findings from the thread".');
+    expect(host.querySelector('[data-testid="slack-reviewer-fix-loop-rounds-r1"]')).toBeNull();
+  });
+
   it("shows thumbs up and down per run and per reviewer", async () => {
     apiMock.slackReviewerRuns.mockResolvedValue({
       runs: [{ ...run, votes: { up: 3, down: 1 } }],
@@ -814,6 +991,11 @@ describe("previewReviewerModel", () => {
     await flush();
     const verify = q<HTMLButtonElement>('[data-testid="slack-reviewer-verify-r1"]');
     expect(verify.getAttribute("aria-checked")).toBe("true");
+    expect(q('[data-testid="slack-reviewer-verify-scope-r1"]')).toBeTruthy();
+    // Without a second model, a hint says a different one checks more independently.
+    expect(q('[data-testid="slack-reviewer-r1"]').textContent).toContain(
+      "A different model makes a more independent check",
+    );
 
     act(() => q<HTMLButtonElement>('[data-testid="slack-reviewer-verify-model-r1"]').click());
     expect(seen.rows[0]).toMatchObject({
@@ -827,6 +1009,18 @@ describe("previewReviewerModel", () => {
     act(() => verify.click());
     expect(seen.rows[0]!.verifyFindings).toBe(false);
     expect(host.querySelector('[data-testid="slack-reviewer-verify-model-r1"]')).toBeNull();
+  });
+
+  it("leaves out the finding kinds picked, in a stable order", async () => {
+    const { seen } = mount([reviewer()]);
+    await flush();
+    expect(q('[data-testid="slack-reviewer-min-confidence-r1"]')).toBeTruthy();
+    act(() => q<HTMLButtonElement>('[data-testid="slack-reviewer-skip-style-r1"]').click());
+    expect(seen.rows[0]!.skipCategories).toEqual(["style"]);
+    act(() => q<HTMLButtonElement>('[data-testid="slack-reviewer-skip-tests-r1"]').click());
+    expect(seen.rows[0]!.skipCategories).toEqual(["tests", "style"]);
+    act(() => q<HTMLButtonElement>('[data-testid="slack-reviewer-skip-style-r1"]').click());
+    expect(seen.rows[0]!.skipCategories).toEqual(["tests"]);
   });
 
   it("shows each reviewer's accuracy over the last 30 days", async () => {
@@ -866,6 +1060,100 @@ describe("previewReviewerModel", () => {
     expect(text).toContain("major5180%");
     expect(text).toContain("minor5260%");
     expect(text).toContain("3 false positive, 1 by design, 0 won't fix");
+  });
+
+  it("breaks accuracy down by category and confidence, with a hint for a noisy category", async () => {
+    const row = (posted: number, fp: number, resolved: number, up = 0, down = 0) => ({
+      posted,
+      dismissed: { "false-positive": fp, "by-design": 0, "wont-fix": 0 },
+      resolved,
+      up,
+      down,
+      precision: 1 - fp / posted,
+      fixRate: resolved / posted,
+    });
+    apiMock.slackReviewerRuns.mockResolvedValue({
+      runs: [run],
+      stats: {
+        r1: {
+          days: 30,
+          since: "2026-10-23",
+          reviews: 6,
+          failed: 0,
+          answers: 0,
+          posted: { major: 4, minor: 12 },
+          postedTotal: 16,
+          dismissed: { "false-positive": 6, "by-design": 0, "wont-fix": 0 },
+          falsePositives: { minor: 6 },
+          precision: { major: 1, minor: 0.5 },
+          resolved: 2,
+          verified: 0,
+          rejected: 0,
+          downgraded: 0,
+          votes: { up: 0, down: 0 },
+          byCategory: { bug: row(4, 0, 2, 1), style: row(12, 6, 0, 0, 2) },
+          byConfidence: { high: row(4, 0, 2, 1), medium: row(12, 6, 0, 0, 2) },
+          findingVotes: { up: 1, down: 2, bySeverity: { major: { up: 1, down: 0 } } },
+          tokens: { input: 1, output: 1, cached: 0 },
+        },
+      },
+    });
+    mount([reviewer()]);
+    await flush();
+    const category = q('[data-testid="slack-reviewer-accuracy-r1-category"]').textContent;
+    expect(category).toContain("bug4"); // posted
+    expect(category).toContain("2 (50%)"); // fixed
+    expect(category).toContain("style12650%");
+    expect(q('[data-testid="slack-reviewer-accuracy-r1-confidence"]').textContent).toContain(
+      "medium12650%",
+    );
+    const text = q('[data-testid="slack-reviewer-accuracy-r1"]').textContent;
+    expect(text).toContain("Per-finding votes in threads");
+    const hints = [...document.querySelectorAll('[data-testid="slack-reviewer-accuracy-r1-hint"]')];
+    expect(hints.map((node) => node.textContent)).toEqual([
+      'style findings: 50% precision over 12 posted. Consider adding "style" to Skip categories.',
+      "Medium-confidence findings: 50% precision over 12 posted. Consider Minimum confidence: high.",
+    ]);
+  });
+
+  it("lists remembered fixes apart from dismissals, and forgets them", async () => {
+    apiMock.slackReviewerNotes.mockResolvedValue({
+      "github.com/acme/api": [],
+      fixes: {
+        "github.com/acme/api": [
+          {
+            path: "src/a.ts",
+            severity: "major",
+            category: "bug",
+            body: "Retries 401s with no backoff.",
+            pr: "acme/api#7",
+            at: "2026-11-21T10:00:00.000Z",
+          },
+        ],
+      },
+    });
+    apiMock.slackReviewerForgetNotes.mockResolvedValue({ removed: 1 });
+    mount([reviewer()]);
+    await flush();
+    const details = q<HTMLDetailsElement>('[data-testid="slack-reviewer-fixes-r1"]');
+    await act(async () => {
+      details.open = true;
+      details.dispatchEvent(new Event("toggle"));
+    });
+    await flush();
+    expect(details.textContent).toContain("Remembered fixes · 1");
+    expect(details.textContent).toContain("fixed · acme/api#7 · major · bug");
+    expect(details.textContent).toContain("Retries 401s with no backoff.");
+    const forget = [...details.querySelectorAll("button")].find(
+      (node) => node.textContent === "Forget",
+    )!;
+    await act(async () => forget.click());
+    await flush();
+    expect(apiMock.slackReviewerForgetNotes).toHaveBeenCalledWith("r1", {
+      repo: "github.com/acme/api",
+      index: 0,
+      fixes: true,
+    });
   });
 
   it("says a reviewer with no usable model needs one, and doesn't show it as on", async () => {
@@ -1021,6 +1309,51 @@ describe("opt-outs, scoping, path prompts and REVIEW.md proposals", () => {
     commit("slack-reviewer-path-prompt-0", "Check locks.");
     expect(seen.rows[0]!.pathPrompts).toEqual([{ glob: "migrations/**", prompt: "Check locks." }]);
     expect(q('[data-testid="slack-reviewer-path-prompts-r1"]').textContent).toContain("tokens");
+
+    // Path rules: a floor and the double-check save straight away.
+    const floor = q<HTMLSelectElement>('[data-testid="slack-reviewer-path-floor-0"]');
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(
+        floor,
+        "nit",
+      );
+      floor.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    act(() => q<HTMLInputElement>('[data-testid="slack-reviewer-path-verify-0"]').click());
+    expect(seen.rows[0]!.pathPrompts).toEqual([
+      { glob: "migrations/**", prompt: "Check locks.", minSeverity: "nit", verify: true },
+    ]);
+  });
+
+  it("edits repo overrides, model routes and request model aliases", async () => {
+    const { seen } = mount([reviewer()]);
+    await flush();
+    const commit = (testId: string, value: string) => {
+      const el = q<HTMLInputElement>(`[data-testid="${testId}"]`);
+      act(() => setValue(el, value));
+      act(() => el.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+    };
+    act(() => q<HTMLButtonElement>('[data-testid="slack-reviewer-override-add-r1"]').click());
+    commit("slack-reviewer-override-model-0", "big-model");
+    // No repos yet: nothing saved.
+    expect(seen.rows[0]!.repoOverrides).toEqual([]);
+    commit("slack-reviewer-override-repos-0", "acme/web, acme/web-*");
+    commit("slack-reviewer-override-prompt-0", "Web rules.");
+    expect(seen.rows[0]!.repoOverrides).toEqual([
+      { repos: ["acme/web", "acme/web-*"], prompt: "Web rules.", model: "big-model" },
+    ]);
+
+    act(() => q<HTMLButtonElement>('[data-testid="slack-reviewer-route-add-r1"]').click());
+    commit("slack-reviewer-route-maxDiffLines-0", "40");
+    commit("slack-reviewer-route-model-0", "cheap-model");
+    expect(seen.rows[0]!.modelRoutes).toEqual([
+      { when: { maxDiffLines: 40 }, model: "cheap-model" },
+    ]);
+
+    act(() => q<HTMLButtonElement>('[data-testid="slack-reviewer-alias-add-r1"]').click());
+    commit("slack-reviewer-alias-0", "Opus");
+    commit("slack-reviewer-alias-model-0", "claude-opus");
+    expect(seen.rows[0]!.requestModels).toEqual({ opus: { model: "claude-opus" } });
   });
 
   it("picks people to exclude from the Slack member list", async () => {
@@ -1075,6 +1408,16 @@ describe("opt-outs, scoping, path prompts and REVIEW.md proposals", () => {
           at: "2026-11-21T10:00:00.000Z",
         },
       ],
+      "dev.azure.com/acme/web": [
+        {
+          path: "src/c.ts",
+          severity: "nit",
+          body: "Rename",
+          reason: "wont-fix",
+          pr: "acme/web#3",
+          at: "2026-11-21T10:00:00.000Z",
+        },
+      ],
     });
     apiMock.slackReviewerProposeNotes.mockResolvedValue({
       url: "https://github.com/acme/api/pull/12",
@@ -1097,6 +1440,13 @@ describe("opt-outs, scoping, path prompts and REVIEW.md proposals", () => {
         token: "••••",
         apiBaseUrl: "https://api.bitbucket.org/2.0",
       },
+      {
+        id: "ado",
+        kind: "azuredevops",
+        name: "Azure DevOps",
+        token: "••••",
+        apiBaseUrl: "https://dev.azure.com/acme",
+      },
     ] as GitForgeAccount[];
     mount([reviewer()], undefined, { forges });
     await flush();
@@ -1109,7 +1459,11 @@ describe("opt-outs, scoping, path prompts and REVIEW.md proposals", () => {
     const bb = q<HTMLButtonElement>(
       '[data-testid="slack-reviewer-notes-propose-bitbucket.org/acme/mobile"]',
     );
-    expect(bb.disabled).toBe(true);
+    expect(bb.disabled).toBe(false);
+    const ado = q<HTMLButtonElement>(
+      '[data-testid="slack-reviewer-notes-propose-dev.azure.com/acme/web"]',
+    );
+    expect(ado.disabled).toBe(true);
     const gh = q<HTMLButtonElement>(
       '[data-testid="slack-reviewer-notes-propose-github.com/acme/api"]',
     );
@@ -1122,5 +1476,181 @@ describe("opt-outs, scoping, path prompts and REVIEW.md proposals", () => {
       "https://github.com/acme/api/pull/12",
     );
     expect(done.textContent).toContain("Forget all");
+  });
+});
+
+describe("reviewer card insights and tabs", () => {
+  const stats = {
+    days: 30,
+    since: "2026-10-23",
+    reviews: 12,
+    failed: 1,
+    answers: 0,
+    posted: { blocker: 1, major: 4, nit: 2 },
+    postedTotal: 7,
+    dismissed: { "false-positive": 1, "by-design": 0, "wont-fix": 0 },
+    falsePositives: { major: 1 },
+    precision: {},
+    precisionAll: 0.857,
+    resolved: 3,
+    resolveRate: 0.43,
+    verified: 0,
+    rejected: 0,
+    downgraded: 0,
+    votes: { up: 5, down: 1 },
+    byCategory: {},
+    byConfidence: {},
+    findingVotes: { up: 0, down: 0, bySeverity: {} },
+    tokens: { input: 0, output: 0, cached: 0 },
+    usd: 9,
+    usdPerWeek: 2.1,
+  };
+
+  it("shows the last result, polling, stat tiles, severities and today's spend on the card", async () => {
+    apiMock.slackReviewerRuns.mockResolvedValue({
+      runs: [run],
+      stats: { r1: stats },
+      today: { r1: { reviews: 2, failed: 0, usd: 0.4 } },
+      polling: { r1: { events: false, channelMs: 20_000 } },
+    });
+    apiMock.budgets.mockResolvedValue({
+      status: { day: "2026-11-21", spentUsd: 4.2, spentTokens: 0, capUsd: 5 },
+    });
+    mount([reviewer({ enabled: true })]);
+    await flush();
+    const live = q('[data-testid="slack-reviewer-live-r1"]');
+    expect(live.textContent).toContain("Commented");
+    expect(live.textContent).toContain("acme/api#7");
+    expect(live.textContent).toContain("2 comments");
+    expect(q('[data-testid="slack-reviewer-listen-r1"]').textContent).toBe("Polling every 20s");
+    const tiles = q('[data-testid="slack-reviewer-tiles-r1"]');
+    expect(
+      tiles.querySelector('[data-testid="slack-reviewer-tile-reviews"]')!.textContent,
+    ).toContain("1 failed");
+    expect(
+      tiles.querySelector('[data-testid="slack-reviewer-tile-precision"]')!.textContent,
+    ).toContain("86%");
+    expect(tiles.querySelector('[data-testid="slack-reviewer-tile-fixed"]')!.textContent).toContain(
+      "43%",
+    );
+    expect(tiles.querySelector('[data-testid="slack-reviewer-tile-spend"]')!.textContent).toContain(
+      "$2.10",
+    );
+    expect(tiles.querySelector('[data-testid="slack-reviewer-tile-votes"]')!.textContent).toContain(
+      "👍 5",
+    );
+    expect(q('[data-testid="slack-reviewer-severity-r1"]').textContent).toContain("1 blocker");
+    const gauge = q('[data-testid="slack-reviewer-budget-r1"]');
+    expect(gauge.dataset.level).toBe("warn");
+    expect(gauge.textContent).toContain("This reviewer ~$0.40");
+    expect(gauge.textContent).toContain("$4.20 of $5.00");
+  });
+
+  it("shows what is reviewing now instead of the last result", async () => {
+    apiMock.slackReviewerRuns.mockResolvedValue({
+      runs: [run],
+      active: [
+        {
+          reviewerId: "r1",
+          kind: "review",
+          status: "running",
+          pr: "acme/api#9",
+          url: "https://github.com/acme/api/pull/9",
+          since: new Date().toISOString(),
+        },
+      ],
+    });
+    mount([reviewer({ enabled: true })]);
+    await flush();
+    const live = q('[data-testid="slack-reviewer-live-r1"]');
+    expect(live.textContent).toContain("Reviewing");
+    expect(live.textContent).toContain("acme/api#9");
+    expect(live.textContent).not.toContain("acme/api#7");
+  });
+
+  it("opens a set-up reviewer on Overview with its recent runs, and switches tabs", async () => {
+    mount([reviewer({ enabled: true })]);
+    await flush();
+    const panel = (id: string) => q<HTMLElement>(`[data-testid="slack-reviewer-panel-${id}-r1"]`);
+    expect(panel("overview").hidden).toBe(false);
+    expect(panel("setup").hidden).toBe(true);
+    expect(q('[data-testid="slack-reviewer-recent-r1"]').textContent).toContain("acme/api#7");
+    // Settings stay mounted in hidden tabs, and the tab buttons switch them.
+    expect(panel("setup").querySelector('[data-testid="slack-reviewer-prompt-r1"]')).not.toBeNull();
+    act(() => q<HTMLButtonElement>('[data-testid="slack-reviewer-tab-advanced-r1"]').click());
+    expect(panel("advanced").hidden).toBe(false);
+    expect(panel("overview").hidden).toBe(true);
+    expect(q('[data-testid="slack-reviewer-tab-advanced-r1"]').getAttribute("aria-selected")).toBe(
+      "true",
+    );
+  });
+
+  it("opens an incomplete reviewer on Setup and jumps to the missing field", async () => {
+    mount([reviewer({ channelId: "", enabled: true }), reviewer({ id: "r2", name: "Web" })]);
+    await flush();
+    act(() =>
+      [...host.querySelectorAll<HTMLButtonElement>("nav button")]
+        .find((button) => button.textContent === "Reviewers")!
+        .click(),
+    );
+    // r1 starts expanded on Setup because it has no channel.
+    expect(q<HTMLElement>('[data-testid="slack-reviewer-panel-setup-r1"]').hidden).toBe(false);
+    // Collapse it, then use the warning to come back to the channel field.
+    act(() =>
+      q<HTMLButtonElement>('[data-testid="slack-reviewer-r1"] .provider-card-chevron').click(),
+    );
+    expect(host.querySelector('[data-testid="slack-reviewer-panel-setup-r1"]')).toBeNull();
+    act(() => q<HTMLButtonElement>('[data-testid="slack-reviewer-state-r1"]').click());
+    await flush();
+    expect(q<HTMLElement>('[data-testid="slack-reviewer-panel-setup-r1"]').hidden).toBe(false);
+    expect(document.activeElement).toBe(q('[data-testid="slack-reviewer-channel-r1"]'));
+  });
+
+  it("sums reviewers above the cards and links the ones that need attention", async () => {
+    apiMock.slackReviewerRuns.mockResolvedValue({
+      runs: [{ ...run, reviewerId: "r2", outcome: "failed" }],
+      stats: { r1: stats },
+    });
+    mount([reviewer({ enabled: true }), reviewer({ id: "r2", name: "Web", enabled: true })]);
+    await flush();
+    const summary = q('[data-testid="slack-reviewers-summary"]');
+    expect(summary.textContent).toContain("2 of 2");
+    expect(summary.textContent).toContain("12");
+    const chip = q<HTMLButtonElement>('[data-testid="slack-reviewers-attention"] button');
+    expect(chip.textContent).toBe("Web last review failed");
+    act(() => chip.click());
+    expect(q('[data-testid="slack-reviewer-r2"]').classList.contains("open")).toBe(true);
+  });
+
+  it("hides the summary with one reviewer", async () => {
+    mount([reviewer({ enabled: true })]);
+    await flush();
+    expect(host.querySelector('[data-testid="slack-reviewers-summary"]')).toBeNull();
+  });
+
+  it("starts a new reviewer from a preset in the empty state", async () => {
+    const onAdd = vi.fn();
+    act(() =>
+      root.render(
+        <SlackReviewerSettings
+          reviewers={[]}
+          providers={[anthropic]}
+          integrations={[slackAccount]}
+          skills={[]}
+          expanded={null}
+          onToggleExpand={() => {}}
+          onAdd={onAdd}
+          onPatch={() => {}}
+          onRemove={() => {}}
+          onPersist={async () => true}
+          onOpenIntegrations={() => {}}
+        />,
+      ),
+    );
+    await flush();
+    act(() => q<HTMLButtonElement>('[data-testid="slack-reviewer-start-low-noise"]').click());
+    expect(onAdd).toHaveBeenCalledWith("low-noise");
+    act(() => q<HTMLButtonElement>('[data-testid="slack-reviewer-add"]').click());
+    expect(onAdd).toHaveBeenLastCalledWith();
   });
 });

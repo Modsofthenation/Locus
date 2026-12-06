@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AgentSession, ChatMessage } from "@locus/shared";
-import { EMPTY_CANVAS_NUDGE } from "@locus/shared";
+import { EMPTY_CANVAS_NUDGE, RED_VERIFY_NUDGE } from "@locus/shared";
 import { continueAfterCliRound, type CliTurnContinuePorts } from "./cliTurnContinue.js";
 
 function session(partial: Partial<AgentSession> = {}): AgentSession {
@@ -60,6 +60,7 @@ const zeros = {
   unusedLinkedAssetNudges: 0,
   searchWanderNudges: 0,
   verifyNudges: 0,
+  redVerifyNudges: 0,
   opsRoutingNudges: 0,
   reviewRoutingNudges: 0,
   selfCorrects: 0,
@@ -128,5 +129,48 @@ describe("continueAfterCliRound", () => {
     );
     expect(restore).toHaveBeenCalledWith("s1");
     expect(result).toEqual({ stop: true });
+  });
+
+  it("sends a CLI coding agent back when the turn ends on red tests", async () => {
+    const messages = [
+      msg({ id: "u1", role: "user", content: "fix add" }),
+      msg({
+        id: "r0",
+        role: "assistant",
+        toolCalls: [
+          { id: "c1", name: "apply_patch", arguments: { patch: "diff" }, startedAt: "2026-01-01" },
+        ],
+      }),
+      msg({
+        id: "r1",
+        role: "assistant",
+        toolCalls: [
+          {
+            id: "c2",
+            startedAt: "2026-01-01",
+            name: "exec",
+            arguments: { command: "npm test" },
+            error: "1 failed (exit 1)",
+          },
+        ],
+      }),
+    ];
+    const coding = ports({ require: async () => session({ kind: "agent" }) });
+    const input = {
+      ...base,
+      designing: false,
+      messages,
+      mutatedThisTurn: true,
+      verifiedThisTurn: false,
+      selfCorrects: 2,
+    };
+    const result = await continueAfterCliRound(coding, input);
+    expect(result.stop).toBe(false);
+    if (result.stop) return;
+    expect(result.prompt).toBe(RED_VERIFY_NUDGE);
+    expect(result.redVerifyNudges).toBe(1);
+    expect(await continueAfterCliRound(coding, { ...input, redVerifyNudges: 2 })).toEqual({
+      stop: true,
+    });
   });
 });

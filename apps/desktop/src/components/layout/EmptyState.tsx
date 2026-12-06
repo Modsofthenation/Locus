@@ -24,6 +24,7 @@ import {
   type AgentRecipe,
   type FirstTask,
   type AgentRuntime,
+  type WorkerBackend,
   type ComputerUseToolName,
   type GuestOs,
   type HubAvatarAccessory,
@@ -36,6 +37,8 @@ import {
   type NetworkJail,
   type VisionMode,
 } from "@locus/shared";
+import { CloudSetup } from "@/components/settings/CloudSetup";
+import { cloudSetupRuntime, type CloudSetupKind } from "@/components/settings/cloudSetupProviders";
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent } from "react";
 import { api } from "@/lib/api";
 import {
@@ -59,7 +62,7 @@ import {
   mergeComposerFiles,
 } from "@/components/chat/ComposerFiles";
 import { ComposerMoreOptions } from "@/components/chat/ComposerMoreOptions";
-import { PlacementToggle } from "@/components/settings/RuntimePicker";
+import { PlacementToggle, RuntimeCards } from "@/components/settings/RuntimePicker";
 import { ModelPicker } from "@/components/settings/ModelPicker";
 import { OsPicker } from "@/components/settings/OsPicker";
 import { ComposerRepoPicker } from "@/components/codebase/RepoField";
@@ -96,6 +99,10 @@ export function EmptyState() {
   );
   const hostAgentsLocked = !policyAllowsHostAgents(state.config?.managedPolicy);
   const [backendId, setBackendId] = useState("");
+  const [cloudSetupKind, setCloudSetupKind] = useState<CloudSetupKind | null>(null);
+  const cloudButton = useRef<HTMLButtonElement>(null);
+  const cloudSetupOpen = cloudSetupKind !== null;
+  const restoredPlacement = useRef(false);
   const [dockerImage, setDockerImage] = useState(prefs.dockerImage ?? DEFAULT_DOCKER_IMAGE);
   const [hostDir, setHostDir] = useState(prefs.hostDir ?? "");
   const [workspace, setWorkspace] = useState<LaunchWorkspaceSelection>(() =>
@@ -214,6 +221,8 @@ export function EmptyState() {
   const primaryRepo = state.repos.find((row) => row.id === repoIds[0]);
 
   useEffect(() => {
+    if (!state.config || restoredPlacement.current) return;
+    restoredPlacement.current = true;
     const last = loadLastAgent();
     const nextWorker = rememberedWorkerId(last, state.config?.workers);
     // Host is the empty-state default. A worker remembered from Docker/VM must
@@ -374,57 +383,68 @@ export function EmptyState() {
     return { ...row.checkout, ...(ref ? { ref } : {}) };
   }
 
-  async function createQuick() {
-    if (!state.config || busy || !canCreate) return;
+  async function createQuick(cloudWorker?: WorkerBackend) {
+    if (!state.config || busy || (cloudSetupOpen && !cloudWorker) || (!cloudWorker && !canCreate))
+      return;
+    const launchRuntime = cloudWorker ? cloudSetupRuntime(cloudWorker) : effectiveRuntime;
+    const launchHost = launchRuntime === "host";
+    const env = cloudWorker ? {} : appliedEnv;
+    const launchOs = launchHost && (os === "windows-11" || os === "windows-10") ? "ubuntu" : os;
+    const launchImage =
+      cloudWorker && launchRuntime === "docker"
+        ? cloudWorker.allowedImages?.[0]
+        : launchDockerImage;
+    const launchFolder = cloudWorker ? undefined : launchHostDir;
     setBusy(true);
     setError(null);
     try {
-      const defaults = resolveAgentDefaults(state.config, os, loadLastAgent());
+      const defaults = resolveAgentDefaults(state.config, launchOs, loadLastAgent());
       const chosenProvider = providerId || defaults.providerId;
       const chosenModel = model || defaults.model;
       const attachments = files.length ? await filesToAttachments(files) : undefined;
-      const resolvedImageId = hostChat
-        ? undefined
-        : backendId
+      const resolvedImageId =
+        launchHost || cloudWorker
           ? undefined
-          : latestGoldenImage(
-              await api.images().catch(() => []),
-              os,
-              effectiveRuntime === "docker" ? "docker" : "vm",
-            )?.id;
+          : backendId
+            ? undefined
+            : latestGoldenImage(
+                await api.images().catch(() => []),
+                os,
+                launchRuntime === "docker" ? "docker" : "vm",
+              )?.id;
       const primaryCheckout = repoIds[0] ? checkoutFor(repoIds[0]) : undefined;
       const extraCheckouts = repoIds
         .slice(1)
         .map((id) => checkoutFor(id))
         .filter((row): row is NonNullable<typeof row> => Boolean(row));
-      const sessionOs = appliedEnv.os ?? os;
-      const sessionBackendId = appliedEnv.backendId ?? backendId;
+      const sessionOs = env.os ?? launchOs;
+      const sessionBackendId = cloudWorker?.id ?? env.backendId ?? backendId;
       const session = await api.createSession({
         os: sessionOs,
         templateId:
-          appliedEnv.templateId ||
+          env.templateId ||
           defaults.templateId ||
           state.config.templates.find((t) => t.os === "ubuntu")?.id ||
-          (hostChat ? "host" : ""),
-        runtime: effectiveRuntime,
-        kind: recipes.find((row) => row.id === recipeId)?.kind ?? appliedEnv.kind,
-        dockerImage: launchDockerImage,
+          (launchHost ? "host" : ""),
+        runtime: launchRuntime,
+        kind: recipes.find((row) => row.id === recipeId)?.kind ?? env.kind,
+        dockerImage: launchImage,
         providerId: chosenProvider,
         model: chosenModel,
         reasoningEffort:
           state.config.providers.find((row) => row.id === chosenProvider)?.kind === "codex-cli"
             ? reasoningEffort
             : undefined,
-        startVm: !hostChat || Boolean(sessionBackendId),
-        imageId: appliedEnv.imageId ?? resolvedImageId,
-        instructions: instructions.trim() || appliedEnv.instructions || undefined,
-        playbook: playbook.trim() || appliedEnv.playbook || undefined,
+        startVm: !launchHost || Boolean(sessionBackendId),
+        imageId: env.imageId ?? resolvedImageId,
+        instructions: instructions.trim() || env.instructions || undefined,
+        playbook: playbook.trim() || env.playbook || undefined,
         allowedTools: allowedTools.length
           ? allowedTools
-          : appliedEnv.allowedTools?.length
-            ? appliedEnv.allowedTools
+          : env.allowedTools?.length
+            ? env.allowedTools
             : undefined,
-        vision: hostChat ? "off" : (vision ?? appliedEnv.vision),
+        vision: launchHost || cloudWorker ? "off" : (vision ?? env.vision),
         autonomy: hubMode ? "guided" : undefined,
         surface: hubMode ? "swarm" : "developer",
         ...(activeTeamId ? { projectId: activeTeamId } : {}),
@@ -441,10 +461,10 @@ export function EmptyState() {
           : undefined,
         prompt: prompt.trim() || undefined,
         ...(attachments ? { attachments } : {}),
-        hostDir: launchHostDir,
-        network: hostChat ? undefined : netDirty ? network : appliedEnv.network,
-        maxUsd: maxUsd.trim() ? Number(maxUsd) : appliedEnv.maxUsd,
-        allowHosts: appliedEnv.allowHosts,
+        hostDir: launchFolder,
+        network: launchHost ? undefined : netDirty ? network : env.network,
+        maxUsd: maxUsd.trim() ? Number(maxUsd) : env.maxUsd,
+        allowHosts: env.allowHosts,
         ...(repoIds[0] ? { repoId: repoIds[0] } : {}),
         ...(repoIds.slice(1).length ? { extraRepoIds: repoIds.slice(1) } : {}),
         ...(primaryCheckout ? { repo: primaryCheckout } : {}),
@@ -456,9 +476,9 @@ export function EmptyState() {
       setFiles([]);
       saveLastAgent({
         os: sessionOs,
-        runtime: effectiveRuntime,
-        dockerImage: effectiveRuntime === "docker" ? (launchDockerImage ?? dockerImage) : undefined,
-        hostDir: hostChat ? launchHostDir : loadLastAgent().hostDir,
+        runtime: launchRuntime,
+        dockerImage: launchRuntime === "docker" ? (launchImage ?? dockerImage) : undefined,
+        hostDir: launchHost ? launchFolder : loadLastAgent().hostDir,
         providerId: chosenProvider,
         model: chosenModel,
         placement: sessionBackendId ? "worker" : "local",
@@ -504,6 +524,34 @@ export function EmptyState() {
     changeRuntime("host");
     setBackendId("");
     if (recipeId) clearRecipeExtras();
+  }
+
+  if (cloudSetupKind) {
+    return (
+      <div className="empty agent-start">
+        <section className="launch cloud-setup-step" aria-labelledby="quick-cloud-title">
+          <h2 id="quick-cloud-title">Set up cloud</h2>
+          <CloudSetup
+            kind={cloudSetupKind}
+            onKindChange={setCloudSetupKind}
+            onClose={() => {
+              setCloudSetupKind(null);
+              requestAnimationFrame(() => cloudButton.current?.focus());
+            }}
+            onReady={async (worker) => {
+              setBackendId(worker.id);
+              const nextRuntime = cloudSetupRuntime(worker);
+              setRuntime(nextRuntime);
+              if (nextRuntime === "docker" && worker.allowedImages?.[0])
+                setDockerImage(worker.allowedImages[0]);
+              setWorkspace({ kind: "private" });
+              setNamedEnvId("");
+              await createQuick(worker);
+            }}
+          />
+        </section>
+      </div>
+    );
   }
 
   return (
@@ -634,7 +682,12 @@ export function EmptyState() {
                   ))
                 ) : (
                   <>
-                    {offerSampleTask ? <SampleTaskButton className="btn small primary" /> : null}
+                    {offerSampleTask ? (
+                      <>
+                        <SampleTaskButton className="btn small primary" />
+                        <SampleTaskButton className="btn small ghost" race={false} />
+                      </>
+                    ) : null}
                     <button
                       type="button"
                       className={offerSampleTask ? "btn small" : "btn small primary"}
@@ -746,42 +799,7 @@ export function EmptyState() {
             </button>
           ) : null}
 
-          {showRuntimeChrome && workers.length ? (
-            <div className="launch-env-bar">
-              <PlacementToggle
-                workers={workers}
-                value={backendId}
-                onChange={(id) => {
-                  setBackendId(id);
-                }}
-              />
-              <p className="hint launch-runtime-hint">{workerHint || "\u00a0"}</p>
-            </div>
-          ) : null}
-
           <div className="launch-card">
-            {showRuntimeChrome && !cloudTask ? (
-              <LaunchWorkspace
-                runtime={effectiveRuntime}
-                remote={Boolean(backendId)}
-                hostDir={hostDir}
-                environments={namedEnvironments}
-                selection={
-                  workspace.kind === "environment" && workspace.env.runtime !== effectiveRuntime
-                    ? { kind: "private" }
-                    : workspace
-                }
-                onSelect={selectWorkspace}
-                onHostDir={setHostDir}
-                kickerBadge={effectiveRuntime === "vm" ? soloOsBadge : undefined}
-                disabledRuntimes={hostAgentsLocked ? ["host"] : []}
-                onRuntimeChange={(next) => {
-                  if (hostAgentsLocked && next === "host") return;
-                  changeRuntime(next);
-                }}
-              />
-            ) : null}
-
             <div
               className="empty-composer"
               onDragOver={(event) => {
@@ -925,6 +943,74 @@ export function EmptyState() {
                 </div>
               </div>
             </div>
+            {showRuntimeChrome ? (
+              <div className="launch-where" role="group" aria-labelledby="launch-where-title">
+                <div className="launch-where-head">
+                  <p id="launch-where-title" className="launch-where-title">
+                    Where it runs
+                  </p>
+                  <PlacementToggle
+                    workers={workers}
+                    value={backendId}
+                    cloudButtonRef={cloudButton}
+                    onSetUpCloud={() => setCloudSetupKind("e2b")}
+                    onChange={(id) => {
+                      setBackendId(id);
+                    }}
+                  />
+                </div>
+                {workerHint ? <p className="hint launch-runtime-hint">{workerHint}</p> : null}
+                {cloudTask ? null : (
+                  <>
+                    <RuntimeCards
+                      value={effectiveRuntime}
+                      disabledRuntimes={hostAgentsLocked ? ["host"] : []}
+                      notes={
+                        dockerDown
+                          ? { docker: "Not running" }
+                          : mockDocker
+                            ? { docker: "Not installed" }
+                            : state.hypervisorKind === "mock" && !backendId
+                              ? { vm: "QEMU not installed" }
+                              : {}
+                      }
+                      onChange={(next) => {
+                        if (hostAgentsLocked && next === "host") return;
+                        changeRuntime(next);
+                      }}
+                    />
+                    <LaunchWorkspace
+                      runtime={effectiveRuntime}
+                      remote={Boolean(backendId)}
+                      hostDir={hostDir}
+                      environments={namedEnvironments}
+                      selection={
+                        workspace.kind === "environment" &&
+                        workspace.env.runtime !== effectiveRuntime
+                          ? { kind: "private" }
+                          : workspace
+                      }
+                      onSelect={selectWorkspace}
+                      onHostDir={setHostDir}
+                      kickerBadge={effectiveRuntime === "vm" ? soloOsBadge : undefined}
+                    />
+                    {effectiveRuntime === "vm" && manyOs ? (
+                      <div className="launch-os-slot is-active">
+                        <OsPicker
+                          templates={templates}
+                          value={os}
+                          onChange={(next) => {
+                            setOsChoice(next);
+                            if (recipeId && recipes.find((r) => r.id === recipeId)?.os !== next)
+                              clearRecipeExtras();
+                          }}
+                        />
+                      </div>
+                    ) : null}
+                  </>
+                )}
+              </div>
+            ) : null}
           </div>
 
           {error && <p className="scrim-note is-danger">{error}</p>}
@@ -1004,22 +1090,6 @@ export function EmptyState() {
 
           {showRuntimeChrome ? (
             <div className="launch-below">
-              {manyOs ? (
-                <div
-                  className={`launch-os-slot is-reserved${runtime === "vm" ? " is-active" : ""}`}
-                  aria-hidden={runtime !== "vm"}
-                >
-                  <OsPicker
-                    templates={templates}
-                    value={os}
-                    onChange={(next) => {
-                      setOsChoice(next);
-                      if (recipeId && recipes.find((r) => r.id === recipeId)?.os !== next)
-                        clearRecipeExtras();
-                    }}
-                  />
-                </div>
-              ) : null}
               <div className="launch-starters-slot">
                 {!hostChat ? (
                   <div className="design-start-from">

@@ -1,7 +1,8 @@
 /**
  * The model side of a Slack review: `runReviewModel` (one completion, or an API tool loop over the
- * checkout, with the cost cap) and `verifyReviewFindings` (the second look at blocker / major
- * findings). Both take what they need explicitly instead of the service.
+ * checkout, with the cost cap) and `verifyReviewFindings` (the second look at the findings
+ * `verifyScope` picks, with a few lookup rounds of its own over the clone). Both take what they
+ * need explicitly instead of the service.
  */
 import { randomUUID } from "node:crypto";
 import {
@@ -10,8 +11,11 @@ import {
   reviewPlural,
   slackReviewOutputTokens,
   SLACK_REVIEW_CHECKOUT_TOOLS,
-  SLACK_REVIEW_CHECKOUT_TOOL_NAMES,
   SLACK_REVIEW_TOOL_BUDGET_SPENT,
+  slackAnalyzerEvidence,
+  slackReviewExtraTools,
+  type ExtraToolDef,
+  type SlackAnalyzerHit,
   type AiProvider,
   type ChatMessage,
   type LocusConfig,
@@ -25,6 +29,7 @@ import {
   slackVerifyHunk,
   slackVerifyWindow,
   SLACK_REVIEW_VERIFY_SYSTEM,
+  SLACK_REVIEW_VERIFY_TOOLS_NOTE,
   type PullFile,
   type SlackReviewComment,
   type SlackReviewVerification,
@@ -52,12 +57,15 @@ export interface ReviewModelContext {
 }
 
 /**
- * `verifyFindings`: one small tool-less completion that confirms, downgrades or rejects each
- * blocker / major finding, given the code around its line (from the clone when it was read,
- * otherwise the diff hunk). Runs on `verifyProviderId` / `verifyModel` when set, else on the
- * review's own provider and model, through the same completion path (a CLI agent runs once in
- * an empty scratch folder). Spend goes to the budget ledger here; the caller adds it to the
- * review's usage. Any failure returns the findings unchanged with `verification.failed`.
+ * `verifyFindings`: one small completion that confirms, downgrades, rejects or is unsure about
+ * each finding `verifyScope` picks, given the code around its line (from the clone when it was
+ * read, otherwise the diff hunk). With a clone and an API model it gets the review's read-only
+ * tools for up to `verifyToolRounds` rounds, through the same loop the review uses. Runs on
+ * `verifyProviderId` / `verifyModel` when set, else on the review's own provider and model,
+ * through the same completion path (a CLI agent runs once, tool-less, in an empty scratch
+ * folder). `spentUsd` is what the review already cost, so `maxCostUsd` covers both. Spend goes to
+ * the budget ledger here; the caller adds it to the review's usage. Any failure returns the
+ * findings unchanged with `verification.failed`.
  */
 export async function verifyReviewFindings(
   ctx: ReviewModelContext,
@@ -70,6 +78,12 @@ export async function verifyReviewFindings(
     sources: Map<string, string>;
     pull: { owner: string; repo: string; number: number; title?: string };
     trace?: SlackReviewTraceRecorder;
+    /** The PR head clone, still on disk: the check may read it with tools. */
+    checkout?: ReviewCheckout;
+    /** Estimated USD the review spent already. */
+    spentUsd?: number;
+    /** Operator analyzer hits from the review: those near a finding go with it as evidence. */
+    analyzerHits?: SlackAnalyzerHit[];
   },
 ): Promise<{
   comments: SlackReviewComment[];
@@ -81,14 +95,19 @@ export async function verifyReviewFindings(
   const { reviewer, findings, trace } = input;
   const pick = pickVerifyProvider(input.config, reviewer, input.pick);
   const modelLabel = pick.model || `${pick.provider.name} default`;
-  const toCheck = slackFindingsToVerify(findings);
+  const toCheck = slackFindingsToVerify(findings, reviewer.verifyScope);
+  const tools = Boolean(input.checkout) && !pick.cli && reviewer.verifyToolRounds > 0;
   const patches = new Map(input.files.map((row) => [row.path, row.patch]));
-  const items: SlackVerifyItem[] = toCheck.map((finding) => {
+  const items: SlackVerifyItem[] = toCheck.map((finding): SlackVerifyItem => {
+    const evidence = slackAnalyzerEvidence(input.analyzerHits, finding.path, finding.line);
+    const hits = evidence ? { analyzerHits: evidence } : {};
     const source = input.sources.get(finding.path);
     const window = source !== undefined ? slackVerifyWindow(source, finding.line) : undefined;
-    if (window) return { finding, code: window.text, source: "checkout" };
+    if (window) return { finding, code: window.text, source: "checkout", ...hits };
     const hunk = finding.line ? slackVerifyHunk(patches.get(finding.path), finding.line) : "";
-    return hunk ? { finding, code: hunk, source: "diff" } : { finding, code: "", source: "none" };
+    return hunk
+      ? { finding, code: hunk, source: "diff", ...hits }
+      : { finding, code: "", source: "none", ...hits };
   });
   const user = buildSlackVerifyMessage(items, input.pull);
   const usage: TokenUsage & { cacheWriteTokens?: number } = { inputTokens: 0, outputTokens: 0 };
@@ -96,40 +115,74 @@ export async function verifyReviewFindings(
     trace?.note(`Verification failed, posting the findings unchecked: ${reason}`);
     return {
       comments: findings,
-      verification: { checked: toCheck.length, rejected: {}, downgraded: 0, failed: true },
+      verification: {
+        checked: toCheck.length,
+        rejected: {},
+        downgraded: 0,
+        failed: true,
+        model: modelLabel,
+      },
       usage,
       model: modelLabel,
     };
   };
   trace?.note(
-    `Verifying ${reviewPlural(toCheck.length, "blocker / major finding")} with ${modelLabel}`,
+    `Verifying ${reviewPlural(toCheck.length, "finding")} (${toCheck.map((row) => `#${row.id} ${row.severity}/${row.confidence ?? "medium"}`).join(", ")}) with ${modelLabel}${tools ? `, up to ${reviewPlural(reviewer.verifyToolRounds, "lookup round")} in the clone` : ""}`,
   );
   trace?.prompt(user);
   let text = "";
   let failure: string | undefined;
+  const maxTokens = slackReviewVerifyOutputTokens(toCheck.length);
   try {
-    for await (const event of ctx.complete(
-      {
-        provider: pick.provider,
-        model: pick.model,
-        system: SLACK_REVIEW_VERIFY_SYSTEM,
-        messages: [
-          {
-            id: `slack-review-${randomUUID()}`,
-            role: "user",
-            content: user,
-            createdAt: new Date().toISOString(),
-          },
-        ],
-        allowedTools: [],
-        maxTokens: slackReviewVerifyOutputTokens(toCheck.length),
-        signal: AbortSignal.timeout(pick.cli ? CLI_REVIEW_TIMEOUT_MS : REVIEW_TIMEOUT_MS),
-      },
-      trace && pick.cli ? { onTrace: (event) => trace.cli(event) } : undefined,
-    )) {
-      trace?.event(event);
-      if (event.type === "text") text += event.text;
-      else if (event.type === "usage") addUsage(usage, event);
+    if (tools) {
+      // The review's own loop and tools, on a small budget. The cost cap covers review and check.
+      const left =
+        reviewer.maxCostUsd > 0
+          ? Math.max(reviewer.maxCostUsd - (input.spentUsd ?? 0), Number.EPSILON)
+          : 0;
+      const out = await runReviewModel(ctx.complete, {
+        reviewer: {
+          ...reviewer,
+          maxToolRounds: reviewer.verifyToolRounds,
+          unlimitedTokens: false,
+          maxCostUsd: left,
+        },
+        pick,
+        system: SLACK_REVIEW_VERIFY_SYSTEM + SLACK_REVIEW_VERIFY_TOOLS_NOTE,
+        user,
+        checkout: input.checkout,
+        usage,
+        trace,
+        maxTokens,
+        timeoutMs: REVIEW_TIMEOUT_MS,
+      });
+      text = out.text;
+      if (out.lookups)
+        trace?.note(`Verification read the clone ${reviewPlural(out.lookups, "time")}`);
+    } else {
+      for await (const event of ctx.complete(
+        {
+          provider: pick.provider,
+          model: pick.model,
+          system: SLACK_REVIEW_VERIFY_SYSTEM,
+          messages: [
+            {
+              id: `slack-review-${randomUUID()}`,
+              role: "user",
+              content: user,
+              createdAt: new Date().toISOString(),
+            },
+          ],
+          allowedTools: [],
+          maxTokens,
+          signal: AbortSignal.timeout(pick.cli ? CLI_REVIEW_TIMEOUT_MS : REVIEW_TIMEOUT_MS),
+        },
+        trace && pick.cli ? { onTrace: (event) => trace.cli(event) } : undefined,
+      )) {
+        trace?.event(event);
+        if (event.type === "text") text += event.text;
+        else if (event.type === "usage") addUsage(usage, event);
+      }
     }
   } catch (err) {
     failure = `the model call failed (${errorText(err)})`;
@@ -164,7 +217,29 @@ export async function verifyReviewFindings(
         .join("; ") || "no answers, findings kept"
     }`,
   );
-  return { ...applied, usage, usd, model: modelLabel };
+  return {
+    ...applied,
+    verification: { ...applied.verification, model: modelLabel },
+    usage,
+    usd,
+    model: modelLabel,
+  };
+}
+
+/**
+ * The read-only tools an API model gets over a clone: the base four, the symbol index, the
+ * history tools when `historyTools` is on, and `diagnostics` with `languageServers`.
+ */
+export function reviewCheckoutTools(
+  reviewer: Pick<SlackReviewer, "historyTools"> & Partial<Pick<SlackReviewer, "languageServers">>,
+): ExtraToolDef[] {
+  return [
+    ...SLACK_REVIEW_CHECKOUT_TOOLS,
+    ...slackReviewExtraTools({
+      history: reviewer.historyTools,
+      lsp: reviewer.languageServers === true,
+    }),
+  ];
 }
 
 /**
@@ -184,17 +259,30 @@ export async function runReviewModel(
     checkout?: ReviewCheckout;
     usage: TokenUsage & { cacheWriteTokens?: number };
     trace?: SlackReviewTraceRecorder;
+    /** Output cap per round. Default the reviewer's (`slackReviewOutputTokens`). */
+    maxTokens?: number;
+    /** Overall time limit. Default by the kind of review. */
+    timeoutMs?: number;
+    /** Tools over the checkout. Default `reviewCheckoutTools(reviewer)`. */
+    tools?: ExtraToolDef[];
+    /** Told to the model when the tool budget is spent. Default: reply with the JSON object. */
+    budgetSpentText?: string;
   },
 ): Promise<{ text: string; lookups: number; capped: boolean }> {
   const { reviewer, pick, system, user, checkout, usage, trace } = input;
-  const timeoutMs = checkout
-    ? CHECKOUT_REVIEW_TIMEOUT_MS
-    : reviewer.unlimitedTokens
-      ? UNLIMITED_REVIEW_TIMEOUT_MS
-      : pick.cli
-        ? CLI_REVIEW_TIMEOUT_MS
-        : REVIEW_TIMEOUT_MS;
+  const timeoutMs = input.timeoutMs
+    ? input.timeoutMs
+    : checkout
+      ? CHECKOUT_REVIEW_TIMEOUT_MS
+      : reviewer.unlimitedTokens
+        ? UNLIMITED_REVIEW_TIMEOUT_MS
+        : pick.cli
+          ? CLI_REVIEW_TIMEOUT_MS
+          : REVIEW_TIMEOUT_MS;
   const tools = checkout && !pick.cli;
+  const toolDefs = input.tools ?? reviewCheckoutTools(reviewer);
+  const toolNames = new Set(toolDefs.map((tool) => tool.name));
+  const budgetSpent = input.budgetSpentText ?? SLACK_REVIEW_TOOL_BUDGET_SPENT;
   const rates = resolveUsageRates(pick.provider, pick.model);
   const overCap = (extra?: TokenUsage) => {
     if (!(reviewer.maxCostUsd > 0)) return false;
@@ -247,10 +335,10 @@ export async function runReviewModel(
           system,
           messages,
           allowedTools: [],
-          ...(tools ? { extraTools: SLACK_REVIEW_CHECKOUT_TOOLS } : {}),
+          ...(tools ? { extraTools: toolDefs } : {}),
           // Streaming keeps a long, uncapped reply from hitting an HTTP timeout.
           stream: reviewer.unlimitedTokens,
-          maxTokens: slackReviewOutputTokens(reviewer),
+          maxTokens: input.maxTokens ?? slackReviewOutputTokens(reviewer),
           signal,
         },
         pick.cli && (checkout || onUsage || trace)
@@ -299,14 +387,16 @@ export async function runReviewModel(
       let output: string;
       let refused = false;
       if (refuse) {
-        output = SLACK_REVIEW_TOOL_BUDGET_SPENT;
+        output = budgetSpent;
         refused = true;
-      } else if (!SLACK_REVIEW_CHECKOUT_TOOL_NAMES.has(call.name)) {
-        output = `Tool ${call.name} is not available in this review. Use read_file, list_dir, find_files or grep.`;
+      } else if (!toolNames.has(call.name)) {
+        output = `Tool ${call.name} is not available in this review. Use ${[...toolNames].join(", ")}.`;
         refused = true;
       } else {
         lookups++;
         const result = await checkout!.run(call.name, call.arguments ?? {});
+        // History fetched or the symbol index built for this call: say so before its result.
+        if (result.note) trace?.note(result.note);
         output = (result.output || "(empty)").slice(0, REVIEW_TOOL_OUTPUT_MAX + 200);
       }
       trace?.toolResult({
@@ -326,8 +416,8 @@ export async function runReviewModel(
     if (spent) {
       // Tell the model on the last tool result so the conversation still alternates correctly.
       const last = messages.at(-1)!;
-      if (!last.content.includes(SLACK_REVIEW_TOOL_BUDGET_SPENT)) {
-        last.content = `${last.content}\n\n${SLACK_REVIEW_TOOL_BUDGET_SPENT}`;
+      if (!last.content.includes(budgetSpent)) {
+        last.content = `${last.content}\n\n${budgetSpent}`;
       }
     }
   }

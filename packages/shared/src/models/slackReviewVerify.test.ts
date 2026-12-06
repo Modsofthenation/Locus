@@ -10,6 +10,8 @@ import {
   slackVerifyHunk,
   slackVerifyWindow,
   SLACK_REVIEW_VERIFY_MAX,
+  SLACK_REVIEW_VERIFY_SYSTEM,
+  SLACK_REVIEW_VERIFY_TOOLS_NOTE,
 } from "./slackReviewVerify.js";
 
 const finding = (
@@ -29,6 +31,8 @@ describe("verifyFindings config", () => {
   it("is on by default with the review's own model", () => {
     const row = parseSlackReviewer({ id: "r", channelId: "C1" })!;
     expect(row.verifyFindings).toBe(true);
+    expect(row.verifyScope).toBe("uncertain");
+    expect(row.verifyToolRounds).toBe(3);
     expect(row.verifyProviderId).toBeUndefined();
     expect(row.verifyModel).toBeUndefined();
   });
@@ -47,6 +51,19 @@ describe("verifyFindings config", () => {
       verifyModel: "o4",
     });
   });
+
+  it("normalizes the scope and the lookup rounds", () => {
+    const row = (extra: Record<string, unknown>) =>
+      parseSlackReviewer({ id: "r", channelId: "C1", ...extra })!;
+    expect(row({ verifyScope: "all", verifyToolRounds: 0 })).toMatchObject({
+      verifyScope: "all",
+      verifyToolRounds: 0,
+    });
+    expect(row({ verifyScope: "everything", verifyToolRounds: 99 })).toMatchObject({
+      verifyScope: "uncertain",
+      verifyToolRounds: 10,
+    });
+  });
 });
 
 describe("slackFindingsToVerify", () => {
@@ -58,7 +75,7 @@ describe("slackFindingsToVerify", () => {
       finding(4, "nit"),
     ];
     expect(slackFindingsToVerify(rows).map((row) => row.id)).toEqual([1, 3]);
-    const many = Array.from({ length: 15 }, (_, i) => finding(i + 1, "major"));
+    const many = Array.from({ length: 20 }, (_, i) => finding(i + 1, "major"));
     expect(slackFindingsToVerify(many)).toHaveLength(SLACK_REVIEW_VERIFY_MAX);
   });
 
@@ -126,7 +143,7 @@ describe("buildSlackVerifyMessage", () => {
       { owner: "acme", repo: "api", number: 7, title: "Add B" },
     );
     expect(text).toContain("acme/api#7");
-    expect(text).toContain("Finding id 1 [major] at src/a.ts:3");
+    expect(text).toContain("Finding id 1 [major, confidence medium] at src/a.ts:3");
     expect(text).toContain('source="finding-1"');
     expect(text).toContain('source="code-1"');
     expect(text).toContain("3> danger()");
@@ -205,5 +222,87 @@ describe("formatSlackVerifyNote", () => {
     expect(formatSlackVerifyNote({ checked: 2, rejected: {}, downgraded: 0, failed: true })).toBe(
       "couldn't verify findings, posted unchecked",
     );
+  });
+});
+
+describe("verify scope", () => {
+  const rows = [
+    finding(1, "major", { confidence: "high" }),
+    finding(2, "minor", { confidence: "high" }),
+    finding(3, "minor", { confidence: "medium" }),
+    finding(4, "minor", { confidence: "low" }),
+    finding(5, "nit", { confidence: "low" }),
+    finding(6, "blocker", { confidence: "low" }),
+    finding(7, "minor"),
+  ];
+  const ids = (scope?: "serious" | "uncertain" | "all") =>
+    slackFindingsToVerify(rows, scope).map((row) => row.id);
+
+  it("checks serious findings, then low-confidence minors by default, never nits", () => {
+    expect(ids("serious")).toEqual([1, 6]);
+    expect(ids()).toEqual([1, 6, 4]);
+    expect(ids("uncertain")).toEqual([1, 6, 4]);
+    // Least sure first after the serious ones; no confidence counts as medium.
+    expect(ids("all")).toEqual([1, 6, 4, 3, 7, 2]);
+  });
+
+  it("keeps serious findings when the cap cuts", () => {
+    const many = [
+      ...Array.from({ length: 10 }, (_, i) => finding(i + 1, "minor", { confidence: "low" })),
+      ...Array.from({ length: SLACK_REVIEW_VERIFY_MAX }, (_, i) => finding(i + 11, "major")),
+    ];
+    const picked = slackFindingsToVerify(many);
+    expect(picked).toHaveLength(SLACK_REVIEW_VERIFY_MAX);
+    expect(picked.every((row) => row.severity === "major")).toBe(true);
+  });
+});
+
+describe("unsure answers", () => {
+  it("parses unsure and its synonyms", () => {
+    expect(
+      parseSlackVerifyResult(
+        '{"findings":[{"id":1,"status":"unsure","quote":"x"},{"id":2,"status":"Uncertain"}]}',
+      ),
+    ).toEqual([
+      { id: 1, status: "unsure", quote: "x" },
+      { id: 2, status: "unsure" },
+    ]);
+  });
+
+  it("drops a low-confidence finding one level and keeps a sure one as it is", () => {
+    const out = applySlackVerification(
+      [
+        finding(1, "major", { confidence: "low" }),
+        finding(2, "major", { confidence: "medium" }),
+        finding(3, "minor", { confidence: "low" }),
+        finding(4, "blocker"),
+      ],
+      [1, 2, 3, 4],
+      [
+        { id: 1, status: "unsure" },
+        { id: 2, status: "unsure" },
+        { id: 3, status: "unsure" },
+        { id: 4, status: "unsure" },
+      ],
+    );
+    expect(out.comments.map((row) => row.severity)).toEqual(["minor", "major", "nit", "blocker"]);
+    expect(out.verification).toMatchObject({ checked: 4, rejected: {}, downgraded: 2 });
+  });
+
+  it("tells the check not to confirm what it couldn't check, and shows the confidence", () => {
+    expect(SLACK_REVIEW_VERIFY_SYSTEM).toContain('"unsure"');
+    expect(SLACK_REVIEW_VERIFY_SYSTEM).not.toContain('answer "confirmed": rejecting');
+    const text = buildSlackVerifyMessage([
+      { finding: finding(1, "minor", { confidence: "low" }), code: "", source: "none" },
+    ]);
+    expect(text).toContain("Finding id 1 [minor, confidence low] at src/a.ts:3");
+    expect(text).toContain('Answer "unsure"');
+  });
+
+  it("keeps the tools note separate and stable", () => {
+    expect(SLACK_REVIEW_VERIFY_TOOLS_NOTE).toContain(
+      "read_file, list_dir, find_files, grep, find_definition and find_references",
+    );
+    expect(SLACK_REVIEW_VERIFY_SYSTEM).not.toContain("read_file");
   });
 });

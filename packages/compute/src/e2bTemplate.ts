@@ -1,7 +1,13 @@
 import { copyFile, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Template, waitForTimeout, type LogEntry, type TemplateClass } from "e2b";
+import {
+  Template,
+  waitForTimeout,
+  type ConnectionOpts,
+  type LogEntry,
+  type TemplateClass,
+} from "e2b";
 import { e2bTemplateSize, type E2BTemplateSize } from "@locus/shared";
 import { SANDBOX_WORKER_BUNDLE } from "./sandbox.js";
 
@@ -64,6 +70,7 @@ export function e2bWorkerTemplate(input: E2BWorkerTemplateInput): TemplateClass 
 }
 
 export interface E2BTemplateBuildInput {
+  name?: string;
   apiKey: string;
   workerBundle: string;
   credentialHelper: string;
@@ -92,7 +99,7 @@ export const e2bTemplateBuilder: E2BTemplateBuilder = {
       const size = e2bTemplateSize(input.size);
       const info = await Template.build(
         e2bWorkerTemplate({ contextDir, agentClis: input.agentClis }),
-        E2B_WORKER_TEMPLATE_NAME,
+        input.name ?? E2B_WORKER_TEMPLATE_NAME,
         {
           apiKey: input.apiKey,
           domain: "e2b.app",
@@ -108,3 +115,16 @@ export const e2bTemplateBuilder: E2BTemplateBuilder = {
     }
   },
 };
+
+/** E2B's project listing excludes public templates owned by other projects. */
+export async function e2bProjectOwnsTemplate(
+  templateId: string,
+  options: ConnectionOpts,
+): Promise<boolean> {
+  const list = Template.list(options);
+  while (list.hasNext) {
+    if ((await list.nextItems()).some((template) => template.templateId === templateId))
+      return true;
+  }
+  return false;
+}

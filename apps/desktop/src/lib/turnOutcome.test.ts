@@ -4,6 +4,7 @@ import {
   formatTurnDuration,
   isTestCommand,
   latestTurnOutcome,
+  splitUsageText,
   turnOutcomeHeadline,
   turnTestsLabel,
   worktreeMergeParent,
@@ -201,6 +202,25 @@ describe("turnTestsLabel", () => {
       ]),
     ).toEqual({ text: "1 of 2 test runs failed", ok: false });
     expect(turnTestsLabel([])).toBeUndefined();
+  });
+});
+
+describe("splitUsageText", () => {
+  it("splits tokens from spend and flags spend over $0", () => {
+    expect(splitUsageText("76,111 in · 285 out · $0")).toEqual({
+      tokens: "76,111 in · 285 out",
+      cost: "$0",
+      paid: false,
+    });
+    expect(splitUsageText("2,200 in · 80 out · $0.0012")).toEqual({
+      tokens: "2,200 in · 80 out",
+      cost: "$0.0012",
+      paid: true,
+    });
+    expect(splitUsageText("10 in · 5 out").paid).toBe(false);
+    expect(splitUsageText("10 in · 5 out · $0.12 total ($0 LLM · $0.12 VM)").paid).toBe(true);
+    expect(splitUsageText("$0.12 VM")).toEqual({ cost: "$0.12 VM", paid: true });
+    expect(splitUsageText(undefined)).toEqual({ paid: false });
   });
 });
 

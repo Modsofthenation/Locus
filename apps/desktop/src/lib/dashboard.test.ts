@@ -3,7 +3,9 @@ import type { AgentSession, Automation, AutomationRun, SlackReviewRun } from "@l
 import {
   activeAgents,
   automationActivity,
+  dedupeRecent,
   nextScheduledRuns,
+  recentIdentity,
   recentSessions,
   reviewSessions,
   slackReviewActivity,
@@ -53,6 +55,35 @@ describe("dashboard", () => {
 
   it("lists recent idle chats without drafts or archived", () => {
     expect(recentSessions(sessions).map((row) => row.id)).toEqual(["r1", "c"]);
+  });
+
+  it("keys Recent rows by project, board, or workspace name, and plain chats by id", () => {
+    expect(recentIdentity(session({ id: "p1", kind: "project", projectId: "billing" }))).toBe(
+      "project:billing",
+    );
+    expect(recentIdentity(session({ id: "b1", kind: "board", boardId: "retro" }))).toBe(
+      "board:retro",
+    );
+    expect(recentIdentity(session({ id: "i1", kind: "ide", title: "Notes" }))).toBe(
+      "ide:name:notes",
+    );
+    expect(recentIdentity(session({ id: "c1", title: "Notes" }))).toBe("agent:c1");
+  });
+
+  it("drops repeat Recent rows for the same project, keeping the newest", () => {
+    const rows = [
+      session({ id: "new", kind: "project", projectId: "billing" }),
+      session({ id: "old", kind: "project", projectId: "billing" }),
+      session({ id: "chat-a", title: "Billing" }),
+      session({ id: "chat-b", title: "Billing" }),
+    ];
+    expect(dedupeRecent(rows).map((row) => row.id)).toEqual(["new", "chat-a", "chat-b"]);
+    expect(
+      recentSessions([
+        session({ id: "p1", kind: "project", projectId: "x", updatedAt: "2026-01-01T00:10:00Z" }),
+        session({ id: "p2", kind: "project", projectId: "x", updatedAt: "2026-01-01T00:11:00Z" }),
+      ]).map((row) => row.id),
+    ).toEqual(["p2"]);
   });
 
   it("splits job runs into live and recent with names", () => {

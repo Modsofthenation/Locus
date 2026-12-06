@@ -374,3 +374,37 @@ describe("GitHub resolveReviewThreads", () => {
     expect(calls).toHaveLength(0);
   });
 });
+
+describe("GitHub listCommits", () => {
+  it("lists a branch's commits in a window, oldest first", async () => {
+    const { forge, calls } = clientFor(() =>
+      json([
+        {
+          sha: "c2",
+          commit: { message: "Fix it", author: { date: "2026-11-03T00:00:00Z" } },
+          parents: [{ sha: "c1" }],
+        },
+        { sha: "c1", commit: { message: "Add it" }, parents: [{ sha: "c0" }] },
+      ]),
+    );
+    const rows = await forge.listCommits(account("github"), "acme", "api", {
+      ref: "main",
+      since: "2026-11-01T00:00:00Z",
+      until: "2026-12-01T00:00:00Z",
+      max: 500,
+    });
+    expect(rows?.map((row) => [row.sha, row.message, row.parents])).toEqual([
+      ["c1", "Add it", ["c0"]],
+      ["c2", "Fix it", ["c1"]],
+    ]);
+    expect(calls[0]!.url).toBe(
+      "https://api.github.com/repos/acme/api/commits?sha=main&since=2026-11-01T00%3A00%3A00Z&per_page=100&until=2026-12-01T00%3A00%3A00Z",
+    );
+    const gitlab = await forge.listCommits(account("gitlab"), "acme", "api", {
+      ref: "main",
+      since: "2026-11-01T00:00:00Z",
+      max: 10,
+    });
+    expect(gitlab).toBeUndefined();
+  });
+});

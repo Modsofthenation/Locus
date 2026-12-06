@@ -79,3 +79,17 @@ export function notifyTurnDone(
     if (permission === "granted") show();
   });
 }
+
+/**
+ * The operator is not looking at Locus: the window is minimized or hidden, or it is on screen but
+ * another app has focus. `document.hidden` alone misses the second case, so a turn finishing in the
+ * open chat behind another window would never notify.
+ */
+export function windowInBackground(doc: Pick<Document, "hidden" | "hasFocus"> = document): boolean {
+  if (doc.hidden) return true;
+  try {
+    return !doc.hasFocus();
+  } catch {
+    return false;
+  }
+}

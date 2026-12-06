@@ -22,6 +22,8 @@ import {
 /** Stable card width so placement does not use a clipped getBoundingClientRect. */
 export const CONTEXT_POP_WIDTH = 260;
 const CONTEXT_POP_INSET = 16;
+/** At or above this fill the chip warns and offers a fresh chat. */
+export const CONTEXT_FULL_WARN_RATIO = 0.8;
 
 export function contextPopWidth(viewportWidth: number, card = CONTEXT_POP_WIDTH): number {
   if (!Number.isFinite(viewportWidth) || viewportWidth <= 0) return card;
@@ -58,6 +60,8 @@ export function ContextMeter(props: {
   baseUrl?: string;
   canClear?: boolean;
   onClear?: () => void;
+  /** Start a new chat on the same workspace (the /fork action), offered when context is nearly full. */
+  onNewChat?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const [place, setPlace] = useState<{
@@ -80,6 +84,8 @@ export function ContextMeter(props: {
   const level = contextFillLevel(breakdown.used, breakdown.window);
   const parts = visibleContextParts(breakdown.parts);
   const percent = formatContextPercent(breakdown.used, breakdown.window);
+  const nearlyFull =
+    breakdown.window > 0 && breakdown.used / breakdown.window >= CONTEXT_FULL_WARN_RATIO;
   const usage = formatContextUsage(breakdown.used, breakdown.window, {
     measured: breakdown.measured,
   });
@@ -173,19 +179,39 @@ export function ContextMeter(props: {
   };
 
   return (
-    <div className={`context-meter ${level}${place?.up ? " up" : ""}`} ref={root}>
+    <div
+      className={`context-meter ${level}${nearlyFull ? " nearly-full" : ""}${place?.up ? " up" : ""}`}
+      ref={root}
+    >
       <button
         ref={chip}
         type="button"
         className="context-meter-chip"
         aria-label="Context usage"
         aria-expanded={open}
-        title="Context window"
+        title={
+          nearlyFull
+            ? "Context window nearly full: older turns will be compacted. Start a new chat to keep answers sharp."
+            : "Context window"
+        }
         onClick={() => setOpen((value) => !value)}
       >
         <ContextBar parts={parts} window={breakdown.window} />
-        <span className="context-meter-label">{percent} context</span>
+        <span className="context-meter-label" data-testid="context-meter-label">
+          {nearlyFull ? `Context ${percent} full` : `${percent} context`}
+        </span>
       </button>
+      {nearlyFull && props.onNewChat ? (
+        <button
+          type="button"
+          className="btn small ghost context-meter-fresh"
+          data-testid="context-new-chat"
+          title="Start a new chat on this workspace (/fork)"
+          onClick={() => props.onNewChat?.()}
+        >
+          New chat
+        </button>
+      ) : null}
       {open ? (
         <div
           ref={pop}
@@ -238,6 +264,18 @@ export function ContextMeter(props: {
           ) : (
             <p className="context-meter-empty">No prompt tokens yet</p>
           )}
+          {nearlyFull && props.onNewChat ? (
+            <button
+              type="button"
+              className="btn small context-meter-clear"
+              onClick={() => {
+                setOpen(false);
+                props.onNewChat?.();
+              }}
+            >
+              New chat on this workspace
+            </button>
+          ) : null}
           {props.canClear && props.onClear ? (
             <button
               type="button"

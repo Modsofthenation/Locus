@@ -53,6 +53,20 @@ POST /api/sessions
 
 `runAgentLoop` does not grow `if (aws)` branches. Remote tools are HTTP `POST /v1/guests/:id/tools`. The composer usage hint shows token USD, `$n VM`, and a combined total when both LLM and compute USD are accruing (operator hourly rate, or the Fargate/Azure/GCP quote locked at provision).
 
+## Set up cloud from New agent
+
+Choose **New agent → Where → Set up cloud** and select your provider. Enter its credentials and prepared profile, then choose **Verify and launch**. Locus saves the worker and launches the task using the repository and model already in the composer. A successful profile check confirms the configured resource or account is reachable. The first launch exercises the provider's create permissions and connects to the worker.
+
+| Provider | What to prepare |
+| --- | --- |
+| E2B, Daytona, Modal, Runloop | A [managed sandbox profile](managed-sandboxes.md). E2B can use a prebuilt template or build one in the app. |
+| AWS Fargate | The `WorkerConfig` output from the [Locus Fargate stack](../images/worker/README.md#deploy-the-fargate-stack) and AWS access keys. The composer checks the cluster and task definition. |
+| Azure | A subscription, an existing resource group, and service principal credentials. The composer checks access to the resource group and defaults to the Locus release worker image. Locus assigns a dedicated container group name and pins a per-task TLS certificate before connecting. |
+| Google Cloud | A Compute Engine instance template whose startup config runs locus-worker with Docker, reads the per-instance `locus-worker-token` metadata into `LOCUS_WORKER_TOKEN`, and installs the worker's TLS certificate and key. The template needs a reachable public IP and TCP 7421 access from the Locus desktop. Supply the matching fingerprint and a current Google Cloud OAuth access token. Replace the token in Settings → Workers when it expires. The VM type comes from the instance template. |
+| Cloud VM | Docker and a running locus-worker on a VM you manage, the worker's pairing line, and the VM hourly rate. The composer tests the pinned connection and launches a Docker guest. Stopping the agent removes the guest. Manage the VM lifetime in your cloud account. |
+
+Settings → Workers provides advanced placement options and custom endpoints.
+
 ## Operator flow (LAN or cloud VM)
 
 1. On the other machine (LAN box or a VM you created): install Docker, `npm run dev:worker` (listens on `https://0.0.0.0:7421`, prints a token only when it first creates `~/.locus-worker/token`, prints a `locus-worker:add?url=…&fp=…` line per LAN address, prints the TLS fingerprint every start).
@@ -154,7 +168,7 @@ Picking a Fargate worker in New agent → **Where** is the whole user flow: runt
 4. Fargate has no Docker daemon or KVM, so the agent runs as a **Host guest inside the task** (`host-workspaces/<session>`). The task is single-tenant and destroyed on Stop / idle TTL; the worker drops the token and TLS key from its environment so guest commands cannot read them. A later turn after the reaper provisions a fresh task and re-clones the repo.
 5. The image allowlist does not apply (the task definition is the image). Managed policy's "no Host agents" does not block it — that rule is about this machine. PR reviews still need Docker or a VM.
 
-Build the image and register the task definition from [`images/worker`](../images/worker/README.md). Optional **Security group** must allow inbound TCP 7421 from this machine.
+Deploy the [Fargate stack](../images/worker/README.md#deploy-the-fargate-stack) and import its worker config. The stack grants `ec2:DescribeNetworkInterfaces` so Locus can resolve the public address of the task's network interface. If you register your own task definition, allow inbound TCP 7421 from the machine running Locus.
 
 ### Fargate cleanup and recovery
 

@@ -15,7 +15,6 @@ import {
   isKiroCliProvider,
   isGenericCliProvider,
   isCursorCliProvider,
-  isDesignSession,
   isGameSession,
   isReviewSession,
   isWindows,
@@ -77,6 +76,7 @@ import type { SessionTraceLog } from "./traces.js";
 import {
   cliSandboxEnv,
   resolveCliSandbox,
+  scrubCliEnv,
   type CliSandbox,
   type CliSandboxPolicy,
 } from "./cliSandbox.js";
@@ -94,6 +94,28 @@ export type HostCliTurnInput = {
   stop: () => boolean;
   kind: HostCliKind;
 };
+
+/** Session keeps the Maps; CLI Turn only begin/end at this seam. */
+export type CliSpawnControl = {
+  begin: (sessionId: string, abort: AbortController, git: boolean) => void;
+  end: (sessionId: string, abort: AbortController) => void;
+};
+
+export function mapCliSpawnControl(
+  spawnAborts: Map<string, AbortController>,
+  cliGitTurns: Map<string, AbortSignal>,
+): CliSpawnControl {
+  return {
+    begin(sessionId, abort, git) {
+      spawnAborts.set(sessionId, abort);
+      if (git) cliGitTurns.set(sessionId, abort.signal);
+    },
+    end(sessionId, abort) {
+      if (cliGitTurns.get(sessionId) === abort.signal) cliGitTurns.delete(sessionId);
+      if (spawnAborts.get(sessionId) === abort) spawnAborts.delete(sessionId);
+    },
+  };
+}
 
 export type HostCliTurnPorts = {
   require: (sessionId: string) => Promise<AgentSession>;
@@ -126,10 +148,8 @@ export type HostCliTurnPorts = {
       shell?: "posix" | "powershell";
     },
   ) => SshCliHandle;
-  primeGameTurn: (sessionId: string, userText: string) => Promise<string>;
-  snapshotStudioBaseline: (sessionId: string) => Promise<unknown>;
-  primeAssetTurn: (sessionId: string, userText: string) => Promise<string>;
-  primeDesignTurn: (sessionId: string) => Promise<string>;
+  /** Game / Asset / Design prefix, or undefined when this is not a Studio Turn. */
+  primeStudioTurn: (sessionId: string, userText: string) => Promise<string | undefined>;
   cursorCliAttachmentNote: (
     sessionId: string,
     workspace: string,
@@ -138,8 +158,7 @@ export type HostCliTurnPorts = {
     worker: boolean,
   ) => Promise<string>;
   recordCursorCliContext: (sessionId: string, promptText: string) => Promise<void>;
-  spawnAborts: Map<string, AbortController>;
-  cliGitTurns: Map<string, AbortSignal>;
+  spawnControl: CliSpawnControl;
   traces: Pick<SessionTraceLog, "write">;
   appendThinking: (sessionId: string, messageId: string, text: string) => Promise<void>;
   clearThinking: (sessionId: string) => void;
@@ -460,6 +479,13 @@ async function hostCliTurn(
               ? ports.genericCliSpawner()
               : ports.codexCliSpawner();
     if (sandbox?.ok) spawnFn = sandbox.wrap(spawnFn);
+    else {
+      // Unsandboxed (Host runtime, or the sandbox turned off) still must not hand the CLI
+      // Locus' own secrets: an agent that dumps `env` would print LOCUS_MASTER_KEY.
+      const inner = spawnFn;
+      spawnFn = ((req: Parameters<typeof inner>[0]) =>
+        inner(req.env ? { ...req, env: scrubCliEnv(req.env) } : req)) as typeof spawnFn;
+    }
   }
   const reviewing = isReviewSession(session);
   const mcpKind: CodexMcpKind = reviewing ? "review" : isCanvasSession(session) ? "canvas" : "git";
@@ -502,13 +528,9 @@ async function hostCliTurn(
   if (plainPromptKind && first && session.playbook?.trim()) {
     promptText = `${promptText}\n\nPlaybook:\n${session.playbook.trim()}`;
   }
-  if (!input.planTurn && isGameSession(session)) {
-    promptText = `${await ports.primeGameTurn(input.sessionId, input.userText)}\n\n${promptText}`;
-  } else if (!input.planTurn && isAssetSession(session)) {
-    await ports.snapshotStudioBaseline(input.sessionId);
-    promptText = `${await ports.primeAssetTurn(input.sessionId, input.userText)}\n\n${promptText}`;
-  } else if (!input.planTurn && isDesignSession(session)) {
-    promptText = `${await ports.primeDesignTurn(input.sessionId)}\n\n${promptText}`;
+  if (!input.planTurn) {
+    const prefix = await ports.primeStudioTurn(input.sessionId, input.userText);
+    if (prefix) promptText = `${prefix}\n\n${promptText}`;
   }
   let lastReplyId = "";
   let reviewVerdictNudges = 0;
@@ -521,6 +543,7 @@ async function hostCliTurn(
   let unusedLinkedAssetNudges = 0;
   let searchWanderNudges = 0;
   let verifyNudges = 0;
+  let redVerifyNudges = 0;
   let opsRoutingNudges = 0;
   let reviewRoutingNudges = 0;
   let selfCorrects = 0;
@@ -569,12 +592,13 @@ async function hostCliTurn(
     let sawText = false;
     let sawUsage = false;
     const spawnAbort = new AbortController();
-    ports.spawnAborts.set(input.sessionId, spawnAbort);
+    ports.spawnControl.begin(
+      input.sessionId,
+      spawnAbort,
+      (kind === "codex" || kind === "kiro") && Boolean(gitMcpUrl) && mcpKind !== "review",
+    );
     const onTurnAbort = () => spawnAbort.abort();
     input.abort.signal.addEventListener("abort", onTurnAbort);
-    if ((kind === "codex" || kind === "kiro") && gitMcpUrl && mcpKind !== "review") {
-      ports.cliGitTurns.set(input.sessionId, spawnAbort.signal);
-    }
     const resume =
       kind === "cursor"
         ? current.cursorCli?.sessionId
@@ -739,17 +763,9 @@ async function hostCliTurn(
         await ports.appendDelta(input.sessionId, replyId, `\n\n${formatProviderError(err)}`);
       }
     } finally {
-      if (
-        (kind === "codex" || kind === "kiro") &&
-        ports.cliGitTurns.get(input.sessionId) === spawnAbort.signal
-      ) {
-        ports.cliGitTurns.delete(input.sessionId);
-      }
       if (kind === "codex") spawnAbort.abort();
       input.abort.signal.removeEventListener("abort", onTurnAbort);
-      if (ports.spawnAborts.get(input.sessionId) === spawnAbort) {
-        ports.spawnAborts.delete(input.sessionId);
-      }
+      ports.spawnControl.end(input.sessionId, spawnAbort);
       ports.clearThinking(input.sessionId);
     }
     const afterCli = await ports.require(input.sessionId);
@@ -805,6 +821,7 @@ async function hostCliTurn(
       unusedLinkedAssetNudges,
       searchWanderNudges,
       verifyNudges,
+      redVerifyNudges,
       opsRoutingNudges,
       reviewRoutingNudges,
       selfCorrects,
@@ -831,6 +848,7 @@ async function hostCliTurn(
     unusedLinkedAssetNudges = cont.unusedLinkedAssetNudges;
     searchWanderNudges = cont.searchWanderNudges;
     verifyNudges = cont.verifyNudges;
+    redVerifyNudges = cont.redVerifyNudges;
     opsRoutingNudges = cont.opsRoutingNudges;
     reviewRoutingNudges = cont.reviewRoutingNudges;
     selfCorrects = cont.selfCorrects;

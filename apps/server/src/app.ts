@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { cors } from "hono/cors";
-import type { LocusConfig } from "@locus/shared";
+import { LOCUS_GITHUB_URL, resolveForgeAccount, type LocusConfig } from "@locus/shared";
 import { completeChat, listProviderModels, readProviderUsage } from "@locus/providers";
 import { type ListProviderModelsFn } from "./integrations/cursorCliCatalog.js";
 import type { AutomationService } from "./automations/automations.js";
@@ -50,6 +50,8 @@ import { registerStorageRoutes } from "./http/storageRoutes.js";
 import { registerBackupRoutes } from "./http/backupRoutes.js";
 import { registerBenchmarkRoutes } from "./http/benchmarkRoutes.js";
 import { registerSampleTaskRoutes } from "./http/sampleTaskRoutes.js";
+import { registerLocusFixRoutes } from "./http/locusFixRoutes.js";
+import { SessionTraceLog } from "./session/traces.js";
 import { registerControlsRoutes } from "./http/controlsRoutes.js";
 import type { TelemetryExporter } from "./core/telemetry.js";
 import { BenchmarkService } from "./evals/benchmark.js";
@@ -62,7 +64,7 @@ import type { SessionService } from "./session/sessions.js";
 import type { WorkflowService } from "./workflows/service.js";
 import { buildSetupStatus } from "./setup.js";
 import type { JsonStore } from "./core/store.js";
-import { ForgeOauth } from "./git/forgeOauth.js";
+import { ForgeOauth, withFreshForgeToken } from "./git/forgeOauth.js";
 import { GoogleOauth } from "./integrations/googleOauth.js";
 import { SlackOauth } from "./slack/slackOauth.js";
 import { SlackGateway } from "./slack/slackGateway.js";
@@ -246,6 +248,7 @@ export function createApp(opts: {
     sessions: opts.sessions,
     onConfigSaved: opts.onConfigSaved,
     peerAddress: opts.peerAddress,
+    fetchFn: opts.fetchFn,
     templateBuilds:
       opts.templateBuilds ??
       new E2BTemplateBuilds({
@@ -302,6 +305,26 @@ export function createApp(opts: {
     loadConfig: () => opts.store.loadConfig(),
     create: (input, worktreeSource) =>
       opts.sessions.create(input, { waitUntilStarted: false, worktreeSource }),
+    spawnWorkers: (parentId, body) => opts.sessions.spawnWorkers(parentId, body),
+    sendChat: (id, prompt) => opts.sessions.sendChat(id, prompt),
+    getSession: (id) => opts.sessions.get(id),
+  });
+  registerLocusFixRoutes(app, {
+    dataDir: opts.store.dataDir,
+    loadConfig: () => opts.store.loadConfig(),
+    getSession: (id) => opts.sessions.get(id),
+    readTrace: (id) => new SessionTraceLog(opts.store.dataDir).read(id),
+    // The Locus repository may be private: clone it as the operator's GitHub account.
+    githubToken: async () => {
+      const config = await opts.store.loadConfig();
+      const account = resolveForgeAccount(config.forges, { url: LOCUS_GITHUB_URL });
+      if (!account?.token || account.kind !== "github") return undefined;
+      const fresh = await withFreshForgeToken(opts.store, account, opts.fetchFn ?? fetch);
+      return fresh.token;
+    },
+    create: (input, worktreeSource) =>
+      opts.sessions.create(input, { waitUntilStarted: false, worktreeSource }),
+    peerAddress: opts.peerAddress,
   });
 
   const grafana = new GrafanaExplorer(opts.store, opts.sessions, opts.fetchFn ?? fetch, brain);

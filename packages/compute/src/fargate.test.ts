@@ -100,6 +100,17 @@ describe("compute quote", () => {
 describe("Fargate recorded HTTP", () => {
   const wait = async () => {};
 
+  it("verifies the task definition and cluster without starting a task", async () => {
+    const calls: string[] = [];
+    const compute = new FargateComputeBackend(async (_input, init) => {
+      const action = new Headers(init?.headers).get("x-amz-target")!.split(".").at(-1)!;
+      calls.push(action);
+      return Response.json({ taskDefinition: { containerDefinitions: [{ name: "worker" }] } });
+    });
+    await compute.verify(fargate);
+    expect(calls).toEqual(["DescribeTaskDefinition", "ListTasks"]);
+  });
+
   it("posts RunTask through an ECS API Gateway URL", async () => {
     const urls: string[] = [];
     const auths: string[] = [];
@@ -166,6 +177,58 @@ describe("Fargate recorded HTTP", () => {
     await compute.destroy(handle.id);
     expect(compute.get(handle.id)).toBeUndefined();
     expect(await compute.listOrphans(new Set())).toEqual([]);
+  });
+
+  it("looks up the public IPv4 over EC2 for a stack-imported worker", async () => {
+    const eni = "eni-0fa40520ae1234567";
+    const described = {
+      tasks: [
+        {
+          ...describeTasks.tasks[0],
+          attachments: [
+            {
+              type: "ElasticNetworkInterface",
+              details: [
+                { name: "networkInterfaceId", value: eni },
+                { name: "privateIPv4Address", value: "10.0.0.8" },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    const fallback = fixtureFetch({ describeBodies: [described] });
+    let lookups = 0;
+    const compute = new FargateComputeBackend(
+      (async (input, init) => {
+        if (new URL(String(input)).hostname !== "ec2.us-east-1.amazonaws.com") {
+          return fallback(input, init);
+        }
+        const form = new URLSearchParams(String(init?.body));
+        expect(form.get("Action")).toBe("DescribeNetworkInterfaces");
+        expect(form.get("NetworkInterfaceId.1")).toBe(eni);
+        expect(new Headers(init?.headers).get("authorization")).toContain("/us-east-1/ec2/");
+        lookups += 1;
+        if (lookups === 1) {
+          return new Response(
+            "<Response><Errors><Error><Code>InvalidNetworkInterfaceID.NotFound</Code></Error></Errors></Response>",
+            { status: 400 },
+          );
+        }
+        return new Response(
+          "<DescribeNetworkInterfacesResponse><networkInterfaceSet><item><association><publicIp>203.0.113.18</publicIp></association></item></networkInterfaceSet></DescribeNetworkInterfacesResponse>",
+        );
+      }) as typeof fetch,
+      wait,
+    );
+    const handle = await compute.provision({
+      backend: { ...fargate, subnet: "subnet-abc", fargatePublicIp: true },
+      sessionId: "s1",
+      size: "0.25-0.5",
+    });
+    expect(lookups).toBe(2);
+    expect(handle.url).toBe("https://203.0.113.18:7421");
+    await compute.destroy(handle.id);
   });
 
   it("persists task ARNs so a restarted control plane can StopTask orphans", async () => {

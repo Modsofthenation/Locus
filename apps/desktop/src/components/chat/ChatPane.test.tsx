@@ -388,6 +388,36 @@ describe("ChatPane", () => {
     expect(api.chat).toHaveBeenCalledWith("s1", "try the other file", { steer: true });
   });
 
+  it("marks Send ready only when there is something to send", () => {
+    render({
+      ...initialState,
+      selectedId: session.id,
+      sessions: [{ ...session, status: "idle" }],
+      vms: [{ ...vm, status: "ready" }],
+    });
+    const sendBtn = host.querySelector(".composer-send") as HTMLButtonElement;
+    expect(sendBtn.disabled).toBe(true);
+    expect(sendBtn.getAttribute("data-ready")).toBeNull();
+    const textarea = host.querySelector("textarea") as HTMLTextAreaElement;
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(
+        window.HTMLTextAreaElement.prototype,
+        "value",
+      )?.set;
+      setter?.call(textarea, "run the tests");
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(sendBtn.disabled).toBe(false);
+    expect(sendBtn.getAttribute("data-ready")).toBe("true");
+    expect(sendBtn.classList.contains("primary")).toBe(true);
+    // Disabled Send is muted rather than a dimmed accent.
+    const css = readFileSync(
+      join(dirname(fileURLToPath(import.meta.url)), "../../styles/ux.css"),
+      "utf8",
+    );
+    expect(css).toMatch(/\.btn\.primary\.composer-send:disabled \{[\s\S]*?opacity:\s*1;/);
+  });
+
   it("opens a nested read-only subagent thread from the live card", () => {
     render({
       ...initialState,
@@ -2966,6 +2996,10 @@ describe("ChatPane", () => {
     expect(host.querySelector(".model-cost-chip")).toBeNull();
     expect(host.querySelector("[aria-label='Context usage']")).toBeNull();
     expect(host.querySelector(".composer-meta")?.textContent).toMatch(/7,484 in · 400 out · \$0/);
+    // A $0 usage line stays quiet until the composer is hovered or the readout focused.
+    const usage = host.querySelector("[data-testid='composer-usage']") as HTMLElement;
+    expect(usage.getAttribute("title")).toBe("7,484 in · 400 out · $0");
+    expect(usage.querySelector(".usage-quiet")?.textContent).toBe("7,484 in · 400 out · $0");
     expect(host.querySelector(".composer-add")).toBeTruthy();
     expect(host.querySelector("[data-testid='composer-commands']")).toBeTruthy();
     expect(

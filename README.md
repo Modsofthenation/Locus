@@ -4,9 +4,22 @@
 
 **Local coding agents on your machine.**
 
+<p align="center">
+  <img src="docs/screenshots/swarm_race.gif" width="640" alt="Three agents race to fix the same bug as flocks around the Locus hive on Home">
+</p>
+
+<table>
+<tr>
+<td align="center" valign="top" width="50%"><img src="docs/screenshots/race_compare.png" alt="Compare three parallel attempts and pick the winner"><br><b>Race, then pick.</b> Three agents take the same task on their own git branches. Compare them side by side and merge the winner.</td>
+<td align="center" valign="top" width="50%"><img src="docs/screenshots/sample_receipt.png" alt="The sample receipt page before and after the fix"><br><b>See the fix, not just the test.</b> The first-run sample is a broken receipt page. The total corrects itself on screen when an agent lands the fix.</td>
+</tr>
+</table>
+
+Watch a longer clip: [live swarm demo (mp4)](docs/screenshots/live-swarm-demo.mp4). Select **Record 15s** on Home to save your own.
+
 Locus is a desktop control plane for AI coding agents that run on hardware you own — a Docker container, a QEMU virtual machine, or a folder on disk. Chat on one side, the live guest on the other. Code, keys, sessions, and disks stay under `~/.locus`.
 
-This is **v0.30.0** (MIT). The API binds to loopback. Linux, macOS, and Windows. Bring any LLM provider you have a key for.
+This is **v0.33.0** (MIT). The API binds to loopback. Linux, macOS, and Windows. Bring any LLM provider you have a key for.
 
 ## Install
 
@@ -18,6 +31,16 @@ Download the latest [GitHub Release](https://github.com/Modsofthenation/Locus/re
 - Per-platform checksums (`SHA256SUMS-linux`, `SHA256SUMS-macos`, `SHA256SUMS-windows`)
 
 The listing keeps the **last three** published releases. Verify with `sha256sum -c SHA256SUMS-linux` (or `Get-FileHash` on Windows). QEMU, Docker, OVMF/swtpm, and guest ISOs still come from the host. GitHub Releases are the distribution channel.
+
+## Getting started
+
+1. Install Locus from the [latest release](https://github.com/Modsofthenation/Locus/releases), or run it from source with [Quick start](#quick-start).
+2. In **Set up Locus**, pick a **Model provider**, paste its API key, and select **Save key**. CLI agents and local servers need no key.
+3. Select **Race three agents**. Three Host agents race to fix a broken receipt page in a small sample repo, each in its own git worktree, while the page shows in the Files pane. No Docker or QEMU needed. With one provider, its other models (or repeat attempts) fill the race. **Run one agent instead** runs a single agent.
+4. Watch them on **Home**: each agent is a flock around the hive. **Record 15s** saves the swarm as a video clip.
+5. When the last agent stops, **Compare** opens. Select **Pick this one** to merge the winner and discard the rest. If an agent misses, its chat offers **Try** another model instead of a dead end.
+
+The rest of this README is reference. Guides live in [docs/](docs/README.md).
 
 ## How it works
 
@@ -40,9 +63,11 @@ The runtime is chosen per agent and stays fixed. New agents default to Docker wh
 
 **Where** defaults to this machine. Docker, VM, and Host are shapes of a guest; placement is which computer runs it. Other LAN machines running `npm run dev:worker` can host **Docker, Host, or QEMU VM** agents — paste the printed `locus-worker:add` line in Settings → Workers (or `locus config workers add`), then New agent → Where. Worker VMs resolve cloud images from `LOCUS_WORKER_HOME/media`; live VNC is proxied to the laptop over pinned WSS (the worker still binds VNC to localhost). Golden VM disks upload to the worker once. Azure and GCP workers use the same recorded-HTTP placement as Fargate. A Fargate worker opens as a chat straight away: each agent gets its own ECS task running `locus-worker` and runs there as a Host guest. Locus does not scan the LAN. Each app only lists workers it registered. Two apps can share one worker, or run isolated workers on the same host with different `LOCUS_WORKER_PORT` and `LOCUS_WORKER_HOME` — [docs/agent-backends.md](docs/agent-backends.md#multiple-locus-apps-one-worker-host). Cursor Cloud is a provider that skips the guest, not a placement.
 
+To start a cloud agent, use **New agent → Where → Set up cloud** and connect your E2B project. Locus checks your key and launches the prompt using the repository and model you selected. For workers in your AWS account, deploy the [Fargate stack](images/worker/README.md#deploy-the-fargate-stack) and import its output in Settings → Workers.
+
 ## Tour
 
-The desktop app opens in **Lite UI**. The rail starts with **Home**, **Agents**, **Codebase**, and **Reviews**. Start in Home to act on approvals and questions, resume recent work, or see activity as it happens. Use Codebase to browse a repository’s files, pull requests, and issues. Open Reviews to track review activity across repositories and manage Slack reviewers.
+The desktop app opens in **Lite UI**. The rail starts with **Home**, **Agents**, **Codebase**, and **Reviews**. Start in Home to act on approvals and questions, resume recent work, or see activity as it happens. The live swarm draws every run in flight as a flock around the Locus hive; parallel attempts are tagged `#N · model`, and **Record 15s** saves it as a WebM clip to share. Use Codebase to browse a repository’s files, pull requests, and issues. Open Reviews to track review activity across repositories and manage Slack reviewers.
 
 Select **Full UI** in the sidebar to show all workspaces. In Full UI, **More** groups the other sections by task and includes **Switch to Lite UI**. Locus remembers your choice on this device. Look under **Code**, **Design & build**, **Organize & collaborate**, or **Run & monitor**. Pin a section from that menu, then drag it or use **Move up** and **Move down** to reorder it. Existing rail layouts carry over. **Alt+1–9** opens Home or a pinned section. Open **Settings → Appearance** to switch between Developer and Swarm. Swarm uses a teammate-first layout with Teammates, Teams, and Routines.
 
@@ -50,13 +75,13 @@ Select **Full UI** in the sidebar to show all workspaces. In Full UI, **More** g
 
 ### Setup
 
-First-run wizard: provider key, then Developer or Swarm. Docker and QEMU sit under **Set up later**. **Try a sample task** finishes setup and starts a Host agent on a tiny repo with one failing test (`~/.locus/samples/sum`, reset each run) in its own worktree, so you see edits, approvals, and Merge without Docker or QEMU; the first-task card and the command palette offer it too while nothing is linked. **Skip for now** leaves a one-line Finish setup hint until you Continue or Dismiss it. The command palette **Finish setup** reopens the wizard.
+First-run wizard: provider key, then Developer or Swarm, then an optional **Scan to pair a phone** (turns on the phone remote and shows its QR code; Locus listens on the LAN over HTTPS after a restart). Docker and QEMU sit under **Set up later**. **Race three agents** finishes setup and races three Host agents on a tiny repo whose receipt page shows the wrong total (`~/.locus/samples/receipt`, reset each run), each in its own worktree branched from a parent chat, so you see edits, Compare, and Merge without Docker or QEMU. The page opens in the Files pane's Browser view. When every racer stops, Compare opens once on its own. A sample agent that misses never lands in Needs you: its chat offers **Try** on another model or **Race three attempts**. Until anything has run, Home shows a quiet hive with **Start your first swarm**; the first-task card and the command palette offer it too while nothing is linked. **Skip for now** leaves a one-line Finish setup hint until you Continue or Dismiss it. The command palette **Finish setup** reopens the wizard.
 
 ![Set up Locus wizard](docs/screenshots/setup_wizard.png)
 
 ### Agents
 
-In Lite UI, start an agent from the prompt, with optional attachments, a repository, and a model. Open **More options** to choose Docker, VM, or Host, change the workspace folder, or configure a named environment, image, network, and spending limit. Full UI shows workspace controls above the prompt. Several linked repositories clone side by side under `/workspace/<name>`. Recipes are **PR reviewer**, **Installer QA** (Windows VM), **Repo fixer**, **Setup environment** (install, start, verify, write `.locus/environment.json`), **Web QA** (headed Chromium), and **Ops loop** (Grafana, Jira, Confluence, Linear, Slack, incident.io, AWS IAM, Portainer, Kubernetes, Sentry). Sidebar overflow **Duplicate** forks the workspace into a new empty chat. Missing Docker or QEMU is a blocking callout — **Use Host instead**, or Finish setup.
+In Lite UI, start an agent from the prompt, with optional attachments, a repository, and a model. Open **More options** to choose Docker, VM, or Host or change the workspace folder. Its **Advanced** group holds the named environment, image, network, and spending limit. Full UI shows workspace controls above the prompt. Several linked repositories clone side by side under `/workspace/<name>`. Recipes are **PR reviewer**, **Installer QA** (Windows VM), **Repo fixer**, **Setup environment** (install, start, verify, write `.locus/environment.json`), **Web QA** (headed Chromium), and **Ops loop** (Grafana, Jira, Confluence, Linear, Slack, incident.io, AWS IAM, Portainer, Kubernetes, Sentry). Sidebar overflow **Duplicate** forks the workspace into a new empty chat. Missing Docker or QEMU is a blocking callout — **Use Host instead**, or Finish setup.
 
 **Worktrees and parallel agents.** On Host, tick **Work in a new git worktree** to give the agent its own branch (`locus/<task>-<id>`) in `~/.locus/worktrees` — the folder you opened stays untouched. **Run in parallel** on New agent (or **Run in parallel…** in the agent menu) sends one task to 2–8 agents at once; mix Claude Code, Codex CLI, Cursor CLI, Kiro CLI, and API models, one worktree and branch each, all sharing one git object store. Docker runs up to four, one container each. The **Board** button on the workers banner shows every agent's status, branch, and diffstat with **Diff**, **Merge** (commits the agent's work, then `git merge --no-ff` into the base checkout; conflicts abort cleanly), **Open PR**, and **Discard** (deletes the worktree and branch). **Compare** puts the attempts side by side (model, status, diffstat, last test result, cost, changed files); **Pick this one** merges it and offers to discard the rest, and **Rank** has a model judge them against the task (a heuristic **Suggested** order without an API model). Deleting an agent removes its worktree and keeps the branch only if it has work. New worktrees get the source's ignored `.env*` / `.envrc` / `.npmrc`; list more files and a setup command in `.locus/worktree.json` (`{"copy": ["config/local.json"], "setup": "npm ci"}`). Forking a worktree agent makes a fresh worktree carrying its uncommitted files.
 
@@ -254,7 +279,7 @@ Settings → About checks GitHub Releases at launch and every six hours. **Insta
 
 Settings → Phone mints a LAN pairing token (QR on that tab). Settings → Workers lists LAN / Cloud VM / Fargate hosts. Settings → Environments lists named boxes saved from New agent or Automations. Settings → Notifications toggles desktop alerts and quiet hours. Settings → Appearance searches and filters themes by colour and style, and sets chat density, editor font size, format on save, and the minimap. Its **Generated** tab builds a theme in an editor (colours with a contrast check, fonts including any Google font, shapes, backdrops, motion and effects) or generates one from a sentence with any enabled provider; agents can do the same in chat with `manage_theme`. Themes are stored as validated data, never raw CSS. Settings → Advanced **Tailscale Funnel** exposes **only** `/api/hooks` (never the whole control plane) so GitHub can reach forge webhooks; `locus config funnel enable|disable`.
 
-Integrations: Slack, Grafana, Jira, Confluence, Linear, Miro, Figma, incident.io, AWS IAM, Portainer, Kubernetes, Sentry, Gmail, Google Calendar, Google Drive, and agent-authored HTTP plugins. Settings → About is **0.30.0**.
+Integrations: Slack, Grafana, Jira, Confluence, Linear, Miro, Figma, incident.io, AWS IAM, Portainer, Kubernetes, Sentry, Gmail, Google Calendar, Google Drive, and agent-authored HTTP plugins. Settings → About is **0.33.0**.
 
 <table>
 <tr>
@@ -353,7 +378,7 @@ Developer / Swarm in the sidebar switches the product shell. Developer keeps the
 
 **CLI.** `npx locus` / `npm run locus --` is a loopback client for the same control plane: agents, design, games, assets, IDE, projects, Codebase, Brain, Slack, Grafana, Docker, automations, workflows, Settings, phone remote, and Funnel. `locus serve` starts the server when the app is not running. `locus project keep` leaves that control plane up after the desktop quits. `locus workflow` imports and runs Agent Loop Builder graphs. `locus brain setup` writes personal editor hooks that send a redacted transcript tail to the local brain. Live VNC and canvas clicking stay in the desktop. Guide: [docs/cli.md](docs/cli.md).
 
-**App.** 238 built-in themes with colour and style filters (Ember default), including 16 Crafted themes compiled from engine specs that you can remix, plus generated themes. Settings → About is **0.30.0**. Electron packages (Linux AppImage, macOS dmg, Windows NSIS), or `npm run dev` in the browser. **Ctrl/Cmd+K** command palette. **Ctrl/Cmd+N** new agent, new automation, or (on Design, Games, Assets) the empty composer. **Ctrl/Cmd+F** find in chat. **Ctrl/Cmd+,** settings.
+**App.** 254 built-in themes with colour and style filters (Ember default), including 32 Crafted themes compiled from engine specs that you can remix, plus generated themes. Settings → About is **0.33.0**. Electron packages (Linux AppImage, macOS dmg, Windows NSIS), or `npm run dev` in the browser. **Ctrl/Cmd+K** command palette. **Ctrl/Cmd+N** new agent, new automation, or (on Design, Games, Assets) the empty composer. **Ctrl/Cmd+F** find in chat. **Ctrl/Cmd+,** settings.
 
 In **Settings → Appearance**, open **Generated → Build your own** to combine a palette (or grow one from a single seed colour), component style, typography, and effects. Choose **Remix** on a crafted or colour-only built-in (or your own theme) to build on it; only your changes are stored, so updates to the base carry through. Themes can follow the system light/dark setting, theme code, terminal and diff colours, give each component its own shape, switch by time of day, or change per project or repository. Spec reference: [docs/themes.md](docs/themes.md). The live preview checks contrast for representative UI states and suggests colour fixes. **Automatic themes and workspace accents** lets you pick day and night themes and colour-mark projects and repositories. **Import and export theme packs** under Generated shares multiple custom variants in one versioned JSON file, including optional embedded PNG, JPEG, or WebP backdrops up to 128 KB each. Review each imported variant in the preview before installing.
 

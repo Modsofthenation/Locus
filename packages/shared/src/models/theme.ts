@@ -20,6 +20,22 @@ export const CRAFTED_THEME_IDS = [
   "overdrive",
   "picnic",
   "mossgarden",
+  "monsoon",
+  "sunprint",
+  "foxtrot",
+  "scriptorium",
+  "highscore",
+  "poolside",
+  "broadsheet",
+  "safelight",
+  "botanica",
+  "midsummer",
+  "drafttable",
+  "operator",
+  "souk",
+  "quartz",
+  "smoulder",
+  "polaroid",
 ] as const;
 
 export type CraftedThemeId = (typeof CRAFTED_THEME_IDS)[number];
@@ -260,6 +276,18 @@ export const DEFAULT_THEME: ThemeId = "ember";
 
 /** Themes the Appearance page designs against. The rest stay in See all. */
 export const FEATURED_THEME_IDS: readonly ThemeId[] = ["ember", "midnight", "paper", "contrast"];
+
+/**
+ * The short set Appearance shows before "Browse all": the light and dark defaults,
+ * the featured four, and a few readable crafted looks (three follow the system).
+ */
+export const RECOMMENDED_THEME_IDS: readonly ThemeId[] = [
+  ...FEATURED_THEME_IDS,
+  "frostline",
+  "riptide",
+  "orchard",
+  "tally",
+];
 
 export interface ThemeOption {
   id: ThemeId;
@@ -2129,7 +2157,7 @@ export const THEME_OPTIONS: ThemeOption[] = [
     scheme: "dark",
     crafted: true,
     adaptive: true,
-    swatches: ["#171210", "#2a211d", "#ff7a3d", "#4cbdf0"],
+    swatches: ["#150d0b", "#251d1a", "#ff7a3d", "#00b8e4"],
   },
   {
     id: "tartan",
@@ -2146,7 +2174,7 @@ export const THEME_OPTIONS: ThemeOption[] = [
     scheme: "dark",
     crafted: true,
     adaptive: true,
-    swatches: ["#101617", "#1d292a", "#4fd3e3", "#5a88d8"],
+    swatches: ["#081113", "#182123", "#22c3d6", "#66b7ed"],
   },
   {
     id: "halftone",
@@ -2154,7 +2182,7 @@ export const THEME_OPTIONS: ThemeOption[] = [
     summary: "Pop-art dots, boxed headlines and hard-edged brutal buttons.",
     scheme: "light",
     crafted: true,
-    swatches: ["#fff9e8", "#f0eada", "#d62839", "#1d4ed8"],
+    swatches: ["#fff9e8", "#ebe5d6", "#d62839", "#1d4ed8"],
   },
   {
     id: "jubilee",
@@ -2163,7 +2191,7 @@ export const THEME_OPTIONS: ThemeOption[] = [
     scheme: "light",
     crafted: true,
     adaptive: true,
-    swatches: ["#f8f4f5", "#f0e8eb", "#c9225c", "#4d9725"],
+    swatches: ["#fef4f6", "#f1e6e8", "#d0356e", "#6a8700"],
   },
   {
     id: "spectra",
@@ -2172,7 +2200,7 @@ export const THEME_OPTIONS: ThemeOption[] = [
     scheme: "dark",
     crafted: true,
     adaptive: true,
-    swatches: ["#121017", "#211d2a", "#9164f6", "#ead168"],
+    swatches: ["#0f0e15", "#1f1e25", "#a486ff", "#ca9400"],
   },
   {
     id: "tally",
@@ -2188,7 +2216,7 @@ export const THEME_OPTIONS: ThemeOption[] = [
     summary: "Sun-baked brick courses, slab headings and warm clay buttons.",
     scheme: "light",
     crafted: true,
-    swatches: ["#f8f5f4", "#f0eae8", "#be542d", "#a18c32"],
+    swatches: ["#fff4f1", "#f1e7e4", "#c1552d", "#a76c00"],
   },
   {
     id: "frostline",
@@ -2197,7 +2225,7 @@ export const THEME_OPTIONS: ThemeOption[] = [
     scheme: "light",
     crafted: true,
     adaptive: true,
-    swatches: ["#f4f6f8", "#e8ebf0", "#2e6dbc", "#6e8eb5"],
+    swatches: ["#f2f7ff", "#e4eaf2", "#3b7bcb", "#6b91c2"],
   },
   {
     id: "velvet",
@@ -2213,7 +2241,7 @@ export const THEME_OPTIONS: ThemeOption[] = [
     summary: "Amber monospace on graphite with a faint halftone hum.",
     scheme: "dark",
     crafted: true,
-    swatches: ["#171510", "#2a271d", "#f2c94c", "#bb9c3b"],
+    swatches: ["#120f08", "#221f18", "#e8bf40", "#b39c5c"],
   },
   {
     id: "orchard",
@@ -2222,7 +2250,7 @@ export const THEME_OPTIONS: ThemeOption[] = [
     scheme: "light",
     crafted: true,
     adaptive: true,
-    swatches: ["#f5f8f4", "#eaf0e8", "#4f9a3a", "#814193"],
+    swatches: ["#f3f9f1", "#e5ece4", "#448f2e", "#9d5dad"],
   },
   {
     id: "kunsthalle",
@@ -2231,7 +2259,7 @@ export const THEME_OPTIONS: ThemeOption[] = [
     scheme: "light",
     style: "bauhaus",
     crafted: true,
-    swatches: ["#f2efe6", "#e3e1d8", "#c8211a", "#1f4fbf"],
+    swatches: ["#f2efe6", "#dfdcd4", "#c8211a", "#1f4fbf"],
   },
   {
     id: "overdrive",
@@ -2240,7 +2268,7 @@ export const THEME_OPTIONS: ThemeOption[] = [
     scheme: "dark",
     style: "neon",
     crafted: true,
-    swatches: ["#171015", "#2a1d28", "#ff33d8", "#77f042"],
+    swatches: ["#140d12", "#241d22", "#e964c9", "#7db20e"],
   },
   {
     id: "picnic",
@@ -2249,7 +2277,7 @@ export const THEME_OPTIONS: ThemeOption[] = [
     scheme: "light",
     style: "paper",
     crafted: true,
-    swatches: ["#fbf6ee", "#ece7e0", "#c8323c", "#3a7d44"],
+    swatches: ["#fbf6ee", "#e7e3db", "#c8323c", "#3a7d44"],
   },
   {
     id: "mossgarden",
@@ -2259,6 +2287,143 @@ export const THEME_OPTIONS: ThemeOption[] = [
     style: "zen",
     crafted: true,
     swatches: ["#0f1510", "#1b251c", "#9cc98a", "#d8c39a"],
+  },
+  {
+    id: "monsoon",
+    name: "Monsoon",
+    summary: "A pulsing storm-cloud mesh, rain-glass sidebar and hand-tuned light and dark skies.",
+    scheme: "dark",
+    crafted: true,
+    adaptive: true,
+    swatches: ["#081110", "#182220", "#6ce0d0", "#4eb1c8"],
+  },
+  {
+    id: "sunprint",
+    name: "Sunprint",
+    summary: "Sun-printed Prussian blue, dashed cut lines and typewritten field notes.",
+    scheme: "light",
+    crafted: true,
+    swatches: ["#eef3f8", "#dfe8f1", "#1d4f91", "#005875"],
+  },
+  {
+    id: "foxtrot",
+    name: "Foxtrot",
+    summary: "Jazz-age pinstripes, double gold rules and engraved outline capitals.",
+    scheme: "dark",
+    style: "deco",
+    crafted: true,
+    swatches: ["#0c0d10", "#1b1e25", "#d4af5a", "#3e8f86"],
+  },
+  {
+    id: "scriptorium",
+    name: "Scriptorium",
+    summary: "Illuminated vellum: blackletter rubrics, gold-leaf highlights and oldstyle figures.",
+    scheme: "light",
+    crafted: true,
+    swatches: ["#f3ead6", "#ebdfc3", "#9b1c1c", "#2c4d8a"],
+  },
+  {
+    id: "highscore",
+    name: "High Score",
+    summary: "Insert coin: a checkerboard floor, pixel type and a full 16-colour cabinet palette.",
+    scheme: "dark",
+    style: "pixel",
+    crafted: true,
+    swatches: ["#0d0b1a", "#1e1a3a", "#ffcc00", "#ff3d7f"],
+  },
+  {
+    id: "poolside",
+    name: "Poolside",
+    summary: "Lido-deck stripes, a script marquee and bouncy cabana pills.",
+    scheme: "light",
+    crafted: true,
+    adaptive: true,
+    swatches: ["#eef9fb", "#e1eced", "#008b97", "#ad625b"],
+  },
+  {
+    id: "broadsheet",
+    name: "Broadsheet",
+    summary:
+      "Newsprint columns: condensed headlines, an ink-black masthead and pull-quote replies.",
+    scheme: "light",
+    style: "editorial",
+    crafted: true,
+    swatches: ["#f4f1ea", "#e9e5db", "#b3121b", "#1b3a5c"],
+  },
+  {
+    id: "safelight",
+    name: "Safelight",
+    summary: "A darkroom glow: red spotlight, outlined trays and colour-blind-safe status.",
+    scheme: "dark",
+    crafted: true,
+    swatches: ["#0d0606", "#1f0f0f", "#ff6250", "#ffb27a"],
+  },
+  {
+    id: "botanica",
+    name: "Botanica",
+    summary: "A herbarium page: seed-dot paper, raised specimen cards and a Fraunces display face.",
+    scheme: "light",
+    crafted: true,
+    swatches: ["#f1f9f3", "#e4ece6", "#3d7a4f", "#735f93"],
+  },
+  {
+    id: "midsummer",
+    name: "Midsummer",
+    summary: "A midsummer gradient sky, gradient headlines and a slow drifting horizon.",
+    scheme: "light",
+    crafted: true,
+    adaptive: true,
+    swatches: ["#fef4f0", "#f1e7e3", "#c45310", "#b95c29"],
+  },
+  {
+    id: "drafttable",
+    name: "Drafting Table",
+    summary: "Fine engineering grid, dashed construction lines and a thick technical focus ring.",
+    scheme: "light",
+    crafted: true,
+    swatches: ["#f6f7f4", "#eceee8", "#d9480f", "#1c6ea4"],
+  },
+  {
+    id: "operator",
+    name: "Operator",
+    summary: "Green-phosphor typewriter text, an inverted operator console and a full ANSI bank.",
+    scheme: "dark",
+    crafted: true,
+    swatches: ["#050a06", "#0d1a10", "#39e75f", "#e7c539"],
+  },
+  {
+    id: "souk",
+    name: "Souk",
+    summary: "A spice-market courtyard: triadic tiles, double-ruled panes and outline buttons.",
+    scheme: "dark",
+    crafted: true,
+    swatches: ["#130e09", "#241e18", "#f0a020", "#00cdc8"],
+  },
+  {
+    id: "quartz",
+    name: "Quartz",
+    summary: "Polished pastel crystal: a soft mesh, raised panes and per-component rounding.",
+    scheme: "light",
+    crafted: true,
+    adaptive: true,
+    swatches: ["#f8f5fe", "#eae8f1", "#8566bf", "#a25e9c"],
+  },
+  {
+    id: "smoulder",
+    name: "Smoulder",
+    summary: "Glowing coals under a grain of ash, with smouldering shadowed headings.",
+    scheme: "dark",
+    crafted: true,
+    swatches: ["#110c0a", "#231915", "#ff6a2b", "#ffc247"],
+  },
+  {
+    id: "polaroid",
+    name: "Polaroid",
+    summary: "Instant-film borders, handwritten captions and rings that pulse like a flash.",
+    scheme: "light",
+    style: "sketch",
+    crafted: true,
+    swatches: ["#efede8", "#f4f2ee", "#e4572e", "#2e86ab"],
   },
 ];
 

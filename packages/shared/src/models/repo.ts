@@ -175,6 +175,10 @@ export interface PullComment {
   side?: "LEFT" | "RIGHT";
   createdAt: string;
   url?: string;
+  /** Inline comments: the commit the comment was written on, with its line there. GitHub only. */
+  commitId?: string;
+  originalLine?: number;
+  originalStartLine?: number;
 }
 
 export interface PullCheck {
@@ -188,10 +192,15 @@ export interface PullCommit {
   message: string;
   author?: string;
   createdAt?: string;
+  /** Parent commit SHAs, where the forge reports them (GitHub). */
+  parents?: string[];
 }
 
 export interface PullRequestDetail extends PullRequestRef {
   body?: string;
+  /** When it merged, and the merge (or squash) commit on the base branch. GitHub only. */
+  mergedAt?: string;
+  mergeCommitSha?: string;
   /** Label names. GitHub, Gitea / Forgejo, GitLab and Azure DevOps; Bitbucket PRs have none. */
   labels?: string[];
   files: PullFile[];
@@ -377,6 +386,10 @@ export function matchLinkedRepo(
   if (accountId) return matches.find((row) => row.checkout.accountId === accountId) ?? matches[0];
   return matches[0];
 }
+
+/** Forge tools with no repo to act on. Starts with the phrase selfCorrect treats as not retryable. */
+export const NO_REPO_ATTACHED =
+  "No repository is attached to this agent. Pass pull_url (the PR link) to git_pr_get / git_pr_review for a repo linked in Settings → Repos, git_clone the repo if that tool is listed, or pick a linked repo when creating the agent. git_pr_list and git_issue_list need an attached repo.";
 
 /** Resolve a create/patch checkout against the linked catalog. Unknown `repoId` throws. */
 export function attachLinkedCheckout(

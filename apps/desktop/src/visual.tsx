@@ -12,6 +12,7 @@ import {
   type CustomTheme,
   type ThemePreferences,
   type ThemeRef,
+  type WorkerBoardRow,
 } from "@locus/shared";
 import { NewAutomationModal } from "@/components/automations/NewAutomation";
 import { NewSessionModal } from "@/components/chat/NewSession";
@@ -26,7 +27,9 @@ import { BusyButton, ErrorBanner, InlineError, Skeleton } from "@/components/lay
 import { Tooltip } from "@/components/layout/Tooltip";
 import { DialogHost } from "@/components/layout/DialogHost";
 import { Sidebar } from "@/components/layout/Sidebar";
+import { EmptyState } from "@/components/layout/EmptyState";
 import { InboxPane } from "@/components/layout/InboxPane";
+import { WorkersBoard } from "@/components/workers/WorkersBoard";
 import { AppearanceSettings } from "@/components/settings/AppearanceSettings";
 import { Settings } from "@/components/settings/Settings";
 import { DesignEmpty } from "@/components/design/DesignEmpty";
@@ -54,6 +57,7 @@ const SCREENS = [
   "new-agent",
   "new-automation",
   "empty-hero",
+  "home",
   "rail",
   "sidebar",
   "confirm",
@@ -74,6 +78,9 @@ const SCREENS = [
   "chat",
   "empty-hint",
   "splitter",
+  "home-first",
+  "home-race",
+  "race-compare",
 ] as const;
 type VisualScreen = (typeof SCREENS)[number];
 
@@ -125,6 +132,7 @@ const config: LocusConfig = {
 function stubApi(): void {
   api.images = async () => [];
   api.workersStatus = async () => [];
+  api.workerBoard = async () => RACE_BOARD;
   api.createSession = async () => {
     throw new Error("visual harness");
   };
@@ -246,6 +254,35 @@ function stubApi(): void {
         threadTs: "1763719920.000200",
       },
     ],
+    stats: {
+      r1: {
+        days: 30,
+        since: "2026-10-23",
+        reviews: 38,
+        failed: 2,
+        answers: 6,
+        posted: { blocker: 3, major: 14, minor: 11, nit: 4 },
+        postedTotal: 32,
+        dismissed: { "false-positive": 4, "by-design": 2, "wont-fix": 1 },
+        falsePositives: { major: 3, nit: 1 },
+        precision: { blocker: 1, major: 0.79, minor: 1, nit: 0.75 },
+        precisionAll: 0.875,
+        resolved: 19,
+        resolveRate: 0.59,
+        verified: 9,
+        rejected: 2,
+        downgraded: 1,
+        votes: { up: 21, down: 3 },
+        byCategory: {},
+        byConfidence: {},
+        findingVotes: { up: 0, down: 0, bySeverity: {} },
+        tokens: { input: 1_240_000, output: 64_000, cached: 410_000 },
+        usd: 13.4,
+        usdPerWeek: 3.12,
+      },
+    },
+    today: { r1: { reviews: 4, failed: 0, usd: 0.62 } },
+    polling: { r1: { events: true } },
     threads: [
       {
         reviewerId: "r1",
@@ -257,6 +294,17 @@ function stubApi(): void {
         answers: 1,
       },
     ],
+  });
+  api.budgets = async () => ({
+    status: {
+      day: "2026-11-21",
+      spentUsd: 3.4,
+      spentTokens: 0,
+      capUsd: 5,
+      overridden: false,
+      automations: [],
+      projects: [],
+    },
   });
   api.hypervisor = async () => ({ kind: "mock", capabilities: {} }) as never;
   api.tailscale = async () =>
@@ -282,7 +330,7 @@ function stubApi(): void {
   api.checkUpdates = async () =>
     ({
       status: "unavailable",
-      current: "0.30.0",
+      current: "0.33.0",
       message: "No GitHub release found yet.",
     }) as never;
 }
@@ -308,6 +356,85 @@ const visualSession = {
   createdAt: "2020-01-01T00:00:00.000Z",
   updatedAt: "2020-01-01T00:00:00.000Z",
 };
+
+/** A sample race: the parent and three racers, mid-run, for Home and Compare. */
+function raceSessions(): AgentSession[] {
+  const ago = (s: number) => new Date(Date.now() - s * 1000).toISOString();
+  const memberIds = ["race-1", "race-2", "race-3"];
+  const parent = {
+    ...visualSession,
+    id: "race",
+    runtime: "host",
+    title: "Sample race: fix the receipt",
+    compare: { groupId: "race", kind: "workers", role: "parent", memberIds },
+  } as AgentSession;
+  const racer = (n: number, model: string, providerId: string, calls: string[][]) =>
+    ({
+      ...visualSession,
+      id: `race-${n}`,
+      runtime: "host",
+      providerId,
+      model,
+      status: "running",
+      title: `Sample race: fix the receipt · ${n} ${providerId === "p1" ? "OpenAI" : "Anthropic"}`,
+      updatedAt: ago(1),
+      compare: { groupId: "race", kind: "workers", role: String(n), memberIds, parentId: "race" },
+      messages: [
+        { id: `u${n}`, role: "user", content: "Fix the receipt", createdAt: ago(40) },
+        {
+          id: `a${n}`,
+          role: "assistant",
+          content: "",
+          createdAt: ago(30),
+          toolCalls: calls.map(([name, arg], i) => ({
+            id: `c${n}-${i}`,
+            name: name!,
+            arguments: name === "exec" ? { command: arg } : { path: arg },
+            startedAt: ago(30 - i * 4),
+            ...(i < calls.length - 1 ? { finishedAt: ago(28 - i * 4) } : {}),
+          })),
+        },
+      ],
+    }) as unknown as AgentSession;
+  return [
+    parent,
+    racer(1, "gpt-4.1", "p1", [
+      ["file_read", "index.html"],
+      ["apply_patch", "index.html"],
+      ["exec", "npm test"],
+    ]),
+    racer(2, "claude-sonnet", "p2", [
+      ["file_read", "index.html"],
+      ["grep", "cartTotal"],
+      ["apply_patch", "index.html"],
+    ]),
+    racer(3, "gpt-4.1-mini", "p1", [
+      ["file_read", "README.md"],
+      ["file_read", "index.html"],
+    ]),
+  ];
+}
+
+const RACE_BOARD: WorkerBoardRow[] = [
+  ["race-1", "1", "p1", "gpt-4.1", 1, 1, "pass"],
+  ["race-2", "2", "p2", "claude-sonnet", 2, 1, "pass"],
+  ["race-3", "3", "p1", "gpt-4.1-mini", 1, 1, "fail"],
+].map(([id, role, providerId, model, ins, del, tests]) => ({
+  id: id as string,
+  title: `Sample race: fix the receipt · ${role as string}`,
+  role: role as string,
+  status: "idle",
+  providerId: providerId as string,
+  model: model as string,
+  branch: `locus/sample-race-${role as string}`,
+  worktreePath: `/home/me/.locus/worktrees/receipt-${role as string}`,
+  stat: { files: 1, insertions: ins as number, deletions: del as number },
+  commits: 0,
+  dirty: 1,
+  files: ["index.html"],
+  tests: tests as WorkerBoardRow["tests"],
+  testCommand: "npm test",
+}));
 
 function visualState(screen: VisualScreen, theme: ThemeId): UiState {
   const themed = { ...config, theme };
@@ -366,6 +493,24 @@ function visualState(screen: VisualScreen, theme: ThemeId): UiState {
       ],
     };
   }
+  if (screen === "home") {
+    return {
+      ...initialState,
+      config: themed,
+      dockerKind: "docker",
+      dockerReady: true,
+      hypervisorKind: "qemu",
+      setup: {
+        dockerFound: true,
+        qemuFound: false,
+        hasProvider: true,
+        hasGoldenImage: false,
+        setupCompleted: true,
+        ready: true,
+        needsWizard: false,
+      } as UiState["setup"],
+    };
+  }
   if (screen === "new-agent") {
     return { ...initialState, config: themed, newOpen: true, newRuntime: "docker" };
   }
@@ -391,6 +536,9 @@ function visualState(screen: VisualScreen, theme: ThemeId): UiState {
             prompt:
               "Focus on auth checks, SQL built from strings, and missing timeouts. Follow /house-rules.",
             repos: ["acme/api"],
+            enabled: true,
+            providerId: "openai-review",
+            model: "gpt-4.1",
           },
           {
             id: "r2",
@@ -402,6 +550,17 @@ function visualState(screen: VisualScreen, theme: ThemeId): UiState {
         ]),
         providers: [
           ...themed.providers,
+          {
+            id: "openai-review",
+            name: "OpenAI",
+            kind: "openai",
+            baseUrl: "https://api.openai.com/v1",
+            apiKey: "••••••••",
+            models: ["gpt-4.1"],
+            defaultModel: "gpt-4.1",
+            enabled: true,
+            extraHeaders: {},
+          },
           {
             id: "claude-code",
             name: "Claude Code",
@@ -431,6 +590,32 @@ function visualState(screen: VisualScreen, theme: ThemeId): UiState {
         ],
       },
       section: "reviews",
+    };
+  }
+  if (screen === "home-first" || screen === "home-race" || screen === "race-compare") {
+    const twoProviders = {
+      ...themed,
+      providers: [
+        ...themed.providers,
+        {
+          id: "p2",
+          name: "Anthropic",
+          kind: "anthropic" as const,
+          baseUrl: "https://api.anthropic.com",
+          models: ["claude-sonnet"],
+          defaultModel: "claude-sonnet",
+          enabled: true,
+          extraHeaders: {},
+        },
+      ],
+    };
+    return {
+      ...initialState,
+      config: twoProviders,
+      section: "agents",
+      inboxOpen: true,
+      connected: true,
+      sessions: screen === "home-first" ? [] : raceSessions(),
     };
   }
   if (screen === "inbox") {
@@ -477,6 +662,50 @@ function visualState(screen: VisualScreen, theme: ThemeId): UiState {
           title: "Migrate billing to Stripe v2",
           status: "running",
           updatedAt: ago(1),
+          taskList: [
+            { id: "t1", text: "Map webhook handlers", status: "done" },
+            { id: "t2", text: "Port charge flow", status: "done" },
+            { id: "t3", text: "Run billing suite", status: "in_progress" },
+            { id: "t4", text: "Open PR", status: "pending" },
+          ],
+          messages: [
+            { id: "u0", role: "user", content: "Migrate billing", createdAt: ago(9) },
+            {
+              id: "m4",
+              role: "assistant",
+              content: "",
+              createdAt: ago(8),
+              toolCalls: [
+                ["k1", "grep", { pattern: "stripe" }],
+                ["k2", "file_read", { path: "billing/charge.ts" }],
+                ["k3", "file_read", { path: "billing/webhooks.ts" }],
+                ["k4", "apply_patch", { path: "billing/charge.ts" }],
+                ["k5", "apply_patch", { path: "billing/webhooks.ts" }],
+                ["k6", "exec", { command: "npm run typecheck" }],
+                ["k7", "browser_navigate", { url: "http://localhost:3000/billing" }],
+              ].map(([id, name, args]) => ({
+                id: id as string,
+                name: name as string,
+                arguments: args as Record<string, unknown>,
+                startedAt: ago(7),
+                finishedAt: ago(6),
+              })),
+            },
+            {
+              id: "m5",
+              role: "assistant",
+              content: "",
+              createdAt: ago(1),
+              toolCalls: [
+                {
+                  id: "k8",
+                  name: "exec",
+                  arguments: { command: "npx vitest run billing" },
+                  startedAt: ago(1),
+                },
+              ],
+            },
+          ],
           subagents: [
             { id: "x1", task: "Explore webhooks", status: "running" },
             { id: "x2", task: "Write tests", status: "running" },
@@ -832,6 +1061,15 @@ function Screen(props: { screen: VisualScreen; theme: ThemeId; drawer: boolean }
       </div>
     );
   }
+  if (props.screen === "home")
+    return (
+      <div className="app">
+        <Sidebar />
+        <main className="workspace">
+          <EmptyState />
+        </main>
+      </div>
+    );
   if (props.screen === "new-agent") return <NewSessionModal />;
   if (props.screen === "new-automation") return <NewAutomationModal />;
   if (props.screen === "confirm") {
@@ -891,6 +1129,21 @@ function Screen(props: { screen: VisualScreen; theme: ThemeId; drawer: boolean }
   if (props.screen === "chat") return <ChatPreview />;
   if (props.screen === "empty-hint") return <EmptyHintPreview />;
   if (props.screen === "splitter") return <SplitterPreview />;
+  if (props.screen === "home-first" || props.screen === "home-race") {
+    return (
+      <div className="app">
+        <Sidebar />
+        <main className="workspace">
+          <InboxPane />
+        </main>
+      </div>
+    );
+  }
+  if (props.screen === "race-compare") {
+    return (
+      <WorkersBoard session={raceSessions()[0]!} initialView="compare" onClose={() => undefined} />
+    );
+  }
   if (props.screen === "inbox") {
     return (
       <div className={props.drawer ? "app collapsed" : "app"}>

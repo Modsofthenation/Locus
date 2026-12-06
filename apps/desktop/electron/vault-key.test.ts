@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,7 +14,7 @@ const { wrapMasterKey } = createRequire(import.meta.url)("./vault-key.cjs") as {
       ) => Promise<{ result: string; shouldReEncrypt: boolean }>;
     },
     opts?: { unlinkPlaintext?: boolean },
-  ) => Promise<{ LOCUS_MASTER_KEY?: string }>;
+  ) => Promise<{ LOCUS_MASTER_KEY?: string; LOCUS_MASTER_KEY_SOURCE?: string }>;
 };
 
 const fakeStorage = {
@@ -69,5 +69,24 @@ describe("wrapMasterKey", () => {
     const result = await wrapMasterKey(fakeStorage, { unlinkPlaintext: true });
     expect(result.LOCUS_MASTER_KEY).toBe("ef".repeat(32));
     expect(existsSync(join(dir, "master.key"))).toBe(false);
+  });
+
+  it("adopts a rotated key from master.key.next and rewraps it", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "locus-wrap-next-"));
+    delete process.env.LOCUS_MASTER_KEY;
+    process.env.LOCUS_HOME = dir;
+    writeFileSync(join(dir, "master.key"), `${"11".repeat(32)}\n`, { mode: 0o600 });
+    await wrapMasterKey(fakeStorage, { unlinkPlaintext: false });
+    writeFileSync(join(dir, "master.key.next"), `${"22".repeat(32)}\n`, { mode: 0o600 });
+    const result = await wrapMasterKey(fakeStorage, { unlinkPlaintext: false });
+    expect(result).toEqual({
+      LOCUS_MASTER_KEY: "22".repeat(32),
+      LOCUS_MASTER_KEY_SOURCE: "safeStorage",
+    });
+    expect(existsSync(join(dir, "master.key.next"))).toBe(false);
+    expect(readFileSync(join(dir, "master.key.safe"), "utf8")).toBe("22".repeat(32));
+    expect(readFileSync(join(dir, "master.key"), "utf8").trim()).toBe("22".repeat(32));
+    const again = await wrapMasterKey(fakeStorage, { unlinkPlaintext: false });
+    expect(again.LOCUS_MASTER_KEY).toBe("22".repeat(32));
   });
 });

@@ -15,6 +15,7 @@ import {
   parseGitPrGetInclude,
   parseIssueListState,
   parsePullListState,
+  parsePullUrl,
   wrapUntrusted,
   type AgentSession,
   type GitForgeAccount,
@@ -64,11 +65,30 @@ export async function executeForgeTool(
   args: Record<string, unknown>,
   fenceHostile?: (name: string, output: string) => string,
 ): Promise<ToolResult> {
-  const result = await runForgeTool(deps, session, name, args);
+  const result = await runForgeTool(deps, session, name, withPullUrlArgs(args));
   if (fenceHostile && FENCED_FORGE_LISTS.has(name)) {
     return { ...result, output: fenceHostile(name, result.output) };
   }
   return result;
+}
+
+/**
+ * `pull_url` (a GitHub / GitLab / Bitbucket PR link) fills `url` with the repo and
+ * `pull_number` / `pr` with the number, unless the caller passed them. requireForge then
+ * resolves that repo even when the session has none attached.
+ */
+export function withPullUrlArgs(args: Record<string, unknown>): Record<string, unknown> {
+  const raw = typeof args.pull_url === "string" ? args.pull_url.trim() : "";
+  if (!raw) return args;
+  const pull = parsePullUrl(raw);
+  if (!pull) return args;
+  const out: Record<string, unknown> = { ...args };
+  if (typeof out.url !== "string" || !out.url.trim()) out.url = pull.repoUrl;
+  if (out.pull_number === undefined || out.pull_number === null || out.pull_number === "") {
+    out.pull_number = pull.number;
+  }
+  if (out.pr === undefined || out.pr === null || out.pr === "") out.pr = pull.number;
+  return out;
 }
 
 async function runForgeTool(

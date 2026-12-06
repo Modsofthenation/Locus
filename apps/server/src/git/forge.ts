@@ -4,6 +4,7 @@ import {
   type CiFailureReport,
   type GitForgeAccount,
   type PullCheck,
+  type PullCommit,
   type PullFile,
 } from "@locus/shared";
 import { buildCiReport } from "./forgeCi.js";
@@ -11,6 +12,8 @@ import type {
   CommitFileInput,
   CreatedPull,
   ForgeAdapter,
+  ReviewCommentReactions,
+  PullReviewHistory,
   ReviewThreadInfo,
 } from "./forgeAdapter.js";
 import { createBitbucketForgeAdapter } from "./bitbucketForge.js";
@@ -33,7 +36,9 @@ export type {
   PostCommentInput,
   PostIssueCommentInput,
   PostReviewInput,
+  PullReviewHistory,
   ReviewCommentInput,
+  ReviewCommentReactions,
   ReviewThreadInfo,
 } from "./forgeAdapter.js";
 
@@ -209,6 +214,21 @@ export class ForgeClient {
     }
   }
 
+  /**
+   * Commits on branch `ref` between two ISO times, oldest first, at most `max`. Undefined on
+   * forges without it; throws on an HTTP failure.
+   */
+  async listCommits(
+    account: GitForgeAccount,
+    owner: string,
+    repo: string,
+    input: { ref: string; since: string; until?: string; max: number },
+  ): Promise<PullCommit[] | undefined> {
+    const adapter = this.adapter(account);
+    if (!adapter.listCommits) return undefined;
+    return adapter.listCommits(account, owner, repo, input);
+  }
+
   /** A file's text at `ref`; undefined when missing, too large, or the forge can't read files. */
   async readFile(
     account: GitForgeAccount,
@@ -243,6 +263,26 @@ export class ForgeClient {
     }
   }
 
+  /**
+   * 👍 / 👎 on the inline review comments `pick` selects; [] on failure or forges that don't
+   * expose comment reactions.
+   */
+  async reviewCommentReactions(
+    account: GitForgeAccount,
+    owner: string,
+    repo: string,
+    number: number,
+    pick: (comment: ReviewThreadInfo) => boolean,
+  ): Promise<ReviewCommentReactions[]> {
+    const adapter = this.adapter(account);
+    if (!adapter.reviewCommentReactions) return [];
+    try {
+      return await adapter.reviewCommentReactions(account, owner, repo, number, pick);
+    } catch {
+      return [];
+    }
+  }
+
   /** Create `branch` from `base` with one file written on it. Throws on forges without it. */
   async commitFileToNewBranch(
     account: GitForgeAccount,
@@ -255,6 +295,21 @@ export class ForgeClient {
       throw new Error(`Committing files is not supported on ${account.kind}`);
     }
     await adapter.commitFileToNewBranch(account, owner, repo, input);
+  }
+
+  /**
+   * A PR's inline review comments pinned to commits and its commits with parents, for building
+   * benchmark cases. Undefined on forges that don't report them (only GitHub and GitLab do).
+   */
+  async reviewHistory(
+    account: GitForgeAccount,
+    owner: string,
+    repo: string,
+    number: number,
+  ): Promise<PullReviewHistory | undefined> {
+    const adapter = this.adapter(account);
+    if (!adapter.reviewHistory) return undefined;
+    return adapter.reviewHistory(account, owner, repo, number);
   }
 
   async listBranches(account: GitForgeAccount, owner: string, repo: string) {

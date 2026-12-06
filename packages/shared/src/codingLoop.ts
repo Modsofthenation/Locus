@@ -97,8 +97,106 @@ export function matchesVerifyCommand(command: string, configured: readonly strin
   return false;
 }
 
+/**
+ * Programs that only read, print or search: a test runner's name in their arguments
+ * (`grep -rn vitest`, `cat jest.config.js`, `git commit -m "fix pytest"`) is not a test run.
+ */
+const NON_RUNNING_PROGRAMS = new Set([
+  "grep",
+  "egrep",
+  "fgrep",
+  "rg",
+  "ag",
+  "ack",
+  "git",
+  "cat",
+  "bat",
+  "less",
+  "more",
+  "head",
+  "tail",
+  "echo",
+  "printf",
+  "ls",
+  "find",
+  "fd",
+  "tree",
+  "sed",
+  "awk",
+  "wc",
+  "which",
+  "whereis",
+  "type",
+  "file",
+  "stat",
+  "diff",
+  "jq",
+  "code",
+  "vim",
+  "nano",
+]);
+
+/**
+ * Split a shell line on unquoted `&&`, `||`, `;`, `|` and newlines, so a separator inside a
+ * quoted grep pattern (`grep -E "jest|vitest"`) does not start a new segment.
+ */
+export function shellSegments(command: string): string[] {
+  const out: string[] = [];
+  let current = "";
+  let quote: '"' | "'" | undefined;
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command[i]!;
+    if (quote) {
+      if (ch === "\\" && quote === '"' && i + 1 < command.length) {
+        current += ch + command[i + 1];
+        i += 1;
+        continue;
+      }
+      if (ch === quote) quote = undefined;
+      current += ch;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if (ch === "\\" && i + 1 < command.length) {
+      current += ch + command[i + 1];
+      i += 1;
+      continue;
+    }
+    if (ch === ";" || ch === "\n" || ch === "|" || (ch === "&" && command[i + 1] === "&")) {
+      if (current.trim()) out.push(current.trim());
+      current = "";
+      if ((ch === "|" && command[i + 1] === "|") || ch === "&") i += 1;
+      continue;
+    }
+    current += ch;
+  }
+  if (current.trim()) out.push(current.trim());
+  return out;
+}
+
+function segmentProgram(segment: string): string {
+  const words = shellWords(segment).filter((word) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(word));
+  let i = 0;
+  while (i < words.length && /^(sudo|time|nice|env|command|exec)$/.test(words[i]!)) i += 1;
+  const head = words[i] ?? "";
+  return head.replace(/^.*\//, "").toLowerCase();
+}
+
+/** True when a shell segment runs a test, lint or typecheck command (not merely names one). */
+function segmentRunsVerify(segment: string): boolean {
+  if (NON_RUNNING_PROGRAMS.has(segmentProgram(segment))) return false;
+  return VERIFY_COMMAND.test(segment);
+}
+
 export function looksLikeVerifyCommand(command: string, opts?: CodingVerifyOptions): boolean {
-  return VERIFY_COMMAND.test(command) || matchesVerifyCommand(command, opts?.verifyCommands ?? []);
+  return (
+    shellSegments(command).some(segmentRunsVerify) ||
+    matchesVerifyCommand(command, opts?.verifyCommands ?? [])
+  );
 }
 
 export function isCodingMutateTool(name: string): boolean {
@@ -171,22 +269,87 @@ export function isCodingVerifyCall(
   return cmds.some((cmd) => looksLikeVerifyCommand(cmd, opts));
 }
 
-/** Mutate clears verify; a later test/push in the same turn restores it. */
+/** True for a test/lint/typecheck run (not a push or PR, which the test gate covers). */
+export function isCodingTestRunCall(
+  name: string,
+  args?: Record<string, unknown>,
+  opts?: CodingVerifyOptions,
+): boolean {
+  return isCodingVerifyCall(name, args, opts) && !VERIFY_TOOLS.has(catalogName(name));
+}
+
+export interface CodingVerifyFlags {
+  mutated: boolean;
+  verified: boolean;
+  /** The last test/lint/typecheck run this turn failed, and nothing was edited after it. */
+  verifyFailed: boolean;
+}
+
+/**
+ * Mutate clears verify; a later test/push in the same turn restores it. `verifyFailed`
+ * follows the result of the last test run: red until a later run passes or the agent edits
+ * again (the edit re-arms the plain verify nudge instead).
+ */
 export function foldCodingVerifyFlags(
   calls: Array<CodingLoopToolCall>,
-  prior: { mutated?: boolean; verified?: boolean } = {},
+  prior: { mutated?: boolean; verified?: boolean; verifyFailed?: boolean } = {},
   opts?: CodingVerifyOptions,
-): { mutated: boolean; verified: boolean } {
+): CodingVerifyFlags {
   let mutated = Boolean(prior.mutated);
   let verified = Boolean(prior.verified);
+  let verifyFailed = Boolean(prior.verifyFailed);
   for (const call of calls) {
     if (isCodingMutateTool(call.name) && !isScratchCodingMutate(call)) {
       mutated = true;
-      if (!isDeleteOnlyCodingMutate(call)) verified = false;
+      if (!isDeleteOnlyCodingMutate(call)) {
+        verified = false;
+        verifyFailed = false;
+      }
     }
-    if (isCodingVerifyCall(call.name, call.arguments, opts)) verified = true;
+    if (isCodingVerifyCall(call.name, call.arguments, opts)) {
+      verified = true;
+      if (isCodingTestRunCall(call.name, call.arguments, opts)) {
+        verifyFailed = Boolean(call.error?.trim());
+      }
+    }
   }
-  return { mutated, verified };
+  return { mutated, verified, verifyFailed };
+}
+
+/** Verify flags across the whole turn (every tool call since the last user message). */
+export function codingTurnVerifyFlags(
+  messages: CodingLoopMessage[],
+  opts?: CodingVerifyOptions,
+): CodingVerifyFlags {
+  return foldCodingVerifyFlags(
+    sliceAfterLastUser(messages).flatMap((message) => message.toolCalls ?? []),
+    {},
+    opts,
+  );
+}
+
+export const MAX_RED_VERIFY_NUDGES = 2;
+
+export const RED_VERIFY_NUDGE =
+  "Your last test/lint/typecheck run failed and you have not made it pass. Do not stop or claim the work is done while it is red. Read the FAIL lines, apply a focused fix, and re-run the same command. If the failure is unrelated to your change, say exactly which test fails and show it also fails without your edits (for example with git stash, re-run, git stash pop), then stop.";
+
+/** The agent is about to stop with failing tests and no edit since: push back, bounded. */
+export function shouldNudgeRedVerify(obs: {
+  isCoding?: boolean;
+  verified?: boolean;
+  verifyFailed?: boolean;
+  nudges: number;
+  planTurn?: boolean;
+  stopped?: boolean;
+}): boolean {
+  return (
+    Boolean(obs.isCoding) &&
+    Boolean(obs.verified) &&
+    Boolean(obs.verifyFailed) &&
+    !obs.planTurn &&
+    !obs.stopped &&
+    obs.nudges < MAX_RED_VERIFY_NUDGES
+  );
 }
 
 export function shouldNudgeSearchWander(obs: {

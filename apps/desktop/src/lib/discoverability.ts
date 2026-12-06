@@ -10,6 +10,7 @@ import { comparePeer, lastUserPrompt, setupHasRemainingTodos, setupTodos } from 
 import type { UiSection } from "@/state/store";
 import type { SettingsTab } from "@/lib/settingsNav";
 import type { PaletteGroup, PaletteItem } from "@/lib/palette";
+import { latestTurnOutcome, turnTestsLabel } from "@/lib/turnOutcome";
 
 /** Surfaces that are easy to miss — shown on Agents empty. */
 export type ExploreSurface = {
@@ -398,6 +399,18 @@ export function orderPaletteForBrowse(
 
 export type ChatNudgeId = "compare" | "automation" | "ide";
 
+/**
+ * The latest turn went wrong: the session ended in an error, or the tests it ran
+ * failed. That is when trying the same prompt on another model is worth a nudge.
+ */
+export function lastTurnFailed(
+  session: Pick<AgentSession, "messages" | "status" | "checkpoint" | "checkpoints">,
+): boolean {
+  if (session.status === "error") return true;
+  const outcome = latestTurnOutcome(session);
+  return Boolean(outcome && turnTestsLabel(outcome.tests)?.ok === false);
+}
+
 export function chatNudgeForSession(input: {
   session: AgentSession;
   sessions: AgentSession[];
@@ -409,10 +422,9 @@ export function chatNudgeForSession(input: {
   const dismissed =
     typeof dismissedCheck === "function" ? dismissedCheck : (id: string) => dismissedCheck.has(id);
 
-  const assistantTurns = session.messages.filter((m) => m.role === "assistant").length;
-  if (assistantTurns < 2) return null;
-
+  // The header already has Compare; only nudge when the last turn failed.
   if (
+    lastTurnFailed(session) &&
     !dismissed("compare") &&
     lastUserPrompt(session.messages) &&
     !comparePeer(session, input.sessions) &&
@@ -420,7 +432,7 @@ export function chatNudgeForSession(input: {
   ) {
     return {
       id: "compare",
-      text: "Try the same prompt on another model.",
+      text: "That turn didn't land. Try the same prompt on another model.",
       actionLabel: "Compare",
     };
   }

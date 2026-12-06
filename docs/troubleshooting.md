@@ -18,6 +18,12 @@ npm run dev:server
 
 Point the CLI at a non-default bind with `--api` or `LOCUS_URL` (not `--url` — that flag is for repo/worker URLs).
 
+## A run failed and it might be Locus
+
+Select **Fix in Locus** beside the failed agent's error, or type `/fix-locus` (optionally followed by what you saw or expected) in its composer. Locus starts a new Host agent, **Fix Locus: …**, on its own git worktree of the Locus source with the failure's error, failed tool calls, last messages, and trace. It decides first whether the cause is a Locus bug. If it is, it adds a failing test, fixes it, and runs the tests; review and merge the branch like any worktree agent, or open a PR. If it is not (a missing key, Docker not running, a provider outage, your repository), it stops and tells you what to change.
+
+Source used, in order: `LOCUS_SOURCE_DIR`, the checkout Locus runs from (`npm run dev`), else a clone of the GitHub repository in `~/.locus/locus-source` that is fetched to the default branch each time. The installed app clones as the GitHub account in **Settings → Git**, so connect one that can read the Locus repository first if it is private; without one, Fix in Locus says so. The worktree installs dependencies with `npm ci`, which needs Node.js 22+ and npm on this machine. Without them the fixer still makes the fix but cannot run the tests, and says so. "Docker is not running" errors do not offer the button; they already have their own callout.
+
 ## Chat replies with “I heard: …”
 
 No usable provider key is configured. Local servers (Ollama, loopback OpenCode) do not need a key but must be **enabled** in Settings → Providers. See [quickstart-ollama.md](quickstart-ollama.md).
@@ -40,7 +46,7 @@ The composer queue holds 32 prompts (configurable in Settings → Advanced). Sen
 
 ## Image tag `locus/agent:0.1`
 
-The runtime tag stays `locus/agent:0.1` so existing guests keep working. `npm run images` also tags `locus/agent:0.30.0`. Rebuild after Dockerfile changes.
+The runtime tag stays `locus/agent:0.1` so existing guests keep working. `npm run images` also tags `locus/agent:0.33.0`. Rebuild after Dockerfile changes.
 
 ## Worker VNC is blank
 
