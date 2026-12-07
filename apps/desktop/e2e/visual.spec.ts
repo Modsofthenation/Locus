@@ -269,7 +269,7 @@ test.describe("visual regression", () => {
 
     await page.getByTestId("theme-filter-generated").click();
     await page.getByText("Import and export theme packs", { exact: true }).click();
-    await page.getByLabel("Or paste theme JSON").fill(
+    await page.getByLabel("Or paste a theme").fill(
       JSON.stringify({
         format: "locus-theme-pack",
         version: 1,
