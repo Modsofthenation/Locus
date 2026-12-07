@@ -1,7 +1,14 @@
 import type { WorkerBoardRow, WorkerRanking, WorkerVerification } from "@locus/shared";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
-import { compareCostLabel, compareTestsLabel, orderByRank, rankById } from "@/lib/workerCompare";
+import {
+  compareCostLabel,
+  compareRecordLabel,
+  compareTestsLabel,
+  compareTimeLabel,
+  orderByRank,
+  rankById,
+} from "@/lib/workerCompare";
 import { DiffBlock } from "./WorkerDiff";
 import { verdictLabel, verdictTone } from "@/lib/riskGate";
 
@@ -31,6 +38,16 @@ export function WorkersCompare(props: {
   const ranks = rankById(ranking);
   const rows = orderByRank(props.rows, ranking);
   const anyRunning = props.rows.some((row) => row.status === "running");
+  const autoRanked = useRef(false);
+  const canAutoRank = props.rows.length >= 2 && !anyRunning;
+
+  // Rank once on its own when every attempt has stopped, so the evidence is waiting.
+  useEffect(() => {
+    if (!canAutoRank || autoRanked.current) return;
+    autoRanked.current = true;
+    void rank();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per open
+  }, [canAutoRank]);
 
   async function verify() {
     setVerifying(true);
@@ -150,8 +167,18 @@ export function WorkersCompare(props: {
                 <dd className={`workers-compare-tests is-${tests.tone}`} title={row.testCommand}>
                   {tests.text}
                 </dd>
+                <dt>Time</dt>
+                <dd>{compareTimeLabel(row)}</dd>
                 <dt>Cost</dt>
                 <dd>{compareCostLabel(row)}</dd>
+                {compareRecordLabel(row) ? (
+                  <>
+                    <dt>Record</dt>
+                    <dd title="Earlier races on this checkout, for this provider and model">
+                      {compareRecordLabel(row)}
+                    </dd>
+                  </>
+                ) : null}
                 {row.verdict ? (
                   <>
                     <dt>Review</dt>

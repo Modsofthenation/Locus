@@ -67,6 +67,7 @@ import {
   parseBootHistory,
 } from "@locus/shared";
 import { replaceFile } from "./atomic.js";
+import { markFirstRunAt } from "./firstRun.js";
 import { recoverMasterKeyRotation, rotateMasterKey, type RotateResult } from "./vaultRotate.js";
 import {
   assertWipeableDataDir,
@@ -248,6 +249,7 @@ export class JsonStore {
     await this.migrateLegacySessions();
     if (!(await this.exists(this.configPath))) {
       await this.saveConfig(defaultConfig(this.dataDir));
+      await markFirstRunAt(this.dataDir, "installedAt");
     }
     if (!(await this.exists(this.vmsPath))) {
       await atomicWrite(this.vmsPath, "[]");
@@ -382,6 +384,7 @@ export class JsonStore {
       setupCompleted: Boolean(raw.setupCompleted),
       editorFontSize: editorFontSize(raw.editorFontSize),
       formatOnSave: parseFormatOnSave(raw.formatOnSave),
+      labs: typeof raw.labs === "boolean" ? raw.labs : undefined,
       showMinimap: parseShowMinimap(raw.showMinimap),
       diffLayout: parseDiffLayout(raw.diffLayout),
       chatDensity: parseChatDensity(raw.chatDensity),

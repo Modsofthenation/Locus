@@ -188,6 +188,8 @@ export function AppearanceSettings(props: {
   workspaces?: ThemeWorkspace[];
   onThemePreferences?: (preferences: ThemePreferencesValue) => void;
   productMode?: ProductMode;
+  /** Swarm is a Labs mode: listed only when Labs is on, or while it is the current mode. */
+  showSwarm?: boolean;
   chatDensity?: ChatDensity;
   editorFontSize: number;
   formatOnSave: boolean;
@@ -490,7 +492,9 @@ export function AppearanceSettings(props: {
             role="radiogroup"
             aria-labelledby="product-mode-label"
           >
-            {PRODUCT_MODE_OPTIONS.map((row) => (
+            {PRODUCT_MODE_OPTIONS.filter(
+              (row) => row.id !== "swarm" || props.showSwarm !== false || productMode === "swarm",
+            ).map((row) => (
               <button
                 type="button"
                 key={row.id}

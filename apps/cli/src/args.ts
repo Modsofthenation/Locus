@@ -53,6 +53,7 @@ const BOOLEAN_FLAGS = new Set([
   "no-traces",
   "no-metrics",
   "keep-home",
+  "keep-running",
 ]);
 
 const VALUE_FLAGS = new Set([

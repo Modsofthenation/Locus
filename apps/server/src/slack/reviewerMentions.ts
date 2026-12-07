@@ -21,6 +21,7 @@ import {
   slackMentionPulls,
   slackMentionsReviewer,
   slackPostStopped,
+  slackReviewerPausedUntil,
   slackReviewerQuestion,
   slackReviewerRequesterAllowed,
   slackReviewPullLabel,
@@ -39,6 +40,7 @@ import {
 } from "./reviewerState.js";
 import { canonicalPullUrl, isHumanReply, reviewerMentionIds } from "./reviewerHelpers.js";
 import { requestOptionsFor } from "./reviewerRepoContext.js";
+import { handleReviewerCommand, pausedReply } from "./reviewerCommands.js";
 
 /** A thread reply Socket Mode reported. */
 export interface MentionPoke {
@@ -57,7 +59,8 @@ export const MENTION_NO_PR_REPLY =
 
 /** The reply to a tag the reviewer can't act on: what it can do, given what is switched on. */
 export function mentionHelpReply(
-  reviewer: Pick<SlackReviewer, "answerQuestions" | "rereviewOnThreadReply">,
+  reviewer: Pick<SlackReviewer, "answerQuestions" | "rereviewOnThreadReply"> &
+    Partial<Pick<SlackReviewer, "slackCommands">>,
   opts: { pr?: boolean } = {},
 ): string {
   const lines = [
@@ -71,6 +74,11 @@ export function mentionHelpReply(
   if (opts.pr && !reviewer.answerQuestions) {
     lines.push("_Answering questions is switched off for this reviewer._");
   }
+  lines.push(
+    reviewer.slackCommands && reviewer.slackCommands !== "off"
+      ? "Tag me with `help` for every command, including how to change my settings (`quieter`, `pause`, `skip <glob>`, `impact off`…)."
+      : "Tag me with `help` for every command.",
+  );
   return lines.join("\n");
 }
 
@@ -121,7 +129,8 @@ export async function scanMentions(
   pokes: Iterable<MentionPoke>,
   handled: Set<string>,
 ): Promise<boolean> {
-  if (!reviewer.reviewOnMention || !reviewer.channelId) return false;
+  // Settings commands are read even with `slackCommands` off: `help` always answers.
+  if (!reviewer.channelId) return false;
   const mentionIds = reviewerMentionIds(config, reviewer);
   if (!mentionIds.length) return false;
   const rs = reviewerStateFor(state, reviewer);
@@ -145,6 +154,19 @@ export async function scanMentions(
     remember(handled, key);
     if (!isHumanReply(request) || ctx.ownPosts.has(request.ts)) continue;
     if (!slackMentionsReviewer(request.text, mentionIds)) continue;
+    // "@Locus quieter": a settings command, before anything reads it as a request or question.
+    if (
+      await handleReviewerCommand(ctx, reviewer, rs, {
+        message: request,
+        replyTs: poke.threadTs,
+        threadTs: poke.threadTs,
+        mentionIds,
+      })
+    ) {
+      dirty = true;
+      continue;
+    }
+    if (!reviewer.reviewOnMention) continue;
     const record = (outcome: SlackMentionOutcome, prs?: ParsedPullUrl[]) => {
       recordMention(ctx, rs, {
         channelId: reviewer.channelId,
@@ -171,6 +193,12 @@ export async function scanMentions(
       if (!pulls.length) {
         await ctx.postInThread(reviewer, poke.threadTs, MENTION_NO_PR_REPLY);
         record("no-pr");
+        continue;
+      }
+      const paused = slackReviewerPausedUntil(reviewer, ctx.now());
+      if (paused !== undefined) {
+        await ctx.postInThread(reviewer, poke.threadTs, pausedReply(reviewer, paused, mentionIds));
+        record("paused", pulls);
         continue;
       }
       const options = requestOptionsFor(reviewer, request.text);

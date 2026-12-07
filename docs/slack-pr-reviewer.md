@@ -1,4 +1,6 @@
-# Slack PR reviewer
+# Slack PR reviewer (reference)
+
+> **New here?** Start with [Set up a Slack reviewer in 5 minutes](slack-reviewer-quickstart.md). To run your team's reviewer on an always-on server instead of a laptop, see [slack-reviewer-hosting.md](slack-reviewer-hosting.md). This page is the full reference.
 
 Point a reviewer at a Slack channel. When someone posts a pull request link there, Locus reviews it and reports in that message's thread (it can also find new PRs on its own, see [Reviews without a Slack post](#reviews-without-a-slack-post)):
 
@@ -19,7 +21,19 @@ bob     won't fix #3
 
 The review also lands on the PR as a forge review with inline comments, numbered the same way (`#1 · major`). Small fixes come as one-click suggestions.
 
-Source: `packages/shared/src/models/slackReviewer.ts` (the public entry point; it re-exports the pure helpers from `slackReviewerConfig.ts` (config, defaults, parsing), `slackReviewRequests.ts` (runs, link detection, thread requests, repo and requester gates), `slackReviewDiff.ts` (globs, diff compaction, large PRs in parts), `slackReviewPrompt.ts` (system prompt, user message, guidelines and other context), `slackReviewResult.ts` (result parsing and settling), `slackReviewFormat.ts` (Slack and forge text, status templates) and `slackReviewNotes.ts` (repo notes, REVIEW.md conventions, dismissals on the PR) beside it), `slackReviewerEffective.ts` beside it (pure: per-repo settings, `.locus/review.yml`, request options), `apps/server/src/slack/slackReviewer.ts` (`SlackReviewerService`: polling, queue, Slack posts), beside it in `apps/server/src/slack/`: `reviewPipeline.ts` (the review itself as named stages: gates and settings, then `reviewPipelinePlan.ts` (context, diff plan, user message), `reviewPipelineModel.ts` (clone, analyzers, model passes, settling and verification) and `reviewPipelinePost.ts` (forge review, final reply, reactions)), `reviewRun.ts` (the state a review carries between stages, and `finishReview` bookkeeping), `reviewerScan.ts` (reading the channel), `reviewerRepoNotes.ts` (remembered dismissals and fixes, Propose as REVIEW.md), `reviewerState.ts` (state file shapes and limits), `reviewModel.ts` (model call, tool loop, cost cap, verification), `reviewerThreads.ts` (thread watching, dismissals, votes), `reviewerAutoReview.ts` (`autoReview` and "@locus review" PR comments), `reviewerMentions.ts` (tags outside a watched thread, and the mentions log), `reviewerAnswer.ts` (thread questions), `reviewerHelpers.ts` (provider picks, message filters, forge reads), `reviewerRepoContext.ts` (`.locus/review.yml`, nested guidelines, linked repo prompt, request options), `reviewerDeps.ts` (service deps and context), `reviewCheckout.ts` (the clone and its read-only tools), `reviewSpecialists.ts` ([specialist passes](#specialist-passes)), `reviewTriage.ts` ([risk, walkthrough and test plan](#risk-walkthrough-and-test-plan)), `reviewerSuggest.ts` ([suggested reviewers](#suggested-reviewers)), `reviewHistory.ts` (`git_log`, `git_blame`), `reviewSymbols.ts` (the symbol index) and `reviewAnalyzers.ts` (Semgrep, ast-grep). Their pure parts are `slackReviewSpecialists.ts`, `slackReviewTriage.ts` and `slackReviewOwners.ts` in `packages/shared/src/models/`; the tool definitions, prompt notes, symbol extractor and analyzer parsers are in `slackReviewTools.ts` there.
+Where the code lives: [architecture.md → Slack PR reviewer](architecture.md#slack-pr-reviewer).
+
+## Contents
+
+| If you want to… | Read |
+| --- | --- |
+| Set it up | [The Reviewers tab](#the-reviewers-tab) · [Presets](#presets) · [Preview on recent PRs](#preview-on-recent-prs) · [Configure](#configure) · [Health check](#health-check) |
+| Choose when it reviews | [Reviews without a Slack post](#reviews-without-a-slack-post) · [Review on request from the PR](#review-on-request-from-the-pr) · [Review when tagged in a thread](#review-when-tagged-in-a-thread) · [Options in the request](#options-in-the-request) · [Re-review after feedback](#re-review-after-feedback) · [Opting out and scoping](#opting-out-and-scoping) · [Polling intervals](#polling-intervals) |
+| Choose what it checks | [Checking beyond the diff](#checking-beyond-the-diff) · [Cross-repo impact](#cross-repo-impact) · [Review context](#review-context) · [Production context](#production-context) · [Secret scan](#secret-scan) · [Dependency check](#dependency-check) · [Risk, walkthrough and test plan](#risk-walkthrough-and-test-plan) · [Suggested reviewers](#suggested-reviewers) · [Specialist passes](#specialist-passes) |
+| Make findings trustworthy | [What a finding carries](#what-a-finding-carries) · [Double-checking serious findings](#double-checking-serious-findings) · [Proving findings](#proving-findings) · [Accuracy](#accuracy) · [Benchmark](#benchmark) · [Shadow mode](#shadow-mode) |
+| Tune it to your code | [Instructions per path](#instructions-per-path) · [Settings per repo](#settings-per-repo) · [Token budget](#token-budget) · [Skills](#skills) · [CLI agents](#cli-agents) |
+| Work with it in Slack | [In the thread](#in-the-thread) · [Change settings from Slack](#change-settings-from-slack) · [Digest and nudges](#digest-and-nudges) · [Reaction legend](#reaction-legend) |
+| Run and audit it | [Live logs](#live-logs) · [HTTP](#http) · [State](#state) · [Security](#security) · [How it differs from Ask Locus and subscriptions](#how-it-differs-from-ask-locus-and-subscriptions) |
 
 ## The Reviewers tab
 
@@ -41,7 +55,7 @@ An opened card has four tabs. It starts on Overview once it can run, and on Setu
 | Tab | Sections |
 | --- | --- |
 | Overview | Recent reviews (this reviewer's last 5), Health, Accuracy (with auto-tune) |
-| Setup | Name and channel, Model, Review prompt and skills, Try it, Presets |
+| Setup | Name and channel, Model, Review prompt and skills, Try it, [Preview on recent PRs](#preview-on-recent-prs) (first, until the reviewer has reviewed something), Presets |
 | Behaviour | Posting and severity, Triggers and filters, Per repo and per request, Review context, In the thread, message preview, status messages, Digest and nudges |
 | Advanced | Execution and verification, Token budget, Shadow, Benchmark, Remove reviewer |
 
@@ -208,7 +222,7 @@ Locus   🔎 New PR acme/api#12 by alice: Add token refresh
 With `reviewOnPrComment` on (off by default, Reviews → Reviewers → **Review when asked on the PR**), a PR comment that starts with `@locus review`, `locus review`, `@locus re-review` or `@locus rereview` (any case) asks for a review. Only these forms count, so other bots' `/review` commands don't trigger it.
 
 - **A PR with a watched thread** gets "💬 bob asked for a review on the PR." in that thread and a follow-up review, as if someone had replied **re-review** there: earlier findings, only the new commits, and "no new commits since `abc1234`" with no model call if nothing was pushed. Its comments are read when the thread's PR state is checked (every 10 minutes), and on every auto-review poll.
-- **`@locus fix #2`** (or `locus fix #1 and #3`, `@locus fix all`) on a PR with a watched thread starts a fix, like **fix #2** in the thread (see [Fix a finding](#fix-a-finding)), when `fixInThread` is on too. The thread gets "🔧 bob asked on the PR. Started a fix for #2 …". With `allowedRequesters` or `excludedUsers` set, the commenter's login must map through `authorSlackIds` to a Slack id those lists allow.
+- **`@locus fix #2`** (or `locus fix #1 and #3`, `@locus fix all`) on a PR with a watched thread starts a fix, like **fix #2** in the thread (see **Fix a finding** in [In the thread](#in-the-thread)), when `fixInThread` is on too. The thread gets "🔧 bob asked on the PR. Started a fix for #2 …". With `allowedRequesters` or `excludedUsers` set, the commenter's login must map through `authorSlackIds` to a Slack id those lists allow.
 - **A PR without one** is only noticed while `autoReview` polls its repo: a PR whose `updatedAt` moved since the last poll has its comments read (at most 10 PRs per poll). The reviewer posts "🔎 bob asked for a review of acme/api#12 on the PR" to its channel and reviews in that thread. Without `autoReview`, only PRs with a watched thread are checked.
 - Only comments posted after the last check count (and, the first time, after the last review or since the poller first saw the PR). Comments by the reviewer's own Git account and by bots (`…[bot]`, `…-bot`) never count.
 - The comment isn't acknowledged on the PR; the reply shows up in Slack.
@@ -230,7 +244,7 @@ alice   release checklist for 2.4
 - **Which PR.** The links in the tagging reply; if it has none, the links in the thread's first post; if that has none, the newest earlier reply with a link. With no link anywhere the reviewer replies ":mag: I couldn't find a pull request link in this thread" and stops. Several links in the chosen message are each reviewed, up to the per-message limit.
 - **Afterwards** the thread is watched like any review thread: re-review, retry, dismissals, questions and votes work, and the tagging reply itself isn't read again as a re-review. A watched thread's mentions are handled there as before, except that a question asked there while `answerQuestions` is off now gets the same short "what I can do" reply.
 - **Top-level posts.** A post in the channel that tags the reviewer with a PR link is reviewed like any posted link. One without a link gets an answer in its thread: ":mag: I couldn't find a pull request link…" for a review request, else the short "what I can do" reply. These come from the channel read, so they work without Socket Mode too.
-- **Mentions log.** Every message that tags the reviewer in its channel (top-level, unwatched thread or watched thread) is recorded with who sent it, the text, the PR and what the reviewer did: `review`, `rereview`, `answer`, `dismiss`, `stop`, `no-pr`, `help`, `limit` (past the answer limit), `not-allowed` (outside `allowedRequesters` or in `excludedUsers`; no reply) or `stopped` (the post is marked merged or declined). Reviews → Reviewers → **Mentions** lists the newest 100; `GET /api/slack/reviewers/:id/mentions` returns them.
+- **Mentions log.** Every message that tags the reviewer in its channel (top-level, unwatched thread or watched thread) is recorded with who sent it, the text, the PR and what the reviewer did: `review`, `rereview`, `answer`, `dismiss`, `stop`, `no-pr`, `help`, `limit` (past the answer limit), `not-allowed` (outside `allowedRequesters` or in `excludedUsers`; no reply), `stopped` (the post is marked merged or declined), `paused` (a review request while the reviewer is [paused](#change-settings-from-slack)) or `settings` (a [settings command](#change-settings-from-slack)). Reviews → Reviewers → **Mentions** lists the newest 100; `GET /api/slack/reviewers/:id/mentions` returns them.
 - Repo, base-branch, draft, opt-out and `allowedRequesters` filters apply as for a posted link. Only the reviewer's own channel counts.
 - **Needs Socket Mode message events** (`message.channels` / `message.groups`, or `app_mention`). Slack's channel history doesn't list thread replies, so without events a tagged reply in an unwatched thread isn't seen. Each event's text is checked for the mention first, so only tagged replies cost a `conversations.replies` call.
 
@@ -689,7 +703,7 @@ Nothing here approves or merges: each push still waits for Approve in Locus, and
 
 ### Buttons
 
-With `interactiveButtons` (on by default), the final reply carries Block Kit buttons under its text. The text is still the template's (sent as the message's `text` and in section blocks), so custom templates and notifications read as before.
+With `interactiveButtons` (on by default), the final reply carries Block Kit buttons under its text. Slack receives the rendered template and any Locus version footer in both the message's `text` and its section blocks.
 
 ```
   └ Locus  📝 Left 3 comments on acme/api#482. Token refresh can race with logout.
@@ -732,6 +746,36 @@ Settings links the PR. The notes are not forgotten automatically. The reviewer r
 Azure DevOps is not supported: the button is disabled and the endpoint answers "not supported on this forge". The reviewer doesn't recognise Azure DevOps PR links (`…/_git/<repo>/pullrequest/<n>`), so it never reviews an Azure PR from Slack and has no dismissals to propose there.
 
 The final reply starts with an @-mention of the PR author (`mentionAuthor`, on by default) when `authorSlackIds` maps their Git login to a Slack member ID. Reviews → Reviewers → **PR authors in Slack** takes one `login = U0123ABCD` per line.
+
+## Change settings from Slack
+
+People in the channel can tune the reviewer by tagging it with a command, so changing it doesn't wait for whoever installed it. The command must be the first word after a mention that starts the message (`@Locus quieter`, `@Locus: pause for 2h`); any case, and a trailing "please", "thanks", `.` or `!` is fine. Commands work wherever a tag is read: a top-level post in the channel, a reply in a thread the reviewer watches, and a reply in a thread it doesn't watch (with Socket Mode message events, as for [tags in a thread](#review-when-tagged-in-a-thread)). The reply goes in that thread (a top-level post's own thread).
+
+```
+alice   @Locus quieter
+  └ Locus  🔇 Quieter (by @alice):
+           • Severity floor: minor and up → major and up
+           • Confidence floor: any → medium and up
+           • Comments per review: 8 → 5
+           Say `@Locus undo` to revert.
+```
+
+| Command | Does |
+| --- | --- |
+| `help` | Lists everything the reviewer understands, given what is switched on for it: how to ask for a review (a posted link, `@Locus review <PR link>`, `@locus review` on the PR with `reviewOnPrComment`), the replies it reads in a thread it reviewed (`re-review`, `retry`, `won't fix #2` and the other dismissals, `#2 👍` / `#2 👎`, `fix #2`, questions with `answerQuestions`, `stop watching`), these settings commands and who may use them. It answers even with `slackCommands` off, and then says settings can only be changed in Locus. |
+| `settings` (or `status`) | One short summary: severity and confidence floors, comments per review, repos, skipped paths, paused or not, the [preset](#presets) it matches (if any), and whether it reviews new PRs on its own, double-checks findings, answers questions and posts the weekly impact post. |
+| `quieter` / `louder` | One step along `nit` → `minor` → `major` → `blocker` for `minSeverity`. Going quieter, `minConfidence` rises to at least the step's (`low`, `low`, `medium`, `high`) and `maxComments` drops to at most its (12, 8, 5, 3); going louder they never get stricter, and `maxComments` rises to at least the step's. At either end it says it can't go further. |
+| `pause`, `pause for 2h`, `pause till Monday`, `pause until tomorrow 2pm`, `pause until 2026-12-24` / `resume` | Sets or clears `pausedUntil`. Durations take `m`, `h`, `d`, `w` (and the words), "an hour", "half an hour", "1h 30m". A day with no time means 09:00 that day in this computer's time zone ("till Monday" on a Monday is next Monday); a time with no day is the next such time; dates are `2026-12-24`, `2026-12-24 15:00`, `Dec 24` or `24 December`. `pause` alone, or "until resume", pauses until someone says `resume`, at most 14 days. Longer than 14 days, or a time already past, is refused with how to write it. |
+| `skip <glob>` / `unskip <glob>` | Adds globs to, or removes them from, `ignorePaths` (up to 5 per command, separated by spaces, commas or "and"; `` `code` `` and Slack's auto-links are unwrapped). A glob is relative to the repo root, at most 200 characters of letters, digits and `_ - . / * ? @ + ~ =`, without `..` or a leading `/`, and must not match every file (`**` is refused with a hint to pause instead). `ignorePaths` holds at most 100. The built-in lockfile and generated-file globs are always skipped and can't be unskipped. |
+| `impact on` / `impact off` | Turns the [weekly impact post](#digest-and-nudges) (`impactReport.enabled`) on or off, keeping its day and time. Also `impact post off`, `weekly impact on`. A bare `impact` gets a reply saying how to write it. |
+| `undo` | Reverts the newest change made from Slack that isn't undone yet; saying it again walks further back (the last 20 are kept). If a setting it would restore was changed since (in Locus or by another command), it says so and changes nothing. |
+
+- **Not a command.** Only these words count, and only when the rest of the message fits the command. "@Locus should we skip tests here?", "@Locus skip this PR", "@Locus pause the review", "@Locus status of this PR" and anything ending in `?` (except `help?` and `status?`) aren't commands: they go to the usual [tag](#review-when-tagged-in-a-thread) and [thread](#in-the-thread) handling, so a question is still answered and a review request still reviews. A command is never read as a re-review, dismissal, fix, vote or question. A command word with arguments it can't use (`skip **`, `pause for a bit`) gets a short reply saying how to write it.
+- **Who may change settings** (`slackCommands`, Reviews → Reviewers → Triggers and filters → **Who can change settings from Slack**). `requesters` (the default for new reviewers): people `allowedRequesters` and `excludedUsers` let ask for a review, so everyone in the channel when `allowedRequesters` is empty. `everyone`: anyone in the channel. `off` (the default for reviewers saved before this existed): nobody, and a command word is an ordinary tag. `help` and `settings` only read, so anyone may use them unless this is `off`. Someone who may not change settings is ignored without a reply, like a review request from them, and logged as `not-allowed` under **Mentions**.
+- **While paused.** A PR link posted in the channel (to a repo in `repos`), or a tag asking for a review in an unwatched thread, gets ":double_vertical_bar: Reviews are paused until …" in its thread and no review. `autoReview` neither posts nor reviews PRs opened or marked ready during the pause, and doesn't pick them up after it. Watched review threads keep working (re-review, retry, questions, fixes, dismissals, votes), as do `@locus review` comments on a PR, the digest and nudges: those are people already in a conversation. The pause ends at `pausedUntil` with no message, or at `resume`. The reviewer card shows **Paused until …** with **Resume** in place of **Watching**, and the [health check](#health-check) warns.
+- **Saved like Settings.** A change is written through the Config save path (the same merge and checks as `PUT /api/config`), so a reviewer field that managed policy locks (`slackReviewers` or `slackReviewers.<field>` in the policy's locked list) is refused with a polite reply, and the card picks the change up at its next refresh (every 30 seconds while open) so a later save from the card doesn't put the old value back. A save that fails is reported in the thread.
+- **Logged.** Each change is kept in the reviewer's state (`slackChanges`, newest first, at most 20) with who, when, the message, and every changed field before and after, and `undo` marks the change it reverts. Reviews → Reviewers → a reviewer → Overview → **Changed from Slack** lists them, and `GET /api/slack/reviewers/runs` returns them as `slackChanges` per reviewer. Every command is also in **Mentions** as **Settings command**.
+- No model call. Parsing and planning are pure functions in `packages/shared/src/models/slackReviewerCommands.ts` (`parseSlackReviewerCommand`, `planSlackReviewerCommand`); the server side is `apps/server/src/slack/reviewerCommands.ts`.
 
 ## Accuracy
 
@@ -855,7 +899,7 @@ The server keeps the last 300 calls in memory only; nothing is saved and a resta
 
 ## Digest and nudges
 
-Two optional reminders, both off by default and both without a model call.
+Two optional reminders, both off by default, and a weekly impact post, all without a model call.
 
 **Daily digest** (`digest`). Once a day, at `time` in this computer's time zone (`"HH:MM"`, default `09:00`), Monday to Friday unless `weekdaysOnly` is off, the reviewer posts one top-level message in its channel listing the open PRs it knows about. The first poll at or after that time posts it; if Locus was off then, it posts at the next poll that day. Each line has the PR link and title, the author, how long it has been open, the last review's outcome, the open findings of that review (dismissed ones left out) and who it is waiting on:
 
@@ -882,7 +926,27 @@ Two optional reminders, both off by default and both without a model call.
 
 The author is mentioned only with `mentionAuthor` on and their Git login mapped in `authorSlackIds`; otherwise there is no mention. Each nudge resets the clock, and a PR gets at most `maxPerPr` (default 2, 1–10). Threads stop being watched a week after the last review, and then get no nudges either. Nudge checks run at most every 10 minutes per reviewer, read at most 5 PRs per check, and read the same PR at most once an hour.
 
-Both run after the channel, thread and `autoReview` polls, never during a manual **Run now**, and not while Slack is rate-limiting the reviewers (they wait for the backoff like every other poll).
+**Weekly impact post** (`impactReport`: `enabled`, `weekday` 0–6 with 0 for Sunday, default 5 for Friday, and `time` `"HH:MM"`, default `16:00`). People in the channel can turn it off or on with `@Locus impact off` / `@Locus impact on` (see [Change settings from Slack](#change-settings-from-slack)). Once per ISO week (Monday to Sunday), at the first poll at or after `time` on `weekday` in this computer's time zone, the reviewer posts what it did for the team in the last 7 days. If Locus was off then, it posts at the next poll before the week ends. It is off for reviewers saved before it existed and on for reviewers made with **Add reviewer**. No model call and no forge read: every number comes from the reviewer's state, and a line whose numbers aren't known is left out.
+
+```
+:bar_chart: *Review impact this week* · acme/api, acme/web
+• 12 reviews (↑3) · 9 PRs · 1 failed
+• Caught 1 blocker, 4 majors, 6 minor/nit · 3 fixed before merge
+• Precision 82% (↑5) · 2 dismissed as false positives · 👍 31 / 👎 4
+• ~$3.10 spent
+Top catch: acme/api#482 Token refresh can race with logout. (blocker, fixed)
+```
+
+- **Reviews, failed, findings by severity, fixed, false positives, precision, 👍 / 👎, spend**: the [accuracy ledger](#accuracy) over the last 7 UTC days (today included), summed the same way as the Reviewers tab's 30-day tiles. "Fixed before merge" is findings a follow-up review found fixed; precision is the same upper bound (1 − false-positive dismissals ÷ findings posted); 👍 / 👎 are the votes on final replies counted that week. The spend line appears only when a run had a known price.
+- **Week over week**: the change in reviews and in precision (percentage points) against the 7 days before, shown only when that week had reviews or findings.
+- **PRs and repos**: PRs whose last review ran to the end that week, from the reviewed PRs and the saved recent runs; a lower bound. The heading names up to 3 repos, most reviewed first, then "+N".
+- **Top catch**: the most serious blocker or major from the week's saved recent runs, not dismissed since, one a follow-up found fixed first (with `learnFromFixes`, which remembers fixes), then the newest. "fixed" shows only when a remembered fix matches it.
+- Nothing is posted when no review ran to the end in the last 7 days. The week still counts as done.
+- Like the digest, the post carries the reviewer's message metadata and is remembered as its own (`impactReport.lastWeek` and `impactReport.lastTs` in the state file), so the channel scan never takes its PR link for a request.
+
+**Send impact post now** in Reviews → Reviewers → Digest and nudges (`POST /api/slack/reviewers/:id/impact`) posts it at once, whatever the day. It doesn't count as the week's post.
+
+All three run after the channel, thread and `autoReview` polls, never during a manual **Run now**, and not while Slack is rate-limiting the reviewers (they wait for the backoff like every other poll).
 
 ## Presets
 
@@ -894,6 +958,23 @@ Reviews → Reviewers → **Presets** applies a set of settings in one go. Pick 
 | `strict-security` | Appends a security checklist to the prompt (once; applying again doesn't repeat it), `minSeverity: minor`, `minConfidence: low`, removes `security` from `skipCategories`, `cloneRepo` on, `verifyFindings` on with `verifyScope: all`, `specialistPasses` on with the `security` pass added to the passes already chosen (only `security` when passes were off). |
 | `budget` | `cloneRepo` off, `verifyScope: serious` with `verifyToolRounds: 0`, `maxCostUsd` $0.25 (or the current cap if lower), `maxDiffChars` at most 24,000, `maxOutputTokens` at most 1,536, `maxComments` at most 6, `unlimitedTokens`, `splitLargePrs`, `ciLogs`, `specialistPasses` and `crossRepoImpact` off, `answerToolRounds: 0`. Never raises a limit already lower. |
 | `thorough` | `cloneRepo` on, `maxToolRounds` at least 24, `verifyFindings` on with `verifyScope: uncertain` and `verifyToolRounds` at least 6, `maxDiffChars` at least 96,000, `maxOutputTokens` at least 4,096, `maxComments` at least 12, `splitLargePrs`, `specialistPasses` and `crossRepoImpact` on. Never lowers a limit already higher. |
+
+**New reviewers start on `low-noise`.** **Add reviewer** creates the reviewer with the `low-noise` values above, so its first week stays quiet; loosen them on the card once you trust it. Starting from another preset applies that one instead (to the plain defaults, not on top of `low-noise`). Reviewers already saved keep their settings: the defaults for a missing setting when a saved reviewer is read (`minSeverity: minor` and so on) haven't changed. Source: `newSlackReviewer` in `packages/shared/src/models/slackReviewerConfig.ts`.
+
+## Preview on recent PRs
+
+Before turning a reviewer on, see what it would have said on your own code. Reviews → Reviewers → Setup → **Preview on recent PRs** (shown first on a reviewer that hasn't reviewed anything yet):
+
+1. **Pick repos.** The reviewer's exact `repos` (patterns with `*` left out) are offered and picked; type another `owner/repo` or repo URL. At most 3.
+2. **How many.** The newest merged PRs across those repos (default 5, 1–10), as the forge lists them.
+3. **Cost.** Before you start, the card shows an estimate: the average cost of this reviewer's recent reviews once it has 3 with a cost, otherwise the model's price over the diff limit (at most 40,000 characters), the prompt and the reply limit, doubled with a checkout and +25% when findings are double-checked, and never above the reviewer's `maxCostUsd`. It's rough. **Stop at $** (prefilled at about twice the estimate) stops starting reviews once the preview's spend reaches it. A preview won't start when the daily spend or token cap (Settings → Advanced → Budgets) is already reached, and stops when one is reached part-way.
+4. **Run.** The card shows progress (PRs read, then reviews done) and **Cancel** stops it; a review already running finishes.
+
+Each PR is reviewed as a pinned dry run on the reviewer's saved settings, exactly like a [benchmark](#benchmark) case: at the commit people first left inline comments on, or at the merged head when nobody did, with the same context and without the PR's comments or CI. Nothing is posted to Slack or the PR, and nothing goes to Recent reviews, stats or the Accuracy ledger; tokens go to the daily spend ledger under the reviewer. PRs that can't be read or diffed (or a forge without review history, see the benchmark's limits) are listed as left out.
+
+The report lists each PR's findings and a line such as "Would have flagged 7 issues on 5 PRs; 3 match things people later commented on or fixed". A finding matches when it is within 5 lines of a human inline comment, a later fix or a later bug, as benchmark scoring counts them. Then **Turn it on** enables the reviewer (or takes you to the channel or model it still needs).
+
+Only the latest preview is kept (`<dataDir>/slack-reviewers/benchmarks/<reviewer>/preview.json`); it doesn't appear in Benchmark. `GET /api/slack/reviewers/:id/preview` returns `{ preview, estimate }`; `POST` the same path with `{ repos, count?, maxUsd? }` starts one (409 while one runs or at the daily cap) and `POST …/preview/cancel` stops it. Source: `startPreview` in `apps/server/src/slack/reviewBenchmark.ts`, `summarizeSlackReviewPreview` and `estimateSlackReviewPreviewUsd` in `packages/shared/src/models/slackReviewPreview.ts`, and `SlackReviewerRecentPreview.tsx` in the desktop settings.
 
 ## Health check
 
@@ -917,6 +998,8 @@ Reviews → Reviewers → **Health** → **Run check** (`GET /api/slack/reviewer
 | `analyzer-semgrep`, `analyzer-ast-grep` | A configured analyzer isn't on the server's `PATH`, or the ast-grep rules folder doesn't exist (warn). Only shown when `analyzers` is set. |
 | `forge-mode` | `forgeMode` is `verdict`, so the reviewer approves PRs (warn). |
 | `budgets` | No daily spend cap and no per-review cost cap (warn). |
+| `paused` | The reviewer is [paused from Slack](#change-settings-from-slack) until a time still ahead (warn), with how to resume. Only shown while paused. |
+| `hosted-elsewhere` | The reviewer was exported to another machine with `locus reviewers export` (warn), so this copy stays quiet even if it is turned on again; worded more strongly when it is. Import it back to move it. See [slack-reviewer-hosting.md](slack-reviewer-hosting.md). |
 | `production-context` | A note (`ok`, never a warning) when [production context](#production-context) is on but there is no Sentry or incident.io account to read. |
 | `accuracy-watch` | The [accuracy watch](#accuracy-watch) is on but the reviewer has no benchmark cases, so every run is skipped (warn). Only shown with the watch on. |
 | `fix-loop` | [Fix until clean](#fix-until-clean) is on but `fixInThread` is off, so no loop starts (warn); or `requireProof` is on but `proveFindings` is off or the reviewer uses a CLI agent, so no finding has a test and the re-review decides alone (warn). Only shown with the loop on. |
@@ -1056,6 +1139,8 @@ You can also add `slackReviewers` to `~/.locus/config.json` or send it with `PUT
       "suggestReviewers": "names",
       "digest": { "enabled": false, "time": "09:00", "weekdaysOnly": true },
       "staleNudge": { "enabled": false, "afterHours": 48, "maxPerPr": 2 },
+      "impactReport": { "enabled": false, "weekday": 5, "time": "16:00" },
+      "slackCommands": "requesters",
       "status": {
         "started": ":eyes: On it: {pr} by {author}. `{model}`, {files}, ~{tokens} tokens."
       }
@@ -1071,6 +1156,7 @@ A reviewer with an empty `channelId` is kept as a draft and never polled. Everyt
 | `prompt` | Your review instructions, appended to the fixed contract. Use it for house rules, stack-specific risks, and what to ignore. Name a skill as `/name` to send it with every review (see [Skills](#skills)). |
 | `providerId`, `model` | Empty means the Slack account's default provider/model, then the first enabled API provider with a key. A CLI agent runs only when it is the reviewer's provider or the Slack default, never as that last fallback. A CLI agent with no model runs on its own default. Cursor Cloud can't run reviews. |
 | `postAs` | `bot` (Locus app, needs bot `chat:write`) or `user` (posts as you). |
+| `includeLocusVersion` | Adds a footer such as `Locus v0.34.0` to Slack messages from this reviewer. Off by default. In the reviewer’s **Posting and severity** section, turn on **Include Locus version in Slack messages**. |
 | `forgeMode` | `comment`: always a COMMENT review. `verdict`: APPROVE when there is no blocker or major finding, REQUEST_CHANGES when there is. `none`: Slack only. |
 | `minSeverity` | `blocker`, `major`, `minor` or `nit`. Findings below this level are dropped before posting. |
 | `minConfidence` | `low` (keep all), `medium` or `high`. Findings the model is less sure of are dropped before posting; a blocker never is. Settings → Posting and severity → **Model confidence**. See [What a finding carries](#what-a-finding-carries). |
@@ -1125,6 +1211,9 @@ A reviewer with an empty `channelId` is kept as a draft and never polled. Everyt
 | `fixLoop` | `{ "enabled", "maxRounds", "requireProof", "waitMinutes" }`: after a fix starts, re-review the agent's push, check each picked finding and send what is still open back. `maxRounds` 1–5 (default 2, the first fix included), `requireProof` (default true: a proved finding must pass its failing test), `waitMinutes` 15–2,880 (default 240). Off by default; needs `fixInThread`. Settings → In the thread → **Fix until clean**. See [Fix until clean](#fix-until-clean). |
 | `digest` | `{ "enabled", "time", "weekdaysOnly" }`: a daily list of open PRs in the channel at `time` (`"HH:MM"`, this computer's time zone; default `09:00`), weekdays only by default. Off by default. See [Digest and nudges](#digest-and-nudges). |
 | `staleNudge` | `{ "enabled", "afterHours", "maxPerPr" }`: one reply in a review thread idle for `afterHours` (4–720, default 48), at most `maxPerPr` per PR (1–10, default 2). Off by default. See [Digest and nudges](#digest-and-nudges). |
+| `impactReport` | `{ "enabled", "weekday", "time" }`: a weekly post of what the reviewer did in the last 7 days, due from `weekday` (0–6, 0 is Sunday, default 5) at `time` (`"HH:MM"` local, default `16:00`). Off for saved reviewers, on for new ones. See [Digest and nudges](#digest-and-nudges). |
+| `slackCommands` | Who may change settings by tagging the reviewer: `requesters` (people `allowedRequesters` and `excludedUsers` let ask), `everyone` or `off`. Off for saved reviewers, `requesters` for new ones. See [Change settings from Slack](#change-settings-from-slack). |
+| `pausedUntil` | ISO time. Until then no new review starts from a channel post, an unwatched-thread tag or `autoReview`. Set by `@Locus pause`, cleared by `@Locus resume` or **Resume** on the card. Absent = not paused. |
 | `maxCostUsd` | Estimated USD at which a review stops reading the checkout and answers. `0` is no cap. Up to 100. |
 | `maxWatchedThreads` | Review threads watched per reviewer, newest first. 5–200. |
 | `reactions` | React on the original post as the review moves on. Uses the Slack user token (`reactions:write`). Which emoji is set by `reactionMap`; see [Reaction legend](#reaction-legend). |
@@ -1167,9 +1256,12 @@ A `stop` reaction on a post means it is left alone: a new post that already carr
 | POST | `/api/slack/reviewers/:id/notes/forget` | `{ "repo"?, "index"?, "fixes"?, "misses"? }`: forget one note, a repo's, or (empty body) all. With `"fixes": true` or `"misses": true` the same for remembered fixes or misses. Returns `{ removed }`. |
 | POST | `/api/slack/reviewers/:id/notes/propose` | `{ "repo": "host/owner/repo" }`: open a PR adding that repo's notes and misses to its `REVIEW.md`. Returns `{ url, number, branch, notes, misses }`. GitHub, GitLab, Bitbucket, Gitea and Forgejo; 400 with the reason otherwise. See [Promote dismissals into REVIEW.md](#promote-dismissals-into-reviewmd). |
 | POST | `/api/slack/reviewers/:id/digest` | Post the reviewer's digest now. Returns `{ posted, ts?, pulls, text?, reason? }`; `posted: false` with a `reason` when no PR is open. 400 when the reviewer isn't enabled with a channel or Slack is rate-limiting. See [Digest and nudges](#digest-and-nudges). |
+| POST | `/api/slack/reviewers/:id/impact` | Post the reviewer's weekly impact post now; it doesn't count as the week's post. Returns `{ posted, ts?, reviews, text?, reason? }`; `posted: false` with a `reason` when no review ran to the end in the last 7 days. 400 when the reviewer isn't enabled with a channel or Slack is rate-limiting. See [Digest and nudges](#digest-and-nudges). |
 | GET | `/api/slack/reviewers/:id/health` | `{ reviewerId, at, status, checks }`: the setup health check, no model call. 404 for an unknown reviewer. See [Health check](#health-check). |
 | GET | `/api/slack/reviewers/:id/accuracy-watch` | `{ settings, results, running?, changedAt?, scheduledAt? }`: the accuracy watch settings, its last 20 runs newest first (`at`, `reason` `schedule` or `change`, `status` `done`, `skipped` or `failed`, `note`, `setId`, `setName`, `runId`, `recall`, `precision`, `usd`, `drops`), the run in progress, a change waiting for its run, and when the last scheduled run started. 404 for an unknown reviewer. See [Accuracy watch](#accuracy-watch). |
 | POST | `/api/slack/reviewers/:id/review` | `{ "url": "<PR url>", "threadTs"?: "<Slack ts>", "dryRun"?: true, "fullRereview"?: true }`. Reviews now under the same rules as a channel post. `fullRereview` uses the full PR diff and bypasses the already-reviewed and new-commit checks for a live run. Progress goes to `threadTs` when given, otherwise nothing is posted to Slack. `dryRun` uses the full PR diff, posts and records nothing, ignores the head-SHA skip, drafts and opt-out labels, and returns `findings` and `summary`. |
+| GET | `/api/slack/reviewers/:id/preview` | `{ preview, estimate }`: the latest [preview on recent PRs](#preview-on-recent-prs) (or null) and the estimated cost per PR. |
+| POST | `/api/slack/reviewers/:id/preview` | `{ "repos": ["owner/repo"], "count"?: 5, "maxUsd"? }`: review the newest merged PRs (1–10) of up to 3 repos as dry runs. Returns the preview at once; 409 while one runs or at the daily cap. `POST …/preview/cancel` stops it. |
 | GET | `/api/slack/reviewers/:id/benchmarks` | `{ sets }`: each set's id, name, repo, case and expected-finding counts, and its newest run (`lastRun`) with its score. See [Benchmark](#benchmark). |
 | POST | `/api/slack/reviewers/:id/benchmarks` | `{ "name", "repo"?, "cases"? }`: a new set, empty or with cases (`{ url, baseSha, headSha, title?, expected? }`). At most 10 sets per reviewer (409 past it). |
 | POST | `/api/slack/reviewers/:id/benchmarks/build` | `{ "repo"?: "owner/repo" or URL, "count"?: 10, "urls"?: [...], "setId"?, "name"?, "tolerance"?: 5, "bugsOnly"?: false }`: add cases from merged PRs (`repo`, newest first, 1–20) or the given PR links (at most 20), into `setId` or a new set, with human comments, later fixes and later bugs as expected findings (`bugsOnly`: only PRs with later bugs). Returns `{ set, added, skipped: [{ url, reason }] }`. |
@@ -1206,7 +1298,7 @@ A reviewer can use Claude Code, Codex, Cursor CLI, Kiro or a custom CLI agent in
 
 ## State
 
-`<dataDir>/slack-reviewers/state.sqlite` stores the Slack cursor per reviewer; the head SHA, outcome, last reviewed SHA, findings and dismissed findings for each reviewed PR (the last 500); the watched threads (each with its [fix loop](#fix-until-clean), if any); the votes on final replies; the per-finding votes on each PR's last review (at most 200 per PR); the remembered dismissals and fixes per repo; the newest PR comment checked for `@locus fix` per PR; the daily accuracy ledger (last 90 days); the last 50 runs; the reviews queued or running; and, for `autoReview` and `reviewOnPrComment`, the repos already primed, the open PRs seen (the last 1,000) and the newest PR comment checked per PR; for `digest`, the local date of the last scheduled digest and the Slack ts of the last digest post (`digest: { lastDate, lastTs }`); and for `staleNudge`, the nudges sent and when, per PR (`nudges`, the newest 200). State without these reads as no digest yet and no nudges. It also keeps, per reviewer, the shadow records (`shadowRecords`: at most 150, 31 days; each with up to 20 short findings per side, 40 human comments and 40 outcomes), the tuning log (`tuneLog`, at most 20), the remembered misses per repo (`repoMisses`, at most 40 per repo), and the accuracy watch (`accuracyWatch`: the settings it last saw, the last scheduled run, the run in progress, the last 20 results and a drop waiting for the digest). Older state reads as having none. When Locus starts, reviews that were queued or running when it stopped (less than a day ago) are queued again, so a restart doesn't lose a link whose post the cursor had already passed. Delete `state.sqlite` (and its `-wal` / `-shm` files) to re-prime.
+`<dataDir>/slack-reviewers/state.sqlite` stores the Slack cursor per reviewer; the head SHA, outcome, last reviewed SHA, findings and dismissed findings for each reviewed PR (the last 500); the watched threads (each with its [fix loop](#fix-until-clean), if any); the votes on final replies; the per-finding votes on each PR's last review (at most 200 per PR); the remembered dismissals and fixes per repo; the newest PR comment checked for `@locus fix` per PR; the daily accuracy ledger (last 90 days); the last 50 runs; the reviews queued or running; and, for `autoReview` and `reviewOnPrComment`, the repos already primed, the open PRs seen (the last 1,000) and the newest PR comment checked per PR; for `digest`, the local date of the last scheduled digest and the Slack ts of the last digest post (`digest: { lastDate, lastTs }`); and for `staleNudge`, the nudges sent and when, per PR (`nudges`, the newest 200); and for `impactReport`, the ISO week of the last scheduled impact post and the Slack ts of the last one (`impactReport: { lastWeek, lastTs }`). State without these reads as no digest or impact post yet and no nudges. It also keeps, per reviewer, the shadow records (`shadowRecords`: at most 150, 31 days; each with up to 20 short findings per side, 40 human comments and 40 outcomes), the tuning log (`tuneLog`, at most 20), the settings changed from Slack (`slackChanges`, at most 20), the remembered misses per repo (`repoMisses`, at most 40 per repo), and the accuracy watch (`accuracyWatch`: the settings it last saw, the last scheduled run, the run in progress, the last 20 results and a drop waiting for the digest). Older state reads as having none. When Locus starts, reviews that were queued or running when it stopped (less than a day ago) are queued again, so a restart doesn't lose a link whose post the cursor had already passed. Delete `state.sqlite` (and its `-wal` / `-shm` files) to re-prime.
 
 The state is kept in memory and saved after each change. A save writes only what changed since the last one, in one transaction: one row per reviewer (everything but its reviewed PRs), one row per reviewed PR, and one each for the queue and the recent runs. A save asked for while another is waiting to start joins it. A `state.json` from an earlier version is imported on the first start and renamed to `state.json.migrated`. If the SQLite file can't be opened, the reviewer falls back to reading and writing `state.json` as before. The store is `ReviewerStateStore` in `apps/server/src/slack/reviewerStateStore.ts`. Benchmark sets are kept one JSON file per set in `<dataDir>/slack-reviewers/benchmarks/<reviewer>/sets/`, and their runs (newest 20 per set) in `…/<reviewer>/runs/<setId>/`; a run that was in progress when Locus stopped reads as failed.
 
@@ -1228,6 +1320,7 @@ The state is kept in memory and saved after each change. A save writes only what
 - `pathPrompts`, `repoOverrides` prompts and the linked repo's review prompt are operator text and go unfenced (an override's prompt in the system prompt, the others in the user message). Only people who can edit Locus settings or linked repos can change them.
 - `.locus/review.yml` is repo text: it is read from the base branch (from the clone only when the PR doesn't change it), capped at 8 KB, parsed as JSON or a YAML subset with no anchors, aliases or tags, and its instructions are fenced as untrusted data. It can only narrow a review (ignore paths, raise the floor, skip categories, add guideline files and fenced instructions); it can't pick the model or provider, change `forgeMode`, turn off the double-check, or change budgets or caps. Keys it may not set are ignored with a note.
 - Request options come from Slack text and PR comments, and only from people `allowedRequesters` and `excludedUsers` let ask. `focus on …` is capped at 200 characters and fenced as untrusted Slack text. `with <alias>` only picks a model the operator listed in `requestModels`. `include nits` and `blockers only` change the floor for that run only, and in verdict mode the verdict still follows the findings that survive.
+- [Settings commands](#change-settings-from-slack) change only `minSeverity`, `minConfidence`, `maxComments`, `ignorePaths` and `pausedUntil`, are off for reviewers saved before they existed, and go through the Config save path, so managed policy still applies. Globs are checked before they are saved (no `..`, no leading `/`, nothing that skips every file), a pause is capped at 14 days, and every change is logged with who made it and can be undone.
 - **Propose as REVIEW.md** writes to the repo with the forge token: one new branch, one file, one PR, never the default branch. The file text comes from remembered notes, which quote model findings on PR code; review the PR before merging.
 - Risk, walkthrough and test plan are model text about PR code. In Slack `<`, `>` and `&` are escaped; on the forge HTML tags are escaped and code fences broken, so they can't add links, mentions or markup to either.
 - `CODEOWNERS` is read from the base branch (from the clone only when the PR doesn't change it), so a PR can't name its own reviewers. Suggested reviewers are mentioned only with `suggestReviewers: "mention"` and only through `authorSlackIds`, which the operator sets; teams are never mentioned. Reading history fetches the base branch into the clone with the same token and environment-only header as the clone itself.

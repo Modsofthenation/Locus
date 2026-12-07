@@ -15,3 +15,6 @@ apps/chrome-extension/*
 *.qcow2
 *.iso
 *.img
+# Secrets for docker compose (deploy/locus.env and friends) never go in a build context.
+**/.env
+**/*.env

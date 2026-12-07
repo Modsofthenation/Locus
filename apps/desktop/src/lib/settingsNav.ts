@@ -5,6 +5,7 @@ export type SettingsTab =
   | "providers"
   | "appearance"
   | "notifications"
+  | "labs"
   | "machines"
   | "workers"
   | "environments"
@@ -19,7 +20,7 @@ export type SettingsTab =
   | "about";
 
 export const SETTINGS_NAV_GROUPS: { label: string; items: SettingsTab[] }[] = [
-  { label: "Preferences", items: ["appearance", "notifications"] },
+  { label: "Preferences", items: ["appearance", "notifications", "labs"] },
   { label: "Agent setup", items: ["providers", "mcp", "skills"] },
   { label: "Runtimes", items: ["machines", "workers", "environments"] },
   { label: "Connections", items: ["git", "integrations", "chrome", "phone"] },
@@ -104,6 +105,18 @@ function matchesQuery(text: string, query: string): boolean {
 const SETTINGS_SEARCH_TERMS: Partial<Record<SettingsTab, string[]>> = {
   appearance: ["theme", "font", "chat density", "editor"],
   notifications: ["alerts", "quiet hours"],
+  labs: [
+    "experimental",
+    "Design",
+    "Games",
+    "Assets",
+    "Android",
+    "IDE",
+    "Board",
+    "Grafana",
+    "Docker",
+    "Swarm",
+  ],
   providers: ["AI models", "API keys", "CLI agents"],
   mcp: ["agent tools", "Model Context Protocol"],
   skills: ["agent instructions"],

@@ -248,6 +248,19 @@ npx locus slack logout
 
 Existing Slack apps: paste `docs/slack-app-manifest.yaml` into api.slack.com, reinstall, then `locus slack login` again so OAuth stores the bot `xoxb-` token. `--as bot` needs that token. Private channels still need `@Locus` invited; the CLI never joins as the bot.
 
+## Slack reviewers
+
+Move [Slack PR reviewers](slack-pr-reviewer.md) to another machine, for example a server that is always on ([slack-reviewer-hosting.md](slack-reviewer-hosting.md)).
+
+```bash
+npx locus reviewers list
+npx locus reviewers health "API reviewer"      # exit 1 when a check fails
+npx locus reviewers export --out reviewers.json --to review-vm
+npx locus reviewers import reviewers.json
+```
+
+`export` writes every reviewer (or the ones named) with no secrets, and prints the variables to set on the other machine. It also stops those reviewers on this machine, so two machines never post the same review. `--keep-running` skips that, for a backup. `import` adds or replaces reviewers by id, and the imported ones run on the machine you import on.
+
 ## Grafana
 
 Uses the vaulted Settings → Integrations token. `get` queries live panels.

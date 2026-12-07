@@ -21,6 +21,7 @@ describe("settingsNav", () => {
     expect(SETTINGS_NAV_GROUPS.flatMap((group) => group.items.map(settingsNavLabel))).toEqual([
       "Appearance",
       "Notifications",
+      "Labs",
       "Providers",
       "MCP",
       "Skills",
@@ -83,6 +84,7 @@ describe("settingsNav", () => {
     expect(settingsNavTabs()).toEqual([
       "appearance",
       "notifications",
+      "labs",
       "providers",
       "mcp",
       "skills",

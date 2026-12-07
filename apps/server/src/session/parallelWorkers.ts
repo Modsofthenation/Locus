@@ -16,9 +16,15 @@ import type {
   RepoCheckout,
   WorkerAttempt,
   WorkerBoardRow,
+  WorkerPickStat,
   WorkerRanking,
 } from "@locus/shared";
 import {
+  attemptDurationMs,
+  isSampleSession,
+  pickEntrantKey,
+  suggestWorkerMix,
+  workerPickStats,
   composePersonaInstructions,
   diffFilePaths,
   diffStatFromPatch,
@@ -56,6 +62,8 @@ import {
   worktreeStatus,
 } from "../workspace/gitWorktree.js";
 import { rankWorkerAttempts, type WorkerRankComplete } from "./workerRank.js";
+import { WorkerPickStore, pickRepoKey } from "./workerPickStore.js";
+import { markFirstRunAt } from "../core/firstRun.js";
 
 function now(): string {
   return new Date().toISOString();
@@ -93,8 +101,11 @@ export type ParallelWorkerPorts = {
 export class ParallelWorkers {
   /** Attempts whose worktree checks are running; turns, merges, and deletes wait. */
   private verifyingAttempts = new Set<string>();
+  private readonly picks: WorkerPickStore;
 
-  constructor(private readonly ports: ParallelWorkerPorts) {}
+  constructor(private readonly ports: ParallelWorkerPorts) {
+    this.picks = new WorkerPickStore(ports.store.dataDir);
+  }
 
   async spawnWorkers(
     sessionId: string,
@@ -254,6 +265,42 @@ export class ParallelWorkers {
   }
 
   async mergeWorker(sessionId: string, workerId: string): Promise<AgentSession> {
+    const parent = await this.mergeWorkerInto(sessionId, workerId);
+    await this.recordPick(parent, workerId).catch(() => undefined);
+    if (isSampleSession(parent)) await markFirstRunAt(this.ports.store.dataDir, "sampleMergedAt");
+    return parent;
+  }
+
+  /** File the merged attempt as this race's winner so Compare and Run in parallel learn. */
+  private async recordPick(parent: AgentSession, workerId: string): Promise<void> {
+    const repo = pickRepoKey(parent, this.ports.sessionCheckoutHostRoot);
+    const memberIds = parent.compare?.kind === "workers" ? (parent.compare.memberIds ?? []) : [];
+    if (!repo || !memberIds.includes(workerId)) return;
+    const members = (await Promise.all(memberIds.map((id) => this.ports.get(id)))).filter(
+      (row): row is AgentSession => Boolean(row),
+    );
+    const winner = members.find((row) => row.id === workerId);
+    if (!winner || members.length < 2) return;
+    await this.picks.record({
+      repo,
+      at: now(),
+      winner: { providerId: winner.providerId, model: winner.model },
+      entrants: members.map((row) => ({ providerId: row.providerId, model: row.model })),
+    });
+  }
+
+  /** Past winners on this agent's checkout, best record first, for Run in parallel. */
+  async workerPickSuggestions(sessionId: string, limit = 4): Promise<WorkerPickStat[]> {
+    const session = await this.ports.require(sessionId);
+    const parent = session.compare?.parentId
+      ? ((await this.ports.get(session.compare.parentId)) ?? session)
+      : session;
+    const repo = pickRepoKey(parent, this.ports.sessionCheckoutHostRoot);
+    if (!repo) return [];
+    return suggestWorkerMix(await this.picks.load(), repo, limit);
+  }
+
+  private async mergeWorkerInto(sessionId: string, workerId: string): Promise<AgentSession> {
     this.assertAttemptNotVerifying(workerId);
     const worker = await this.ports.require(workerId);
     const parentId = worker.compare?.parentId || sessionId;
@@ -441,6 +488,11 @@ export class ParallelWorkers {
     const rows = ids
       .map((id) => sessions.find((row) => row.id === id))
       .filter((row): row is AgentSession => Boolean(row));
+    const parent = session.compare?.parentId
+      ? (sessions.find((row) => row.id === session.compare?.parentId) ?? session)
+      : session;
+    const repo = pickRepoKey(parent, this.ports.sessionCheckoutHostRoot);
+    const pickStats = repo ? workerPickStats(await this.picks.load(), repo) : new Map();
     return Promise.all(
       rows.map(async (member): Promise<WorkerBoardRow> => {
         const { tests, lint, typecheck } = lastCheckRuns(member.messages);
@@ -474,6 +526,12 @@ export class ParallelWorkers {
           ...(tests.command ? { testCommand: tests.command } : {}),
           ...(typeof usd === "number" ? { usd } : {}),
         };
+        const durationMs = attemptDurationMs(member.messages, member.status === "running");
+        if (durationMs !== undefined) base.durationMs = durationMs;
+        const record = pickStats.get(
+          pickEntrantKey({ providerId: member.providerId, model: member.model }),
+        );
+        if (record) base.pickRecord = { wins: record.wins, races: record.races };
         try {
           if (member.worktree) {
             const status = await worktreeStatus(member.worktree);

@@ -11,6 +11,7 @@ import type { SlackReviewProveRecord } from "./slackReviewProve.js";
 import type { SlackFixLoopRunRecord } from "./slackReviewFixLoop.js";
 import type { SlackReviewerStats } from "./slackReviewStats.js";
 import type { SlackReviewerPollStatus } from "./slackReviewerPolling.js";
+import type { SlackReviewerSettingsChange } from "./slackReviewerCommands.js";
 import { type ParsedPullUrl, parsePullUrl } from "../ci.js";
 import type { SlackMessage } from "./slack.js";
 import type { SlackReviewComment } from "./slackReviewResult.js";
@@ -151,6 +152,8 @@ export interface SlackReviewRunsResponse {
   polling?: Record<string, SlackReviewerPollStatus>;
   /** Per-reviewer totals for today (UTC), for the spend gauge on each reviewer card. */
   today?: Record<string, SlackReviewerToday>;
+  /** Settings changed from Slack per reviewer (`@Locus quieter`, `pause`, …), newest first. */
+  slackChanges?: Record<string, SlackReviewerSettingsChange[]>;
 }
 
 /** One reviewer's reviews, failures and estimated spend so far today (UTC). */
@@ -398,6 +401,9 @@ export function slackMentionPulls(
  * - `limit`: a question past the per-thread answer limit; no reply.
  * - `not-allowed`: from someone outside `allowedRequesters` or in `excludedUsers`; no reply.
  * - `stopped`: the post is marked merged or declined; no reply.
+ * - `paused`: asked for a review while the reviewer is paused; it said so in the thread.
+ * - `settings`: a settings command (`@locus quieter`, `pause`, `skip`, `undo`, `help`, `settings`);
+ *   it replied with what changed or why not. See `slackReviewerCommands.ts`.
  */
 export type SlackMentionOutcome =
   | "review"
@@ -411,7 +417,9 @@ export type SlackMentionOutcome =
   | "help"
   | "limit"
   | "not-allowed"
-  | "stopped";
+  | "stopped"
+  | "paused"
+  | "settings";
 
 /** One message that tagged a reviewer, for Settings → Mentions. */
 export interface SlackReviewerMention {

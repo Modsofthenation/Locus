@@ -31,6 +31,11 @@ function app(withReviewers = true): { hono: Hono; sent: string[] } {
       sent.push(id);
       return { posted: true, ts: "1.0", pulls: 2, text: "digest" };
     },
+    sendImpactNow: async (id: string) => {
+      if (id !== "r1") throw new Error("Choose an enabled reviewer with a Slack channel");
+      sent.push(`impact:${id}`);
+      return { posted: false, reviews: 0, reason: "No reviews in the last 7 days" };
+    },
     health: async (id: string) => (id === "r1" ? report : undefined),
   } as unknown as SlackReviewerService;
   registerSlackRoutes(
@@ -53,6 +58,20 @@ describe("reviewer ops routes", () => {
     const bad = await hono.request("/api/slack/reviewers/nope/digest", { method: "POST" });
     expect(bad.status).toBe(400);
     expect(await bad.json()).toEqual({ error: "Choose an enabled reviewer with a Slack channel" });
+  });
+
+  it("posts the impact post now", async () => {
+    const { hono, sent } = app();
+    const res = await hono.request("/api/slack/reviewers/r1/impact", { method: "POST" });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      posted: false,
+      reviews: 0,
+      reason: "No reviews in the last 7 days",
+    });
+    expect(sent).toEqual(["impact:r1"]);
+    const bad = await hono.request("/api/slack/reviewers/nope/impact", { method: "POST" });
+    expect(bad.status).toBe(400);
   });
 
   it("runs the health check", async () => {

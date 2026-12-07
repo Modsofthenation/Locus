@@ -84,7 +84,13 @@ import {
   recordReviewerStats,
 } from "./reviewerState.js";
 import { ReviewerStateStore } from "./reviewerStateStore.js";
-import { errorText, withThread, type ReviewLane, pumpReviewLane } from "./reviewerHelpers.js";
+import {
+  errorText,
+  withThread,
+  type ReviewLane,
+  pumpReviewLane,
+  reviewerMessage,
+} from "./reviewerHelpers.js";
 import { scanThreads } from "./reviewerThreads.js";
 import { fixLoopPollMs, fixLoopThreads } from "./reviewerFixLoop.js";
 import { pollAutoReview } from "./reviewerAutoReview.js";
@@ -104,6 +110,11 @@ import {
   SLACK_STALE_NUDGE_POLL_MS,
   type SlackDigestResult,
 } from "./reviewerDigest.js";
+import {
+  pollSlackImpactReport,
+  postSlackImpactReport,
+  type SlackImpactResult,
+} from "./reviewerImpact.js";
 import { runSlackReviewerHealth } from "./reviewerHealth.js";
 import { runReview } from "./reviewPipeline.js";
 import {
@@ -306,6 +317,13 @@ export class SlackReviewerService {
         this.reviewNow(reviewerId, url, undefined, { dryRun: true, pin, override }),
       budgets: this.deps.budgets,
       now: () => this.now(),
+      pastReviewUsd: async (reviewerId) => {
+        const state = await this.loadState();
+        const runs = this.recent.length ? this.recent : (state.runs ?? []);
+        return runs
+          .filter((run) => run.reviewerId === reviewerId && !run.dryRun)
+          .flatMap((run) => (typeof run.usd === "number" && run.usd > 0 ? [run.usd] : []));
+      },
     });
     return this.benchmarkService;
   }
@@ -532,7 +550,9 @@ export class SlackReviewerService {
     threads.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
     const stats: Record<string, SlackReviewerStats> = {};
     const today: Record<string, SlackReviewerToday> = {};
+    const slackChanges: NonNullable<SlackReviewRunsResponse["slackChanges"]> = {};
     for (const [id, rs] of Object.entries(state.reviewers)) {
+      if (rs.slackChanges?.length) slackChanges[id] = rs.slackChanges;
       if (rs.stats?.length) {
         stats[id] = summarizeSlackReviewStats(rs.stats, {
           days: SLACK_REVIEW_STATS_DEFAULT_DAYS,
@@ -556,6 +576,7 @@ export class SlackReviewerService {
       threads,
       stats,
       today,
+      ...(Object.keys(slackChanges).length ? { slackChanges } : {}),
       ...(polling ? { polling } : {}),
     };
   }
@@ -886,8 +907,9 @@ export class SlackReviewerService {
   }
 
   /**
-   * The daily digest when due, and stale-PR nudges at most every 10 minutes per reviewer. No
-   * model call; forge reads are bounded per pass (see `reviewerDigest.ts`).
+   * The daily digest and the weekly impact post when due, and stale-PR nudges at most every 10
+   * minutes per reviewer. No model call; forge reads are bounded per pass (see
+   * `reviewerDigest.ts`; the impact post reads only the state, see `reviewerImpact.ts`).
    */
   private async pollDigests(
     reviewers: SlackReviewer[],
@@ -896,11 +918,18 @@ export class SlackReviewerService {
   ): Promise<boolean> {
     let dirty = false;
     for (const reviewer of reviewers) {
-      if (!reviewer.digest.enabled && !reviewer.staleNudge.enabled) continue;
+      if (
+        !reviewer.digest.enabled &&
+        !reviewer.staleNudge.enabled &&
+        !reviewer.impactReport.enabled
+      ) {
+        continue;
+      }
       try {
         dirty =
           (await this.apiLog.scope("digest", reviewer.id, async () => {
             let changed = await pollSlackDigest(this.ctx, reviewer, state, config);
+            changed = (await pollSlackImpactReport(this.ctx, reviewer, state)) || changed;
             const last = this.lastNudgePoll.get(reviewer.id);
             if (
               reviewer.staleNudge.enabled &&
@@ -935,6 +964,27 @@ export class SlackReviewerService {
     const state = await this.loadState();
     const result = await this.apiLog.scope("digest", reviewer.id, () =>
       postSlackDigest(this.ctx, reviewer, state, config, false),
+    );
+    if (result.posted) await this.saveState();
+    return result;
+  }
+
+  /**
+   * Post a reviewer's weekly impact post now, whatever the day (Settings → Send now). Doesn't
+   * count as the week's post. Nothing is posted when no review ran to the end in the last 7 days.
+   */
+  async sendImpactNow(reviewerId: string): Promise<SlackImpactResult> {
+    const config = await this.store.loadConfig();
+    const reviewer = activeSlackReviewers(config.slackReviewers).find(
+      (row) => row.id === reviewerId,
+    );
+    if (!reviewer) throw new Error("Choose an enabled reviewer with a Slack channel");
+    if (this.now() < this.backoffUntil) {
+      throw new Error("Slack is rate limiting reviewers. Try again shortly.");
+    }
+    const state = await this.loadState();
+    const result = await this.apiLog.scope("digest", reviewer.id, () =>
+      postSlackImpactReport(this.ctx, reviewer, state, false),
     );
     if (result.posted) await this.saveState();
     return result;
@@ -1123,6 +1173,10 @@ export class SlackReviewerService {
     const config = await this.store.loadConfig();
     const saved = (config.slackReviewers ?? []).find((row) => row.id === reviewerId);
     if (!saved) throw new Error(`No Slack reviewer ${reviewerId}`);
+    if (saved.hostedElsewhere && !opts.dryRun)
+      throw new Error(
+        `${saved.name} runs on ${saved.hostedElsewhere.host} now. Use a dry run here, or import it on this machine to move it back.`,
+      );
     if ((opts.pin || opts.override) && !opts.dryRun)
       throw new Error("A pinned commit or settings override needs a dry run");
     let reviewer = opts.dryRun ? applySlackBenchmarkOverride(saved, opts.override) : saved;
@@ -1384,7 +1438,7 @@ export class SlackReviewerService {
     try {
       const posted = await this.deps.slack.post(
         reviewer.channelId,
-        text,
+        reviewerMessage(reviewer, text),
         undefined,
         undefined,
         reviewer.postAs,
@@ -1455,19 +1509,21 @@ export class SlackReviewerService {
     ) {
       text += `\n_${quota}_`;
     }
-    return this.postText(job, `${prefix}${text}`, blocksFor?.(`${prefix}${text}`));
+    return this.postText(job, `${prefix}${text}`, blocksFor);
   }
 
   private async postText(
     job: Pick<ReviewJob, "reviewer" | "channelId" | "messageTs" | "dryRun">,
     text: string,
-    blocks?: unknown[],
+    blocksFor?: (text: string) => unknown[] | undefined,
   ): Promise<string | undefined> {
     if (!job.messageTs || job.dryRun) return undefined;
+    const message = reviewerMessage(job.reviewer, text);
+    const blocks = blocksFor?.(message);
     const send = (withBlocks?: unknown[]) =>
       this.deps.slack.post(
         job.channelId,
-        text,
+        message,
         job.messageTs,
         undefined,
         job.reviewer.postAs,

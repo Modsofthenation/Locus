@@ -240,6 +240,7 @@ export type {
 export {
   formatSlackRereviewProgress,
   formatSlackReviewBody,
+  formatSlackReviewerMessage,
   slackFindingWhere,
   slackFindingTags,
   slackCodeFence,

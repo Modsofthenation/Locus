@@ -40,7 +40,8 @@ The keyless **core loop eval** (`apps/server/src/evals/coreLoop.eval.test.ts`, n
 
 ## What accepting this would change
 
-- Add **Settings → Labs** and move the Labs areas off the default rail (existing pinned layouts keep working).
-- Rewrite the top of the README around the core loop, with Labs areas linked out.
+- ~~Add **Settings → Labs** and move the Labs areas off the default rail (existing pinned layouts keep working).~~ Done: `apps/desktop/src/lib/labs.ts`. New installs start with Labs off; installs already using a Labs area keep it on.
+- ~~Rewrite the top of the README around the core loop, with Labs areas linked out.~~ Done: Labs areas are one line each in the README, with the detail in [labs.md](labs.md).
+- ~~Measure first launch to merged sample fix.~~ Done: `<dataDir>/first-run.json` and `GET /api/first-run`; Compare shows the total after a sample pick. Collecting it across installs still needs opt-in telemetry.
 - Make `ci` a required status check on `main`.
 - Unblock the weekly benchmark: its scheduled runs are refused by the GitHub Actions budget before they start.

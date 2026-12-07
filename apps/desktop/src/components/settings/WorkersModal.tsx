@@ -5,9 +5,11 @@ import {
   lastUserPrompt,
   sessionRuntime,
   type AgentSession,
+  type WorkerPickStat,
   type WorktreeAgentSpec,
 } from "@locus/shared";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { rowsFromPastWinners } from "@/lib/workerCompare";
 import { useStore } from "@/state/store";
 import { api } from "@/lib/api";
 import { Modal } from "@/components/layout/Modal";
@@ -25,6 +27,21 @@ export function WorkersModal({ session, onClose }: { session: AgentSession; onCl
   const [error, setError] = useState<string | null>(null);
   const prompt = lastUserPrompt(session.messages);
   const count = rows.length;
+  const [winners, setWinners] = useState<WorkerPickStat[]>([]);
+  const providerName = (id: string) => providers.find((p) => p.id === id)?.name ?? id;
+
+  useEffect(() => {
+    let live = true;
+    api
+      .workerPickSuggestions(session.id)
+      .then((rows) => {
+        if (live) setWinners(rows);
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [session.id]);
 
   async function start() {
     if (!prompt) return;
@@ -54,6 +71,28 @@ export function WorkersModal({ session, onClose }: { session: AgentSession; onCl
           ? `Run the last prompt on ${count} agents, each in its own git worktree and branch off this checkout. Mix providers and CLIs (Claude Code, Codex, …), then merge the one you want from the board.`
           : `Snapshot this workspace and run the last prompt on ${count} isolated Docker containers. Keep one, archive the rest.`}
       </p>
+      {winners.length ? (
+        <div className="workers-compare-bar" data-testid="workers-past-winners">
+          <span className="hint">
+            Past winners here:{" "}
+            {winners
+              .map(
+                (row) =>
+                  `${providerName(row.providerId)} · ${row.model} (won ${row.wins} of ${row.races})`,
+              )
+              .join(", ")}
+          </span>
+          <button
+            type="button"
+            className="btn small"
+            onClick={() =>
+              setRows((current) => rowsFromPastWinners(winners, current, 3).slice(0, max))
+            }
+          >
+            Race these
+          </button>
+        </div>
+      ) : null}
       <AgentRows providers={providers} rows={rows} onChange={setRows} max={max} />
       {count < WORKER_COUNT_MIN ? (
         <p className="hint">Add at least {WORKER_COUNT_MIN} agents.</p>

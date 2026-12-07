@@ -9,7 +9,7 @@ import {
 } from "./locusFix.js";
 import { slashCommandFromInput } from "./slash.js";
 
-const facts = { version: "0.33.0", platform: "linux x64", sourceRef: "abc1234" };
+const facts = { version: "0.34.0", platform: "linux x64", sourceRef: "abc1234" };
 
 function failed(over: Partial<AgentSession> = {}): AgentSession {
   return {
@@ -69,7 +69,7 @@ describe("buildLocusFixPrompt", () => {
     });
     expect(prompt.indexOf("Triage first")).toBeLessThan(prompt.indexOf("Write a failing test"));
     expect(prompt).toContain("If it is **not** a Locus bug, stop. Do not change code.");
-    expect(prompt).toContain("Locus version: 0.33.0");
+    expect(prompt).toContain("Locus version: 0.34.0");
     expect(prompt).toContain("Source checkout: abc1234");
     expect(prompt).toContain("Runtime: docker");
     expect(prompt).toContain("Provider / model: anthropic / claude-test");

@@ -352,3 +352,21 @@ describe("reviewer health check: fix until clean", () => {
     expect(byId(await runSlackReviewerHealth(reviewer(), d))["fix-loop"]).toBeUndefined();
   });
 });
+
+describe("hosted elsewhere", () => {
+  it("warns on a reviewer moved to another machine, louder when it is turned on again", async () => {
+    const { deps: d } = deps();
+    const mark = { host: "review-vm", at: "2026-12-07T10:00:00.000Z" };
+    expect(byId(await runSlackReviewerHealth(reviewer(), d))["hosted-elsewhere"]).toBeUndefined();
+    const off = byId(
+      await runSlackReviewerHealth(reviewer({ enabled: false, hostedElsewhere: mark }), d),
+    )["hosted-elsewhere"];
+    expect(off).toMatchObject({ status: "warn", title: "Runs on another machine" });
+    expect(off?.detail).toContain("Moved to review-vm since 2026-12-07");
+    expect(off?.fix).toContain("locus reviewers import");
+    const on = byId(await runSlackReviewerHealth(reviewer({ hostedElsewhere: mark }), d))[
+      "hosted-elsewhere"
+    ];
+    expect(on?.detail).toContain("Turned on here");
+  });
+});

@@ -176,6 +176,11 @@ export interface LocusConfig {
    * Legacy config value `chatHub` is accepted and normalized to `swarm`.
    */
   productMode?: ProductMode;
+  /**
+   * Show Labs areas (Design, Games, Assets, Android, IDE, Board, Grafana, Docker, Swarm) in the
+   * rail's More menu. Unset means automatic: on for installs that already use a Labs area.
+   */
+  labs?: boolean;
   /** App-wide density: spacing and type across every surface, plus chat. Default compact. Key keeps its old name so saved prefs carry over. */
   chatDensity?: ChatDensity;
   /** Files editor font size in px (10–20). Default 12. */

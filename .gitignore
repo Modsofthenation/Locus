@@ -28,3 +28,4 @@ test-results/
 *.vhd
 *.vhdx
 swtpm-state/
+deploy/locus.env

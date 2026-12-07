@@ -114,7 +114,23 @@ export function SlackReviewerPresetPicker(props: {
   );
 }
 
-function TimeField(props: { value: string; onCommit: (value: string) => void }) {
+const WEEKDAY_OPTIONS: SelectOption<string>[] = [
+  "Sunday",
+  "Monday",
+  "Tuesday",
+  "Wednesday",
+  "Thursday",
+  "Friday",
+  "Saturday",
+].map((label, day) => ({ value: String(day), label }));
+
+function TimeField(props: {
+  value: string;
+  onCommit: (value: string) => void;
+  id?: string;
+  label?: string;
+}) {
+  const id = props.id ?? "reviewer-digest-time";
   const [text, setText] = useState(props.value);
   useEffect(() => setText(props.value), [props.value]);
   const commit = () => {
@@ -128,9 +144,9 @@ function TimeField(props: { value: string; onCommit: (value: string) => void }) 
   };
   return (
     <div className="field">
-      <label htmlFor="reviewer-digest-time">Time (this computer's time zone)</label>
+      <label htmlFor={id}>{props.label ?? "Time (this computer's time zone)"}</label>
       <input
-        id="reviewer-digest-time"
+        id={id}
         type="time"
         value={text}
         onChange={(e) => setText(e.target.value)}
@@ -191,8 +207,12 @@ export function SlackReviewerDigestFields(props: {
   const [sending, setSending] = useState(false);
   const [result, setResult] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [sendingImpact, setSendingImpact] = useState(false);
+  const [impactResult, setImpactResult] = useState<string | null>(null);
   const digest = reviewer.digest;
   const nudge = reviewer.staleNudge;
+  const impact = reviewer.impactReport;
+  const cannotPost = !reviewer.enabled || !reviewer.channelId;
 
   async function sendNow() {
     setSending(true);
@@ -210,6 +230,25 @@ export function SlackReviewerDigestFields(props: {
       setError(errorText(err, "Could not post the digest"));
     } finally {
       setSending(false);
+    }
+  }
+
+  async function sendImpactNow() {
+    setSendingImpact(true);
+    setError(null);
+    setImpactResult(null);
+    try {
+      if (!(await props.onPersist())) throw new Error("Save the reviewer settings first");
+      const sent = await api.slackReviewerSendImpact(reviewer.id);
+      setImpactResult(
+        sent.posted
+          ? `Posted the impact post: ${sent.reviews} review${sent.reviews === 1 ? "" : "s"} this week.`
+          : (sent.reason ?? "Nothing was posted."),
+      );
+    } catch (err) {
+      setError(errorText(err, "Could not post the impact post"));
+    } finally {
+      setSendingImpact(false);
     }
   }
 
@@ -274,26 +313,73 @@ export function SlackReviewerDigestFields(props: {
           />
         </div>
       ) : null}
+      <SettingsToggleRow
+        label="Weekly impact post"
+        hint="One post in the channel a week with what the reviewer did in the last 7 days: reviews, findings by severity, how many were fixed, false positives, precision, 👍 / 👎, spend and the top catch. Only numbers Locus has are shown, and nothing is posted after a week with no review. No model call."
+        on={impact.enabled}
+        testId={`slack-reviewer-impact-on-${reviewer.id}`}
+        onChange={(enabled) =>
+          onPatch((row) => ({ ...row, impactReport: { ...row.impactReport, enabled } }))
+        }
+      />
+      {impact.enabled ? (
+        <div className="grid-2">
+          <div className="field">
+            <label>Day</label>
+            <Select
+              ariaLabel="Day"
+              testId={`slack-reviewer-impact-day-${reviewer.id}`}
+              value={String(impact.weekday)}
+              options={WEEKDAY_OPTIONS}
+              onChange={(day) =>
+                onPatch((row) => ({
+                  ...row,
+                  impactReport: { ...row.impactReport, weekday: Number(day) },
+                }))
+              }
+            />
+          </div>
+          <TimeField
+            id="reviewer-impact-time"
+            value={impact.time}
+            onCommit={(time) =>
+              onPatch((row) => ({ ...row, impactReport: { ...row.impactReport, time } }))
+            }
+          />
+        </div>
+      ) : null}
       <div className="slack-reviewer-actions">
         <BusyButton
           className="btn small"
           busy={sending}
           busyLabel="Posting…"
-          disabledReason={
-            !reviewer.enabled || !reviewer.channelId
-              ? "Turn the reviewer on with a channel first"
-              : undefined
-          }
-          disabled={!reviewer.enabled || !reviewer.channelId}
+          disabledReason={cannotPost ? "Turn the reviewer on with a channel first" : undefined}
+          disabled={cannotPost}
           data-testid={`slack-reviewer-digest-now-${reviewer.id}`}
           onClick={() => void sendNow()}
         >
           Send digest now
         </BusyButton>
+        <BusyButton
+          className="btn small"
+          busy={sendingImpact}
+          busyLabel="Posting…"
+          disabledReason={cannotPost ? "Turn the reviewer on with a channel first" : undefined}
+          disabled={cannotPost}
+          data-testid={`slack-reviewer-impact-now-${reviewer.id}`}
+          onClick={() => void sendImpactNow()}
+        >
+          Send impact post now
+        </BusyButton>
       </div>
       {result ? (
         <p className="hint" data-testid="slack-reviewer-digest-result">
           {result}
+        </p>
+      ) : null}
+      {impactResult ? (
+        <p className="hint" data-testid="slack-reviewer-impact-result">
+          {impactResult}
         </p>
       ) : null}
       {error ? <InlineError message={error} /> : null}

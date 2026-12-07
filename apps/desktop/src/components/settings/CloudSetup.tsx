@@ -57,7 +57,7 @@ function CloudProviderSetup({
   const [builtFor, setBuiltFor] = useState<string>();
   const [values, setValues] = useState<CloudSetupValues>(() =>
     kind === "azure"
-      ? { image: `ghcr.io/modsofthenation/locus/worker:v${APP_VERSION}` }
+      ? { image: `ghcr.io/modsofthenation/local-agents/worker:v${APP_VERSION}` }
       : kind === "cloud" || kind === "gcp"
         ? { image: DEFAULT_DOCKER_IMAGE }
         : {},

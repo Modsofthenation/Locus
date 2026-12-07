@@ -10,6 +10,7 @@ import {
   SAMPLE_TASK_PROMPT,
   type AgentSession,
   type CreateSessionInput,
+  type FirstRunReport,
   type LocusConfig,
   type SessionWorktree,
   type WorktreeAgentSpec,
@@ -83,6 +84,16 @@ describe("POST /api/sample-task", () => {
       headers: { "content-type": "application/json" },
       body: JSON.stringify(body),
     });
+
+  it("records when the first sample started for the first-run target", async () => {
+    const firstRun = async () =>
+      (await (await app.request("/api/first-run")).json()) as FirstRunReport;
+    expect((await firstRun()).sampleStartedAt).toBeUndefined();
+    await post({ surface: "developer" });
+    const report = await firstRun();
+    expect(report.sampleStartedAt).toEqual(expect.any(String));
+    expect(report.targetMs).toBe(180_000);
+  });
 
   it("refuses without a provider", async () => {
     config.providers = config.providers.map((row) => ({ ...row, enabled: false }));

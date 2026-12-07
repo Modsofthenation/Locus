@@ -62,6 +62,7 @@ import {
 import { reviewerMentionIds, isFinishedPullState, isHumanReply } from "./reviewerHelpers.js";
 import { reviewOnPrCommand } from "./reviewerAutoReview.js";
 import { mentionHelpReply, recordMention } from "./reviewerMentions.js";
+import { handleReviewerCommand } from "./reviewerCommands.js";
 import { requestOptionsFor } from "./reviewerRepoContext.js";
 import { countForgeReactions, fixOnPrCommand, startReviewFix } from "./reviewerActions.js";
 import { learnMissesFromPull } from "./reviewerMisses.js";
@@ -204,6 +205,20 @@ export async function scanThreads(
       if (Number(message.ts) > Number(newest)) newest = message.ts;
       if (!isHumanReply(message) || ctx.ownPosts.has(message.ts)) continue;
       const tagged = slackMentionsReviewer(message.text, mentionIds);
+      // "@Locus quieter", "@Locus skip docs/**": a settings command, answered here and never
+      // taken for a re-review, dismissal, fix or question.
+      if (
+        tagged &&
+        (await handleReviewerCommand(ctx, reviewer, rs, {
+          message,
+          replyTs: thread.ts,
+          threadTs: thread.ts,
+          mentionIds,
+        }))
+      ) {
+        dirty = true;
+        continue;
+      }
       const tag = (outcome: SlackMentionOutcome) => {
         const row = { message, outcome };
         if (tagged) tags.push(row);

@@ -15,6 +15,7 @@ import { SlackUserMultiSelect } from "./SlackUserMultiSelect";
 import { PathRuleExtras } from "./SlackReviewerRepoSettings";
 import { SettingsToggleRow } from "./SettingsBits";
 import { ListField } from "./SlackReviewerFields";
+import { SlackCommandsField } from "./SlackReviewerSlackCommands";
 
 type Patch = Partial<SlackReviewer> | ((row: SlackReviewer) => SlackReviewer);
 
@@ -72,6 +73,7 @@ export function SlackReviewerTriggersSection(props: {
         testId={`slack-reviewer-excluded-${reviewer.id}`}
         onChange={(ids) => onPatch({ excludedUsers: parseSlackRequesters(ids) })}
       />
+      <SlackCommandsField reviewer={reviewer} onPatch={onPatch} />
       <PathPromptsField
         reviewerId={reviewer.id}
         value={reviewer.pathPrompts}

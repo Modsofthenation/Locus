@@ -66,6 +66,22 @@ Composition root stays at the top of `src/`: `index.ts` boots the process, `app.
 
 Eval fixtures and mock media live in `apps/server/fixtures` (sibling of `src/`).
 
+`session/sessions.ts` holds `SessionService`: its state, its public API, and one-line delegators. The long method bodies live beside it as free functions that take the service as `svc: SessionInternals` (`sessionInternals.ts`):
+
+| Module | What it holds |
+|--------|---------------|
+| `agentLoop.ts` | The model turn loop and plan-turn finish |
+| `toolExecution.ts` | `executeTool`, the runtime / host / CLI git catalogs, settle and publish |
+| `sessionMemoryTools.ts` | Skill, plugin, MCP, theme, and memory tools; memory and Brain prompt context |
+| `cursorTurns.ts` | Cursor Cloud and CLI-provider turn plumbing |
+| `publishTestGate.ts` | The test gate before a push or pull request |
+| `guestProvisioning.ts` | Machine status, clone and image-build progress, guest environment and git auth |
+| `sessionCreateFlow.ts` | `create` and the first prompt |
+| `sessionMetaPatch.ts` | `patchMeta`, Needs you, operator approvals |
+| `turnFollowUps.ts` | Repo hooks and post-turn follow-ups |
+| `turnUsage.ts` | Usage, context budget, spend caps, streamed text and thinking |
+| `workerGuests.ts` | Guests on a worker: connect, display, reaping, checkpoint resume |
+
 ## Desktop UI (`apps/desktop`)
 
 ```
@@ -82,6 +98,10 @@ apps/desktop/
 ```
 
 Renderer imports use the `@/` alias (`@/components/chat/ChatPane`, `@/lib/api`).
+
+## Slack PR reviewer
+
+The reviewer described in [slack-pr-reviewer.md](slack-pr-reviewer.md). `packages/shared/src/models/slackReviewer.ts` (the public entry point; it re-exports the pure helpers from `slackReviewerConfig.ts` (config, defaults, parsing), `slackReviewRequests.ts` (runs, link detection, thread requests, repo and requester gates), `slackReviewDiff.ts` (globs, diff compaction, large PRs in parts), `slackReviewPrompt.ts` (system prompt, user message, guidelines and other context), `slackReviewResult.ts` (result parsing and settling), `slackReviewFormat.ts` (Slack and forge text, status templates) and `slackReviewNotes.ts` (repo notes, REVIEW.md conventions, dismissals on the PR) beside it), `slackReviewerEffective.ts` beside it (pure: per-repo settings, `.locus/review.yml`, request options), `apps/server/src/slack/slackReviewer.ts` (`SlackReviewerService`: polling, queue, Slack posts), beside it in `apps/server/src/slack/`: `reviewPipeline.ts` (the review itself as named stages: gates and settings, then `reviewPipelinePlan.ts` (context, diff plan, user message), `reviewPipelineModel.ts` (clone, analyzers, model passes, settling and verification) and `reviewPipelinePost.ts` (forge review, final reply, reactions)), `reviewRun.ts` (the state a review carries between stages, and `finishReview` bookkeeping), `reviewerScan.ts` (reading the channel), `reviewerRepoNotes.ts` (remembered dismissals and fixes, Propose as REVIEW.md), `reviewerState.ts` (state file shapes and limits), `reviewModel.ts` (model call, tool loop, cost cap, verification), `reviewerThreads.ts` (thread watching, dismissals, votes), `reviewerAutoReview.ts` (`autoReview` and "@locus review" PR comments), `reviewerMentions.ts` (tags outside a watched thread, and the mentions log), `reviewerAnswer.ts` (thread questions), `reviewerHelpers.ts` (provider picks, message filters, forge reads), `reviewerRepoContext.ts` (`.locus/review.yml`, nested guidelines, linked repo prompt, request options), `reviewerDeps.ts` (service deps and context), `reviewCheckout.ts` (the clone and its read-only tools), `reviewSpecialists.ts` ([specialist passes](#specialist-passes)), `reviewTriage.ts` ([risk, walkthrough and test plan](#risk-walkthrough-and-test-plan)), `reviewerSuggest.ts` ([suggested reviewers](#suggested-reviewers)), `reviewHistory.ts` (`git_log`, `git_blame`), `reviewSymbols.ts` (the symbol index) and `reviewAnalyzers.ts` (Semgrep, ast-grep). Their pure parts are `slackReviewSpecialists.ts`, `slackReviewTriage.ts` and `slackReviewOwners.ts` in `packages/shared/src/models/`; the tool definitions, prompt notes, symbol extractor and analyzer parsers are in `slackReviewTools.ts` there. Slack commands are parsed in `slackReviewerCommands.ts` (pure) and applied by `reviewerCommands.ts`; the weekly impact post is `slackReviewerImpact.ts` and `reviewerImpact.ts`; the preview on recent PRs is `slackReviewPreview.ts` and the preview half of `reviewBenchmark.ts`. The container image for hosting a reviewer is described in [slack-reviewer-hosting.md](slack-reviewer-hosting.md).
 
 ## Data on disk
 

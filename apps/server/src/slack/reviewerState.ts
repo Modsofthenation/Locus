@@ -26,6 +26,7 @@ import {
   type SlackShadowRecord,
   type SlackReviewTuneEntry,
   type SlackFixLoopState,
+  type SlackReviewerSettingsChange,
 } from "@locus/shared";
 
 export interface ReviewedEntry {
@@ -119,6 +120,8 @@ export interface ReviewerState {
   mentions?: SlackReviewerMention[];
   /** The daily digest: the local date it last went out, and its post (never a request). */
   digest?: { lastDate?: string; lastTs?: string };
+  /** The weekly impact post: the ISO week (`slackIsoWeek`) it last went out, and its post (never a request). */
+  impactReport?: { lastWeek?: string; lastTs?: string };
   /** Stale-PR nudges posted, by PR key: how many and when the last one went out. */
   nudges?: Record<string, { count: number; at: string }>;
   /**
@@ -130,6 +133,8 @@ export interface ReviewerState {
   tuneLog?: SlackReviewTuneEntry[];
   /** Scheduled and on-change benchmark runs (`accuracyWatch`) and their results. */
   accuracyWatch?: SlackAccuracyWatchState;
+  /** Settings changed by tagging the reviewer in Slack, newest first (at most 20), for `undo`. */
+  slackChanges?: SlackReviewerSettingsChange[];
 }
 
 /** `autoReview` polling state for one reviewer. */
@@ -298,12 +303,13 @@ export function slackReviewRounds(entry: ReviewedEntry | undefined): number {
 }
 
 /**
- * Channel posts `autoReview` and the digest made, so the channel scan doesn't take them (or the
+ * Channel posts `autoReview`, the digest and the impact post made, so the channel scan doesn't take them (or the
  * PR links in them) for a request.
  */
 export function autoReviewPostTs(rs: ReviewerState): Set<string> {
   const out = new Set<string>();
   for (const row of Object.values(rs.autoReview?.pulls ?? {})) if (row.postTs) out.add(row.postTs);
   if (rs.digest?.lastTs) out.add(rs.digest.lastTs);
+  if (rs.impactReport?.lastTs) out.add(rs.impactReport.lastTs);
   return out;
 }

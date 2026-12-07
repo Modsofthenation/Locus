@@ -7,6 +7,7 @@ import {
   parsePullUrl,
   resolveForgeAccount,
   slackReviewerAuthorExcluded,
+  slackReviewerPausedUntil,
   slackReviewerRepoAllowed,
   slackReviewPullKey,
   slackReviewPullLabel,
@@ -184,6 +185,8 @@ async function autoReviewPull(
 ): Promise<boolean> {
   const { row, pr, key } = item;
   if (!slackReviewerRepoAllowed(reviewer, pr)) return true;
+  // Paused (`@Locus pause`): seen, not posted. It isn't picked up again after the pause.
+  if (slackReviewerPausedUntil(reviewer, ctx.now()) !== undefined) return true;
   // An author the operator excluded: not posted, not reviewed.
   if (slackReviewerAuthorExcluded(reviewer, row.author)) return true;
   if (ctx.pending.has(`${reviewer.id}:${key}`)) return true;

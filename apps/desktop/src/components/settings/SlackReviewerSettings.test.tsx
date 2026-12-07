@@ -12,6 +12,7 @@ import {
   type SlackReviewer,
   type SlackReviewRun,
 } from "@locus/shared";
+import { APP_VERSION } from "@/lib/appInfo";
 
 const apiMock = vi.hoisted(() => ({
   slackStatus: vi.fn(),
@@ -518,6 +519,27 @@ describe("SlackReviewerSettings", () => {
     expect(q('[data-testid="slack-reviewer-preview-reply-clean"]').textContent).toContain(
       "✅ Looks good, no issues found in acme/api#482.",
     );
+  });
+
+  it("updates Slack message previews when the Locus version toggle changes", async () => {
+    const { seen } = mount([reviewer()]);
+    await flush();
+    const toggle = q<HTMLButtonElement>('[data-testid="slack-reviewer-include-locus-version-r1"]');
+    const status = q('[data-testid="slack-reviewer-status-preview-started"]');
+    const reply = q('[data-testid="slack-reviewer-preview-reply-commented"]');
+    const version = `Locus v${APP_VERSION}`;
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(reply.textContent).not.toContain(version);
+
+    act(() => toggle.click());
+    expect(seen.rows[0]!.includeLocusVersion).toBe(true);
+    expect(status.textContent).toContain(version);
+    expect(reply.textContent).toContain(version);
+
+    act(() => toggle.click());
+    expect(seen.rows[0]!.includeLocusVersion).toBe(false);
+    expect(status.textContent).not.toContain(version);
+    expect(reply.textContent).not.toContain(version);
   });
 
   it("previews the final reply's buttons, and none when they are off", async () => {

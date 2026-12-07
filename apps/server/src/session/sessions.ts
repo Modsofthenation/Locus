@@ -1,12 +1,6 @@
 import { mkdir, rm, readFile, cp, writeFile } from "node:fs/promises";
-import { dirname, join, relative } from "node:path";
+import { join, relative } from "node:path";
 import { randomUUID } from "node:crypto";
-import { executeUnityMcp } from "../unity/unityMcp.js";
-import { annotateGitToolResult } from "./gitToolFeedback.js";
-import { fillGitForgeArgs } from "./gitForgeArgs.js";
-import { executeGodotMcp } from "../godot/godotMcp.js";
-import { executeUnrealMcp } from "../unreal/unrealMcp.js";
-import { executeBlenderMcp } from "../blender/blenderMcp.js";
 import type {
   AgentSession,
   BootProgress,
@@ -14,7 +8,6 @@ import type {
   ChatAttachment,
   ChatImage,
   ChatMessage,
-  ComputerUseToolName,
   CreateSessionInput,
   SessionWorktree,
   WorkerBoardRow,
@@ -26,81 +19,31 @@ import type {
   SessionCheckpoint,
   TaskItem,
   TeamEventKind,
-  ToolCall,
   VisionMode,
   VmInstance,
 } from "@locus/shared";
 import {
   defaultAgentTerminalPresetId,
-  isSessionViewMode,
   isCanvasSession,
   isCodingLoopSession,
   isDesignSession,
   isGameSession,
   isAssetSession,
-  resolveGameKit,
-  resolveAssetKit,
-  isReviewSession,
-  isProjectToolName,
-  isProjectSession,
   isGuestReady,
   bootHistoryKey,
   isHumanDriving,
-  isMutatingBrowserTool,
-  isOperatorDrivingBrowser,
-  OPERATOR_HAS_BROWSER,
   LOCUS_CHROME_PROFILE_DIR,
   isLocusAgentImage,
-  isWindows,
-  lastUserPrompt,
-  canRewind,
   compareSessionsForList,
   lastUserMessage,
-  turnUserPrompt,
-  isCursorProvider,
-  isCursorCliProvider,
-  isClaudeCodeProvider,
-  isCodexCliProvider,
-  isKiroCliProvider,
-  isGenericCliProvider,
-  isCodexReasoningEffort,
-  normalizeCodexCliModel,
-  cursorGithubRepoUrl,
-  parseGithubPullUrl,
   parseDockerImage,
   parseOwnerRepo,
   parseRepoUrl,
   normalizeRepoUrl,
-  parseToolAllowlist,
-  parseSessionCompare,
-  parseSessionPreview,
-  parseDesignPalette,
-  parseDesignTune,
   resolveAssetBuild,
-  applyDesignTune,
-  designTokenCssVars,
-  enforceDesignAdherence,
-  formatAdherenceNudge,
-  DESIGN_ADHERENCE_NEEDS_HUMAN,
-  resolveDesignPalette,
-  redactText,
-  parseGitCloneProgress,
-  gitCloneAuthFailureHint,
-  sameCloneProgressDetail,
-  cloneStartProgress,
-  cloneDoneProgress,
   type CloneProgress,
-  imageBuildStartNote,
-  imageBuildDoneNote,
-  sameImageBuildProgress,
   type ImageBuildProgress,
-  stripSensitiveListing,
-  wrapHostileToolOutput,
-  canonicalToolCall,
-  toolResultForCall,
   INTERRUPTED_TURN_NOTE,
-  CANCELLED_TURN_NOTE,
-  resolveVmHardware,
   sessionKind,
   sessionRuntime,
   isWorkflowToolName,
@@ -109,90 +52,28 @@ import {
   sessionPlacement,
   hostChromeProfileDir,
   sessionLiveChrome,
-  workerIdleTtlMs,
-  workerComputeUsd,
-  sessionComputeMs,
   workerProvisionsCompute,
-  sandboxWorkerKind,
   type WorkerBackend,
   runtimeNeedsGuest,
-  configuredToolsForRuntime,
-  validateHardwareOverride,
   addUsage,
   type TokenUsage,
-  overlayFromTool,
-  toolNeedsApproval,
   execArgCommands,
   installCommandsNeedApproval,
-  toolNeedsGuest,
-  defaultNetworkJail,
-  isNetworkJail,
   forgeProviderAllowlist,
-  compactMessages,
-  foldOldTurns,
-  appendThinkingText,
-  formatThinkingSnippet,
-  messageChars,
   formatLlmCompactNote,
   buildLlmCompactUserPrompt,
-  shouldAttemptLlmCompact,
   LLM_COMPACT_SYSTEM,
-  slimToolContent,
-  stubLargeWriteArgs,
   repoMapPromptQuery,
-  fileMentions,
   patchFilesFromTool,
   normalizeRepoPath,
-  sessionVision,
-  sessionWebSearch,
-  isVisionMode,
   rewindTargets,
   applyCheckpointWorkingState,
   canClearChat,
   clearSessionConversation,
-  agentRoundLimit,
-  DEFAULT_CHARS_PER_TOKEN,
-  modelContextWindow,
-  reservedOutputTokens,
-  contextBudget,
-  estimateTokensFromChars,
-  occupancyFromCursorCliUsage,
-  buildContextBreakdown,
-  calibrateCharsPerToken,
-  collectPromptContextParts,
-  toolCatalogChars,
-  isMcpToolName,
-  isMcpMetaToolName,
-  MCP_LIST_TOOLS_NAME,
-  MCP_GET_TOOL_INFO_NAME,
-  MCP_CALL_NAME,
-  MCP_CODE_NAME,
-  parseMcpCallArguments,
-  isAskUserToolName,
-  guestToolResultPath,
-  shouldOffloadToolResult,
-  formatOffloadedResult,
-  OFFLOAD_RESULT_CHARS,
-  planFromAssistant,
-  planFromTurnTasks,
-  planFromCursorToolCalls,
-  planFromCursorCreatePlan,
-  shouldFinishCursorPlanTurn,
-  isCursorCreatePlanTool,
-  tasksTrackedThisTurn,
   advancePlanOnTool,
-  isPlanStepStatus,
-  isPlanReadTool,
-  hooksForTool,
-  formatCompactNotice,
   stickyAllowEntry,
   alwaysAskMinusSticky,
-  policyRejectsCreate,
-  policyForcedJail,
-  policyAllowsAutonomous,
   policyAllowsHostAgents,
-  policyAllowsLiveChrome,
-  providerAllowedByPolicy,
   parseStartProcessPid,
   backgroundPollCommand,
   backgroundKillCommand,
@@ -206,42 +87,22 @@ import {
   approvalTimeoutMs,
   promptQueueLimit,
   MAX_CHECKPOINTS,
-  DESIGN_CANVAS_PATH,
   DESIGN_REPO_CONTEXT_DIR,
-  DESIGN_REPO_CONTEXT_PATH,
-  PROJECT_MEMBER_TOOLS,
-  DEFAULT_DESIGN_PALETTE,
   DOCKER_WORKSPACE,
-  pickPreviewPort,
   sanitizePreviewPath,
   DEFAULT_DOCKER_IMAGE,
   worktreeBranchName,
   worktreeDirName,
-  isWorkerLockPath,
   parseApprovalPolicy,
-  resolveUsageRates,
   parseGitStatusBranch,
   cleanGitHeadName,
   nextAgentRole,
   rolePlaybook,
-  isAgentRole,
-  composePersonaInstructions,
-  isCoordinatorHubRole,
-  sessionDisplayName,
   parseSessionSurface,
-  parseProductMode,
-  surfaceForProductMode,
-  isSwarmTeamToolName,
-  shouldWakeGroupChatRequester,
   parseSkillCommand,
   formatSkillPrompt,
-  formatSkillCatalog,
   mergeSkills,
-  enabledSkills,
-  skillSlashName,
   BUILTIN_SLASH_NAMES,
-  environmentInstallCommand,
-  gitCredentialInstallCommand,
   LOCUS_CODE_SERVER_PORT,
   matchLinkedRepo,
   NO_REPO_ATTACHED,
@@ -249,108 +110,56 @@ import {
   sessionRepoCheckouts,
   destRelativeToWorkspace,
   matchWorkspaceCheckout,
-  isGitPathToolName,
-  isCheckoutDirAlias,
-  cursorCloudReposFromSession,
   resolveForgeAccount,
   boundPeerIds,
   findBoundAgent,
-  isIntegrationToolName,
-  automationAllowsIntegration,
-  automationAllowsMcpTool,
   automationAllowsPlugin,
-  applyPluginManageAction,
-  formatPluginCatalog,
-  pluginExtraTools,
   pluginReadToolNames,
-  MANAGE_INTEGRATION_PLUGIN_TOOL,
-  MANAGE_THEME_TOOL,
   MANAGE_SKILL_TOOL,
-  MANAGE_MCP_SERVER_TOOL,
-  applySkillManageAction,
-  applyMcpServerManageAction,
-  DEFAULT_THEME,
-  isThemeId,
-  applyThemeToolAction,
-  normalizeThemePreferences,
-  selectFixedTheme,
-  applySlackPostApprovalText,
-  applyBrainBriefApprovalBody,
-  canvasHtmlFromToolCall,
-  canvasHtmlIncomplete,
   canvasLooksWiped,
-  canvasHtmlUnchanged,
   isCompleteHtmlDocument,
-  gameFollowUpMissingFromCanvas,
-  gameFollowUpNeedsHuman,
   gameIterateUnchangedNeedsHuman,
   assetIterateUnchangedNeedsHuman,
   designIterateUnchangedNeedsHuman,
   formatGameCanvasSnapshot,
   formatAssetCanvasSnapshot,
   formatDesignCanvasSnapshot,
-  ASSET_RASTER_READ,
-  isAssetRasterPath,
   GAME_LAST_RUN_PATH,
   GAME_STUDIO_PATH,
   parseGameStudio,
   gameCanvasBrokenPrompt,
   assetCanvasBrokenPrompt,
-  looksPlayableGame,
-  looksDryGame,
-  looksUnwiredAsset,
-  looksPlaceholderAsset,
   canLinkAssetSessions,
-  isHostSessionsToolName,
-  isDockerSwarmToolName,
-  isCodeIntelToolName,
-  isCodeRenameToolName,
-  codeRenameRefusal,
-  renameUnifiedDiff,
-  CODE_INTEL_NO_WORKSPACE,
-  sessionOffersHostSessions,
   isAssetPackKind,
   parseAssetMentions,
   parseAssetRefIds,
   parseLinkedAssetPrompt,
-  parseSessionAssetRefs,
   resolveAssetMention,
   formatLinkedAssetsPrompt,
   LINKED_ASSETS_INDEX,
-  looksLikeUnusedLinkedAssets,
-  chatMessageImages,
   parseGameLastRun,
   canvasFilesPreviewUrl,
-  fileReadPaths,
   countPlaywrightCallsThisTurn,
   playwrightRepeatNote,
   playwrightReportFailed,
-  isDesignCanvasPath,
-  resolveDesignSystem,
-  resolveAssetStyle,
-  resolveGameStyle,
-  tuneFromFeel,
-  GAME_FEEL_PRESETS,
   type ExtraToolDef,
   type PromptQueueItem,
   type SessionPreviewStatus,
   type AgentSkill,
   type SubagentLive,
   keepSubagentsForMessages,
-  resolveSubagentKind,
   isSubagentKind,
   type SessionPull,
   resolveModelRoute,
 } from "@locus/shared";
 import type { DockerEngine, Hypervisor } from "@locus/hypervisor";
-import { parseWorkerCliMcpLine, WorkerClient } from "@locus/worker";
+import { WorkerClient } from "@locus/worker";
 import { MockComputeBackend, type ComputeBackend } from "@locus/compute";
 import {
   dockerWorkspaceDir,
   hostWorkspaceDir,
   sessionHostWorkspace,
   MockDockerEngine,
-  validateTemplate,
 } from "@locus/hypervisor";
 import {
   captureTurnCheckpoint,
@@ -367,38 +176,16 @@ import {
   writeCheckpointRef,
 } from "./checkpoint.js";
 import { attachmentWorkspaceRoot, repoWorkspaceClonePending } from "./sessionWorkspacePrep.js";
-import { mockAssistantReply, EMPTY_MODEL_REPLY, mockChunks } from "./sessionMockLlm.js";
-import { annotateCanvasChangedOnDisk, cursorCliToolCallOk } from "./cursorCliToolStatus.js";
+import { applyRequestedDefaultSubagent, parkedStatus } from "./sessionTurnHelpers.js";
 import {
-  bootNote,
-  cloneStartNote,
-  isStartPromptResumeTail,
-  lastUserMessageIndex,
-  startPromptLooksIgnored,
-  compactLoopWallNotes,
-} from "./sessionBootNotes.js";
-import {
-  applyRequestedDefaultSubagent,
-  llmResponseDetail,
-  parkedStatus,
-  reviewTurnEndArgs,
-  sessionRulesChars,
-} from "./sessionTurnHelpers.js";
-import {
-  buildSystemPromptParts,
   completeChat,
-  formatProviderError,
   hasUsableKey,
   runChatTurn,
-  startCursorCloudRun,
-  streamCursorRun,
-  cancelCursorRun,
   spawnCursorCli,
   spawnClaudeCode,
   spawnCodexCli,
   spawnKiroCli,
   spawnGenericCli,
-  isCursorImageMime,
   type ChatEvent,
   type CompleteRequest,
   type CursorCloudEvent,
@@ -409,30 +196,21 @@ import {
   type CodexCliSpawner,
   type KiroCliSpawner,
   type GenericCliSpawner,
-  type CursorRunHandle,
 } from "@locus/providers";
 import {
   type ToolRequest,
   type ToolResult,
-  runSsh,
-  scpGetArgv,
   listenGuestLoopbackTunnel,
   type GuestLoopbackTunnel,
 } from "@locus/guest-agent";
-import { configSecretValues, redactTool, redactVm } from "../core/redact.js";
 import { GuestHub, workspacePath } from "../core/guests.js";
 import { BrowserStreams } from "../runtime/browserStream.js";
 import { ChromeExtensionHub } from "../runtime/chromeExtensionHub.js";
-import { syncHostShareToWindows } from "../media/winshare.js";
 import type { JsonStore } from "../core/store.js";
 import type { Hub } from "../core/hub.js";
 import { ForgeClient } from "../git/forge.js";
-import {
-  executeEarlyControlPlaneTool,
-  executeLateControlPlaneTool,
-  type ControlPlaneToolPorts,
-} from "./controlPlaneTools.js";
-import { executeGuestCatalogTool, type GuestCatalogExecutePorts } from "./guestCatalogExecute.js";
+import { type ControlPlaneToolPorts } from "./controlPlaneTools.js";
+import { type GuestCatalogExecutePorts } from "./guestCatalogExecute.js";
 import { GuestBoot } from "./guestBoot.js";
 import { MachineLifecycle, sessionBootReadiness } from "./machineLifecycle.js";
 import { BootTracker } from "./bootSteps.js";
@@ -445,40 +223,24 @@ import {
   type HostCliKind,
   type HostCliTurnPorts,
 } from "./hostCliTurn.js";
-import { executeSwarmTeamTool, swarmSpeakerFrom } from "./swarmTeamTools.js";
+import { executeSwarmTeamTool } from "./swarmTeamTools.js";
 import type { ControlPlane } from "../core/controlPlane.js";
 import { BRAIN_DISTILL_IDLE_MS } from "../brain/distiller.js";
-import { riskGatedPolicy } from "./riskGate.js";
-import { draftBrainIssueBrief, postBrainIssueBrief } from "../brain/issueBrief.js";
 import { withFreshForgeToken } from "../git/forgeOauth.js";
-import { recordingDest, writeMockRecording } from "../media/recordings.js";
 import { screenshotDest, writeScreenshot } from "../media/screenshots.js";
 import { startAllowlistProxy, type AllowlistProxy } from "../runtime/netjail.js";
 import { McpHub } from "../integrations/mcp.js";
-import { cliGitMcpTools, cliSkillMcpTools, isCliGitTool } from "../integrations/cliGitMcp.js";
-import { dispatchWorkerCliMcp, sessionMcpHandler } from "../http/mcpRoutes.js";
+import { cliGitMcpTools, cliSkillMcpTools } from "../integrations/cliGitMcp.js";
+import { sessionMcpHandler } from "../http/mcpRoutes.js";
 import { CliMcpGateway } from "../http/cliMcpGateway.js";
 import { resolveOptionalHostDir } from "../workspace/hostWorkspace.js";
 import { SessionWorkspace } from "../workspace/sessionWorkspace.js";
 import type { AgentTerminalResolution } from "../workspace/agentTerminals.js";
 import { DockerInventory } from "../runtime/dockerInventory.js";
-import {
-  dockerCreateAllowlist,
-  hostCreateAllowlist,
-  prepareCreateInput,
-  sessionCreateBase,
-} from "./sessionCreate.js";
-import { executeHostSessions, hostSessionMentionNote } from "./hostSessionsExec.js";
-import {
-  loadRepoSkills,
-  loadWorkspaceEnvironment,
-  loadWorkspaceMemories,
-  loadWorkspaceMemoryRows,
-  loadWorkspaceRules,
-  saveWorkspaceMemories,
-} from "../workspace/workspaceMeta.js";
+import { hostSessionMentionNote } from "./hostSessionsExec.js";
+import { loadRepoSkills, loadWorkspaceMemoryRows } from "../workspace/workspaceMeta.js";
 import { DesignCanvas, EMPTY_CANVAS_NOTE } from "../design/designCanvas.js";
-import { AgentCanvases, runAgentCanvasTool } from "./agentCanvases.js";
+import { AgentCanvases } from "./agentCanvases.js";
 import { launchCdpCanvasBrowser, runDesignPlaywright } from "../design/designPlaywright.js";
 import { writeWorkspaceFile, writeWorkspaceBytes } from "../workspace/workspaceFiles.js";
 import {
@@ -499,7 +261,6 @@ import {
   worktreeStatus,
 } from "../workspace/gitWorktree.js";
 import { type PreviewTarget } from "../runtime/preview.js";
-import { writeArtifactBytes } from "../media/artifacts.js";
 import {
   applyAttachmentPromptNote,
   firstImageBase64,
@@ -507,15 +268,13 @@ import {
   materializeStoredAttachments,
   type WorkspaceAttachmentWriter,
   persistChatAttachments,
-  parseIncomingAttachments,
   storedImageBase64,
   type IncomingAttachment,
 } from "../media/attachments.js";
 import { persistIntegrationAccount } from "../integrations/googleOauth.js";
-import { runMcpCode } from "../integrations/mcpCode.js";
 import { IntegrationsClient } from "../integrations/integrations.js";
-import { SessionTraceLog, saveFailedEval, type TraceListener } from "./traces.js";
-import { AuditLog, auditConfigChanges } from "../core/auditLog.js";
+import { SessionTraceLog, type TraceListener } from "./traces.js";
+import { AuditLog } from "../core/auditLog.js";
 import { BudgetService } from "../core/budgets.js";
 import {
   dropWorkspaceIndex,
@@ -523,165 +282,161 @@ import {
   indexWorkspace,
   updateIndexPaths,
 } from "../workspace/repoIndex.js";
-import { appendPostEditDiagnostics, runCodeIntelTool } from "../workspace/agentCodeIntel.js";
-import { dropGrepIndex, grepIndexedWorkspace, grepContextLines } from "../workspace/grepIndex.js";
-import { runIsolatedSubagent, subagentTimeoutMs } from "./subagent.js";
-import { gateToolRequest, type ToolGateDecision } from "./toolGates.js";
-import { ComputerControl, ComputerControlChanged } from "./computerControl.js";
+import { dropGrepIndex } from "../workspace/grepIndex.js";
+import { type ToolGateDecision } from "./toolGates.js";
+import { ComputerControl } from "./computerControl.js";
 import { sessionWorkflowCatalog } from "../workflows/catalog.js";
 import type { WorkflowCompletion } from "../workflows/run.js";
+import { type WorkspaceScriptResult } from "../core/hooks.js";
+import { workspaceVerifyCommands } from "../core/verify.js";
+import { TestGateHistory } from "../core/testGateHistory.js";
 import {
-  approvalToolOutcome,
-  decideAfterModelRound,
-  decideAfterToolRound,
-  hideHarvestedCanvasChat,
-  impliedToolCallsFromReply,
-  freezePromptTools,
-  cachedTurnAllowedTools,
-  parentExtraTools,
-  stablePromptExtraTools,
-  parentModelToolChoice,
-  canonicalToolName,
-  parentToolKind,
-  planToolRefusal,
-  runParentToolCalls,
-  calledPlaywright,
-  calledFakeGamePlaytest,
-  calledFakeAssetPlaytest,
-  calledHudOnlyGamePlaytest,
-  wroteLiveCanvas,
-  refundLastRoundSlot,
-} from "./agentTurn.js";
-import {
-  applyPlannedNudge,
-  emptyTurnNudgeCounts,
-  planModelNudge,
-  planToolNudge,
-} from "./turnNudge.js";
-import {
-  formatVerifyGateFailure,
-  isBlockingVerifyFailure,
-  lintOutputLooksLikeMissingDeps,
-  loadRepoHooks,
-  runRepoHook,
-  workspaceGitState,
-  type WorkspaceScriptResult,
-} from "../core/hooks.js";
-import {
-  loadWorkspaceVerifyPlan,
-  runWorkspaceVerify,
-  workspaceVerifyCommands,
-} from "../core/verify.js";
-import { TestGateHistory, testGateHistoryKey } from "../core/testGateHistory.js";
-import {
-  assemblePrompt,
-  checkBudget,
-  providerRoundTimeoutMs,
-  taskSpendNow,
-  formatProgressReport,
-  formatWorkingState,
   sessionWorkingState,
-  applyScratchpad,
-  applyRemember,
-  applySubscribe,
-  applyUnsubscribe,
-  applyTaskList,
-  isSubscribeToolName,
-  normalizeSubscriptions,
-  formatSubscriptionsPrompt,
-  formatAutomationMemoryPrompt,
-  mergeMemoryPrompts,
-  sessionOffersRemember,
   sessionOffersBrain,
-  isBrainToolName,
-  looksLikeRememberedSecret,
-  WORKSPACE_REMEMBER_HINT,
-  BRAIN_REMEMBER_HINT,
   sessionDistillTail,
-  taskListFromPlan,
-  lastAssistantText,
-  isSpawnAgentToolName,
-  toolCallsRunInParallel,
   mergeApprovalPolicy,
   approvalPolicyForTier,
   HOST_GUIDED_ALWAYS_ASK,
   sessionAutonomy,
-  resolveSpendCapUsd,
-  isAutonomyTier,
-  harnessGateBypassed,
-  isPublishTool,
-  isTestGatePromptMessage,
-  parseTestGateAnswer,
-  shouldPromptTestGate,
-  testGatePromptMs,
-  testGateSkipRequest,
-  testGateSlowMs,
-  formatTestGateDuration,
-  TEST_GATE_CHOICE_LABELS,
-  TEST_GATE_PROMPT_TOOL,
   type TestGateChoice,
   type RepoCheckout,
-  parseHarnessGates,
   effectiveBypassGates,
-  policyRejectsGateBypass,
-  looksLikeFixableFailure,
   EMPTY_CANVAS_NUDGE,
   DESIGN_MUTATE_NUDGE,
-  looksHostFallbackCanvas,
-  looksGenericDesign,
-  firedNudgeCounts,
-  foldCodingVerifyFlags,
-  nudgesOffFromEnv,
-  nudgesOffList,
-  wroteAgentCanvas,
-  codingTurnNeedsHuman,
-  isSampleSession,
-  MAX_CANVAS_NUDGES,
   INCOMPLETE_CANVAS_NUDGE,
   GAME_CANVAS_IFRAME_NUDGE,
   ASSET_CANVAS_IFRAME_NUDGE,
   PROVIDER_TURN_RECOVERY,
-  looksLikeOpsPrompt,
-  isOpsProgressTool,
-  isWorkspaceSearchTool,
-  formatCursorOpsRoutingCard,
-  parseReviewSessionVerdict,
-  isCleanPass,
-  formatVerdictFailure,
-  reviewPassNeedsInspect,
-  REVIEW_PASS_NEEDS_INSPECT,
-  shouldApplyReviewVerdict,
-  generationQualityNeedsHuman,
-  isReviewProgressTool,
-  sawNoRepoAttached,
-  forgeToolNameFromCall,
-  integrationsWithTokens,
-  redactedTraceArgs,
-  clipTraceDetail,
 } from "@locus/shared";
 
-import { WorkerCliDisconnectError, workerCliLines } from "./workerCliConnection.js";
+import { runAgentLoop, finishPlanTurn, finishPlanTurnIfNeeded } from "./agentLoop.js";
 import {
-  offlineProjectProvider,
-  offlineProjectTool,
-  offlineProviderFetch,
-} from "../projects/offlineProject.js";
-
-/** Approval answer recorded when the test-gate prompt times out (tests run). */
-const TEST_GATE_TIMEOUT_ANSWER = "test-gate:timeout";
+  offloadToolOutput,
+  executeRuntimeTool,
+  executeBrainTool,
+  executeCodeIntelTool,
+  injectForgeGitArgs,
+  broadcastToolOverlay,
+  snapshotFileUndo,
+  settleExecutedTool,
+  publishToolResult,
+  tryIndexedGrep,
+  executeHostTool,
+  executeCliGitTool,
+  deliverPeerHandoff,
+  executeAgentCanvasTool,
+  executeTool,
+  executeToolRaw,
+  persistRecording,
+  persistArtifact,
+} from "./toolExecution.js";
+import {
+  executeReadSkill,
+  pluginPromptTools,
+  executeManagePlugin,
+  executeManageSkill,
+  executeManageMcpServer,
+  executeManageTheme,
+  executeMcpMeta,
+  sessionMemoryPrompt,
+  executeRemember,
+  funnelRememberToBrain,
+  prepareBrainBrief,
+} from "./sessionMemoryTools.js";
+import {
+  runCursorCloudTurn,
+  workerCursorCliHandle,
+  answerWorkerCliMcp,
+  cursorCliAttachmentNote,
+  cursorPromptImages,
+  upsertCursorToolCall,
+  applyCursorCreatePlan,
+  applyCursorRunResult,
+  cancelCursorCloudRun,
+  recordCursorCliContext,
+  applyCursorCliUsage,
+} from "./cursorTurns.js";
+import {
+  testGateHistoryKeyFor,
+  publishTestCacheKey,
+  traceTestGate,
+  runPublishTestGate,
+  promptTestGateChoice,
+  startDeferredTestGate,
+} from "./publishTestGate.js";
+import {
+  applyWorkspaceEnvironment,
+  installGuestGitAuth,
+  onVmStatus,
+  syncWindowsShare,
+  cloneRepoIfNeeded,
+  runCloneRepo,
+  broadcastCloneProgress,
+  clearCloneProgress,
+  queueImageBuild,
+  applyImageBuild,
+  broadcastImageProgress,
+  clearImageProgress,
+} from "./guestProvisioning.js";
+import {
+  enrollSwarmTeammate,
+  create,
+  startFirstPrompt,
+  seedSwarmWelcome,
+  storedCreateAttachments,
+  resumeIgnoredStartPrompt,
+  dropIgnoredStartTail,
+} from "./sessionCreateFlow.js";
+import { flagNeedsHuman, requestOperatorApproval, patchMeta } from "./sessionMetaPatch.js";
+import {
+  leftoverAdherenceNudge,
+  appendDesignAdherence,
+  appendLintFeedback,
+  runPreToolUseHooks,
+  appendPostToolUseHooks,
+  runStopHooks,
+  applyReviewVerdict,
+  applyGenerationQuality,
+  applyDesignAdherence,
+  applyStudioFollowUp,
+  applyCodingVerify,
+} from "./turnFollowUps.js";
+import {
+  recordSpend,
+  stopForDailyBudget,
+  reportBudgetStop,
+  contextBudgetFor,
+  recordPromptContext,
+  applyUsage,
+  appendDelta,
+  appendThinking,
+  noteThinking,
+  clearThinking,
+} from "./turnUsage.js";
+import {
+  requireWorker,
+  pipeWorkerDisplay,
+  startWorkerReaper,
+  reapIdleWorkerGuests,
+  assertSandboxWorkersRetained,
+  reapOrphanCompute,
+  destroyWorkerGuest,
+  workerConnection,
+  resumeWorkerCheckpoint,
+} from "./workerGuests.js";
+import { CLI_CANVAS_UNCHANGED_NOTE, now, type SessionInternals } from "./sessionInternals.js";
 
 export type ChatEngine = (
   req: CompleteRequest,
   fetchFn?: typeof fetch,
 ) => AsyncGenerator<ChatEvent>;
 
-function now(): string {
-  return new Date().toISOString();
-}
-
-const CLI_CANVAS_UNCHANGED_NOTE = "Canvas unchanged since the snapshot earlier in this turn.";
-
 export class SessionService {
+  /** This service, typed for the modules split out of this file. */
+  private get internals(): SessionInternals {
+    return this as unknown as SessionInternals;
+  }
+
   private computerControl = new ComputerControl();
   private computerCapabilitiesProbed = new Set<string>();
   private aborts = new Map<string, AbortController>();
@@ -1248,59 +1003,7 @@ export class SessionService {
   }
 
   private async requireWorker(session: AgentSession): Promise<WorkerClient> {
-    if (!this.isWorkerSession(session) || !session.backendId) {
-      throw new Error("Pick a worker in Settings → Workers");
-    }
-    const config = await this.store.loadConfig();
-    const backend = (config.workers ?? []).find((row) => row.id === session.backendId);
-    if (!backend) throw new Error("Worker was removed from Settings → Workers");
-    if (workerProvisionsCompute(backend)) {
-      const handle = session.remoteGuestId ? this.compute.get(session.remoteGuestId) : undefined;
-      if (!handle?.url) throw new Error("Compute worker is not provisioned");
-      const row = {
-        ...backend,
-        url: handle.url,
-        token: handle.token,
-        fingerprint: handle.gateway ? undefined : handle.fingerprint,
-      };
-      const cacheKey = `${backend.id}:${handle.id}`;
-      const existing = this.workers.get(cacheKey);
-      if (
-        existing &&
-        existing.backend.url === row.url &&
-        existing.backend.token === row.token &&
-        existing.backend.fingerprint === row.fingerprint
-      ) {
-        return this.withPlane(existing, config.workerPlaneId);
-      }
-      const client = new WorkerClient(
-        row,
-        this.fetchFn === fetch ? undefined : (input, init) => this.fetchFn(input, init),
-        undefined,
-        handle.gateway,
-      );
-      this.workers.set(cacheKey, client);
-      return this.withPlane(client, config.workerPlaneId);
-    }
-    if (!backend.token?.trim()) throw new Error("Add a worker token in Settings → Workers");
-    if (backend.url.startsWith("https:") && !backend.fingerprint) {
-      throw new Error("Test connection in Settings → Workers to pin this worker's TLS fingerprint");
-    }
-    const existing = this.workers.get(backend.id);
-    if (
-      existing &&
-      existing.backend.url === backend.url &&
-      existing.backend.token === backend.token &&
-      existing.backend.fingerprint === backend.fingerprint
-    ) {
-      return this.withPlane(existing, config.workerPlaneId);
-    }
-    const client = new WorkerClient(
-      backend,
-      this.fetchFn === fetch ? undefined : (input, init) => this.fetchFn(input, init),
-    );
-    this.workers.set(backend.id, client);
-    return this.withPlane(client, config.workerPlaneId);
+    return requireWorker(this.internals, session);
   }
 
   private withPlane(client: WorkerClient, planeId?: string): WorkerClient {
@@ -1309,122 +1012,22 @@ export class SessionService {
   }
 
   pipeWorkerDisplay(vmId: string, ws: import("ws").WebSocket): boolean {
-    const client = [...this.workers.values()].find((row) => row.get(vmId));
-    if (!client) return false;
-    void this.store
-      .loadConfig()
-      .then((config) => {
-        this.withPlane(client, config.workerPlaneId);
-        return client.openDisplaySocket(vmId, (raw) => {
-          if (ws.readyState === 1) ws.send(raw);
-        });
-      })
-      .then((remote) => {
-        ws.on("message", (data) => {
-          if (remote.readyState === 1) remote.send(data);
-        });
-        const close = () => {
-          try {
-            remote.close();
-          } catch {
-            /* already closed */
-          }
-        };
-        ws.on("close", close);
-        ws.on("error", close);
-        remote.on("close", () => {
-          if (ws.readyState === 1) ws.close();
-        });
-        remote.on("error", () => {
-          if (ws.readyState === 1) ws.close(1011, "display unreachable");
-        });
-      })
-      .catch(() => {
-        if (ws.readyState === 1) ws.close(1011, "no display");
-      });
-    return true;
+    return pipeWorkerDisplay(this.internals, vmId, ws);
   }
 
   startWorkerReaper(intervalMs = 30_000): void {
-    if (this.workerReaper) return;
-    this.workerReaper = setInterval(() => {
-      if (this.workerReapInProgress) return;
-      this.workerReapInProgress = true;
-      void (async () => {
-        try {
-          await this.reapOrphanCompute();
-        } catch {
-          console.warn("Compute reconciliation failed and will retry");
-        }
-        try {
-          await this.reapIdleWorkerGuests();
-        } catch {
-          console.warn("Idle worker cleanup failed and will retry");
-        } finally {
-          this.workerReapInProgress = false;
-        }
-      })();
-    }, intervalMs);
-    this.workerReaper.unref?.();
+    return startWorkerReaper(this.internals, intervalMs);
   }
 
   async reapIdleWorkerGuests(now = Date.now()): Promise<number> {
-    const config = await this.store.loadConfig();
-    const sessions = await this.list();
-    let reaped = 0;
-    for (const session of sessions) {
-      if (!this.isWorkerSession(session) || !session.vmId) continue;
-      if (session.status === "running") continue;
-      const backend = (config.workers ?? []).find((row) => row.id === session.backendId);
-      if (!backend) continue;
-      const ttl = workerIdleTtlMs(backend);
-      if (!ttl) continue;
-      const last = Date.parse(session.updatedAt);
-      if (!Number.isFinite(last) || now - last < ttl) continue;
-      try {
-        await this.destroyWorkerGuest(session);
-        reaped += 1;
-      } catch {
-        /* retry on the next tick */
-      }
-    }
-    return reaped;
+    return reapIdleWorkerGuests(this.internals, now);
   }
 
   async assertSandboxWorkersRetained(
     current: WorkerBackend[],
     next: WorkerBackend[],
   ): Promise<void> {
-    const retiring = new Set(
-      current
-        .filter(
-          (worker) =>
-            sandboxWorkerKind(worker.kind) &&
-            !next.some(
-              (candidate) =>
-                candidate.id === worker.id &&
-                candidate.kind === worker.kind &&
-                candidate.token?.trim(),
-            ),
-        )
-        .map((worker) => worker.id),
-    );
-    if (!retiring.size) return;
-    const [sessions, tracked] = await Promise.all([
-      this.list(),
-      this.compute.listOrphans(new Set()),
-    ]);
-    if (
-      tracked.some((row) => retiring.has(row.backendId)) ||
-      sessions.some(
-        (session) =>
-          session.backendId &&
-          retiring.has(session.backendId) &&
-          this.machineLifecycle.isStartingCompute(session.id),
-      )
-    ) {
-      throw new Error("Finish sandbox cleanup before removing or changing the worker provider");
-    }
+    return assertSandboxWorkersRetained(this.internals, current, next);
   }
 
   async verifyComputeWorker(backend: WorkerBackend): Promise<void> {
@@ -1445,77 +1048,11 @@ export class SessionService {
   }
 
   async reapOrphanCompute(): Promise<number> {
-    const orphans = await this.pendingComputeCleanup();
-    if (!orphans.length) return 0;
-    const config = await this.store.loadConfig();
-    let destroyed = 0;
-    for (const orphan of orphans) {
-      const session = orphan.sessionId ? await this.get(orphan.sessionId) : undefined;
-      // Recheck after reading the session: a boot could have started while the store was read.
-      if (orphan.sessionId && this.machineLifecycle.isStartingCompute(orphan.sessionId)) {
-        continue;
-      }
-      try {
-        if (session?.remoteGuestId === orphan.id) {
-          if (!orphan.cleanupPending) continue;
-          await this.destroyWorkerGuest(session);
-        } else {
-          const backend = (config.workers ?? []).find((row) => row.id === orphan.backendId);
-          await this.compute.destroy(orphan.id, backend);
-        }
-        destroyed += 1;
-      } catch {
-        console.warn(
-          `Compute cleanup pending for worker ${orphan.backendId}, resource ${orphan.id}`,
-        );
-      }
-    }
-    return destroyed;
+    return reapOrphanCompute(this.internals);
   }
 
   private async destroyWorkerGuest(session: AgentSession): Promise<void> {
-    this.closeProxy(session.id);
-    this.closeIdeTunnel(session.id);
-    const remoteId = session.remoteGuestId;
-    if (remoteId) {
-      if (sandboxWorkerKind(remoteId.split(":", 1)[0])) this.haltTurn(session.id);
-      // Terminate the billable resource through the provider even if the guest is unreachable.
-      const config = await this.store.loadConfig();
-      const backend = (config.workers ?? []).find((row) => row.id === session.backendId);
-      try {
-        await this.compute.destroy(remoteId, backend);
-      } catch {
-        const message =
-          "Cloud compute cleanup pending. The provider has not confirmed termination.";
-        await this.patch(session.id, { status: "error", error: message });
-        throw new Error(message);
-      }
-      this.workers.delete(`${session.backendId}:${remoteId}`);
-    }
-    if (session.vmId) {
-      const vmId = session.vmId;
-      this.guests.drop(vmId);
-      if (!remoteId) {
-        const client = await this.requireWorker(session).catch(() => undefined);
-        try {
-          await client?.destroy(vmId);
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          if (!/not found/i.test(msg) && !/404/.test(msg)) throw err;
-        }
-      }
-      await this.store.deleteVm(vmId).catch(() => undefined);
-    }
-    // The workspace went with the guest (or the whole task): clone again on the next start.
-    if (remoteId || sessionRuntime(session) !== "host") this.cloned.delete(session.id);
-    await this.patch(session.id, {
-      vmId: undefined,
-      status: "stopped",
-      error: undefined,
-      computeMs: sessionComputeMs(session),
-      computeStartedAt: undefined,
-      remoteGuestId: undefined,
-    });
+    return destroyWorkerGuest(this.internals, session);
   }
 
   private attachWorkerGuest(session: AgentSession, client: WorkerClient, vm: VmInstance): void {
@@ -1615,13 +1152,7 @@ export class SessionService {
 
   /** Named Swarm teammates join the project roster. Coordinators stay off memberIds. */
   private async enrollSwarmTeammate(session: AgentSession): Promise<void> {
-    if (!this.projects || session.surface !== "swarm" || !session.projectId) return;
-    if (isProjectSession(session)) return;
-    await this.projects.attachSwarmMember({
-      sessionId: session.id,
-      projectId: session.projectId,
-      role: session.persona?.hubRole,
-    });
+    return enrollSwarmTeammate(this.internals, session);
   }
 
   /** Bind a live session to a project, or clear `projectId` when leaving a team. */
@@ -1647,312 +1178,7 @@ export class SessionService {
       worktreeSource?: string;
     },
   ): Promise<AgentSession> {
-    const config = await this.store.loadConfig();
-    const offline = input.projectId
-      ? (await this.projects?.get(input.projectId))?.offlineProfile
-      : undefined;
-    if (offline) {
-      const coordinator = sessionKind(input) === "project";
-      if (!coordinator && !["agent", "design", "game", "assets"].includes(sessionKind(input))) {
-        throw new Error("This session type requires services unavailable in an offline project");
-      }
-      offlineProjectProvider(config, offline.providerId);
-      const jail = policyForcedJail(config.managedPolicy);
-      if (!coordinator && jail && jail !== "none")
-        throw new Error("Managed policy requires a different Docker network mode");
-      input = {
-        ...input,
-        os: "ubuntu",
-        providerId: offline.providerId,
-        model: offline.model,
-        runtime: coordinator ? "host" : "docker",
-        startVm: !coordinator,
-        dockerImage: coordinator ? undefined : offline.dockerImage,
-        imageId: coordinator ? undefined : offline.imageId,
-        placement: undefined,
-        backendId: undefined,
-        network: coordinator ? undefined : "none",
-        repo: undefined,
-        repoId: undefined,
-        extraRepos: undefined,
-        extraRepoIds: undefined,
-        pull: undefined,
-        webSearch: false,
-        liveChrome: false,
-        hostDir: undefined,
-        worktree: undefined,
-        worktreeFrom: undefined,
-        guestEnv: undefined,
-      };
-    }
-    const surface =
-      input.surface === "swarm" || input.surface === "developer"
-        ? input.surface
-        : surfaceForProductMode(parseProductMode(config.productMode));
-    const prep = prepareCreateInput(input, {
-      config,
-      repos: await this.store.loadRepos(),
-      designSystems: await this.store.loadDesignSystems(),
-      assetStyles: await this.store.loadAssetStyles(),
-      gameStyles: await this.store.loadGameStyles(),
-    });
-    input = prep.input;
-    const { kind, runtime, placement, backendId, cursorCloud } = prep;
-    const policyErr = policyRejectsCreate({
-      runtime,
-      cloudTask: prep.cloudTask,
-      autonomy: input.autonomy,
-      network: input.network,
-      liveChrome: input.liveChrome,
-      bypassGates: parseHarnessGates(input.bypassGates),
-      status: config.managedPolicy,
-    });
-    if (policyErr) throw new Error(policyErr);
-    const forcedJail = policyForcedJail(config.managedPolicy);
-    if (forcedJail && !offline) input.network = forcedJail;
-    const provider = config.providers.find((row) => row.id === input.providerId);
-    if (
-      provider &&
-      config.managedPolicy?.active &&
-      !providerAllowedByPolicy(provider, config.managedPolicy.policy)
-    ) {
-      throw new Error("Managed policy does not allow that provider");
-    }
-    if (runtime === "host") {
-      const os = isWindows(input.os) ? "ubuntu" : input.os;
-      const template =
-        config.templates.find((t) => t.id === input.templateId && !isWindows(t.os)) ??
-        config.templates.find((t) => t.os === os && !isWindows(t.os)) ??
-        config.templates.find((t) => t.os === "ubuntu") ??
-        config.templates.find((t) => !isWindows(t.os));
-      const workerHost = placement === "worker";
-      const wantsWorktree = Boolean(input.worktree || input.worktreeFrom || opts?.worktreeSource);
-      if (workerHost && wantsWorktree) {
-        throw new Error("Worktrees are for Host agents on this machine, not on a worker");
-      }
-      const worktreeStartedAt = Date.now();
-      const worktree =
-        !workerHost && wantsWorktree
-          ? await this.prepareWorktree(input, opts?.worktreeSource)
-          : undefined;
-      const session: AgentSession = sessionCreateBase(input, {
-        now: now(),
-        os,
-        templateId: template?.id ?? (input.templateId || "host"),
-        kind,
-        runtime: "host",
-        placement: workerHost ? "worker" : undefined,
-        backendId: workerHost ? backendId : undefined,
-        allowedTools: hostCreateAllowlist(os, input.allowedTools),
-        vision: "off",
-        status: workerHost && input.startVm && !cursorCloud ? "provisioning" : "idle",
-        titleRuntime: "host",
-        hostDir: worktree
-          ? worktree.hostDir
-          : workerHost
-            ? input.hostDir?.trim() || undefined
-            : await resolveOptionalHostDir(input.hostDir, this.store.dataDir),
-        palette: isCanvasSession({ kind })
-          ? (parseDesignPalette(input.palette) ?? DEFAULT_DESIGN_PALETTE)
-          : parseDesignPalette(input.palette),
-        designSystemId: isDesignSession({ kind })
-          ? input.designSystemId
-          : isGameSession({ kind })
-            ? resolveGameKit(input.designSystemId)?.id
-            : isAssetSession({ kind })
-              ? resolveAssetKit(input.designSystemId)?.id
-              : undefined,
-        assetStyleId: isAssetSession({ kind }) ? input.assetStyleId : undefined,
-        gameStyleId: isGameSession({ kind }) ? input.gameStyleId : undefined,
-        parentSessionId: input.parentSessionId,
-        assetBuild: isAssetSession({ kind }) ? resolveAssetBuild(input.assetBuild) : undefined,
-        boardId: input.boardId,
-        projectId: input.projectId,
-        surface,
-        reasoningEffort: input.reasoningEffort,
-      });
-      if (offline) session.offline = true;
-      if (worktree) session.worktree = worktree.record;
-      if (!session.hostDir && !workerHost) {
-        await mkdir(hostWorkspaceDir(this.store.dataDir, session.id), { recursive: true });
-      }
-      await this.store.replaceSession(session);
-      if (worktree) {
-        await this.finishWorktreeSetup(session.id, worktree.record, worktreeStartedAt);
-      }
-      this.hub.broadcast({ type: "session.updated", session });
-      await this.enrollSwarmTeammate(session);
-      if (!workerHost) {
-        if (isDesignSession(session) && !session.repo?.url) {
-          await this.design.landKit(session.id, session.designSystemId);
-        }
-        if (isGameSession(session)) {
-          await this.design.landGameKit(session.id, session.designSystemId);
-          await this.linkCreateAssets(session.id, input.assetIds);
-          if (session.gameStyleId) {
-            await this.design.applyGameStyleBrief(session.id, session.gameStyleId);
-          }
-        }
-        if (isAssetSession(session)) {
-          await this.design.landAssetKit(session.id, session.designSystemId);
-          if (session.assetStyleId) {
-            await this.design.applyAssetStyleBrief(session.id, session.assetStyleId);
-          }
-          if (session.assetBuild) {
-            await this.design.applyAssetBuildBrief(session.id, session.assetBuild);
-          }
-        }
-      } else {
-        this.rememberCreateAssetIds(session.id, input.assetIds);
-      }
-      if (!cursorCloud) {
-        if (workerHost) {
-          if (input.startVm) await this.bootGuest(session.id, opts?.waitUntilStarted !== false);
-        } else {
-          await this.cloneRepoIfNeeded(session.id);
-        }
-      }
-      await this.startFirstPrompt(
-        session.id,
-        input.prompt,
-        await this.storedCreateAttachments(session, input.attachments),
-        input.assetIds,
-      );
-      return this.require(session.id);
-    }
-    if (runtime === "docker") {
-      if (isWindows(input.os)) throw new Error("Docker agents are Linux-only");
-      const dockerImage = parseDockerImage(input.dockerImage ?? "");
-      if (!dockerImage) throw new Error("Enter a Docker image such as ubuntu:24.04");
-      const template =
-        config.templates.find((t) => t.id === input.templateId && !isWindows(t.os)) ??
-        config.templates.find((t) => t.os === input.os && !isWindows(t.os)) ??
-        config.templates.find((t) => t.os === "ubuntu");
-      if (!template) throw new Error("Unknown template");
-      if (isWindows(template.os)) throw new Error("Docker agents need a Linux template");
-      const session: AgentSession = sessionCreateBase(input, {
-        now: now(),
-        os: input.os,
-        templateId: template.id,
-        kind,
-        runtime: "docker",
-        placement: placement === "worker" ? "worker" : undefined,
-        backendId: placement === "worker" ? backendId : undefined,
-        allowedTools: dockerCreateAllowlist(input.os, input.allowedTools),
-        vision: input.vision ?? "off",
-        status: cursorCloud ? "idle" : input.startVm ? "provisioning" : "draft",
-        titleRuntime: "docker",
-        dockerImage,
-        instanceSize: input.instanceSize,
-        network: input.network ?? defaultNetworkJail(input.imageId),
-        imageId: input.imageId,
-        palette: isCanvasSession({ kind })
-          ? (parseDesignPalette(input.palette) ?? DEFAULT_DESIGN_PALETTE)
-          : parseDesignPalette(input.palette),
-        designSystemId: isDesignSession({ kind })
-          ? input.designSystemId
-          : isGameSession({ kind })
-            ? resolveGameKit(input.designSystemId)?.id
-            : isAssetSession({ kind })
-              ? resolveAssetKit(input.designSystemId)?.id
-              : undefined,
-        assetStyleId: isAssetSession({ kind }) ? input.assetStyleId : undefined,
-        gameStyleId: isGameSession({ kind }) ? input.gameStyleId : undefined,
-        parentSessionId: input.parentSessionId,
-        assetBuild: isAssetSession({ kind }) ? resolveAssetBuild(input.assetBuild) : undefined,
-        guestEnv: input.guestEnv,
-        projectId: input.projectId,
-        surface,
-        reasoningEffort: input.reasoningEffort,
-      });
-      if (offline) session.offline = true;
-      await this.store.replaceSession(session);
-      this.hub.broadcast({ type: "session.updated", session });
-      await this.enrollSwarmTeammate(session);
-      if (placement !== "worker") {
-        if (!session.repo?.url) await this.design.landKit(session.id, session.designSystemId);
-        if (isGameSession(session)) {
-          await this.design.landGameKit(session.id, session.designSystemId);
-          await this.linkCreateAssets(session.id, input.assetIds);
-          if (session.gameStyleId) {
-            await this.design.applyGameStyleBrief(session.id, session.gameStyleId);
-          }
-        }
-        if (isAssetSession(session)) {
-          await this.design.landAssetKit(session.id, session.designSystemId);
-          if (session.assetStyleId) {
-            await this.design.applyAssetStyleBrief(session.id, session.assetStyleId);
-          }
-          if (session.assetBuild) {
-            await this.design.applyAssetBuildBrief(session.id, session.assetBuild);
-          }
-        }
-      } else {
-        this.rememberCreateAssetIds(session.id, input.assetIds);
-      }
-      if (input.startVm && !cursorCloud)
-        await this.bootGuest(session.id, opts?.waitUntilStarted !== false);
-      const saved = await this.require(session.id);
-      this.hub.broadcast({ type: "session.updated", session: saved });
-      await this.startFirstPrompt(
-        saved.id,
-        input.prompt,
-        await this.storedCreateAttachments(saved, input.attachments),
-        input.assetIds,
-      );
-      return this.require(session.id);
-    }
-
-    const template = config.templates.find((t) => t.id === input.templateId);
-    if (!template) throw new Error(`Unknown template: ${input.templateId}`);
-    if (template.os !== input.os) throw new Error("Template OS does not match session OS");
-    const overrideError = input.hardware ? validateHardwareOverride(input.hardware) : undefined;
-    if (overrideError) throw new Error(overrideError);
-    const hardware = resolveVmHardware(template.hardware, {
-      os: input.os,
-      profiles: config.hardwareProfiles,
-      repoUrl: input.repo?.url,
-      override: input.hardware,
-    });
-    const templateErrors = validateTemplate({ ...template, hardware });
-    if (templateErrors.length) throw new Error(templateErrors.join("; "));
-
-    const session: AgentSession = sessionCreateBase(input, {
-      now: now(),
-      os: input.os,
-      templateId: input.templateId,
-      kind,
-      runtime: "vm",
-      placement: placement === "worker" ? "worker" : undefined,
-      backendId: placement === "worker" ? backendId : undefined,
-      allowedTools: input.allowedTools,
-      vision: input.vision ?? "latest",
-      status: cursorCloud ? "idle" : input.startVm ? "provisioning" : "draft",
-      network: input.network ?? defaultNetworkJail(input.imageId),
-      imageId: input.imageId,
-      hardware,
-      guestEnv: input.guestEnv,
-      projectId: input.projectId,
-      surface,
-      reasoningEffort: input.reasoningEffort,
-    });
-
-    await this.store.replaceSession(session);
-    this.hub.broadcast({ type: "session.updated", session });
-    await this.enrollSwarmTeammate(session);
-
-    if (input.startVm && !cursorCloud)
-      await this.bootGuest(session.id, opts?.waitUntilStarted !== false);
-
-    const saved = await this.require(session.id);
-    this.hub.broadcast({ type: "session.updated", session: saved });
-    await this.startFirstPrompt(
-      saved.id,
-      input.prompt,
-      await this.storedCreateAttachments(saved, input.attachments),
-      input.assetIds,
-    );
-    return this.require(session.id);
+    return create(this.internals, input, opts);
   }
 
   private async startFirstPrompt(
@@ -1961,45 +1187,12 @@ export class SessionService {
     attachments?: ChatAttachment[],
     extraAssetIds?: string[],
   ): Promise<void> {
-    const text = prompt?.trim();
-    if (!text && !attachments?.length) {
-      await this.seedSwarmWelcome(sessionId).catch(() => undefined);
-      return;
-    }
-    try {
-      await this.sendChat(sessionId, text || "", {
-        attachments,
-        assetRefs: extraAssetIds?.length ? extraAssetIds : undefined,
-      });
-    } catch (err) {
-      const message = err instanceof Error ? err.message : "Could not start the first turn";
-      await this.appendMessage(sessionId, {
-        id: randomUUID(),
-        role: "system",
-        content: message,
-        createdAt: now(),
-      }).catch(() => undefined);
-    }
+    return startFirstPrompt(this.internals, sessionId, prompt, attachments, extraAssetIds);
   }
 
   /** First message for a new Swarm teammate — ask what their role on the team is. */
   private async seedSwarmWelcome(sessionId: string): Promise<void> {
-    const session = await this.require(sessionId);
-    if (parseSessionSurface(session.surface) !== "swarm") return;
-    if (isProjectSession(session) || isCanvasSession(session) || sessionKind(session) === "board")
-      return;
-    if (session.messages.some((row) => row.role === "user" || row.role === "assistant")) return;
-    const name = sessionDisplayName(session);
-    const role = session.persona?.hubRole?.trim();
-    const content = role
-      ? `Hi — I'm ${name}, set up as ${role}. What should I focus on for the team, or would you like to refine my role?`
-      : `Hi — I'm ${name}. What should my role on the team be, and what should I focus on first?`;
-    await this.appendMessage(sessionId, {
-      id: randomUUID(),
-      role: "assistant",
-      content,
-      createdAt: now(),
-    });
+    return seedSwarmWelcome(this.internals, sessionId);
   }
 
   /**
@@ -2011,64 +1204,15 @@ export class SessionService {
     session: AgentSession,
     input?: IncomingAttachmentData[],
   ): Promise<ChatAttachment[] | undefined> {
-    try {
-      const incoming = parseIncomingAttachments(input);
-      if (!incoming.length) return undefined;
-      return await persistChatAttachments(
-        this.store.dataDir,
-        session.id,
-        incoming,
-        this.attachmentWorkspaceRoot(session),
-      );
-    } catch (err) {
-      const message = err instanceof Error ? err.message : "Could not store the attachment";
-      await this.appendMessage(session.id, {
-        id: randomUUID(),
-        role: "system",
-        content: message,
-        createdAt: now(),
-      }).catch(() => undefined);
-      return undefined;
-    }
+    return storedCreateAttachments(this.internals, session, input);
   }
 
   private async resumeIgnoredStartPrompt(sessionId: string): Promise<void> {
-    if (this.aborts.has(sessionId) || this.startPromptResumed.has(sessionId)) return;
-    this.startPromptResumed.add(sessionId);
-    try {
-      const session = await this.get(sessionId);
-      if (!session || !this.sessionNeedsGuest(session)) {
-        this.startPromptResumed.delete(sessionId);
-        return;
-      }
-      const prompt = lastUserPrompt(session.messages);
-      if (!prompt || !startPromptLooksIgnored(session)) {
-        this.startPromptResumed.delete(sessionId);
-        return;
-      }
-      if (isCanvasSession(session) && !(await this.design.isEmpty(sessionId))) {
-        this.startPromptResumed.delete(sessionId);
-        return;
-      }
-      await this.dropIgnoredStartTail(sessionId);
-      await this.continueExistingTurn(sessionId, prompt);
-    } catch (err) {
-      this.startPromptResumed.delete(sessionId);
-      throw err;
-    }
+    return resumeIgnoredStartPrompt(this.internals, sessionId);
   }
 
   private async dropIgnoredStartTail(sessionId: string): Promise<void> {
-    await this.store.mutateSession(sessionId, (current) => {
-      const lastUser = lastUserMessageIndex(current.messages);
-      if (lastUser < 0) return;
-      current.messages = current.messages.filter((message, index) => {
-        if (index <= lastUser) return true;
-        return !isStartPromptResumeTail(message);
-      });
-    });
-    const session = await this.get(sessionId);
-    if (session) this.hub.broadcast({ type: "session.updated", session });
+    return dropIgnoredStartTail(this.internals, sessionId);
   }
 
   private async continueExistingTurn(sessionId: string, userText: string): Promise<void> {
@@ -2158,79 +1302,11 @@ export class SessionService {
   async workerConnection(
     sessionId: string,
   ): Promise<import("@locus/shared").WorkerConnectionStatus> {
-    const session = await this.require(sessionId);
-    if (!this.isWorkerSession(session)) throw new Error("This agent runs on this machine");
-    const vmId = session.vmId;
-    if (!vmId) return { connection: "missing", task: "unknown", canResume: false };
-    const reconnecting = this.reconnectingWorkerTurns.has(sessionId);
-    try {
-      const client = await this.requireWorker(session);
-      const before = client.get(vmId);
-      const vm = await client.guestConnection(vmId);
-      if (!vm) return { connection: "missing", task: "unknown", canResume: false };
-      this.attachWorkerGuest(session, client, vm);
-      if (before?.status !== vm.status || before?.updatedAt !== vm.updatedAt) {
-        this.hub.broadcast({ type: "vm.updated", vm: redactVm(vm) });
-      }
-      const cli = await client.cliRunStatus(vmId).catch(() => "unknown" as const);
-      const interrupted =
-        session.workerInterrupted || session.messages.at(-1)?.content === INTERRUPTED_TURN_NOTE;
-      const hasPrompt = Boolean(lastUserPrompt(session.messages));
-      const ready = isGuestReady(vm.status);
-      return {
-        connection: ready ? "connected" : "stopped",
-        task:
-          cli === "running"
-            ? "running"
-            : session.status === "running" && !reconnecting
-              ? "running"
-              : cli === "finished" ||
-                  (hasPrompt && ["idle", "error", "stopped"].includes(session.status))
-                ? "finished"
-                : "unknown",
-        reconnecting,
-        canResume:
-          ready &&
-          !reconnecting &&
-          cli !== "running" &&
-          session.status !== "running" &&
-          (session.status === "error" || interrupted) &&
-          canRewind(session) &&
-          hasPrompt,
-      };
-    } catch {
-      return { connection: "unreachable", task: "unknown", reconnecting, canResume: false };
-    }
+    return workerConnection(this.internals, sessionId);
   }
 
   async resumeWorkerCheckpoint(sessionId: string): Promise<AgentSession> {
-    if (this.recoveringWorkerTurns.has(sessionId))
-      throw new Error("Worker recovery is already running");
-    this.recoveringWorkerTurns.add(sessionId);
-    try {
-      if (!(await this.workerConnection(sessionId)).canResume)
-        throw new Error("No interrupted worker turn can be resumed");
-      const session = await this.require(sessionId);
-      if (session.status === "running") throw new Error("The agent is already running");
-      const checkpoint = rewindTargets(session).at(-1);
-      const prompt =
-        checkpoint &&
-        session.messages
-          .slice(checkpoint.messageCount)
-          .find((message) => message.role === "user" && !message.hidden && message.content.trim());
-      if (!checkpoint || !prompt) throw new Error("The saved checkpoint has no interrupted prompt");
-      await this.rewind(sessionId, checkpoint.id);
-      if (session.queue?.length) {
-        await this.patch(sessionId, { queue: session.queue, queuePaused: session.queuePaused });
-      }
-      await this.sendChat(sessionId, prompt.content, {
-        attachments: prompt.attachments,
-        workerRecovery: true,
-      });
-      return this.require(sessionId);
-    } finally {
-      this.recoveringWorkerTurns.delete(sessionId);
-    }
+    return resumeWorkerCheckpoint(this.internals, sessionId);
   }
 
   async vmLogs(sessionId: string): Promise<string> {
@@ -2602,1345 +1678,7 @@ export class SessionService {
     planTurn = false,
     focusPath?: string,
   ): Promise<void> {
-    let lastReplyId = "";
-    let usedAllRounds = false;
-    const nudges = emptyTurnNudgeCounts();
-    let canvasMutatedThisTurn = false;
-    let approvals = 0;
-    let searchRounds = 0;
-    let calledOps = false;
-    let mutatedThisTurn = false;
-    let verifiedThisTurn = false;
-    let verifyFailedThisTurn = false;
-    let calledPlaywrightThisTurn = false;
-    let calledReview = false;
-    let forgeUnavailable = false;
-    let workerInterrupted = false;
-    const namedOps = looksLikeOpsPrompt(userText);
-    const startedAtMs = Date.now();
-    const turnId = `${epoch}`;
-    this.turnSubagents.set(sessionId, 0);
-    this.turnStartedAt.set(sessionId, startedAtMs);
-    const stale = () => this.turnEpoch.get(sessionId) !== epoch;
-    const stop = () => stale() || abort.signal.aborted;
-    try {
-      const bootConfig = await this.store.loadConfig();
-      const session0 = await this.require(sessionId);
-      let verifyOptsPromise: Promise<{ verifyCommands: string[] }> | undefined;
-      const verifyOpts = () => (verifyOptsPromise ??= this.codingVerifyOptions(session0));
-      const taskListAtPlanStart = (session0.taskList ?? []).map((row) => ({ ...row }));
-      if (session0.offline) offlineProjectProvider(bootConfig, session0.providerId);
-      const cursorProvider = bootConfig.providers.find((p) => p.id === session0.providerId);
-      const cursorCloud = Boolean(cursorProvider && isCursorProvider(cursorProvider));
-      const cursorCli = Boolean(cursorProvider && isCursorCliProvider(cursorProvider));
-      const claudeCode = Boolean(cursorProvider && isClaudeCodeProvider(cursorProvider));
-      const codexCli = Boolean(cursorProvider && isCodexCliProvider(cursorProvider));
-      const kiroCli = Boolean(cursorProvider && isKiroCliProvider(cursorProvider));
-      const genericCli = Boolean(cursorProvider && isGenericCliProvider(cursorProvider));
-      if (!planTurn && !cursorCloud) {
-        await this.startGuestIfNeeded(sessionId);
-        await this.waitForGuestIfStarting(sessionId, abort);
-        await this.cloneRepoIfNeeded(sessionId);
-        await this.syncChatAttachments(sessionId);
-      }
-      if (stop()) return;
-      await this.traces.write({
-        t: now(),
-        kind: "turn.start",
-        sessionId,
-        turnId,
-        detail: userText.slice(0, 500),
-      });
-      if (await this.stopForDailyBudget(sessionId, turnId, 0)) return;
-      if (cursorCloud) {
-        lastReplyId = await this.runCursorCloudTurn({
-          sessionId,
-          userText,
-          abort,
-          turnId,
-          planTurn,
-          stop,
-        });
-        if (!stop()) {
-          await this.finishPlanTurnIfNeeded(sessionId, lastReplyId, planTurn, taskListAtPlanStart);
-        }
-        if (!stop() && !planTurn) await this.design.finishTurn(sessionId);
-        return;
-      }
-      // Before CLI turns too: they drive the guest through Locus tools, so a failed
-      // container start must stop the turn instead of letting the agent run blind.
-      if (!planTurn && !stop()) {
-        const booted = await this.require(sessionId);
-        const docker = sessionRuntime(booted) === "docker";
-        const machine = booted.vmId ? this.getMachine(booted.vmId) : undefined;
-        const expectedGuest =
-          docker || Boolean(booted.vmId) || this.guestBoot.hasInflight(sessionId);
-        if (expectedGuest && !isGuestReady(machine?.status)) {
-          const detail = booted.error || machine?.error;
-          await this.appendMessage(sessionId, {
-            id: randomUUID(),
-            role: "system",
-            content: docker
-              ? `The container did not become ready, so this turn did not run.${detail ? ` ${detail}` : ""}`
-              : `The VM did not become ready, so this turn did not run.${detail ? ` ${detail}` : " Start it from the toolbar and send the prompt again."}`,
-            createdAt: now(),
-          });
-          return;
-        }
-      }
-      if (cursorCli || claudeCode || codexCli || kiroCli || genericCli) {
-        lastReplyId = await this.runHostCliTurn({
-          sessionId,
-          userText,
-          abort,
-          turnId,
-          planTurn,
-          stop,
-          kind: cursorCli
-            ? "cursor"
-            : claudeCode
-              ? "claude"
-              : kiroCli
-                ? "kiro"
-                : genericCli
-                  ? "generic"
-                  : "codex",
-        });
-        if (!stop()) {
-          await this.finishPlanTurnIfNeeded(sessionId, lastReplyId, planTurn, taskListAtPlanStart);
-        }
-        if (!stop() && !planTurn) await this.design.finishTurn(sessionId);
-        return;
-      }
-      if (!planTurn && isGameSession(await this.require(sessionId))) {
-        const prefix = await this.primeGameTurn(sessionId, userText);
-        await this.appendMessage(sessionId, {
-          id: randomUUID(),
-          role: "system",
-          content: prefix,
-          hidden: true,
-          createdAt: now(),
-        });
-      } else if (!planTurn && isAssetSession(await this.require(sessionId))) {
-        await this.snapshotStudioBaseline(sessionId);
-        const prefix = await this.primeAssetTurn(sessionId, userText);
-        await this.appendMessage(sessionId, {
-          id: randomUUID(),
-          role: "system",
-          content: prefix,
-          hidden: true,
-          createdAt: now(),
-        });
-      } else if (!planTurn && isDesignSession(await this.require(sessionId))) {
-        const prefix = await this.primeDesignTurn(sessionId);
-        await this.appendMessage(sessionId, {
-          id: randomUUID(),
-          role: "system",
-          content: prefix,
-          hidden: true,
-          createdAt: now(),
-        });
-      }
-      const opened = await this.store.loadConfig();
-      const MAX_ROUNDS = agentRoundLimit(opened.advanced.maxAgentRounds);
-      const mentionFocus = fileMentions(userText)[0];
-      const repoFocus = mentionFocus || focusPath;
-      let advertisedPromptTools: Array<{ name: string; description: string }> | undefined;
-      let advertisedExtraTools: ExtraToolDef[] | undefined;
-      for (let round = 0; MAX_ROUNDS == null || round < MAX_ROUNDS; round++) {
-        if (stop()) break;
-        if (!planTurn) await this.pollBackgroundProcesses(sessionId);
-        const session = await this.require(sessionId);
-        const vm = session.vmId ? this.getMachine(session.vmId) : undefined;
-        const config = await this.store.loadConfig();
-        const provider = session.offline
-          ? offlineProjectProvider(config, session.providerId)
-          : config.providers.find((p) => p.id === session.providerId);
-        const guestReady = isGuestReady(vm?.status);
-        const runtime = sessionRuntime(session);
-        const toolsReady = runtime === "host" || guestReady;
-        const allTools = configuredToolsForRuntime(session.os, runtime, config.integrations).filter(
-          (t) => {
-            if (session.offline && !offlineProjectTool(t.name, isProjectSession(session)))
-              return false;
-            if (session.allowedTools?.length && !session.allowedTools.includes(t.name))
-              return false;
-            if (isIntegrationToolName(t.name) && !automationAllowsIntegration(session, t.name))
-              return false;
-            if (isProjectToolName(t.name)) {
-              if (isProjectSession(session)) return true;
-              if (!session.projectId) return false;
-              return (PROJECT_MEMBER_TOOLS as readonly string[]).includes(t.name);
-            }
-            if (isSwarmTeamToolName(t.name)) {
-              if (parseSessionSurface(session.surface) !== "swarm") return false;
-              if (t.name === "team_add_teammate") {
-                return isCoordinatorHubRole(session.persona?.hubRole) || isProjectSession(session);
-              }
-              return true;
-            }
-            return true;
-          },
-        );
-        const tools = allTools.filter((t) => {
-          if (planTurn && !isPlanReadTool(t.name) && t.name !== "exec" && t.name !== "powershell")
-            return false;
-          if (!toolsReady && toolNeedsGuest(t.name)) return false;
-          return true;
-        });
-        const policy = await riskGatedPolicy(
-          this.store,
-          session,
-          config,
-          this.policyFor(session, config),
-        );
-        const tier = sessionAutonomy(session.autonomy, config.advanced.autonomy);
-        const cap = resolveSpendCapUsd(tier, session.maxUsd, config.advanced.maxUsdPerTurn);
-        const timeCap = session.maxMs ?? config.advanced.maxMsPerTurn;
-        const spend = taskSpendNow({
-          startedAtMs,
-          round: round + 1,
-          usage: session.usage,
-          rates: resolveUsageRates(provider, session.model),
-          subagents: this.turnSubagents.get(sessionId) ?? 0,
-          computeUsd: workerComputeUsd(
-            session,
-            (config.workers ?? []).find((row) => row.id === session.backendId),
-          ),
-        });
-        const verdict = checkBudget(spend, { maxUsd: cap, maxMs: timeCap, maxRounds: MAX_ROUNDS });
-        if (!verdict.ok) {
-          await this.reportBudgetStop(sessionId, turnId, round, session, verdict.message);
-          break;
-        }
-        if (round > 0 && (await this.stopForDailyBudget(sessionId, turnId, round))) break;
-        const skills = mergeSkills(config.skills, await this.repoSkills(session));
-        const allowAskUser = !session.automationId && !this.inSubagent.has(sessionId);
-        const mcpPromptTools = this.mcp.promptTools(sessionId).filter((t) => {
-          if (session.automationId) {
-            if (isMcpMetaToolName(t.name)) return (session.allowedMcpTools ?? []).length > 0;
-            return (session.allowedMcpTools ?? []).includes(t.name);
-          }
-          if (session.allowedTools?.length && !session.allowedTools.includes(t.name)) {
-            if (
-              isMcpMetaToolName(t.name) &&
-              session.allowedTools.some((name) => isMcpToolName(name))
-            )
-              return true;
-            return false;
-          }
-          return true;
-        });
-        const extraInput = {
-          planTurn,
-          isDesign: isCanvasSession(session),
-          isProject: isProjectSession(session),
-          isHost: sessionOffersHostSessions(session),
-          inSubagent: this.inSubagent.has(sessionId),
-          webSearch: sessionWebSearch(session),
-          hasSkills: skills.length > 0,
-          allowAskUser,
-          persistMemory: sessionOffersRemember(session),
-          offerBrain: sessionOffersBrain(session),
-          mcpTools: mcpPromptTools,
-          pluginTools: this.pluginPromptTools(session, config),
-          codeIntel: !isCanvasSession(session),
-          codeRename: !codeRenameRefusal({
-            runtime: sessionRuntime(session),
-            worker: this.isWorkerSession(session),
-            kind: session.kind,
-            allowedTools: session.allowedTools,
-          }),
-        };
-        const extraFrozen = freezePromptTools(advertisedExtraTools, parentExtraTools(extraInput));
-        advertisedExtraTools = extraFrozen.advertised;
-        const extraTools = session.offline
-          ? extraFrozen.tools.filter((tool) =>
-              offlineProjectTool(tool.name, isProjectSession(session)),
-            )
-          : extraFrozen.tools;
-        const memories = await this.sessionMemoryPrompt(session);
-        const rules = await loadWorkspaceRules(this.repoContextRoot(session));
-        const pins = (session.designPins ?? [])
-          .map((pin) => `- ${pin.selector}${pin.text ? `: ${pin.text}` : ""} (${pin.viewport})`)
-          .join("\n");
-        const designSystem = isDesignSession(session)
-          ? resolveDesignSystem(session.designSystemId, await this.store.loadDesignSystems())
-          : undefined;
-        const assetStyle = isAssetSession(session)
-          ? resolveAssetStyle(session.assetStyleId, await this.store.loadAssetStyles())
-          : undefined;
-        const gameStyle = isGameSession(session)
-          ? resolveGameStyle(session.gameStyleId, await this.store.loadGameStyles())
-          : undefined;
-        const assetBuild = isAssetSession(session)
-          ? resolveAssetBuild(session.assetBuild)
-          : undefined;
-        let kitSkill = "";
-        if (designSystem?.kit?.skillName) {
-          const hit = (await this.repoSkills(session)).find(
-            (row) => row.name === designSystem.kit?.skillName,
-          );
-          if (hit) kitSkill = formatSkillPrompt(hit).slice(0, 12_000);
-        }
-        const promptToolsRaw = [
-          ...allTools,
-          ...stablePromptExtraTools(extraInput),
-          ...mcpPromptTools,
-        ];
-        const frozen = freezePromptTools(advertisedPromptTools, promptToolsRaw);
-        advertisedPromptTools = frozen.advertised;
-        const promptParts = buildSystemPromptParts({
-          os: session.os,
-          runtime,
-          kind: sessionKind(session),
-          dockerImage: session.dockerImage,
-          vmStatus: vm?.status,
-          repoUrl: session.repo?.url,
-          repoRef: session.repo?.ref,
-          repos: sessionRepoCheckouts(session),
-          tools: frozen.tools,
-          instructions: composePersonaInstructions(session.instructions, session.persona, {
-            surface: session.surface,
-          }),
-          rules,
-          playbook: session.playbook,
-          palette: session.palette,
-          designSystem,
-          assetStyle,
-          gameStyle,
-          assetBuild,
-          kitSkill,
-          skillCatalog: formatSkillCatalog(skills),
-          pluginCatalog: session.offline
-            ? undefined
-            : formatPluginCatalog(config.integrationPlugins),
-          mcpCatalog: session.offline ? undefined : this.mcp.connectorCards(sessionId),
-          vision: sessionVision(session),
-          webSearch: sessionWebSearch(session),
-          liveChrome: sessionLiveChrome(session),
-          plan: planTurn,
-          memories,
-          persistMemory: sessionOffersRemember(session),
-          brainHint: sessionOffersBrain(session),
-          designPins: pins,
-          automation: Boolean(session.automationId),
-          mcpAutoAllow: Boolean(session.automationId && session.allowedMcpTools?.length),
-          model: session.model,
-          autonomy: sessionAutonomy(session.autonomy, config.advanced.autonomy),
-          defaultSubagent: session.defaultSubagent,
-          linkedAssets: await this.linkedAssetsPrompt(session),
-        });
-        const system = promptParts.stable;
-
-        const replyId = randomUUID();
-        lastReplyId = replyId;
-        if (stop()) break;
-        await this.appendMessage(sessionId, {
-          id: replyId,
-          role: "assistant",
-          content: "",
-          createdAt: now(),
-        });
-
-        const compacted = compactMessages(
-          await this.hydrateScreenshots(
-            sessionId,
-            (await this.require(sessionId)).messages.filter(
-              (m) => m.id !== replyId && !m.compact && !isTestGatePromptMessage(m),
-            ),
-            sessionVision(session),
-          ),
-          {
-            vision: sessionVision(session),
-            maxShots: session.visionFrames ?? 1,
-          },
-        );
-        const workingState = sessionWorkingState(session);
-        let projectContext = "";
-        if (session.projectId && this.projects) {
-          try {
-            projectContext = await this.projects.contextPrompt(session.projectId);
-          } catch {
-            /* deleted or unreadable project */
-          }
-        }
-        const workingText = [
-          formatWorkingState(workingState),
-          formatSubscriptionsPrompt(session.subscriptions),
-          projectContext,
-        ]
-          .filter(Boolean)
-          .join("\n\n");
-        const repoMap = isProjectSession(session)
-          ? undefined
-          : await this.repoMapPrefix(session, userText, repoFocus);
-        const charsPerToken = session.charsPerToken ?? DEFAULT_CHARS_PER_TOKEN;
-        const { window, reserved, budget } = this.contextBudgetFor(session, provider);
-        const prefixTokens = estimateTokensFromChars(
-          system.length + (repoMap?.length ?? 0),
-          charsPerToken,
-        );
-        const folded = foldOldTurns(compacted, budget, {
-          workingState,
-          charsPerToken,
-          prefixTokens,
-          measuredInputTokens: session.context?.measured ? session.context.used : undefined,
-          inspectedFiles: session.inspectedFiles,
-        });
-        if (
-          folded.inspectedFiles &&
-          folded.inspectedFiles.join("\0") !== (session.inspectedFiles ?? []).join("\0")
-        ) {
-          await this.patch(sessionId, { inspectedFiles: folded.inspectedFiles });
-        }
-        let compactBody = folded.note;
-        let compactSource: "llm" | "heuristic" | undefined;
-        if (folded.note) {
-          compactSource = "heuristic";
-          if (
-            !session.offline &&
-            folded.dropped &&
-            shouldAttemptLlmCompact(folded.dropped) &&
-            provider &&
-            hasUsableKey(provider.apiKey, provider.baseUrl, provider.kind) &&
-            !stop()
-          ) {
-            const llmNote = await this.tryLlmCompact({
-              session,
-              provider,
-              dropped: folded.dropped,
-              workingState,
-              inspectedFiles: folded.inspectedFiles,
-              abort,
-            });
-            if (llmNote) {
-              compactBody = llmNote;
-              compactSource = "llm";
-            }
-          }
-          await this.traces.write({
-            t: now(),
-            kind: "compact",
-            sessionId,
-            turnId,
-            round,
-            inputTokens: folded.beforeTokens,
-            outputTokens: folded.afterTokens,
-            detail: compactBody,
-            args: {
-              beforeTokens: folded.beforeTokens,
-              afterTokens: folded.afterTokens,
-              source: compactSource,
-            },
-          });
-          const notice = {
-            dropped: folded.dropped?.length ?? 0,
-            beforeTokens: folded.beforeTokens,
-            afterTokens: folded.afterTokens,
-            source: compactSource,
-          };
-          await this.patch(sessionId, { lastCompact: notice });
-          await this.appendMessage(sessionId, {
-            id: randomUUID(),
-            role: "system",
-            content: formatCompactNotice(notice),
-            compact: notice,
-            createdAt: now(),
-          });
-        }
-        const compactNote = [
-          promptParts.volatile,
-          compactBody,
-          verdict.warn && verdict.message ? verdict.message : "",
-          compactLoopWallNotes({
-            canvasSnapshot:
-              !planTurn && isCanvasSession(session) ? await this.liveCanvasSnapshot(session) : "",
-            canvasNudges: nudges.canvasNudges,
-            canvasIncompleteNudges: nudges.canvasIncompleteNudges,
-            designMutateNudges: nudges.designMutateNudges,
-            gamePlaywrightNudges: nudges.gamePlaywrightNudges,
-            gameUnplayableNudges: nudges.gameUnplayableNudges,
-            designQualityNudges: nudges.designQualityNudges,
-            hostFallback:
-              !planTurn && isCanvasSession(session)
-                ? looksHostFallbackCanvas(
-                    (await this.design.readCanvas(sessionId).catch(() => ({ html: null }))).html,
-                  )
-                : false,
-            unusedLinkedAssetNudges: nudges.unusedLinkedAssetNudges,
-            unusedAssetSlugs: (session.assetRefs ?? []).map((row) => row.slug),
-            gameJuiceNudges: nudges.gameJuiceNudges,
-            assetSculptNudges: nudges.assetSculptNudges,
-            adherenceNote: nudges.adherenceNudges
-              ? (this.canvasAdherence.get(sessionId) ?? "")
-              : "",
-            gameWipeNudges: nudges.gameWipeNudges,
-            searchWanderNudges: nudges.searchWanderNudges,
-            verifyNudges: nudges.verifyNudges,
-            reviewVerdictNudges: nudges.reviewVerdictNudges,
-            reviewRoutingNudges: nudges.reviewRoutingNudges,
-            opsRoutingNudges: nudges.opsRoutingNudges,
-            isAsset: isAssetSession(session),
-            isDesignOnly:
-              isDesignSession(session) && !isGameSession(session) && !isAssetSession(session),
-          }),
-        ]
-          .filter(Boolean)
-          .join("\n\n");
-        const assembled = assemblePrompt({
-          system,
-          repoMap,
-          workingState: workingText,
-          compactNote,
-          brain:
-            sessionOffersBrain(session) && this.brain
-              ? await this.brain.orient(session.repo?.url).catch(() => "")
-              : undefined,
-          messages: folded.messages,
-        });
-        const promptContext = await this.recordPromptContext(sessionId, assembled, {
-          window,
-          reserved,
-          charsPerToken,
-          tools: [...tools, ...extraTools],
-          rulesChars: sessionRulesChars({
-            instructions: composePersonaInstructions(session.instructions, session.persona, {
-              surface: session.surface,
-            }),
-            playbook: session.playbook,
-            memories,
-            pins,
-            rules,
-          }),
-          skillsChars: kitSkill.length,
-          conversationChars:
-            workingText.length +
-            compactNote.length +
-            assembled.messages.reduce((n, message) => n + messageChars(message), 0),
-        });
-        await this.traces.write({
-          t: now(),
-          kind: "llm.request",
-          sessionId,
-          turnId,
-          round,
-          name: session.model,
-          detail: assembled.system.slice(0, 200),
-        });
-        const canvasHtml =
-          isCanvasSession(session) && guestReady
-            ? (await this.design.readCanvas(sessionId).catch(() => ({ html: null }))).html
-            : null;
-        const canvasEmpty = isCanvasSession(session) && guestReady && !canvasHtml?.trim();
-        const canvasIncomplete =
-          isCanvasSession(session) && guestReady && canvasHtmlIncomplete(canvasHtml);
-        const remainingMs =
-          timeCap != null && timeCap > 0
-            ? providerRoundTimeoutMs(timeCap, Date.now() - startedAtMs)
-            : undefined;
-        const streamAbort = new AbortController();
-        this.llmStreamAborts.set(sessionId, streamAbort);
-        const onTurnAbort = () => streamAbort.abort();
-        abort.signal.addEventListener("abort", onTurnAbort);
-        if (abort.signal.aborted) streamAbort.abort();
-        const stream =
-          provider && hasUsableKey(provider.apiKey, provider.baseUrl, provider.kind)
-            ? runChatTurn(
-                (req) =>
-                  this.chatEngine(
-                    req,
-                    session.offline ? offlineProviderFetch(this.fetchFn) : undefined,
-                  ),
-                {
-                  provider,
-                  model: session.model,
-                  system: assembled.system,
-                  cacheBlocks: assembled.cacheBlocks,
-                  volatilePrefix: assembled.volatilePrefix,
-                  messages: assembled.messages,
-                  guestOs: session.os,
-                  runtime,
-                  allowedTools: cachedTurnAllowedTools({
-                    planTurn,
-                    planToolNames: [...tools.map((t) => t.name), ...extraTools.map((t) => t.name)],
-                    sessionAllowedTools: session.offline
-                      ? tools.map((tool) => tool.name)
-                      : session.allowedTools,
-                  }),
-                  extraTools,
-                  signal: streamAbort.signal,
-                  ...(parentModelToolChoice({
-                    canvasEmpty,
-                    canvasIncomplete,
-                    canvasNudges: nudges.canvasNudges,
-                    canvasIncompleteNudges: nudges.canvasIncompleteNudges,
-                    designMutateNudges: nudges.designMutateNudges,
-                    isDesign: isCanvasSession(session),
-                    guestReady,
-                    planTurn,
-                    canvasMutatedThisTurn,
-                    calledPlaywrightThisTurn,
-                    gamePlaywrightNudges: nudges.gamePlaywrightNudges,
-                    isCoding: isCodingLoopSession(session),
-                    mutatedThisTurn,
-                    verifiedThisTurn,
-                    verifyNudges: nudges.verifyNudges,
-                    searchWanderNudges: nudges.searchWanderNudges,
-                    genericDesign:
-                      isDesignSession(session) &&
-                      !isGameSession(session) &&
-                      !isAssetSession(session) &&
-                      looksGenericDesign(canvasHtml),
-                    hostFallback: isCanvasSession(session) && looksHostFallbackCanvas(canvasHtml),
-                    designQualityNudges: nudges.designQualityNudges,
-                    isGame: isGameSession(session),
-                    isAsset: isAssetSession(session),
-                    dryGame: isGameSession(session) && looksDryGame(canvasHtml),
-                    gameJuiceNudges: nudges.gameJuiceNudges,
-                    placeholderAsset: isAssetSession(session) && looksPlaceholderAsset(canvasHtml),
-                    assetSculptNudges: nudges.assetSculptNudges,
-                    adherenceIssues: this.canvasAdherence.has(sessionId),
-                    adherenceNudges: nudges.adherenceNudges,
-                    unusedLinkedAssets:
-                      isGameSession(session) &&
-                      looksLikeUnusedLinkedAssets(
-                        canvasHtml,
-                        (session.assetRefs ?? []).map((row) => row.slug),
-                      ),
-                    unusedLinkedAssetNudges: nudges.unusedLinkedAssetNudges,
-                    gameUnplayable: isGameSession(session) && !looksPlayableGame(canvasHtml),
-                    assetUnwired: isAssetSession(session) && looksUnwiredAsset(canvasHtml),
-                    gameUnplayableNudges: nudges.gameUnplayableNudges,
-                    isReview: isReviewSession(session),
-                    calledReview,
-                    forgeUnavailable,
-                    reviewRoutingNudges: nudges.reviewRoutingNudges,
-                  })
-                    ? { toolChoice: "required" as const }
-                    : {}),
-                },
-                {
-                  ...(remainingMs != null ? { timeoutMs: remainingMs } : {}),
-                  promptTokens: promptContext.used,
-                  contextWindow: promptContext.window,
-                  hasImages: assembled.messages.some((message) =>
-                    Boolean(message.screenshotBase64),
-                  ),
-                  onRetry: ({ attempt, delayMs, error }) => {
-                    void this.traces.write({
-                      t: now(),
-                      kind: "llm.retry",
-                      sessionId,
-                      turnId,
-                      round,
-                      detail: `${attempt} ${delayMs}ms ${error instanceof Error ? error.message : "retry"}`,
-                    });
-                  },
-                },
-              )
-            : mockChunks(mockAssistantReply(userText, session, vm?.status, planTurn));
-
-        const toolCalls: ToolCall[] = [];
-        try {
-          for await (const ev of stream) {
-            if (stop()) break;
-            if (ev.type === "reasoning" && ev.text) {
-              await this.appendThinking(sessionId, replyId, ev.text);
-            }
-            if (ev.type === "text" && ev.text) {
-              this.clearThinking(sessionId);
-              await this.appendDelta(sessionId, replyId, ev.text);
-            }
-            if (ev.type === "usage") await this.applyUsage(sessionId, replyId, ev);
-            if (ev.type === "tool_call_delta") {
-              this.design.paintStreaming(sessionId, canonicalToolName(ev.name), ev.argumentsRaw);
-              continue;
-            }
-            if (ev.type === "tool_call") {
-              const mapped = canonicalToolCall(ev.name, ev.arguments ?? {});
-              toolCalls.push({
-                id: ev.id,
-                name: mapped.name,
-                arguments: mapped.arguments,
-                startedAt: now(),
-              });
-            }
-          }
-        } catch (err) {
-          if (stop()) break;
-          if (await this.hasSteerAfter(sessionId, replyId)) {
-            nudges.emptyRetries = 0;
-            continue;
-          }
-          const message = formatProviderError(err);
-          await this.traces.write({
-            t: now(),
-            kind: "error",
-            level: "error",
-            sessionId,
-            turnId,
-            round,
-            detail: message,
-          });
-          await this.appendDelta(
-            sessionId,
-            replyId,
-            `\n\n${message}${await this.turnRecoveryFooter(sessionId)}`,
-          );
-          break;
-        } finally {
-          abort.signal.removeEventListener("abort", onTurnAbort);
-          if (this.llmStreamAborts.get(sessionId) === streamAbort) {
-            this.llmStreamAborts.delete(sessionId);
-          }
-          this.clearThinking(sessionId);
-          await this.store.flushSession(sessionId).catch(() => undefined);
-        }
-
-        await this.design.flushStreaming(sessionId);
-        const replyUsage = (await this.require(sessionId)).messages.find(
-          (m) => m.id === replyId,
-        )?.usage;
-        if (planTurn) {
-          for (const call of toolCalls) {
-            const refused = planToolRefusal(call.name, true);
-            if (refused) call.error = refused;
-          }
-        }
-        const liveAfterModel = await this.require(sessionId);
-        let replyNow = liveAfterModel.messages.find((m) => m.id === replyId);
-        const impliedCalls = impliedToolCallsFromReply({
-          planTurn,
-          hasToolCalls: toolCalls.length > 0,
-          isDesign: isCanvasSession(session),
-          guestReady,
-          canvasEmpty,
-          content: replyNow?.content,
-        });
-        for (const implied of impliedCalls) {
-          toolCalls.push({
-            id: randomUUID(),
-            name: implied.name,
-            arguments: implied.arguments,
-            startedAt: now(),
-          });
-        }
-        const harvestedChat =
-          replyNow?.content != null
-            ? hideHarvestedCanvasChat(replyNow.content, impliedCalls)
-            : undefined;
-        if (replyNow && harvestedChat != null && harvestedChat !== replyNow.content) {
-          await this.store.mutateSession(sessionId, (current) => {
-            const msg = current.messages.find((m) => m.id === replyId);
-            if (msg) msg.content = harvestedChat;
-          });
-          replyNow = { ...replyNow, content: harvestedChat };
-        }
-        await this.traces.write({
-          t: now(),
-          kind: "llm.response",
-          sessionId,
-          turnId,
-          round,
-          name: session.model,
-          inputTokens: replyUsage?.inputTokens,
-          outputTokens: replyUsage?.outputTokens,
-          detail: llmResponseDetail(replyNow, toolCalls),
-        });
-        const afterModel = decideAfterModelRound({
-          toolCallCount: toolCalls.length,
-          hasText: Boolean(replyNow?.content.trim()),
-          planTurn,
-          stopped: stop(),
-          emptyRetries: nudges.emptyRetries,
-          isDesign: isCanvasSession(session),
-          guestReady,
-          canvasEmpty,
-          canvasIncomplete,
-          canvasNudges: nudges.canvasNudges,
-          canvasIncompleteNudges: nudges.canvasIncompleteNudges,
-          canvasMutatedThisTurn,
-          designMutateNudges: nudges.designMutateNudges,
-          isGame: isGameSession(session),
-          isAsset: isAssetSession(session),
-          isReview: isReviewSession(session),
-          hasReviewVerdict: Boolean(parseReviewSessionVerdict(liveAfterModel.messages)),
-          applyReviewVerdict: shouldApplyReviewVerdict(liveAfterModel.messages),
-          reviewVerdictNudges: nudges.reviewVerdictNudges,
-          calledReview,
-          forgeUnavailable,
-          reviewRoutingNudges: nudges.reviewRoutingNudges,
-          isCoding: isCodingLoopSession(session),
-          mutatedThisTurn,
-          verifiedThisTurn,
-          verifyNudges: nudges.verifyNudges,
-          verifyFailedThisTurn,
-          redVerifyNudges: nudges.redVerifyNudges,
-          namedOps,
-          searchRounds,
-          searchWanderNudges: nudges.searchWanderNudges,
-          calledPlaywrightThisTurn,
-          gamePlaywrightNudges: nudges.gamePlaywrightNudges,
-          genericDesign:
-            isDesignSession(session) &&
-            !isGameSession(session) &&
-            !isAssetSession(session) &&
-            looksGenericDesign(canvasHtml),
-          hostFallback: isCanvasSession(session) && looksHostFallbackCanvas(canvasHtml),
-          designQualityNudges: nudges.designQualityNudges,
-          dryGame: isGameSession(session) && looksDryGame(canvasHtml),
-          gameJuiceNudges: nudges.gameJuiceNudges,
-          placeholderAsset: isAssetSession(session) && looksPlaceholderAsset(canvasHtml),
-          assetSculptNudges: nudges.assetSculptNudges,
-          adherenceIssues: this.canvasAdherence.has(sessionId),
-          adherenceNudges: nudges.adherenceNudges,
-          unusedLinkedAssets:
-            isGameSession(session) &&
-            looksLikeUnusedLinkedAssets(
-              canvasHtml,
-              (session.assetRefs ?? []).map((row) => row.slug),
-            ),
-          unusedLinkedAssetNudges: nudges.unusedLinkedAssetNudges,
-          gameUnplayable: isGameSession(session) && !looksPlayableGame(canvasHtml),
-          assetUnwired: isAssetSession(session) && looksUnwiredAsset(canvasHtml),
-          gameUnplayableNudges: nudges.gameUnplayableNudges,
-        });
-        const modelNudge = planModelNudge(afterModel, {
-          isAsset: isAssetSession(session),
-          isDesign: isDesignSession(session) && !isGameSession(session) && !isAssetSession(session),
-          hostFallback: looksHostFallbackCanvas(canvasHtml),
-          unusedSlugs: (session.assetRefs ?? []).map((row) => row.slug),
-          adherenceDetail: this.canvasAdherence.get(sessionId),
-        });
-        if (modelNudge) {
-          await applyPlannedNudge(
-            {
-              traces: this.traces,
-              appendMessage: (id, message) => this.appendMessage(id, message),
-              now,
-              dropAssistantMessage: (id, reply) => this.dropAssistantMessage(id, reply),
-            },
-            modelNudge,
-            {
-              sessionId,
-              turnId,
-              round,
-              replyId,
-              replyHasThinking: Boolean(replyNow?.thinking?.trim()),
-              counts: nudges,
-            },
-          );
-          if (modelNudge.waitGuest) await this.waitForGuestIfStarting(sessionId, abort);
-          if (modelNudge.fillEmpty) {
-            await this.appendDelta(sessionId, replyId, EMPTY_MODEL_REPLY);
-            break;
-          }
-          if (modelNudge.loop === "continue") {
-            round -= 1;
-            continue;
-          }
-          if (modelNudge.loop === "break") {
-            if (
-              modelNudge.steerThenContinue &&
-              !stop() &&
-              !planTurn &&
-              !toolCalls.length &&
-              (await this.hasSteerAfter(sessionId, replyId))
-            ) {
-              continue;
-            }
-            break;
-          }
-        }
-
-        if (!stop() && !planTurn && (await this.hasSteerAfter(sessionId, replyId))) {
-          continue;
-        }
-
-        await this.store.mutateSession(sessionId, (current) => {
-          const msg = current.messages.find((m) => m.id === replyId);
-          if (msg) msg.toolCalls = toolCalls;
-        });
-        this.hub.broadcast({ type: "session.updated", session: await this.require(sessionId) });
-
-        await runParentToolCalls(toolCalls, {
-          stop,
-          stale,
-          parallel:
-            toolCallsRunInParallel(toolCalls) &&
-            toolCalls.every((call) => !toolNeedsApproval(call.name, policy, call.arguments)),
-          now,
-          priorResult: async (callId) =>
-            toolResultForCall((await this.require(sessionId)).messages, callId),
-          execute: async (call) => {
-            try {
-              const name = canonicalToolName(call.name);
-              if (session.offline && !offlineProjectTool(name, isProjectSession(session))) {
-                return { ok: false, output: "Tool unavailable in an offline project" };
-              }
-              const kind = parentToolKind(name, {
-                planTurn,
-                needsApproval:
-                  isAskUserToolName(name) || toolNeedsApproval(name, policy, call.arguments),
-                args: call.arguments,
-              });
-              if (kind === "planRefuse") {
-                return { ok: false, output: planToolRefusal(name, true, call.arguments)! };
-              }
-              let testGate: TestGateChoice | undefined;
-              if (kind === "approval") {
-                if (stop()) return undefined;
-                if (name === "brain_brief") {
-                  const prepared = await this.prepareBrainBrief(sessionId, call.arguments);
-                  if (!prepared.ok) return { ok: false, output: prepared.output };
-                  call.arguments = prepared.args;
-                }
-                approvals += 1;
-                if (!isAskUserToolName(call.name)) {
-                  try {
-                    if (isMutatingBrowserTool(name, call.arguments) || name === "desktop_action") {
-                      call.result = `Computer action awaiting approval: ${JSON.stringify({ tool: name, effect: call.arguments.effect ?? "unspecified", ref: call.arguments.ref, action: call.arguments.action })}`;
-                    } else {
-                      const preview = await this.executeTool(
-                        sessionId,
-                        { name: "git_diff", args: {} },
-                        { ignoreAllowlist: true },
-                      );
-                      if (preview.ok && preview.output.trim()) {
-                        call.result = preview.output.slice(0, 8000);
-                      }
-                    }
-                  } catch {
-                    /* preview is optional */
-                  }
-                }
-                const pending = this.awaitApproval(sessionId, call.id, abort.signal);
-                call.approval = "needed";
-                await this.store.mutateSession(sessionId, (current) => {
-                  const msg = current.messages.find((m) => m.id === replyId);
-                  if (msg) msg.toolCalls = toolCalls;
-                });
-                this.hub.broadcast({
-                  type: "session.updated",
-                  session: await this.require(sessionId),
-                });
-                const { decision, answer } = await pending;
-                if (stale()) return undefined;
-                const outcome = approvalToolOutcome({
-                  askUser: isAskUserToolName(call.name),
-                  decision,
-                  answer,
-                });
-                call.approval = outcome.approval;
-                if (outcome.kind !== "run") return outcome.result;
-                if (isPublishTool(name)) testGate = parseTestGateAnswer(answer) ?? "run";
-                const slackArgs = applySlackPostApprovalText(name, call.arguments, answer);
-                const nextArgs = applyBrainBriefApprovalBody(name, slackArgs, answer);
-                if (nextArgs) call.arguments = nextArgs;
-              }
-              return this.executeTool(
-                sessionId,
-                {
-                  name: name as ComputerUseToolName,
-                  args: call.arguments,
-                },
-                { fence: false, toolCallId: call.id, ...(testGate ? { testGate } : {}) },
-              );
-            } catch (err) {
-              return { ok: false, output: err instanceof Error ? err.message : "tool failed" };
-            }
-          },
-          hooks: {
-            start: async (call) => {
-              const publicCall = {
-                ...call,
-                arguments: redactedTraceArgs(call.arguments ?? {}),
-              };
-              this.hub.broadcast({ type: "tool.updated", sessionId, toolCall: publicCall });
-              await this.traces.write({
-                t: now(),
-                kind: "tool.call",
-                sessionId,
-                turnId,
-                round,
-                id: call.id,
-                name: call.name,
-                args: publicCall.arguments,
-              });
-            },
-            finish: async (call, result) => {
-              const sessionNow = await this.require(sessionId);
-              const secrets = configSecretValues(await this.store.loadConfig());
-              const offloaded = await this.offloadToolOutput(
-                sessionNow,
-                call.id,
-                redactText(stripSensitiveListing(call.name, result.output ?? ""), secrets),
-              );
-              const output = wrapHostileToolOutput(call.name, offloaded);
-              const hooked = { ...result, output };
-              call.result = slimToolContent(hooked.output);
-              call.error = hooked.ok ? undefined : hooked.output;
-              call.finishedAt = now();
-              this.hub.broadcast({ type: "tool.updated", sessionId, toolCall: call });
-              await this.traces.write({
-                t: now(),
-                kind: "tool.result",
-                sessionId,
-                turnId,
-                round,
-                id: call.id,
-                name: call.name,
-                ok: hooked.ok,
-                detail: hooked.output,
-              });
-              await this.appendMessage(sessionId, {
-                id: randomUUID(),
-                role: "tool",
-                toolCallId: call.id,
-                content: slimToolContent(hooked.output ?? ""),
-                toolCalls: [{ ...call, arguments: redactedTraceArgs(call.arguments ?? {}) }],
-                screenshotBase64: hooked.screenshotBase64,
-                recordingName: hooked.recordingName,
-                artifactName: hooked.artifactName,
-                artifactKind: hooked.artifactKind,
-                createdAt: now(),
-              });
-              if (!planTurn && hooked.ok) await this.advancePlan(sessionId, call.name);
-            },
-          },
-        });
-
-        if (stop()) break;
-        await this.store.mutateSession(sessionId, (current) => {
-          const msg = current.messages.find((m) => m.id === replyId);
-          if (msg) msg.toolCalls = toolCalls;
-        });
-        this.hub.broadcast({ type: "session.updated", session: await this.require(sessionId) });
-        const afterTools = await this.require(sessionId);
-        const afterConfig = await this.store.loadConfig();
-        const afterProvider = afterConfig.providers.find((p) => p.id === afterTools.providerId);
-        const afterTier = sessionAutonomy(afterTools.autonomy, afterConfig.advanced.autonomy);
-        const afterSpend = taskSpendNow({
-          startedAtMs,
-          round: round + 1,
-          usage: afterTools.usage,
-          rates: resolveUsageRates(afterProvider, afterTools.model),
-          subagents: this.turnSubagents.get(sessionId) ?? 0,
-          computeUsd: workerComputeUsd(
-            afterTools,
-            (afterConfig.workers ?? []).find((row) => row.id === afterTools.backendId),
-          ),
-        });
-        const afterVerdict = checkBudget(afterSpend, {
-          maxUsd: resolveSpendCapUsd(
-            afterTier,
-            afterTools.maxUsd,
-            afterConfig.advanced.maxUsdPerTurn,
-          ),
-          maxMs: afterTools.maxMs ?? afterConfig.advanced.maxMsPerTurn,
-          maxRounds: MAX_ROUNDS,
-        });
-        const failed = toolCalls.find(
-          (call) => call.error && looksLikeFixableFailure(call.error, false),
-        );
-        if (toolCalls.some((call) => isOpsProgressTool(call.name))) calledOps = true;
-        else if (
-          toolCalls.length > 0 &&
-          toolCalls.every((call) => isWorkspaceSearchTool(call.name, call.arguments))
-        ) {
-          searchRounds += 1;
-        }
-        if (wroteAgentCanvas(toolCalls)) searchRounds = 0;
-        ({
-          mutated: mutatedThisTurn,
-          verified: verifiedThisTurn,
-          verifyFailed: verifyFailedThisTurn,
-        } = foldCodingVerifyFlags(
-          toolCalls,
-          {
-            mutated: mutatedThisTurn,
-            verified: verifiedThisTurn,
-            verifyFailed: verifyFailedThisTurn,
-          },
-          await verifyOpts(),
-        ));
-        if (
-          calledPlaywright(toolCalls) &&
-          !(isAssetSession(session) && calledFakeAssetPlaytest(toolCalls)) &&
-          !(isGameSession(session) && calledHudOnlyGamePlaytest(toolCalls))
-        ) {
-          calledPlaywrightThisTurn = true;
-        }
-        if (wroteLiveCanvas(toolCalls)) canvasMutatedThisTurn = true;
-        if (
-          toolCalls.some(
-            (call) =>
-              isReviewProgressTool(call.name) || isReviewProgressTool(forgeToolNameFromCall(call)),
-          )
-        ) {
-          calledReview = true;
-        }
-        if (sawNoRepoAttached(toolCalls)) forgeUnavailable = true;
-        const afterCanvasHtml = isCanvasSession(session)
-          ? (await this.design.readCanvas(sessionId).catch(() => ({ html: null }))).html
-          : null;
-        const isGame = isGameSession(session);
-        const isAsset = isAssetSession(session);
-        const afterTool = decideAfterToolRound({
-          isDesign: isCanvasSession(session),
-          isGame,
-          isAsset,
-          wroteCanvas: wroteLiveCanvas(toolCalls),
-          canvasIncomplete: canvasHtmlIncomplete(afterCanvasHtml),
-          canvasIncompleteNudges: nudges.canvasIncompleteNudges,
-          gameUnplayable: isGame && !looksPlayableGame(afterCanvasHtml),
-          gameUnplayableNudges: nudges.gameUnplayableNudges,
-          assetUnwired: isAsset && looksUnwiredAsset(afterCanvasHtml),
-          calledPlaywright:
-            calledPlaywright(toolCalls) &&
-            !(isAsset && calledFakeAssetPlaytest(toolCalls)) &&
-            !(isGame && calledHudOnlyGamePlaytest(toolCalls)),
-          fakePlaytest:
-            calledFakeGamePlaytest(toolCalls) ||
-            (isAsset && calledFakeAssetPlaytest(toolCalls)) ||
-            (isGame && calledHudOnlyGamePlaytest(toolCalls)),
-          gamePlaywrightNudges: nudges.gamePlaywrightNudges,
-          canvasWiped:
-            (isGame || isAsset) &&
-            canvasLooksWiped(this.gameCanvasBaseline.get(sessionId), afterCanvasHtml),
-          canvasUnchanged:
-            (isGame || isAsset) &&
-            canvasHtmlUnchanged(this.gameCanvasBaseline.get(sessionId), afterCanvasHtml),
-          followUpMissing: isGame && gameFollowUpMissingFromCanvas(userText, afterCanvasHtml),
-          iterateUnchanged: this.studioIterateUnchanged(
-            isGame,
-            isAsset,
-            isDesignSession(session) && !isGame && !isAsset,
-            turnUserPrompt(afterTools.messages) ?? userText,
-            afterCanvasHtml,
-            sessionId,
-          ),
-          designMutateNudges: nudges.designMutateNudges,
-          gameWipeNudges: nudges.gameWipeNudges,
-          hasToolError: toolCalls.some((call) => Boolean(call.error)),
-          planTurn,
-          stopped: stop(),
-          budgetOk: afterVerdict.ok,
-          budgetMessage: afterVerdict.message ?? "",
-          selfCorrects: nudges.selfCorrects,
-          fixableFailure: failed?.error
-            ? { name: failed.name, id: failed.id, error: failed.error }
-            : undefined,
-          lastRound: MAX_ROUNDS != null && round === MAX_ROUNDS - 1,
-          namedOps,
-          calledOps,
-          searchRounds,
-          opsRoutingNudges: nudges.opsRoutingNudges,
-          adherenceIssues: this.canvasAdherence.has(sessionId),
-          adherenceNudges: nudges.adherenceNudges,
-          isReview: isReviewSession(session),
-          calledReview,
-          forgeUnavailable,
-          applyThisTurn: shouldApplyReviewVerdict(afterTools.messages),
-          reviewRoutingNudges: nudges.reviewRoutingNudges,
-          unusedLinkedAssets:
-            isGame &&
-            looksLikeUnusedLinkedAssets(
-              afterCanvasHtml,
-              (afterTools.assetRefs ?? []).map((row) => row.slug),
-            ),
-          unusedLinkedAssetNudges: nudges.unusedLinkedAssetNudges,
-          isCoding: isCodingLoopSession(session),
-          mutatedThisTurn,
-          verifiedThisTurn,
-          verifyNudges: nudges.verifyNudges,
-          searchWanderNudges: nudges.searchWanderNudges,
-          genericDesign:
-            isCanvasSession(session) && !isGame && !isAsset && looksGenericDesign(afterCanvasHtml),
-          hostFallback: isCanvasSession(session) && looksHostFallbackCanvas(afterCanvasHtml),
-          designQualityNudges: nudges.designQualityNudges,
-          dryGame: isGame && looksDryGame(afterCanvasHtml),
-          gameJuiceNudges: nudges.gameJuiceNudges,
-          placeholderAsset: isAsset && looksPlaceholderAsset(afterCanvasHtml),
-          assetSculptNudges: nudges.assetSculptNudges,
-        });
-        if (
-          (isGame || isAsset) &&
-          afterCanvasHtml &&
-          !canvasLooksWiped(this.gameCanvasBaseline.get(sessionId), afterCanvasHtml)
-        ) {
-          this.rememberGoodStudioCanvas(sessionId, afterCanvasHtml);
-        }
-        if (wroteLiveCanvas(toolCalls) && isCanvasSession(session)) {
-          await this.design.syncExploredVariants(sessionId).catch(() => undefined);
-        }
-        const toolNudge = planToolNudge(afterTool, {
-          isAsset: isAssetSession(session),
-          isDesign: isDesignSession(session) && !isGame && !isAsset,
-          hostFallback: looksHostFallbackCanvas(afterCanvasHtml),
-          unusedSlugs: (afterTools.assetRefs ?? []).map((row) => row.slug),
-          adherenceDetail: this.canvasAdherence.get(sessionId),
-        });
-        if (toolNudge) {
-          await applyPlannedNudge(
-            {
-              traces: this.traces,
-              appendMessage: (id, message) => this.appendMessage(id, message),
-              now,
-            },
-            toolNudge,
-            {
-              sessionId,
-              turnId,
-              round,
-              replyId,
-              replyHasThinking: false,
-              counts: nudges,
-            },
-          );
-          if (toolNudge.restoreWiped) await this.restoreWipedCanvas(sessionId);
-          if (toolNudge.canvasMutated) canvasMutatedThisTurn = true;
-          if (toolNudge.usedAllRounds) usedAllRounds = true;
-          if (toolNudge.budgetMessage) {
-            await this.reportBudgetStop(
-              sessionId,
-              turnId,
-              round,
-              afterTools,
-              toolNudge.budgetMessage,
-            );
-            break;
-          }
-          if (toolNudge.breakIfWipeMax && nudges.gameWipeNudges >= MAX_CANVAS_NUDGES) break;
-          if (toolNudge.loop === "continue") {
-            round = refundLastRoundSlot(round, MAX_ROUNDS);
-            continue;
-          }
-          if (toolNudge.loop === "break") break;
-        }
-      }
-      if (!stop() && planTurn) await this.finishPlanTurn(sessionId, taskListAtPlanStart);
-      if (!stop() && usedAllRounds && MAX_ROUNDS != null) {
-        const current = await this.require(sessionId);
-        await this.reportBudgetStop(
-          sessionId,
-          turnId,
-          MAX_ROUNDS,
-          current,
-          `Stopped: round limit reached (${MAX_ROUNDS} / ${MAX_ROUNDS}). Reporting progress instead of continuing.`,
-        ).catch(() => undefined);
-      }
-      if (!stop() && !planTurn) await this.design.finishTurn(sessionId);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : "Agent failed";
-      if (!stale() && !abort.signal.aborted) {
-        workerInterrupted = err instanceof WorkerCliDisconnectError;
-        if (workerInterrupted) {
-          await this.patch(sessionId, { workerInterrupted: true }).catch(() => undefined);
-        }
-        await this.appendMessage(sessionId, {
-          id: randomUUID(),
-          role: "system",
-          content: message,
-          createdAt: now(),
-        }).catch(() => undefined);
-      }
-    } finally {
-      await this.store.flushSession(sessionId).catch(() => undefined);
-      if (this.aborts.get(sessionId)?.signal === abort.signal) this.aborts.delete(sessionId);
-      if (!stale()) {
-        this.clearThinking(sessionId);
-        this.turnSubagents.delete(sessionId);
-        this.turnStartedAt.delete(sessionId);
-      }
-      let turnSelfCorrects = nudges.selfCorrects;
-      try {
-        const events = await this.traces.read(sessionId);
-        const counted = events.filter(
-          (event) => event.turnId === turnId && event.kind === "selfCorrect",
-        ).length;
-        if (counted > turnSelfCorrects) turnSelfCorrects = counted;
-      } catch {
-        /* traces optional */
-      }
-      await this.traces
-        .write({
-          t: now(),
-          kind: "turn.end",
-          sessionId,
-          turnId,
-          ms: Date.now() - startedAtMs,
-          args: {
-            selfCorrects: turnSelfCorrects,
-            canvasNudges:
-              nudges.canvasNudges +
-              nudges.canvasIncompleteNudges +
-              nudges.gameWipeNudges +
-              nudges.gamePlaywrightNudges +
-              nudges.gameUnplayableNudges +
-              nudges.designMutateNudges +
-              nudges.unusedLinkedAssetNudges,
-            approvals,
-            nudges: firedNudgeCounts(nudges),
-            ...(nudgesOffFromEnv().size ? { nudgesOff: nudgesOffList(nudgesOffFromEnv()) } : {}),
-            ...reviewTurnEndArgs(await this.get(sessionId)),
-          },
-        })
-        .catch(() => undefined);
-      try {
-        const events = await this.traces.read(sessionId);
-        const turnEvents = events.filter((event) => event.turnId === turnId);
-        await saveFailedEval(this.store.dataDir, sessionId, turnEvents);
-      } catch {
-        /* eval flywheel is optional */
-      }
-      if (!stale()) {
-        try {
-          const session = await this.get(sessionId);
-          if (session) {
-            if (!planTurn) await this.resetRunningPlanSteps(sessionId);
-            if (!planTurn && !abort.signal.aborted && !workerInterrupted) {
-              await this.applyReviewVerdict(sessionId, session);
-              await this.applyGenerationQuality(sessionId, (await this.get(sessionId)) ?? session);
-              await this.applyDesignAdherence(sessionId, (await this.get(sessionId)) ?? session);
-              await this.applyStudioFollowUp(sessionId, (await this.get(sessionId)) ?? session);
-              await this.applyCodingVerify(sessionId, (await this.get(sessionId)) ?? session);
-            }
-            await this.runStopHooks(session);
-            const parked = await this.store.mutateSession(sessionId, (current) => {
-              if (current.status === "stopped" || current.status === "error") return;
-              current.status = parkedStatus(current);
-            });
-            if (parked) this.hub.broadcast({ type: "session.updated", session: parked });
-            if (abort.signal.aborted && !stale()) {
-              await this.appendMessage(sessionId, {
-                id: randomUUID(),
-                role: "system",
-                content: CANCELLED_TURN_NOTE,
-                createdAt: now(),
-              }).catch(() => undefined);
-            }
-            if (!abort.signal.aborted && this.brain && sessionOffersBrain(session)) {
-              this.scheduleBrainDistill(sessionId, session);
-            }
-            this.hub.broadcast({ type: "chat.done", sessionId, messageId: lastReplyId });
-            const handoffKind = session.needsHuman
-              ? ("needs_you" as const)
-              : abort.signal.aborted || workerInterrupted
-                ? ("blocked" as const)
-                : ("done" as const);
-            await this.deliverPeerHandoff(sessionId, session, {
-              kind: handoffKind,
-              detail: session.needsHuman,
-            }).catch(() => undefined);
-          }
-        } catch {
-          /* store may already be torn down in tests */
-        }
-        if (!abort.signal.aborted && !workerInterrupted) await this.drainQueue(sessionId);
-      }
-    }
+    return runAgentLoop(this.internals, sessionId, userText, abort, epoch, planTurn, focusPath);
   }
 
   /** Merge this /plan turn's prose, Cursor createPlan todos, and new task_list rows. */
@@ -3948,38 +1686,7 @@ export class SessionService {
     sessionId: string,
     taskListAtStart: ReadonlyArray<Pick<TaskItem, "id" | "text" | "status">>,
   ): Promise<void> {
-    const current = await this.require(sessionId);
-    let lastUser = -1;
-    for (let i = current.messages.length - 1; i >= 0; i -= 1) {
-      if (current.messages[i]?.role === "user") {
-        lastUser = i;
-        break;
-      }
-    }
-    let plan: ReturnType<typeof planFromAssistant> = undefined;
-    for (let i = current.messages.length - 1; i > lastUser; i -= 1) {
-      const message = current.messages[i];
-      if (message?.role !== "assistant") continue;
-      const fromCursor = planFromCursorToolCalls(message.toolCalls, message.id);
-      if (fromCursor?.items.length) {
-        plan = fromCursor;
-        break;
-      }
-    }
-    if (!plan) {
-      for (let i = current.messages.length - 1; i > lastUser; i -= 1) {
-        const message = current.messages[i];
-        if (message?.role !== "assistant" || !message.content.trim()) continue;
-        plan = planFromAssistant(message.content, message.id);
-        if (plan) break;
-      }
-    }
-    const merged = planFromTurnTasks(plan, tasksTrackedThisTurn(taskListAtStart, current.taskList));
-    if (!merged.items.length) return;
-    await this.patch(sessionId, {
-      plan: merged,
-      taskList: taskListFromPlan(merged),
-    });
+    return finishPlanTurn(this.internals, sessionId, taskListAtStart);
   }
 
   private async finishPlanTurnIfNeeded(
@@ -3988,14 +1695,13 @@ export class SessionService {
     planTurn: boolean,
     taskListAtStart: ReadonlyArray<Pick<TaskItem, "id" | "text" | "status">>,
   ): Promise<void> {
-    if (planTurn) {
-      await this.finishPlanTurn(sessionId, taskListAtStart);
-      return;
-    }
-    const current = await this.require(sessionId);
-    const reply = current.messages.find((message) => message.id === lastReplyId);
-    if (!shouldFinishCursorPlanTurn(false, reply)) return;
-    await this.finishPlanTurn(sessionId, taskListAtStart);
+    return finishPlanTurnIfNeeded(
+      this.internals,
+      sessionId,
+      lastReplyId,
+      planTurn,
+      taskListAtStart,
+    );
   }
 
   private async runCursorCloudTurn(input: {
@@ -4006,148 +1712,7 @@ export class SessionService {
     planTurn: boolean;
     stop: () => boolean;
   }): Promise<string> {
-    const session = await this.require(input.sessionId);
-    const config = await this.store.loadConfig();
-    const provider = config.providers.find((p) => p.id === session.providerId);
-    if (!provider || !hasUsableKey(provider.apiKey, provider.baseUrl, provider.kind)) {
-      await this.appendMessage(input.sessionId, {
-        id: randomUUID(),
-        role: "system",
-        content:
-          "Cursor Cloud API key is not set. Add a key from cursor.com/dashboard/api in Settings → Providers.",
-        createdAt: now(),
-      });
-      return "";
-    }
-    const githubRepos = cursorCloudReposFromSession(session);
-    if (session.repo?.url && !cursorGithubRepoUrl(session.repo.url)) {
-      await this.appendMessage(input.sessionId, {
-        id: randomUUID(),
-        role: "system",
-        content:
-          "Cursor Cloud Agents only accept GitHub repositories. Link a github.com repo, or clear the repo to run a no-repo cloud agent.",
-        createdAt: now(),
-      });
-      return "";
-    }
-    const github = githubRepos[0]?.url;
-    let promptText = input.userText;
-    const first = !session.cursorCloud?.agentId;
-    if (first) {
-      const card = formatCursorOpsRoutingCard({
-        prompt: input.userText,
-        connected: integrationsWithTokens(config.integrations).map((row) => row.kind),
-      });
-      if (card) promptText = `${card}\n\n${promptText}`;
-    }
-    if (first && session.instructions?.trim()) {
-      promptText = `${session.instructions.trim()}\n\n${promptText}`;
-    }
-    if (first && session.playbook?.trim()) {
-      promptText = `${promptText}\n\nPlaybook:\n${session.playbook.trim()}`;
-    }
-    let lastReplyId = "";
-    for (let round = 0; round < 32; round++) {
-      if (input.stop()) break;
-      const replyId = randomUUID();
-      lastReplyId = replyId;
-      await this.appendMessage(input.sessionId, {
-        id: replyId,
-        role: "assistant",
-        content: "",
-        createdAt: now(),
-      });
-      const current = await this.require(input.sessionId);
-      const user = lastUserMessage(current.messages);
-      const images = await this.cursorPromptImages(input.sessionId, user);
-      let handle: CursorRunHandle;
-      try {
-        handle = await startCursorCloudRun({
-          provider,
-          agentId: current.cursorCloud?.agentId,
-          prompt: { text: promptText, images },
-          model: current.model,
-          name: current.title,
-          repos: githubRepos.length ? githubRepos : undefined,
-          mode: input.planTurn ? "plan" : "agent",
-          autoCreatePr: Boolean(github),
-          signal: input.abort.signal,
-          fetchFn: this.fetchFn,
-        });
-      } catch (err) {
-        if (input.stop()) break;
-        await this.appendDelta(input.sessionId, replyId, `\n\n${formatProviderError(err)}`);
-        break;
-      }
-      await this.patch(input.sessionId, {
-        cursorCloud: {
-          agentId: handle.agentId,
-          runId: handle.runId,
-          url: handle.url ?? current.cursorCloud?.url,
-        },
-      });
-      await this.traces.write({
-        t: now(),
-        kind: "llm.request",
-        sessionId: input.sessionId,
-        turnId: input.turnId,
-        round,
-        name: current.model,
-        detail: handle.agentId,
-      });
-      let sawText = false;
-      try {
-        for await (const ev of streamCursorRun(provider, handle, {
-          signal: input.abort.signal,
-          fetchFn: this.fetchFn,
-        })) {
-          if (input.stop()) break;
-          if (ev.type === "reasoning" && ev.text) {
-            await this.appendThinking(input.sessionId, replyId, ev.text);
-          }
-          if (ev.type === "text" && ev.text) {
-            sawText = true;
-            this.clearThinking(input.sessionId);
-            await this.appendDelta(input.sessionId, replyId, ev.text);
-          }
-          if (ev.type === "tool_call") {
-            await this.upsertCursorToolCall(input.sessionId, replyId, ev, input.turnId, round);
-          }
-          if (ev.type === "error") {
-            await this.appendDelta(input.sessionId, replyId, `\n\n${ev.message}`);
-          }
-          if (ev.type === "result") {
-            await this.applyCursorRunResult(input.sessionId, replyId, ev, sawText);
-          }
-        }
-      } catch (err) {
-        if (!input.stop()) {
-          await this.appendDelta(input.sessionId, replyId, `\n\n${formatProviderError(err)}`);
-        }
-      } finally {
-        this.clearThinking(input.sessionId);
-      }
-      const reply = (await this.require(input.sessionId)).messages.find((m) => m.id === replyId);
-      await this.traces.write({
-        t: now(),
-        kind: "llm.response",
-        sessionId: input.sessionId,
-        turnId: input.turnId,
-        round,
-        name: current.model,
-        detail: llmResponseDetail(reply, reply?.toolCalls),
-      });
-      if (input.stop() || !(await this.hasSteerAfter(input.sessionId, replyId))) break;
-      const fresh = await this.require(input.sessionId);
-      const index = fresh.messages.findIndex((message) => message.id === replyId);
-      const steers = fresh.messages
-        .slice(index + 1)
-        .filter((message) => message.role === "user" && message.content.trim());
-      const next = steers[steers.length - 1]?.content.trim();
-      if (!next) break;
-      promptText = next;
-    }
-    return lastReplyId;
+    return runCursorCloudTurn(this.internals, input);
   }
 
   private async snapshotStudioBaseline(sessionId: string): Promise<string> {
@@ -4401,52 +1966,7 @@ export class SessionService {
     sessionId: string,
     req: CursorCliSpawnRequest,
   ): CursorCliSpawnHandle {
-    const abort = new AbortController();
-    const onParent = () => abort.abort();
-    if (req.signal) {
-      if (req.signal.aborted) abort.abort();
-      else req.signal.addEventListener("abort", onParent, { once: true });
-    }
-    const apiKey =
-      req.env.CURSOR_API_KEY ||
-      req.env.ANTHROPIC_API_KEY ||
-      req.env.CLAUDE_API_KEY ||
-      req.env.OPENAI_API_KEY ||
-      req.env.KIRO_API_KEY;
-    const answerMcp = (line: string) => {
-      const mcp = parseWorkerCliMcpLine(line);
-      if (!mcp) return false;
-      void this.answerWorkerCliMcp(client, vmId, sessionId, mcp);
-      return true;
-    };
-    const runId = randomUUID();
-    const reconnecting = this.reconnectingWorkerTurns;
-    const remoteLines = workerCliLines({
-      client,
-      guestId: vmId,
-      runId,
-      request: { command: req.command, args: req.args, apiKey },
-      signal: abort.signal,
-      reconnecting: (active) => {
-        if (active) reconnecting.add(sessionId);
-        else reconnecting.delete(sessionId);
-      },
-    });
-    const lines = (async function* () {
-      try {
-        for await (const line of remoteLines) {
-          if (!answerMcp(line)) yield line;
-        }
-      } finally {
-        req.signal?.removeEventListener("abort", onParent);
-        if (abort.signal.aborted) void client.stopCursorCli(vmId, runId).catch(() => undefined);
-      }
-    })();
-    return {
-      lines,
-      wait: async () => ({ code: abort.signal.aborted ? 1 : 0, stderr: "" }),
-      kill: () => abort.abort(),
-    };
+    return workerCursorCliHandle(this.internals, client, vmId, sessionId, req);
   }
 
   private async answerWorkerCliMcp(
@@ -4455,37 +1975,7 @@ export class SessionService {
     sessionId: string,
     mcp: { id: string; path: string; body: unknown },
   ): Promise<void> {
-    try {
-      const result = await dispatchWorkerCliMcp({
-        store: this.store,
-        sessions: this,
-        brain: this.brain,
-        fetchFn: this.fetchFn,
-        sessionId,
-        path: mcp.path,
-        raw: mcp.body,
-      });
-      await client.replyCursorCliMcp(vmId, {
-        id: mcp.id,
-        status: result.status,
-        body: result.body,
-      });
-    } catch (err) {
-      await client
-        .replyCursorCliMcp(vmId, {
-          id: mcp.id,
-          status: 500,
-          body: {
-            jsonrpc: "2.0",
-            id: null,
-            error: {
-              code: -32603,
-              message: err instanceof Error ? err.message : "Control plane MCP failed",
-            },
-          },
-        })
-        .catch(() => undefined);
-    }
+    return answerWorkerCliMcp(this.internals, client, vmId, sessionId, mcp);
   }
 
   private async cursorCliAttachmentNote(
@@ -4495,55 +1985,14 @@ export class SessionService {
     promptText = "",
     worker = false,
   ): Promise<string> {
-    const files: string[] = [];
-    if (user?.screenshotBase64 && isCursorImageMime(user.screenshotMime ?? "image/png")) {
-      const name = user.screenshotName?.trim() || "screenshot.png";
-      const rel = `.locus-attachments/${name}`;
-      const bytes = Buffer.from(user.screenshotBase64, "base64");
-      try {
-        if (worker) {
-          await this.workspace.writeWorkspaceBytes(sessionId, rel, bytes);
-        } else {
-          const dir = join(workspace, ".locus-attachments");
-          await mkdir(dir, { recursive: true });
-          await writeFile(join(dir, name), bytes);
-        }
-        files.push(rel);
-      } catch {
-        /* guest write is optional; stored attachments still land via syncChatAttachments */
-      }
-    }
-    for (const att of user?.attachments ?? []) {
-      const stored = att.storedName?.trim() || att.name?.trim();
-      if (stored) files.push(`.locus-attachments/${stored}`);
-    }
-    const listed = files.filter((path) => !promptText.includes(path));
-    if (!listed.length) return "";
-    return `\n\nAttached files:\n${listed.map((path) => `- ${path}`).join("\n")}`;
+    return cursorCliAttachmentNote(this.internals, sessionId, workspace, user, promptText, worker);
   }
 
   private async cursorPromptImages(
     sessionId: string,
     user?: ReturnType<typeof lastUserMessage>,
   ): Promise<Array<{ data: string; mimeType: string }>> {
-    const fromMessage = user
-      ? chatMessageImages(user).filter(
-          (img) => img.base64 && isCursorImageMime(img.mime ?? "image/png"),
-        )
-      : [];
-    if (fromMessage.length) {
-      return fromMessage.map((img) => ({
-        data: img.base64!,
-        mimeType: img.mime || "image/png",
-      }));
-    }
-    if (user?.attachments?.length) {
-      const stored = await storedImageBase64(this.store.dataDir, sessionId, user.attachments);
-      if (stored && isCursorImageMime(stored.mime)) {
-        return [{ data: stored.base64, mimeType: stored.mime }];
-      }
-    }
-    return [];
+    return cursorPromptImages(this.internals, sessionId, user);
   }
 
   private async upsertCursorToolCall(
@@ -4553,79 +2002,7 @@ export class SessionService {
     turnId: string,
     round: number,
   ): Promise<void> {
-    const startedAt = now();
-    const canonical = canonicalToolCall(ev.name, ev.arguments ?? {});
-    const canvasHtml = canvasHtmlFromToolCall({
-      name: canonical.name,
-      arguments: canonical.arguments,
-      result: ev.result,
-    });
-    if (canvasHtml) {
-      this.design.paintStreaming(
-        sessionId,
-        "file_write",
-        JSON.stringify({ path: DESIGN_CANVAS_PATH, content: canvasHtml }),
-      );
-    }
-    const persistedArgs =
-      ev.status === "completed"
-        ? stubLargeWriteArgs(canonical.arguments, { keepKeys: ["patch"] })
-        : canonical.arguments;
-    const persistedResult =
-      ev.result != null ? slimToolContent(annotateCanvasChangedOnDisk(ev.result)) : undefined;
-    const failed =
-      ev.status === "completed" && cursorCliToolCallOk(ev.status, persistedResult) === false;
-    const call: ToolCall = {
-      id: ev.id,
-      name: canonical.name as ComputerUseToolName,
-      arguments: persistedArgs,
-      result: persistedResult,
-      error: failed ? persistedResult : undefined,
-      startedAt,
-      finishedAt: ev.status === "completed" ? now() : undefined,
-    };
-    let inserted = false;
-    await this.store.mutateSession(sessionId, (current) => {
-      const msg = current.messages.find((message) => message.id === replyId);
-      if (!msg) return;
-      const existing = (msg.toolCalls ?? []).find((item) => item.id === ev.id);
-      if (existing) {
-        if (canonical.name !== "tool" || existing.name === "tool") {
-          existing.name = canonical.name as ComputerUseToolName;
-        }
-        existing.arguments = { ...existing.arguments, ...persistedArgs };
-        if (persistedResult != null) existing.result = persistedResult;
-        if (ev.status === "completed") {
-          existing.finishedAt = now();
-          existing.error = failed ? persistedResult : undefined;
-        }
-      } else {
-        inserted = true;
-        msg.toolCalls = [...(msg.toolCalls ?? []), call];
-      }
-    });
-    const session = await this.require(sessionId);
-    const live = session.messages
-      .find((message) => message.id === replyId)
-      ?.toolCalls?.find((item) => item.id === ev.id);
-    if (live) this.hub.broadcast({ type: "tool.updated", sessionId, toolCall: live });
-    this.hub.broadcast({ type: "session.updated", session });
-    if (inserted || ev.status === "completed") {
-      await this.traces.write({
-        t: now(),
-        kind: ev.status === "completed" ? "tool.result" : "tool.call",
-        sessionId,
-        turnId,
-        round,
-        name: live?.name ?? canonical.name,
-        detail: ev.status === "completed" && ev.result ? clipTraceDetail(ev.result) : ev.status,
-        args: redactedTraceArgs(live?.arguments ?? canonical.arguments ?? {}),
-        ok: cursorCliToolCallOk(ev.status, ev.result),
-      });
-    }
-    if (ev.status === "completed" && isCursorCreatePlanTool(canonical.name)) {
-      await this.applyCursorCreatePlan(sessionId, replyId, canonical.arguments);
-    }
+    return upsertCursorToolCall(this.internals, sessionId, replyId, ev, turnId, round);
   }
 
   private async applyCursorCreatePlan(
@@ -4633,12 +2010,7 @@ export class SessionService {
     replyId: string,
     args: Record<string, unknown>,
   ): Promise<void> {
-    const plan = planFromCursorCreatePlan(args, replyId);
-    if (!plan?.items.length) return;
-    await this.patch(sessionId, {
-      plan,
-      taskList: taskListFromPlan(plan),
-    });
+    return applyCursorCreatePlan(this.internals, sessionId, replyId, args);
   }
 
   private async applyCursorRunResult(
@@ -4647,49 +2019,11 @@ export class SessionService {
     ev: Extract<CursorCloudEvent, { type: "result" }>,
     sawText: boolean,
   ): Promise<void> {
-    if (ev.text?.trim() && !sawText) {
-      await this.appendDelta(sessionId, replyId, ev.text);
-    }
-    const pr = ev.git?.branches?.map((row) => row.prUrl).find((url) => url?.trim());
-    const branch = ev.git?.branches?.find((row) => row.branch || row.prUrl);
-    const head = cleanGitHeadName(branch?.branch ?? "");
-    if (!pr && !head) return;
-    const pull = pr ? parseGithubPullUrl(pr) : undefined;
-    await this.store.mutateSession(sessionId, (current) => {
-      const msg = current.messages.find((message) => message.id === replyId);
-      if (msg && pr) {
-        const already = (msg.toolCalls ?? []).some((call) => call.name === "git_pr");
-        if (!already) {
-          msg.toolCalls = [
-            ...(msg.toolCalls ?? []),
-            {
-              id: randomUUID(),
-              name: "git_pr",
-              arguments: { url: pr },
-              result: JSON.stringify({ html_url: pr }),
-              startedAt: now(),
-              finishedAt: now(),
-            },
-          ];
-        }
-      }
-      if (pull) current.pull = { ...pull, headRef: pull.headRef ?? head };
-      if (head) current.gitBranch = head;
-    });
-    this.hub.broadcast({ type: "session.updated", session: await this.require(sessionId) });
+    return applyCursorRunResult(this.internals, sessionId, replyId, ev, sawText);
   }
 
   private async cancelCursorCloudRun(sessionId: string): Promise<void> {
-    const session = await this.get(sessionId);
-    const agentId = session?.cursorCloud?.agentId;
-    const runId = session?.cursorCloud?.runId;
-    if (!session || !agentId || !runId) return;
-    const config = await this.store.loadConfig();
-    const provider = config.providers.find((p) => p.id === session.providerId);
-    if (!provider || !hasUsableKey(provider.apiKey, provider.baseUrl, provider.kind)) return;
-    await cancelCursorRun(provider, { agentId, runId }, { fetchFn: this.fetchFn }).catch(
-      () => undefined,
-    );
+    return cancelCursorCloudRun(this.internals, sessionId);
   }
 
   async abortChat(sessionId: string): Promise<void> {
@@ -5552,6 +2886,13 @@ export class SessionService {
     return this.parallelWorkers.rankWorkers(sessionId);
   }
 
+  /** Models that won earlier races on this agent's checkout, best record first. */
+  async workerPickSuggestions(
+    sessionId: string,
+  ): Promise<import("@locus/shared").WorkerPickStat[]> {
+    return this.parallelWorkers.workerPickSuggestions(sessionId);
+  }
+
   /**
    * New-agent fan-out: create a base agent (no prompt), then run `prompt` on each agent spec
    * in its own worktree (Host) or container (Docker).
@@ -5814,14 +3155,11 @@ export class SessionService {
     root: string,
     checkout?: RepoCheckout,
   ): string {
-    return testGateHistoryKey(checkout?.url ?? session.repo?.url, checkout?.dest, root);
+    return testGateHistoryKeyFor(this.internals, session, root, checkout);
   }
 
   private async publishTestCacheKey(root: string | undefined): Promise<string | undefined> {
-    const state = await workspaceGitState(root);
-    return state?.clean && root
-      ? `${root}\u0000${state.head}\u0000${state.dependencyStamp}`
-      : undefined;
+    return publishTestCacheKey(this.internals, root);
   }
 
   private async traceTestGate(
@@ -5831,18 +3169,7 @@ export class SessionService {
     kind: "blocked" | "testGate" = "blocked",
     args?: Record<string, unknown>,
   ): Promise<void> {
-    await this.traces
-      .write({
-        t: now(),
-        kind,
-        level: kind === "blocked" ? "warn" : "info",
-        sessionId,
-        name: "test-gate",
-        ok,
-        detail,
-        ...(args ? { args } : {}),
-      })
-      .catch(() => undefined);
+    return traceTestGate(this.internals, sessionId, ok, detail, kind, args);
   }
 
   private async runPublishTestGate(
@@ -5850,68 +3177,7 @@ export class SessionService {
     checkout?: RepoCheckout,
     opts: { toolName?: string; onOutput?: (chunk: string) => void; deferred?: boolean } = {},
   ): Promise<WorkspaceScriptResult> {
-    const root = this.sessionCheckoutHostRoot(session, checkout);
-    const key = await this.publishTestCacheKey(root);
-    if (key) {
-      const cached = this.publishTestCache.get(key);
-      if (cached) return { ...cached, cached: true };
-    }
-    const historyKey = root ? this.testGateHistoryKeyFor(session, root, checkout) : undefined;
-    const expected = formatTestGateDuration(
-      historyKey ? await this.testGateHistory.lastDurationMs(historyKey) : undefined,
-    );
-    const label = opts.toolName ?? "publish";
-    await this.traceTestGate(
-      session.id,
-      true,
-      `Test gate started for ${label}${opts.deferred ? " (deferred)" : ""}${expected ? `; last run took ${expected}` : ""}.`,
-      "testGate",
-      {
-        phase: "start",
-        tool: label,
-        deferred: opts.deferred === true,
-        ...(root ? { cwd: root } : {}),
-      },
-    );
-    opts.onOutput?.(
-      `Running the workspace tests before ${label}${expected ? ` (last run took ${expected})` : ""}…\n`,
-    );
-    const result = await runWorkspaceVerify(root, "test");
-    const retryable =
-      result.failureKind === "missing-dependencies" ||
-      result.failureKind === "runner" ||
-      result.failureKind === "missing-toolchain";
-    const cacheable = result.ok || !retryable;
-    const enriched = { ...result, retryable };
-    if (key && cacheable) {
-      this.publishTestCache.set(key, enriched);
-    }
-    // Only runs that exercised the suite say how long it takes: a quick
-    // "playwright: not found" must not make a slow suite look fast.
-    const measured =
-      result.ok || result.failureKind === "test-failure" || result.failureKind === "timeout";
-    if (historyKey && result.ran && result.durationMs && measured) {
-      await this.testGateHistory.record(historyKey, result.durationMs);
-    }
-    await this.traceTestGate(
-      session.id,
-      result.ok || !result.ran,
-      `Test gate finished for ${label}: ${
-        !result.ran ? "nothing to run" : result.ok ? "passed" : (result.failureKind ?? "failed")
-      }${result.durationMs ? ` in ${formatTestGateDuration(result.durationMs)}` : ""}.`,
-      "testGate",
-      {
-        phase: "finish",
-        tool: label,
-        deferred: opts.deferred === true,
-        ran: result.ran,
-        ok: result.ok,
-        ...(result.command ? { command: result.command } : {}),
-        ...(result.durationMs !== undefined ? { durationMs: result.durationMs } : {}),
-        ...(result.failureKind ? { failureKind: result.failureKind } : {}),
-      },
-    );
-    return enriched;
+    return runPublishTestGate(this.internals, session, checkout, opts);
   }
 
   /**
@@ -5926,103 +3192,7 @@ export class SessionService {
     checkout: RepoCheckout | undefined,
     config: LocusConfig,
   ): Promise<TestGateChoice | "cancelled" | "denied"> {
-    const root = this.sessionCheckoutHostRoot(session, checkout);
-    if (!root) return "run";
-    const skip = testGateSkipRequest(args);
-    const cacheKey = await this.publishTestCacheKey(root);
-    // A cached verdict for this exact commit returns instantly: nothing to skip.
-    if (cacheKey && this.publishTestCache.has(cacheKey)) return "run";
-    const lastDurationMs = await this.testGateHistory.lastDurationMs(
-      this.testGateHistoryKeyFor(session, root, checkout),
-    );
-    let configuredTimeoutMs: number | undefined;
-    let command: string | undefined;
-    try {
-      const plan = await loadWorkspaceVerifyPlan(root);
-      const tests = plan.targets.filter((target) => target.steps.test);
-      if (!tests.length) return "run";
-      command = tests[0]?.steps.test?.command;
-      const secs = Math.max(0, ...tests.map((target) => target.timeoutSec ?? 0));
-      if (secs) configuredTimeoutMs = secs * 1000;
-    } catch {
-      /* fall back to history alone */
-    }
-    const slowMs = testGateSlowMs(config.advanced.testGateSlowMs);
-    if (
-      !shouldPromptTestGate({
-        lastDurationMs,
-        configuredTimeoutMs,
-        slowMs,
-        skipRequested: skip.requested,
-      })
-    ) {
-      return "run";
-    }
-    const timeoutMs = testGatePromptMs(config.advanced.testGatePromptMs);
-    const call: ToolCall = {
-      id: randomUUID(),
-      name: TEST_GATE_PROMPT_TOOL,
-      arguments: {
-        tool: toolName,
-        ...(command ? { command } : {}),
-        ...(lastDurationMs ? { lastDurationMs } : {}),
-        ...(skip.requested ? { skipRequested: true } : {}),
-        ...(skip.reason ? { reason: skip.reason } : {}),
-        timeoutMs,
-        deadline: new Date(Date.now() + timeoutMs).toISOString(),
-      },
-      approval: "needed",
-      startedAt: now(),
-    };
-    const pending = this.awaitApproval(session.id, call.id, new AbortController().signal, {
-      timeoutMs,
-      timeoutAnswer: TEST_GATE_TIMEOUT_ANSWER,
-    });
-    await this.appendMessage(session.id, {
-      id: randomUUID(),
-      role: "assistant",
-      content: "",
-      toolCalls: [call],
-      createdAt: now(),
-    });
-    const { decision, answer } = await pending;
-    const timedOut = answer === TEST_GATE_TIMEOUT_ANSWER;
-    const choice: TestGateChoice | "cancelled" | "denied" =
-      decision === "cancelled"
-        ? "cancelled"
-        : decision === "denied"
-          ? "denied"
-          : (parseTestGateAnswer(answer) ?? "run");
-    const summary = timedOut
-      ? `No answer in ${formatTestGateDuration(timeoutMs)}: running the tests.`
-      : choice === "cancelled"
-        ? "Cancelled."
-        : choice === "denied"
-          ? `Operator declined ${toolName}.`
-          : `Operator chose: ${TEST_GATE_CHOICE_LABELS[choice]}.`;
-    const updated = await this.store.mutateSession(session.id, (current) => {
-      const row = current.messages.flatMap((m) => m.toolCalls ?? []).find((t) => t.id === call.id);
-      if (!row) return;
-      row.finishedAt = now();
-      row.result = summary;
-      row.approval = choice === "denied" || choice === "cancelled" ? "denied" : "approved";
-    });
-    if (updated) this.hub.broadcast({ type: "session.updated", session: updated });
-    if (timedOut) {
-      await this.traceTestGate(
-        session.id,
-        true,
-        `Test gate prompt for ${toolName}: ${summary}`,
-        "testGate",
-        {
-          phase: "prompt",
-          tool: toolName,
-          choice,
-          timedOut: true,
-        },
-      );
-    }
-    return choice;
+    return promptTestGateChoice(this.internals, session, toolName, args, checkout, config);
   }
 
   /** Run the test gate after a deferred publish and post the verdict to the chat. */
@@ -6031,57 +3201,7 @@ export class SessionService {
     toolName: "git_push" | "git_pr",
     checkout?: RepoCheckout,
   ): boolean {
-    const root = this.sessionCheckoutHostRoot(session, checkout) ?? session.id;
-    if (this.deferredTestGates.has(root)) return false;
-    this.deferredTestGates.add(root);
-    void (async () => {
-      let content: string;
-      let failed = false;
-      try {
-        const tests = await this.runPublishTestGate(session, checkout, {
-          toolName,
-          deferred: true,
-        });
-        const took = formatTestGateDuration(tests.durationMs);
-        const cmd = tests.command ? ` (\`${tests.command}\`)` : "";
-        if (!tests.ran) {
-          content = `Deferred tests after ${toolName}: there was nothing to run.`;
-        } else if (tests.ok) {
-          content = `Deferred tests after ${toolName} passed${took ? ` in ${took}` : ""}${cmd}.`;
-        } else if (tests.failureKind === "missing-toolchain") {
-          content = `Deferred tests after ${toolName} could not run: \`${tests.command ?? "verify"}\` is not available on the host.`;
-        } else {
-          failed = true;
-          const detail = formatVerifyGateFailure(toolName, tests)
-            .replace(/^Harness blocked [^\n]*\n/, "")
-            .slice(0, 6000);
-          content = `Deferred tests after ${toolName} failed${took ? ` after ${took}` : ""}${cmd}. The branch was already published.\n\n${detail}`;
-        }
-      } catch (err) {
-        failed = true;
-        content = `Deferred tests after ${toolName} could not run: ${err instanceof Error ? err.message : String(err)}`;
-      } finally {
-        this.deferredTestGates.delete(root);
-      }
-      try {
-        await this.appendMessage(session.id, {
-          id: randomUUID(),
-          role: "system",
-          content,
-          createdAt: now(),
-        });
-        this.hub.broadcast({ type: "session.updated", session: await this.require(session.id) });
-        if (failed) {
-          await this.flagNeedsHuman(
-            session.id,
-            `Deferred tests failed after ${toolName}; the branch is already published.`,
-          );
-        }
-      } catch {
-        /* session may be gone */
-      }
-    })();
-    return true;
+    return startDeferredTestGate(this.internals, session, toolName, checkout);
   }
 
   /** Repo verify commands (config or detected presets) that count as a verification run. */
@@ -6138,65 +3258,11 @@ export class SessionService {
   }
 
   private async applyWorkspaceEnvironment(sessionId: string, vm: VmInstance): Promise<void> {
-    if (this.envApplied.has(sessionId)) return;
-    this.envApplied.add(sessionId);
-    this.boots.step(sessionId, "setup");
-    try {
-      const session = await this.require(sessionId);
-      const guestRoot = workspacePath(session.os, sessionRuntime(session)).replace(/\\/g, "/");
-      const checkouts = sessionRepoCheckouts(session);
-      const roots =
-        checkouts.length > 1
-          ? checkouts.map((row) => {
-              const rel = destRelativeToWorkspace(row.dest, guestRoot);
-              return rel ? join(vm.diskPath, ...rel.split("/")) : vm.diskPath;
-            })
-          : [vm.diskPath];
-      for (const root of roots) {
-        const env = await loadWorkspaceEnvironment(root);
-        if (!env) continue;
-        if (env.ports?.length) this.docker.noteListeningPorts?.(vm.id, env.ports);
-        const install = environmentInstallCommand(env);
-        const rel =
-          root === vm.diskPath ? "" : root.slice(vm.diskPath.length + 1).replace(/\\/g, "/");
-        const cwd = rel ? `${guestRoot}/${rel}` : undefined;
-        if (install) {
-          await this.guests
-            .forVm(vm)
-            .execute({
-              name: "exec",
-              args: { command: install, timeout_ms: 300_000, ...(cwd ? { cwd } : {}) },
-            })
-            .catch(() => undefined);
-        }
-        if (env.start) {
-          await this.guests
-            .forVm(vm)
-            .execute({
-              name: "start_process",
-              args: { command: env.start, ...(cwd ? { cwd } : {}) },
-            })
-            .catch(() => undefined);
-        }
-        if (env.ports?.length && !(await this.require(sessionId)).preview) {
-          const port = pickPreviewPort(env.ports) ?? env.ports[0]!;
-          await this.store.mutateSession(sessionId, (current) => {
-            current.preview = { port };
-          });
-        }
-      }
-    } finally {
-      this.envApplied.delete(sessionId);
-    }
-    await this.maybeFinishBootSteps(sessionId);
+    return applyWorkspaceEnvironment(this.internals, sessionId, vm);
   }
 
   private async installGuestGitAuth(vm: VmInstance): Promise<void> {
-    if (isWindows(vm.os)) return;
-    await this.guests
-      .forVm(vm)
-      .execute({ name: "exec", args: { command: gitCredentialInstallCommand() } })
-      .catch(() => undefined);
+    return installGuestGitAuth(this.internals, vm);
   }
 
   private async snapshotTurn(sessionId: string, messageCount?: number): Promise<void> {
@@ -6299,10 +3365,7 @@ export class SessionService {
   }
 
   private recordSpend(session: AgentSession, delta: TokenUsage): void {
-    void this.store
-      .loadConfig()
-      .then((config) => this.budgets.record(session, delta, config))
-      .catch(() => undefined);
+    return recordSpend(this.internals, session, delta);
   }
 
   /** Server-enforced daily caps (global / automation / project). True when the turn must stop. */
@@ -6311,34 +3374,7 @@ export class SessionService {
     turnId: string,
     round: number,
   ): Promise<boolean> {
-    const session = await this.require(sessionId);
-    const verdict = await this.budgets.check(session, await this.store.loadConfig());
-    if (verdict.ok) return false;
-    await this.appendMessage(sessionId, {
-      id: randomUUID(),
-      role: "system",
-      content: verdict.message,
-      createdAt: now(),
-    });
-    const updated = await this.store.mutateSession(sessionId, (current) => {
-      current.needsHuman = verdict.message;
-    });
-    if (updated) this.hub.broadcast({ type: "session.updated", session: updated });
-    await this.traces.write({
-      t: now(),
-      kind: "governor",
-      level: "warn",
-      sessionId,
-      turnId,
-      round,
-      ok: false,
-      detail: verdict.message,
-      args: { budget: verdict.scope, budgetId: verdict.id, reason: verdict.reason },
-    });
-    if (session.remoteGuestId) {
-      await this.destroyWorkerGuest(session).catch(() => undefined);
-    }
-    return true;
+    return stopForDailyBudget(this.internals, sessionId, turnId, round);
   }
 
   private async reportBudgetStop(
@@ -6348,32 +3384,7 @@ export class SessionService {
     session: AgentSession,
     reason: string,
   ): Promise<void> {
-    await this.appendMessage(sessionId, {
-      id: randomUUID(),
-      role: "system",
-      content: formatProgressReport({
-        reason,
-        scratchpad: session.scratchpad,
-        tasks: session.taskList,
-        lastAssistant: lastAssistantText(session.messages),
-      }),
-      createdAt: now(),
-    });
-    await this.traces.write({
-      t: now(),
-      kind: "governor",
-      level: "warn",
-      sessionId,
-      turnId,
-      round,
-      detail: reason,
-    });
-    if (this.isWorkerSession(session)) {
-      const latest = await this.require(sessionId).catch(() => undefined);
-      if (latest?.vmId || latest?.remoteGuestId) {
-        await this.destroyWorkerGuest(latest).catch(() => undefined);
-      }
-    }
+    return reportBudgetStop(this.internals, sessionId, turnId, round, session, reason);
   }
 
   private async offloadToolOutput(
@@ -6381,133 +3392,37 @@ export class SessionService {
     callId: string,
     output: string,
   ): Promise<string> {
-    if (!shouldOffloadToolResult(output)) return output;
-    const root = this.workspaceRoot(session);
-    if (!root) {
-      return `${output.slice(0, OFFLOAD_RESULT_CHARS)}\n\n[truncated: ${output.length} chars; no workspace to offload. Narrow the query; do not re-fetch with exec or curl.]`;
-    }
-    const guestPath = guestToolResultPath(callId);
-    const rel = guestPath.replace(/^\/workspace\//, "");
-    await mkdir(join(root, dirname(rel)), { recursive: true });
-    await writeFile(join(root, rel), output, "utf8");
-    return formatOffloadedResult(guestPath, output);
+    return offloadToolOutput(this.internals, session, callId, output);
   }
 
   private async executeReadSkill(
     session: AgentSession,
     args: Record<string, unknown>,
   ): Promise<ToolResult> {
-    const raw = typeof args.name === "string" ? args.name : "";
-    const name = skillSlashName(raw) ?? raw.trim().toLowerCase();
-    const config = await this.store.loadConfig();
-    const skills = mergeSkills(config.skills, await this.repoSkills(session));
-    const skill = enabledSkills(skills).find((row) => skillSlashName(row.name) === name);
-    if (!skill) {
-      const available =
-        enabledSkills(skills)
-          .map((row) => row.name)
-          .join(", ") || "(none)";
-      return { ok: false, output: `Unknown skill "${raw || name}". Available: ${available}` };
-    }
-    return { ok: true, output: formatSkillPrompt(skill) };
+    return executeReadSkill(this.internals, session, args);
   }
 
   private pluginPromptTools(session: AgentSession, config: LocusConfig): ExtraToolDef[] {
-    const extras: ExtraToolDef[] = [];
-    const allow = (name: string) => {
-      if (!automationAllowsPlugin(session, name)) return false;
-      if (session.allowedTools?.length && !session.allowedTools.includes(name)) return false;
-      return true;
-    };
-    if (!this.inSubagent.has(session.id) && allow(MANAGE_INTEGRATION_PLUGIN_TOOL.name)) {
-      extras.push(MANAGE_INTEGRATION_PLUGIN_TOOL);
-    }
-    // Restyling the app is an interactive request; automations and subagents never get it.
-    if (
-      !this.inSubagent.has(session.id) &&
-      !session.automationId &&
-      allow(MANAGE_THEME_TOOL.name)
-    ) {
-      extras.push(MANAGE_THEME_TOOL);
-    }
-    // Saving skills and MCP servers is an operator request in chat, never an automation's.
-    if (!this.inSubagent.has(session.id) && !session.automationId) {
-      if (allow(MANAGE_SKILL_TOOL.name)) extras.push(MANAGE_SKILL_TOOL);
-      if (allow(MANAGE_MCP_SERVER_TOOL.name)) extras.push(MANAGE_MCP_SERVER_TOOL);
-    }
-    for (const tool of pluginExtraTools(config.integrationPlugins)) {
-      if (allow(tool.name)) extras.push(tool);
-    }
-    return extras;
+    return pluginPromptTools(this.internals, session, config);
   }
 
   private async executeManagePlugin(args: Record<string, unknown>): Promise<ToolResult> {
-    const config = await this.store.loadConfig();
-    const result = applyPluginManageAction(config.integrationPlugins ?? [], args, () =>
-      randomUUID(),
-    );
-    if (result.ok) {
-      await this.store.saveConfig({ ...config, integrationPlugins: result.plugins });
-    }
-    return { ok: result.ok, output: result.output };
+    return executeManagePlugin(this.internals, args);
   }
 
   /** manage_skill: edit saved skills in config. */
   private async executeManageSkill(args: Record<string, unknown>): Promise<ToolResult> {
-    const config = await this.store.loadConfig();
-    const result = applySkillManageAction(
-      config.skills ?? [],
-      args,
-      () => randomUUID(),
-      BUILTIN_SLASH_NAMES,
-    );
-    if (result.ok && args.action !== "list") {
-      await this.store.saveConfig({ ...config, skills: result.skills });
-    }
-    return { ok: result.ok, output: result.output };
+    return executeManageSkill(this.internals, args);
   }
 
   /** manage_mcp_server: edit MCP servers in config, then reconnect the pool. */
   private async executeManageMcpServer(args: Record<string, unknown>): Promise<ToolResult> {
-    const config = await this.store.loadConfig();
-    const result = applyMcpServerManageAction(config.mcpServers ?? [], args, () => randomUUID());
-    if (!result.ok || args.action === "list") return { ok: result.ok, output: result.output };
-    const next = { ...config, mcpServers: result.servers };
-    await this.store.saveConfig(next);
-    for (const change of auditConfigChanges(config, next, "agent")) this.audit.record(change);
-    try {
-      await this.refreshMcp();
-    } catch (err) {
-      const reason = err instanceof Error ? err.message : String(err);
-      return { ok: true, output: `${result.output} Saved, but reconnecting failed: ${reason}` };
-    }
-    return { ok: true, output: result.output };
+    return executeManageMcpServer(this.internals, args);
   }
 
   /** manage_theme: edit generated themes in config and push the change to open windows. */
   private async executeManageTheme(args: Record<string, unknown>): Promise<ToolResult> {
-    const config = await this.store.loadConfig();
-    const result = applyThemeToolAction(config.customThemes ?? [], args);
-    if (!result.ok) return { ok: false, output: result.output };
-    const listed = args.action === "list" || args.action === "explain" || args.action === "export";
-    if (!listed) {
-      let theme = result.theme ?? config.theme;
-      // Deleting the active theme falls back to the default.
-      if (!result.theme && !isThemeId(theme) && !result.themes.some((t) => t.id === theme)) {
-        theme = DEFAULT_THEME;
-      }
-      const next = result.theme ? selectFixedTheme(config, theme) : { ...config, theme };
-      next.customThemes = result.themes;
-      next.themePreferences = normalizeThemePreferences(next.themePreferences, result.themes);
-      await this.store.saveConfig(next);
-      this.hub.broadcast({
-        type: "theme.updated",
-        theme,
-        customThemes: result.themes,
-        themePreferences: next.themePreferences ?? null,
-      });
-    }
-    return { ok: true, output: result.output };
+    return executeManageTheme(this.internals, args);
   }
 
   private async executeMcpMeta(
@@ -6515,135 +3430,22 @@ export class SessionService {
     req: { name: string; args: Record<string, unknown> },
     fence = true,
   ): Promise<ToolResult> {
-    const fenceHostile = (name: string, output: string) =>
-      fence ? wrapHostileToolOutput(name, output) : output;
-    const sessionId = session.id;
-    if (req.name === MCP_LIST_TOOLS_NAME) {
-      const server = typeof req.args.server === "string" ? req.args.server : undefined;
-      return { ok: true, output: this.mcp.listCatalog(sessionId, server) };
-    }
-    if (req.name === MCP_GET_TOOL_INFO_NAME) {
-      const server = typeof req.args.server === "string" ? req.args.server : "";
-      const tool = typeof req.args.tool === "string" ? req.args.tool : "";
-      if (!server || !tool) return { ok: false, output: "server and tool are required" };
-      return { ok: true, output: this.mcp.getToolInfo(sessionId, server, tool) };
-    }
-    if (req.name === MCP_CALL_NAME) {
-      const server = typeof req.args.server === "string" ? req.args.server : "";
-      const tool = typeof req.args.tool === "string" ? req.args.tool : "";
-      if (!server || !tool) return { ok: false, output: "server and tool are required" };
-      const fn = this.mcp.resolveFunctionName(sessionId, server, tool);
-      if (!automationAllowsMcpTool(session, fn)) {
-        throw new Error(`Tool ${fn} is not allowed for this automation`);
-      }
-      const args = parseMcpCallArguments(req.args.args);
-      const result = await this.mcp.callNative(sessionId, server, tool, args);
-      return { ...result, output: fenceHostile(fn ?? req.name, result.output) };
-    }
-    if (req.name === MCP_CODE_NAME) {
-      const code = typeof req.args.code === "string" ? req.args.code : "";
-      const result = await runMcpCode({
-        code,
-        workspaceRoot: this.workspaceRoot(session),
-        callTool: async (server, tool, args) => {
-          const fn = this.mcp.resolveFunctionName(sessionId, server, tool);
-          if (!automationAllowsMcpTool(session, fn)) {
-            return { ok: false, output: `Tool ${fn} is not allowed for this automation` };
-          }
-          return this.mcp.callNative(sessionId, server, tool, args);
-        },
-      });
-      return { ...result, output: fenceHostile(req.name, result.output) };
-    }
-    return { ok: false, output: `Unknown MCP meta tool: ${req.name}` };
+    return executeMcpMeta(this.internals, session, req, fence);
   }
 
   private async sessionMemoryPrompt(session: AgentSession): Promise<string> {
-    const workspace = await loadWorkspaceMemories(this.repoContextRoot(session), session.repo?.url);
-    if (session.persistMemory && session.automationId) {
-      const item = (await this.store.loadAutomations()).find(
-        (row) => row.id === session.automationId,
-      );
-      if (item?.persistMemory) {
-        return mergeMemoryPrompts(workspace, formatAutomationMemoryPrompt(item.memories ?? []));
-      }
-    }
-    if (!sessionOffersRemember(session)) return workspace;
-    const hint = this.brain ? BRAIN_REMEMBER_HINT : WORKSPACE_REMEMBER_HINT;
-    return mergeMemoryPrompts(
-      workspace,
-      workspace ? hint : `No saved facts from this workspace yet.\n${hint}`,
-    );
+    return sessionMemoryPrompt(this.internals, session);
   }
 
   private async executeRemember(
     sessionId: string,
     args: Record<string, unknown>,
   ): Promise<ToolResult> {
-    const session = await this.require(sessionId);
-    if (session.persistMemory && session.automationId) {
-      let output = "";
-      let enabled = false;
-      const updated = await this.store.mutateAutomation(session.automationId, (item) => {
-        if (!item.persistMemory) return;
-        enabled = true;
-        const next = applyRemember(item.memories ?? [], args, {
-          id: randomUUID(),
-          repo: session.repo?.url,
-          createdAt: now(),
-          runId: session.automationRunId,
-        });
-        item.memories = next.memories.length ? next.memories : undefined;
-        output = next.output;
-      });
-      if (!updated) return { ok: false, output: "Automation not found." };
-      if (!enabled) return { ok: false, output: "Memory is off for this automation." };
-      this.hub.broadcast({ type: "automation.updated", automation: updated });
-      this.funnelRememberToBrain(session, args);
-      return { ok: true, output };
-    }
-    if (!sessionOffersRemember(session)) {
-      return { ok: false, output: "Memory is off for this session." };
-    }
-    const action = typeof args.action === "string" ? args.action.trim().toLowerCase() : "list";
-    const text = typeof args.text === "string" ? args.text : "";
-    // Coding-loop remember adds go to the brain only. list/forget/clear still edit
-    // the workspace override list (.locus/memories.json) via Settings/CLI.
-    if (action === "add") {
-      if (!this.brain) return { ok: false, output: "Brain is not available." };
-      if (!text.trim()) return { ok: false, output: "text is required to remember." };
-      const result = await this.brain.remember({
-        text,
-        repo: session.repo?.url,
-        sessionId: session.id,
-        actor: "session",
-      });
-      return { ok: result.ok, output: result.output };
-    }
-    const root = this.workspaceRoot(session);
-    if (!root) return { ok: false, output: "No workspace to store facts in." };
-    const next = applyRemember(await loadWorkspaceMemoryRows(root), args, {
-      id: randomUUID(),
-      repo: session.repo?.url,
-      createdAt: now(),
-    });
-    await saveWorkspaceMemories(root, next.memories);
-    return { ok: true, output: next.output };
+    return executeRemember(this.internals, sessionId, args);
   }
 
   private funnelRememberToBrain(session: AgentSession, args: Record<string, unknown>): void {
-    if (!this.brain) return;
-    const action = typeof args.action === "string" ? args.action.trim().toLowerCase() : "list";
-    const text = typeof args.text === "string" ? args.text : "";
-    if (action !== "add" || !text.trim() || looksLikeRememberedSecret(text)) return;
-    void this.brain
-      .remember({
-        text,
-        repo: session.repo?.url,
-        sessionId: session.id,
-        actor: "session",
-      })
-      .catch(() => undefined);
+    return funnelRememberToBrain(this.internals, session, args);
   }
 
   async workspaceMemories(sessionId: string): Promise<import("@locus/shared").RepoMemory[]> {
@@ -6674,290 +3476,14 @@ export class SessionService {
     req: { name: string; args: Record<string, unknown> },
     opts?: { toolCallId?: string },
   ): Promise<ToolResult> {
-    if (isHostSessionsToolName(req.name)) {
-      const session = await this.require(sessionId);
-      return executeHostSessions(session, req.args, {
-        loadSessions: () => this.store.loadSessions(),
-        workspaceRoot: (row) => this.workspaceRoot(row),
-      });
-    }
-    if (isDockerSwarmToolName(req.name)) {
-      return this.dockerInventory.executeSwarmTool(req.args);
-    }
-    if (req.name === "scratchpad") {
-      let output = "";
-      await this.store.mutateSession(sessionId, (current) => {
-        const next = applyScratchpad(current.scratchpad, req.args);
-        current.scratchpad = next.text.trim() ? next.text : undefined;
-        output = next.output;
-      });
-      return { ok: true, output };
-    }
-    if (req.name === "remember") {
-      return this.executeRemember(sessionId, req.args);
-    }
-    if (isBrainToolName(req.name)) {
-      return this.executeBrainTool(sessionId, req);
-    }
-    if (isSubscribeToolName(req.name)) {
-      let output = "";
-      const updated = await this.store.mutateSession(sessionId, (current) => {
-        if (req.name === "unsubscribe") {
-          const next = applyUnsubscribe(current.subscriptions, req.args);
-          current.subscriptions = next.subscriptions.length ? next.subscriptions : undefined;
-          output = next.output;
-          return;
-        }
-        const next = applySubscribe(current.subscriptions, req.args, {
-          id: `s${randomUUID().replace(/-/g, "").slice(0, 10)}`,
-          createdAt: now(),
-          now: new Date(),
-          sessionPull: current.pull,
-          sessionRepoUrl: current.repo?.url,
-        });
-        current.subscriptions = next.subscriptions.length ? next.subscriptions : undefined;
-        output = next.output;
-      });
-      if (updated) this.hub.broadcast({ type: "session.updated", session: updated });
-      return { ok: true, output };
-    }
-    if (req.name === "task_list") {
-      let output = "";
-      await this.store.mutateSession(sessionId, (current) => {
-        const next = applyTaskList(current.taskList, req.args);
-        current.taskList = next.tasks.length ? next.tasks : undefined;
-        output = next.output;
-      });
-      return { ok: true, output };
-    }
-    if (isCodeIntelToolName(req.name)) {
-      return this.executeCodeIntelTool(sessionId, req);
-    }
-    if (req.name === "repo_map") {
-      const session = await this.require(sessionId);
-      const root = this.workspaceRoot(session);
-      if (!root) {
-        return {
-          ok: true,
-          output:
-            "No host workspace to index. Use glob and grep in the guest instead of stuffing files into context.",
-        };
-      }
-      const query = typeof req.args.query === "string" ? req.args.query : undefined;
-      const path = typeof req.args.path === "string" ? req.args.path : undefined;
-      const text = await indexWorkspace(root, {
-        query,
-        path,
-        cacheDir: indexCacheDir(this.store.dataDir, session.id),
-      });
-      this.repoMapCache.set(sessionId, { text, at: Date.now(), query: query ?? "" });
-      return { ok: true, output: text };
-    }
-    if (req.name === "spawn_agent") {
-      if (this.inSubagent.has(sessionId)) {
-        return { ok: false, output: "Nested sub-agents are not allowed." };
-      }
-      const session = await this.require(sessionId);
-      const config = await this.store.loadConfig();
-      const max = config.advanced.maxSubagentsPerTurn ?? 2;
-      const used = this.turnSubagents.get(sessionId) ?? 0;
-      if (used >= max) {
-        return { ok: false, output: `Sub-agent cap ${max} reached.` };
-      }
-      const task = typeof req.args.task === "string" ? req.args.task.trim() : "";
-      const focus = typeof req.args.focus === "string" ? req.args.focus : undefined;
-      if (!task) return { ok: false, output: "task is required" };
-      const kind = resolveSubagentKind({
-        toolKind: req.args.kind,
-        prompt: turnUserPrompt(session.messages),
-        sessionDefault: session.defaultSubagent,
-      });
-      const remaining = this.remainingTurnMs(
-        sessionId,
-        session.maxMs ?? config.advanced.maxMsPerTurn,
-      );
-      if (remaining != null && remaining <= 0) {
-        return { ok: false, output: "spawn_agent refused: no time remaining in this turn." };
-      }
-      const sessionProvider = config.providers.find((row) => row.id === session.providerId);
-      if (
-        !sessionProvider ||
-        !hasUsableKey(sessionProvider.apiKey, sessionProvider.baseUrl, sessionProvider.kind)
-      ) {
-        return { ok: false, output: "A provider key is required to spawn a child agent." };
-      }
-      const route = resolveModelRoute(
-        config.providers,
-        {
-          provider: typeof req.args.provider === "string" ? req.args.provider : undefined,
-          model: typeof req.args.model === "string" ? req.args.model : undefined,
-        },
-        { provider: sessionProvider, model: session.model },
-      );
-      if (!route.ok) return { ok: false, output: `spawn_agent refused: ${route.error}` };
-      const { provider, model } = route;
-      const routeLabel = route.overridden ? `${provider.name} · ${model}` : undefined;
-      this.inSubagent.add(sessionId);
-      const liveId = randomUUID();
-      await this.patchSubagent(sessionId, {
-        id: liveId,
-        task,
-        status: "running",
-        lastLine: task,
-        kind,
-        model: routeLabel,
-        toolCallId: opts?.toolCallId,
-      });
-      await this.traces.write({
-        t: now(),
-        kind: "subagent.start",
-        sessionId,
-        name: "spawn_agent",
-        detail: routeLabel ? `${task} [${routeLabel}]` : task,
-      });
-      try {
-        const summary = await runIsolatedSubagent(task, focus, {
-          kind,
-          chatEngine: (complete) => this.chatEngine(complete),
-          complete: {
-            provider,
-            model,
-            system: "",
-            messages: [],
-            guestOs: session.os,
-            runtime: sessionRuntime(session),
-            allowedTools: session.allowedTools,
-            signal: this.aborts.get(sessionId)?.signal,
-          },
-          executeTool: (name, args) =>
-            this.executeTool(sessionId, { name: name as ComputerUseToolName, args }),
-          webSearch: sessionWebSearch(session),
-          signal: this.aborts.get(sessionId)?.signal,
-          timeoutMs: subagentTimeoutMs(kind, remaining ?? undefined),
-          onUsage: (ev) => {
-            void this.patchSubagent(sessionId, {
-              id: liveId,
-              task,
-              status: "running",
-              inputTokens: ev.inputTokens,
-              outputTokens: ev.outputTokens,
-            });
-            return this.applyUsage(
-              sessionId,
-              undefined,
-              ev,
-              route.overridden ? { providerId: provider.id, model } : undefined,
-            );
-          },
-          onEvent: (kind, detail) =>
-            this.patchSubagent(sessionId, {
-              id: liveId,
-              task,
-              status: kind === "end" ? "done" : "running",
-              lastLine: detail,
-              toolCallId: opts?.toolCallId,
-            }),
-          onTranscript: (messages) =>
-            this.patchSubagent(sessionId, {
-              id: liveId,
-              task,
-              status: "running",
-              messages,
-              toolCallId: opts?.toolCallId,
-            }),
-        });
-        this.turnSubagents.set(sessionId, used + 1);
-        await this.patchSubagent(sessionId, {
-          id: liveId,
-          task,
-          status: "done",
-          lastLine: summary,
-        });
-        await this.traces.write({ t: now(), kind: "subagent.end", sessionId, detail: summary });
-        return { ok: true, output: summary };
-      } catch (err) {
-        const message = err instanceof Error ? err.message : "sub-agent failed";
-        await this.patchSubagent(sessionId, {
-          id: liveId,
-          task,
-          status: "error",
-          lastLine: message,
-        });
-        await this.traces.write({
-          t: now(),
-          kind: "error",
-          sessionId,
-          name: "spawn_agent",
-          detail: message,
-        });
-        return { ok: false, output: message };
-      } finally {
-        this.inSubagent.delete(sessionId);
-      }
-    }
-    return { ok: false, output: `Unknown runtime tool: ${req.name}` };
+    return executeRuntimeTool(this.internals, sessionId, req, opts);
   }
 
   private async executeBrainTool(
     sessionId: string,
     req: { name: string; args: Record<string, unknown> },
   ): Promise<ToolResult> {
-    if (!this.brain) return { ok: false, output: "Brain is not available." };
-    const session = await this.require(sessionId);
-    if (!sessionOffersBrain(session)) {
-      return { ok: false, output: "Brain tools are not available in this session." };
-    }
-    if (req.name === "orient") {
-      return { ok: true, output: await this.brain.orient(session.repo?.url) };
-    }
-    if (req.name === "find_entity") {
-      return { ok: true, output: await this.brain.find(req.args) };
-    }
-    if (req.name === "get_entity") {
-      const id = typeof req.args.id === "string" ? req.args.id : "";
-      if (!id.trim()) return { ok: false, output: "id is required" };
-      return { ok: true, output: await this.brain.entity(id) };
-    }
-    if (req.name === "search_knowledge") {
-      const q =
-        typeof req.args.q === "string"
-          ? req.args.q
-          : typeof req.args.query === "string"
-            ? req.args.query
-            : "";
-      return { ok: true, output: await this.brain.search(q) };
-    }
-    if (req.name === "correct_graph") {
-      const reason = typeof req.args.reason === "string" ? req.args.reason : "";
-      const nodeId = typeof req.args.nodeId === "string" ? req.args.nodeId : undefined;
-      const memoryId = typeof req.args.memoryId === "string" ? req.args.memoryId : undefined;
-      const claim = typeof req.args.claim === "string" ? req.args.claim : undefined;
-      return this.brain.correct({
-        nodeId,
-        memoryId,
-        reason,
-        claim,
-        actor: `session:${sessionId}`,
-      });
-    }
-    if (req.name === "brain_brief") {
-      const prepared = await this.prepareBrainBrief(sessionId, req.args);
-      if (!prepared.ok) return prepared;
-      const config = await this.store.loadConfig();
-      const posted = await postBrainIssueBrief(
-        this.integrations,
-        {
-          ok: true,
-          issue: String(prepared.args.issue ?? ""),
-          target: prepared.args.target === "linear" ? "linear" : "jira",
-          title: typeof prepared.args.title === "string" ? prepared.args.title : undefined,
-          body: String(prepared.args.body ?? ""),
-        },
-        config.integrations,
-      );
-      return posted;
-    }
-    return { ok: false, output: `Unknown brain tool ${req.name}.` };
+    return executeBrainTool(this.internals, sessionId, req);
   }
 
   /** code_* language-server tools; code_rename then settles like apply_patch (undo, index, lint, hooks). */
@@ -6965,131 +3491,22 @@ export class SessionService {
     sessionId: string,
     req: { name: string; args: Record<string, unknown> },
   ): Promise<ToolResult> {
-    const session = await this.require(sessionId);
-    const root = this.workspaceRoot(session);
-    if (!root) return { ok: false, output: CODE_INTEL_NO_WORKSPACE };
-    const rename = isCodeRenameToolName(req.name);
-    if (rename) {
-      const refused = codeRenameRefusal({
-        runtime: sessionRuntime(session),
-        worker: this.isWorkerSession(session),
-        kind: session.kind,
-        allowedTools: session.allowedTools,
-      });
-      if (refused) return { ok: false, output: refused };
-    }
-    const result = await runCodeIntelTool(req.name, req.args ?? {}, {
-      root,
-      indexCacheDir: indexCacheDir(this.store.dataDir, session.id),
-    });
-    const edited = result.edited ?? [];
-    if (!rename || !result.ok || !edited.length) return { ok: result.ok, output: result.output };
-    await this.store.mutateSession(sessionId, (current) => {
-      current.fileUndo = [
-        ...(current.fileUndo ?? []),
-        ...edited.map((file) => ({ path: file.path, previous: file.before.slice(0, 200_000) })),
-      ].slice(-8);
-    });
-    this.hub.broadcast({
-      type: "workspace.changed",
-      sessionId,
-      paths: edited.map((file) => file.path),
-    });
-    return this.settleExecutedTool(
-      session,
-      { name: "apply_patch", args: { patch: renameUnifiedDiff(edited) } },
-      { ok: true, output: result.output },
-    );
+    return executeCodeIntelTool(this.internals, sessionId, req);
   }
 
   private async prepareBrainBrief(
     sessionId: string,
     args: Record<string, unknown>,
   ): Promise<{ ok: true; args: Record<string, unknown> } | { ok: false; output: string }> {
-    if (!this.brain) return { ok: false, output: "Brain is not available." };
-    const config = await this.store.loadConfig();
-    const session = await this.get(sessionId);
-    const draft = await draftBrainIssueBrief({
-      doc: await this.brain.get(),
-      issue: typeof args.issue === "string" ? args.issue : "",
-      target: typeof args.target === "string" ? args.target : undefined,
-      title: typeof args.title === "string" ? args.title : undefined,
-      summary: typeof args.summary === "string" ? args.summary : undefined,
-      body: typeof args.body === "string" ? args.body : undefined,
-      integrations: config.integrations,
-      client: this.integrations,
-    });
-    if (!draft.ok) return draft;
-    if (!sessionOffersBrain(session ?? { kind: "agent" })) {
-      return { ok: false, output: "Brain tools are not available in this session." };
-    }
-    return {
-      ok: true,
-      args: {
-        ...args,
-        issue: draft.issue,
-        target: draft.target,
-        ...(draft.title ? { title: draft.title } : {}),
-        body: draft.body,
-      },
-    };
+    return prepareBrainBrief(this.internals, sessionId, args);
   }
 
   private async injectForgeGitArgs(session: AgentSession, req: ToolRequest): Promise<ToolRequest> {
-    if (
-      req.name !== "git_push" &&
-      req.name !== "git_pr" &&
-      req.name !== "git_clone" &&
-      req.name !== "git_fetch" &&
-      !isGitPathToolName(req.name)
-    ) {
-      return req;
-    }
-    const checkout = matchWorkspaceCheckout(session, {
-      path: typeof req.args.path === "string" ? req.args.path : undefined,
-      url: typeof req.args.url === "string" ? req.args.url : undefined,
-      dest: typeof req.args.dest === "string" ? req.args.dest : undefined,
-    });
-    // A host folder that already holds a clone has no attached repo. Resolve the forge from
-    // that clone's origin (as git_pr does), so fetch/push get the right account and username
-    // instead of the first saved token.
-    const origin =
-      !checkout && !session.repo && (req.name === "git_push" || req.name === "git_fetch")
-        ? await this.originCheckout(session)
-        : undefined;
-    const target = checkout ?? origin;
-    const config = await this.store.loadConfig();
-    const forge = await this.sessionForgeFresh(config, session, target);
-    const next = fillGitForgeArgs(req.name, req.args, target, forge);
-    if (isGitPathToolName(req.name) && !next.path && checkout?.dest) next.path = checkout.dest;
-    if (
-      checkout?.dest &&
-      typeof next.path === "string" &&
-      isCheckoutDirAlias(next.path, checkout.dest)
-    ) {
-      next.path = checkout.dest;
-    }
-    if (
-      (req.name === "git_clone" || req.name === "git_fetch") &&
-      session.pull?.number &&
-      next.pull == null &&
-      next.pull_number == null &&
-      (!checkout || checkout.url === session.repo?.url)
-    ) {
-      next.pull = session.pull.number;
-    }
-    if (req.name === "git_clone" && checkout?.dest && !next.dest) {
-      const url = typeof next.url === "string" ? next.url : "";
-      if (url && normalizeRepoUrl(url) === normalizeRepoUrl(checkout.url)) {
-        next.dest = checkout.dest;
-      }
-    }
-    return { ...req, args: next };
+    return injectForgeGitArgs(this.internals, session, req);
   }
 
   private broadcastToolOverlay(sessionId: string, req: ToolRequest): void {
-    const overlay = overlayFromTool(sessionId, req.name, req.args);
-    if (overlay) this.hub.broadcast({ type: "tool.overlay", ...overlay });
+    return broadcastToolOverlay(this.internals, sessionId, req);
   }
 
   private async snapshotFileUndo(
@@ -7098,22 +3515,7 @@ export class SessionService {
     req: ToolRequest,
     opts?: { ignoreAllowlist?: boolean },
   ): Promise<void> {
-    if (req.name !== "file_write" || typeof req.args.path !== "string" || opts?.ignoreAllowlist) {
-      return;
-    }
-    try {
-      const prior = await guest.execute({ name: "file_read", args: { path: req.args.path } });
-      if (prior.ok) {
-        await this.store.mutateSession(session.id, (current) => {
-          current.fileUndo = [
-            ...(current.fileUndo ?? []),
-            { path: req.args.path as string, previous: prior.output.slice(0, 200_000) },
-          ].slice(-8);
-        });
-      }
-    } catch {
-      /* undo log is optional */
-    }
+    return snapshotFileUndo(this.internals, session, guest, req, opts);
   }
 
   private async settleExecutedTool(
@@ -7122,50 +3524,7 @@ export class SessionService {
     result: ToolResult,
     opts?: { ignoreAllowlist?: boolean },
   ): Promise<ToolResult> {
-    result = annotateGitToolResult(req.name, result);
-    const linted = await this.appendLintFeedback(session, req, result, opts);
-    const hooked = opts?.ignoreAllowlist
-      ? linted
-      : await appendPostEditDiagnostics(linted, {
-          name: req.name,
-          args: req.args,
-          root: this.workspaceRoot(session),
-          key: session.id,
-          enabled: (await this.store.loadConfig()).advanced.postEditDiagnostics !== false,
-          live:
-            !this.isWorkerSession(session) &&
-            !isCanvasSession(session) &&
-            (sessionRuntime(session) === "host" || sessionRuntime(session) === "docker"),
-        });
-    const adhered = await this.appendDesignAdherence(session, req, hooked, opts);
-    if (adhered.ok) await this.syncWorkspaceIndex(session, req);
-    if (adhered.ok && (req.name === "file_write" || req.name === "apply_patch")) {
-      await this.design.publish(session);
-      if (isAssetSession(session)) {
-        void this.design.buildAssetPack(session.id).catch(() => undefined);
-      }
-    }
-    if (adhered.ok && (req.name === "git_clone" || req.name === "git_fetch")) {
-      await this.syncChatAttachments(session.id);
-    }
-    if (adhered.ok && req.name === "git_clone") {
-      await this.attachRepoAfterClone(session.id, req);
-      const next = await this.get(session.id);
-      const root = next ? this.workspaceRoot(next) : undefined;
-      if (root && this.brain && (await this.brain.shouldAutoIndex())) {
-        void this.brain
-          .indexPath(root, { repo: next?.repo?.url, actor: "indexer:clone" })
-          .catch(() => undefined);
-      }
-    }
-    if (adhered.ok && req.name === "git_branch") {
-      const name = typeof req.args.name === "string" ? req.args.name : "";
-      await this.noteGitHead(session.id, name);
-    }
-    if (adhered.ok && req.name === "start_process") {
-      await this.rememberBackgroundProcess(session.id, req, adhered);
-    }
-    return adhered;
+    return settleExecutedTool(this.internals, session, req, result, opts);
   }
 
   private async publishToolResult(
@@ -7173,28 +3532,7 @@ export class SessionService {
     req: ToolRequest,
     result: ToolResult,
   ): Promise<ToolResult> {
-    const redacted = redactTool(req.name, req.args, result.output);
-    const output = wrapHostileToolOutput(
-      req.name,
-      redactText(
-        stripSensitiveListing(req.name, redacted.output),
-        configSecretValues(await this.store.loadConfig()),
-      ),
-    );
-    this.hub.broadcast({
-      type: "tool.updated",
-      sessionId,
-      toolCall: {
-        id: randomUUID(),
-        name: redacted.name as import("@locus/shared").ComputerUseToolName,
-        arguments: redacted.args,
-        result: output,
-        error: result.ok ? undefined : output,
-        startedAt: now(),
-        finishedAt: now(),
-      },
-    });
-    return { ...result, output };
+    return publishToolResult(this.internals, sessionId, req, result);
   }
 
   private async tryIndexedGrep(
@@ -7203,27 +3541,7 @@ export class SessionService {
     config: LocusConfig,
     fenceHostile: (name: string, output: string) => string,
   ): Promise<ToolResult | undefined> {
-    if (config.advanced.workspaceGrepIndex === false) return undefined;
-    if (this.isWorkerSession(session)) return undefined;
-    const runtime = sessionRuntime(session);
-    if (runtime !== "docker" && runtime !== "host") return undefined;
-    const root = this.workspaceRoot(session);
-    if (!root) return undefined;
-    const pattern = typeof req.args.pattern === "string" ? req.args.pattern : "";
-    if (!pattern.trim()) return undefined;
-    const glob = typeof req.args.glob === "string" ? req.args.glob : undefined;
-    const path = typeof req.args.path === "string" ? req.args.path : undefined;
-    const result = await grepIndexedWorkspace({
-      root,
-      pattern,
-      path,
-      glob,
-      context: grepContextLines(req.args),
-      regex: true,
-      cacheDir: indexCacheDir(this.store.dataDir, session.id),
-    });
-    if (!result) return undefined;
-    return { ok: true, output: fenceHostile("grep", result.output) };
+    return tryIndexedGrep(this.internals, session, req, config, fenceHostile);
   }
 
   private async executeHostTool(
@@ -7231,13 +3549,7 @@ export class SessionService {
     req: ToolRequest,
     opts?: { ignoreAllowlist?: boolean; onOutput?: (chunk: string) => void },
   ): Promise<ToolResult> {
-    req = await this.injectForgeGitArgs(session, req);
-    const guest = this.hostGuest(session);
-    this.broadcastToolOverlay(session.id, req);
-    await this.snapshotFileUndo(session, guest, req, opts);
-    const result = await guest.execute(req, this.aborts.get(session.id)?.signal, opts?.onOutput);
-    const hooked = await this.settleExecutedTool(session, req, result, opts);
-    return await this.publishToolResult(session.id, req, hooked);
+    return executeHostTool(this.internals, session, req, opts);
   }
 
   cliGitTools(sessionId: string) {
@@ -7279,96 +3591,7 @@ export class SessionService {
     /** The MCP HTTP request; when the CLI hangs up, its pending approval is cancelled. */
     requestSignal?: AbortSignal,
   ): Promise<ToolResult> {
-    const signal = this.cliGitTurns.get(sessionId);
-    if (!isCliGitTool(name) || !signal || signal.aborted) {
-      return {
-        ok: false,
-        output: "Locus Git tools require an active CLI coding turn on this host.",
-      };
-    }
-    const session = await this.require(sessionId);
-    const config = await this.store.loadConfig();
-    const policy = await riskGatedPolicy(
-      this.store,
-      session,
-      config,
-      this.policyFor(session, config),
-    );
-    if ((name === "git_push" || name === "git_pr") && typeof args.branch !== "string") {
-      const branch = await this.resolveGitHeadBranch(session, args);
-      if (branch) args = { ...args, branch };
-    }
-    const gate = gateToolRequest(name, args, {
-      policy,
-      allowedTools: session.allowedTools,
-      branchLock: session.branchLock === true,
-      repoRef: session.repo?.ref,
-      gitBranch: session.gitBranch,
-      bypassGates: effectiveBypassGates(session.bypassGates, config.managedPolicy),
-    });
-    const blocked = await this.applyToolGate(sessionId, name, gate);
-    if (blocked) return blocked;
-    let approvalCallId: string | undefined;
-    let testGate: TestGateChoice | undefined;
-    const finish = async (result: ToolResult): Promise<ToolResult> => {
-      result = { ...result, output: redactText(result.output, configSecretValues(config)) };
-      if (approvalCallId) {
-        const updated = await this.store.mutateSession(sessionId, (current) => {
-          const call = current.messages
-            .flatMap((m) => m.toolCalls ?? [])
-            .find((t) => t.id === approvalCallId);
-          if (call) {
-            call.finishedAt = now();
-            call.result = result.output;
-            if (!result.ok) call.error = result.output;
-            if (call.approval === "needed") call.approval = "denied";
-          }
-        });
-        if (updated) this.hub.broadcast({ type: "session.updated", session: updated });
-      }
-      return result;
-    };
-    if (toolNeedsApproval(name, policy, args)) {
-      const call: ToolCall = {
-        id: randomUUID(),
-        name,
-        arguments: args,
-        approval: "needed",
-        startedAt: now(),
-      };
-      const pending = this.awaitApproval(
-        sessionId,
-        call.id,
-        requestSignal ? AbortSignal.any([signal, requestSignal]) : signal,
-      );
-      approvalCallId = call.id;
-      await this.appendMessage(sessionId, {
-        id: randomUUID(),
-        role: "assistant",
-        content: "",
-        toolCalls: [call],
-        createdAt: now(),
-      });
-      const { decision, answer } = await pending;
-      if (decision !== "approved")
-        return finish({ ok: false, output: `Git operation ${decision}.` });
-      if (isPublishTool(name)) testGate = parseTestGateAnswer(answer) ?? "run";
-    }
-    if (requestSignal?.aborted) {
-      return finish({ ok: false, output: "The Git tool caller disconnected." });
-    }
-    if (signal.aborted || this.cliGitTurns.get(sessionId) !== signal) {
-      return finish({ ok: false, output: "CLI turn has ended." });
-    }
-    try {
-      return await finish(
-        testGate
-          ? await this.executeTool(sessionId, { name, args }, { testGate })
-          : await this.executeTool(sessionId, { name, args }),
-      );
-    } catch (err) {
-      return finish({ ok: false, output: err instanceof Error ? err.message : "Git tool failed" });
-    }
+    return executeCliGitTool(this.internals, sessionId, name, args, requestSignal);
   }
 
   /**
@@ -7380,68 +3603,7 @@ export class SessionService {
     peer: AgentSession,
     opts: { kind: TeamEventKind; detail?: string },
   ): Promise<void> {
-    const handoff = this.peerHandoffs.get(peerId);
-    if (!handoff) return;
-    this.peerHandoffs.delete(peerId);
-    const requester = await this.get(handoff.requesterId);
-    if (!requester || handoff.requesterId === peerId) return;
-
-    const summaryRaw =
-      opts.detail?.trim() ||
-      lastAssistantText(peer.messages) ||
-      peer.needsHuman?.trim() ||
-      "(no summary yet)";
-    const summary = summaryRaw.length > 1500 ? `${summaryRaw.slice(0, 1499)}…` : summaryRaw;
-    const name = sessionDisplayName(peer);
-    const content = `${name}: ${summary}`;
-    const speaker = swarmSpeakerFrom(peer);
-
-    if (opts.kind === "needs_you" && peer.projectId) {
-      await this.projects?.relayMemberNeedsHuman(peerId, summary).catch(() => undefined);
-    }
-
-    let threadId = handoff.requesterId;
-    const requesterProject =
-      requester.projectId && this.projects
-        ? await this.projects.get(requester.projectId)
-        : undefined;
-    const requesterOwnsGroup =
-      requesterProject?.groupChat && requesterProject.coordinatorSessionId === requester.id;
-    if (!requesterOwnsGroup && peer.projectId && this.projects) {
-      const project = await this.projects.get(peer.projectId);
-      if (project?.coordinatorSessionId && project.coordinatorSessionId !== peerId) {
-        threadId = project.coordinatorSessionId;
-      }
-    }
-    if (this.projects) {
-      await this.projects
-        .appendTeamEvent(threadId, {
-          content,
-          speaker,
-          teamEvent: opts.kind,
-        })
-        .catch(() => undefined);
-    } else {
-      await this.appendMessage(handoff.requesterId, {
-        id: randomUUID(),
-        role: "assistant",
-        content,
-        speaker,
-        teamEvent: opts.kind,
-        createdAt: now(),
-      }).catch(() => undefined);
-    }
-
-    if (!shouldWakeGroupChatRequester(opts.kind, handoff.wakeRequester !== false)) return;
-
-    const wake = `Peer update from ${name} (${opts.kind}):\n${summary}\n\nReport this to the user if helpful. You can dispatch more work with team_message.`;
-    const live = await this.get(handoff.requesterId);
-    if (!live) return;
-    if (live.status === "running" || this.aborts.has(handoff.requesterId)) {
-      await this.enqueuePrompt(handoff.requesterId, wake).catch(() => undefined);
-      return;
-    }
-    void this.sendChat(handoff.requesterId, wake).catch(() => undefined);
+    return deliverPeerHandoff(this.internals, peerId, peer, opts);
   }
 
   private async executeSwarmTeamTool(
@@ -7468,12 +3630,7 @@ export class SessionService {
     name: string,
     args: Record<string, unknown>,
   ): Promise<ToolResult> {
-    return runAgentCanvasTool(this.agentCanvases, session, name, args, async (canvases) => {
-      const updated = await this.store.mutateSession(session.id, (current) => {
-        current.agentCanvases = canvases;
-      });
-      if (updated) this.hub.broadcast({ type: "session.updated", session: updated });
-    });
+    return executeAgentCanvasTool(this.internals, session, name, args);
   }
 
   workflowCatalog(session: AgentSession): string[] {
@@ -7648,97 +3805,7 @@ export class SessionService {
       testGate?: TestGateChoice;
     },
   ): Promise<ToolResult> {
-    const canonical = canonicalToolCall(req.name, req.args ?? {});
-    req = { name: canonical.name as ToolRequest["name"], args: canonical.arguments };
-    const computer =
-      isMutatingBrowserTool(req.name, req.args) ||
-      req.name === "desktop_action" ||
-      [
-        "browser_snapshot",
-        "browser_tabs",
-        "screenshot",
-        "a11y_tree",
-        "uia_tree",
-        "browser_wait",
-      ].includes(req.name);
-    let result: ToolResult;
-    let failures = 0;
-    try {
-      if (
-        (isMutatingBrowserTool(req.name, req.args) || req.name === "desktop_action") &&
-        this.computerControl.stalled(sessionId)
-      ) {
-        return {
-          ok: false,
-          category: "computer-stalled",
-          retryable: false,
-          output:
-            "Computer actions are paused after repeated failures. Request human takeover and handback before retrying.",
-        };
-      }
-      result = computer
-        ? await this.computerControl.run(sessionId, async () => {
-            if (isMutatingBrowserTool(req.name, req.args) || req.name === "desktop_action") {
-              const current = await this.require(sessionId);
-              if (isOperatorDrivingBrowser(current))
-                return { ok: false, output: OPERATOR_HAS_BROWSER };
-              if (current.control === "human")
-                return { ok: false, output: "Operator has the guest. Wait for handback." };
-              if (this.computerControl.stalled(sessionId))
-                return {
-                  ok: false,
-                  category: "computer-stalled",
-                  output: "Request human takeover after repeated computer failures.",
-                };
-              if (this.computerControl.needsObservation(sessionId))
-                return {
-                  ok: false,
-                  output:
-                    "Control changed. Take a fresh screenshot or accessibility snapshot before acting.",
-                };
-            }
-            const executed = await this.executeToolRaw(sessionId, req, opts);
-            if (isMutatingBrowserTool(req.name, req.args) || req.name === "desktop_action")
-              failures = this.computerControl.failed(sessionId, executed.ok);
-            if (
-              executed.ok &&
-              ["screenshot", "browser_snapshot", "a11y_tree", "uia_tree"].includes(req.name)
-            )
-              this.computerControl.observed(sessionId);
-            return executed;
-          })
-        : await this.executeToolRaw(sessionId, req, opts);
-    } catch (error) {
-      if (!(error instanceof ComputerControlChanged)) throw error;
-      result = {
-        ok: false,
-        output: error instanceof Error ? error.message : "Computer action failed",
-      };
-    }
-    if (
-      (isMutatingBrowserTool(req.name, req.args) || req.name === "desktop_action") &&
-      !/Operator has|Control changed|control changed/.test(result.output)
-    ) {
-      if (failures === 2)
-        result.output +=
-          "\nRecovery: take a fresh snapshot/screenshot and choose a different interaction. Do not repeat the same ineffective action.";
-      if (failures >= 3) {
-        result = {
-          ...result,
-          category: "computer-stalled",
-          retryable: false,
-          output:
-            result.output +
-            "\nComputer actions repeatedly failed. Request human takeover before continuing.",
-        };
-      }
-    }
-    const config = await this.store.loadConfig();
-    const output = redactText(
-      stripSensitiveListing(req.name, result.output ?? ""),
-      configSecretValues(config),
-    );
-    return { ...result, output };
+    return executeTool(this.internals, sessionId, req, opts);
   }
 
   private async executeToolRaw(
@@ -7752,231 +3819,7 @@ export class SessionService {
       testGate?: TestGateChoice;
     },
   ): Promise<ToolResult> {
-    const mapped = canonicalToolCall(req.name, req.args ?? {});
-    if (mapped.name !== req.name || mapped.arguments !== req.args) {
-      req = { ...req, name: mapped.name as ToolRequest["name"], args: mapped.arguments };
-    }
-    const fenceHostile = (name: string, output: string) =>
-      opts?.fence === false ? output : wrapHostileToolOutput(name, output);
-    const session = await this.require(sessionId);
-    if (session.offline && !offlineProjectTool(req.name, isProjectSession(session))) {
-      return { ok: false, output: "Tool unavailable in an offline project" };
-    }
-    if (
-      session.control === "human" &&
-      (isMutatingBrowserTool(req.name, req.args) || req.name === "desktop_action")
-    ) {
-      return { ok: false, output: "Operator has the guest. Wait for handback." };
-    }
-    if (isOperatorDrivingBrowser(session) && isMutatingBrowserTool(req.name, req.args)) {
-      return { ok: false, output: OPERATOR_HAS_BROWSER };
-    }
-    const runtime = sessionRuntime(session);
-    const config = await this.store.loadConfig();
-    const policy = this.policyFor(session, config);
-    const bypassGates = effectiveBypassGates(session.bypassGates, config.managedPolicy);
-    if (req.name === "git_push" && typeof req.args.branch !== "string") {
-      const head = await this.resolveGitHeadBranch(session, req.args);
-      if (head) req = { ...req, args: { ...req.args, branch: head } };
-    }
-    const gateCtx = {
-      policy,
-      allowHosts: session.allowHosts,
-      allowedTools: session.allowedTools,
-      ignoreAllowlist: opts?.ignoreAllowlist,
-      isDesign: isCanvasSession(session),
-      branchLock: session.branchLock === true,
-      repoRef: session.repo?.ref,
-      gitBranch: session.gitBranch,
-      bypassGates,
-    };
-    const policyGate = await this.applyToolGate(
-      sessionId,
-      req.name,
-      gateToolRequest(req.name, req.args, { ...gateCtx, stage: "policy" }),
-    );
-    if (policyGate) return policyGate;
-    if (req.name === "git_push" || req.name === "git_pr") {
-      await this.prepareHostWorkspace(session);
-    }
-    if (
-      !session.offline &&
-      !opts?.ignoreAllowlist &&
-      !harnessGateBypassed(bypassGates, "pre-tool-use-hooks")
-    ) {
-      const blocked = await this.runPreToolUseHooks(session, req.name);
-      if (blocked) return blocked;
-    }
-    const controlPlane = this.controlPlanePorts();
-    const early = await executeEarlyControlPlaneTool(
-      controlPlane,
-      session,
-      req,
-      opts,
-      fenceHostile,
-    );
-    if (early) return early;
-    if (req.name === "preview") {
-      if (isCanvasSession(session)) return this.openDesignCanvasPreview(session);
-      if (runtime === "host" && !this.isWorkerSession(session)) {
-        return { ok: false, output: "preview is only available on Docker agents" };
-      }
-    }
-    const accessGate = await this.applyToolGate(
-      sessionId,
-      req.name,
-      gateToolRequest(req.name, req.args, { ...gateCtx, stage: "access" }),
-    );
-    if (accessGate) return accessGate;
-    if (req.name === "blender_editor" || req.name === "blender_result") {
-      const result = await executeBlenderMcp(this, sessionId, req.name, req.args);
-      return {
-        ok: result.ok,
-        output: result.output,
-        ...(result.screenshotBase64 ? { screenshotBase64: result.screenshotBase64 } : {}),
-      };
-    }
-    if (req.name === "godot_editor" || req.name === "godot_result") {
-      return executeGodotMcp(this, sessionId, req.name, req.args);
-    }
-    if (req.name === "unreal_editor" || req.name === "unreal_result") {
-      return executeUnrealMcp(this, sessionId, req.name, req.args);
-    }
-    if (req.name === "unity_editor" || req.name === "unity_result") {
-      const result = await executeUnityMcp(this, sessionId, req.name, req.args);
-      return {
-        ok: result.ok,
-        output: result.output,
-        ...(result.screenshotBase64 ? { screenshotBase64: result.screenshotBase64 } : {}),
-      };
-    }
-    if (req.name === "file_read" && isAssetSession(session)) {
-      const paths = fileReadPaths(req.args);
-      if (paths.some((path) => isAssetRasterPath(path))) {
-        return { ok: true, output: ASSET_RASTER_READ };
-      }
-    }
-    if (req.name === "playwright") {
-      return this.runPlaywrightTool(session, req.args);
-    }
-    let deferTests: { checkout?: RepoCheckout } | undefined;
-    let skippedTests = false;
-    if (isPublishTool(req.name) && harnessGateBypassed(bypassGates, "test-gate")) {
-      await this.traceTestGate(
-        session.id,
-        true,
-        `Test gate bypassed for ${req.name}: this session opted out (bypassGates).`,
-      );
-    } else if (isPublishTool(req.name)) {
-      const checkout = matchWorkspaceCheckout(session, {
-        path: typeof req.args.path === "string" ? req.args.path : undefined,
-        url: typeof req.args.url === "string" ? req.args.url : undefined,
-      });
-      const choice =
-        opts?.testGate ??
-        (await this.promptTestGateChoice(session, req.name, req.args, checkout, config));
-      if (choice === "cancelled" || choice === "denied") {
-        return {
-          ok: false,
-          output:
-            choice === "denied"
-              ? `Operator declined ${req.name} at the test-gate prompt.`
-              : `${req.name} cancelled while waiting for the test-gate choice.`,
-        };
-      }
-      if (choice === "skip") {
-        skippedTests = true;
-        await this.traceTestGate(
-          session.id,
-          true,
-          `Test gate skipped for ${req.name}: operator chose to skip tests.`,
-        );
-      } else if (choice === "defer") {
-        deferTests = { checkout };
-        await this.traceTestGate(
-          session.id,
-          true,
-          `Test gate deferred for ${req.name}: operator chose to publish now and test after.`,
-        );
-      } else {
-        const tests = await this.runPublishTestGate(session, checkout, {
-          toolName: req.name,
-          onOutput: opts?.onOutput,
-        });
-        if (isBlockingVerifyFailure(tests)) {
-          return {
-            ok: false,
-            status: "blocked",
-            category: "test-gate",
-            retryable: tests.retryable,
-            details: {
-              script: "test",
-              failureKind: tests.failureKind ?? "script-failure",
-              failedTests: tests.failedTests ?? [],
-              ...(tests.cwd ? { cwd: tests.cwd } : {}),
-              ...(tests.command ? { command: tests.command } : {}),
-              ...(tests.exitCode !== undefined ? { exitCode: tests.exitCode } : {}),
-              ...(tests.durationMs !== undefined ? { durationMs: tests.durationMs } : {}),
-              ...(tests.cached ? { cached: true } : {}),
-              ...(tests.report ? { report: tests.report } : {}),
-            },
-            output: formatVerifyGateFailure(req.name, tests),
-          };
-        }
-        if (tests.failureKind === "missing-toolchain") {
-          // The host lacks the repo's toolchain: report it, but do not block the push.
-          await this.traceTestGate(
-            session.id,
-            true,
-            `Test gate skipped: \`${tests.command ?? "verify"}\` is not available on the host.`,
-          );
-        }
-      }
-    }
-    if (
-      session.compare?.kind === "workers" &&
-      (req.name === "file_write" || req.name === "apply_patch")
-    ) {
-      const path = typeof req.args.path === "string" ? req.args.path : "";
-      if (path && isWorkerLockPath(path))
-        throw new Error(`Workers cannot rewrite lockfile ${path}`);
-    }
-    const late = await executeLateControlPlaneTool(
-      controlPlane,
-      session,
-      req,
-      opts,
-      fenceHostile,
-      config,
-    );
-    const result =
-      late ??
-      (await executeGuestCatalogTool(
-        this.guestCatalogPorts(),
-        session,
-        req,
-        opts,
-        fenceHostile,
-        config,
-      ));
-    if (skippedTests && result.ok) {
-      return {
-        ...result,
-        output: `${result.output}\n\nTest gate skipped: the operator chose to publish without running tests.`,
-      };
-    }
-    if (deferTests && result.ok && isPublishTool(req.name)) {
-      const started = this.startDeferredTestGate(session, req.name, deferTests.checkout);
-      return {
-        ...result,
-        output: `${result.output}\n\n${
-          started
-            ? "Tests deferred: the workspace tests are running in the background; the result will be posted to this chat."
-            : "Tests deferred: a deferred test run for this checkout is already in progress; its result will be posted to this chat."
-        }`,
-      };
-    }
-    return result;
+    return executeToolRaw(this.internals, sessionId, req, opts);
   }
 
   private async persistRecording(
@@ -7984,61 +3827,11 @@ export class SessionService {
     vm: VmInstance,
     result: ToolResult,
   ): Promise<ToolResult> {
-    if (!result.ok || !result.recordingName) return result;
-    const dest = recordingDest(this.store.dataDir, sessionId, result.recordingName);
-    await mkdir(dirname(dest), { recursive: true });
-    if (result.recordingGuestPath && vm.ssh) {
-      const pulled = await runSsh(
-        scpGetArgv(
-          {
-            host: vm.ssh.host,
-            port: vm.ssh.port,
-            username: vm.ssh.username,
-            identityFile: vm.ssh.identityFile,
-          },
-          result.recordingGuestPath,
-          dest,
-        ),
-      );
-      if (pulled.code !== 0) {
-        return {
-          ...result,
-          ok: false,
-          output:
-            pulled.stderr.trim() || pulled.stdout.trim() || "failed to copy recording from guest",
-        };
-      }
-      return result;
-    }
-    if (result.recordingGuestPath && !vm.ssh) {
-      return {
-        ...result,
-        output: `${result.output}\nrecording left on guest at ${result.recordingGuestPath}`,
-      };
-    }
-    await writeMockRecording(this.store.dataDir, sessionId, result.recordingName);
-    return result;
+    return persistRecording(this.internals, sessionId, vm, result);
   }
 
   private async persistArtifact(sessionId: string, result: ToolResult): Promise<ToolResult> {
-    if (!result.ok || !result.artifactName || !result.artifactKind) return result;
-    if (!result.artifactBase64) return result;
-    let bytes: Buffer;
-    try {
-      bytes = Buffer.from(result.artifactBase64, "base64");
-    } catch {
-      return { ...result, ok: false, output: "Invalid artifact data" };
-    }
-    if (!bytes.length) return { ...result, ok: false, output: "Artifact was empty" };
-    await writeArtifactBytes(
-      this.store.dataDir,
-      sessionId,
-      result.artifactName,
-      result.artifactKind,
-      bytes,
-    );
-    const { artifactBase64: _drop, ...rest } = result;
-    return rest;
+    return persistArtifact(this.internals, sessionId, result);
   }
 
   async captureImage(sessionId: string, name: string): Promise<GoldenImage> {
@@ -8146,29 +3939,11 @@ export class SessionService {
     session: { model: string },
     provider?: { kind?: string; baseUrl?: string },
   ): { window: number; reserved: number; budget: number } {
-    const window = modelContextWindow(session.model, provider?.kind);
-    const reserved = reservedOutputTokens(session.model, provider);
-    return { window, reserved, budget: contextBudget({ window, reservedOutput: reserved }) };
+    return contextBudgetFor(this.internals, session, provider);
   }
 
   private async recordCursorCliContext(sessionId: string, promptText: string): Promise<void> {
-    const session = await this.require(sessionId);
-    const ctx = this.contextBudgetFor(session, { kind: "cursor-cli" });
-    const conversationChars =
-      session.messages.reduce((n, message) => n + messageChars(message), 0) + promptText.length;
-    await this.recordPromptContext(
-      sessionId,
-      { system: "", cacheBlocks: [], messages: session.messages },
-      {
-        window: ctx.window,
-        reserved: ctx.reserved,
-        charsPerToken: session.charsPerToken ?? DEFAULT_CHARS_PER_TOKEN,
-        tools: [],
-        rulesChars: 0,
-        skillsChars: 0,
-        conversationChars,
-      },
-    );
+    return recordCursorCliContext(this.internals, sessionId, promptText);
   }
 
   private async applyCursorCliUsage(
@@ -8184,53 +3959,7 @@ export class SessionService {
       contextTokens?: number;
     },
   ): Promise<void> {
-    // `inputTokens` already includes cache reads/writes (see readTokenUsage).
-    const delta = {
-      inputTokens: ev.inputTokens,
-      outputTokens: ev.outputTokens,
-      ...(ev.cachedInputTokens ? { cachedInputTokens: ev.cachedInputTokens } : {}),
-      ...(ev.cacheWriteTokens ? { cacheWriteTokens: ev.cacheWriteTokens } : {}),
-      ...(ev.estimated ? { estimated: true } : {}),
-    };
-    const stats = this.promptStats.get(sessionId);
-    const session = await this.store.mutateSession(sessionId, (current) => {
-      const msg = current.messages.find((m) => m.id === messageId);
-      if (msg) msg.usage = addUsage(msg.usage, delta);
-      current.usage = addUsage(current.usage, delta);
-      if (ev.inputTokens <= 0) return;
-      // Prefer the last call's prompt size: run totals sum every call and overstate occupancy.
-      const prompt =
-        typeof ev.contextTokens === "number" && ev.contextTokens > 0
-          ? ev.contextTokens
-          : ev.inputTokens;
-      if (stats) {
-        current.charsPerToken = calibrateCharsPerToken(stats.chars, prompt, current.charsPerToken);
-      }
-      const window =
-        typeof ev.window === "number" && Number.isFinite(ev.window) && ev.window > 0
-          ? Math.round(ev.window)
-          : (stats?.window ?? modelContextWindow(current.model, "cursor-cli"));
-      const reserved = stats?.reserved ?? 0;
-      const occupancy = occupancyFromCursorCliUsage({
-        inputTokens: prompt,
-        cachedInputTokens: Math.min(prompt, ev.cachedInputTokens ?? 0),
-        window,
-      });
-      current.context = buildContextBreakdown({
-        window,
-        reserved,
-        charsPerToken: current.charsPerToken,
-        measuredUsed: occupancy.used,
-        cachedInputTokens: occupancy.cachedInputTokens,
-        parts: stats?.parts ?? [
-          { id: "conversation", label: "Conversation", chars: occupancy.used * 4 },
-        ],
-      });
-    });
-    if (session) {
-      this.hub.broadcast({ type: "session.updated", session });
-      this.recordSpend(session, delta);
-    }
+    return applyCursorCliUsage(this.internals, sessionId, messageId, ev);
   }
 
   private async recordPromptContext(
@@ -8251,43 +3980,7 @@ export class SessionService {
       conversationChars: number;
     },
   ): Promise<NonNullable<AgentSession["context"]>> {
-    const mcpTools = opts.tools.filter((tool) => isMcpToolName(tool.name));
-    const subagentTools = opts.tools.filter((tool) => isSpawnAgentToolName(tool.name));
-    const otherTools = opts.tools.filter(
-      (tool) => !isMcpToolName(tool.name) && !isSpawnAgentToolName(tool.name),
-    );
-    const parts = collectPromptContextParts({
-      systemChars: assembled.system.length,
-      toolsChars: toolCatalogChars(otherTools),
-      rulesChars: opts.rulesChars,
-      skillsChars: opts.skillsChars,
-      mcpChars: toolCatalogChars(mcpTools),
-      subagentChars: toolCatalogChars(subagentTools),
-      repoChars: assembled.cacheBlocks.reduce((n, block) => n + block.length, 0),
-      conversationChars: opts.conversationChars,
-    });
-    const chars =
-      assembled.system.length +
-      assembled.cacheBlocks.reduce((n, block) => n + block.length, 0) +
-      (assembled.volatilePrefix?.length ?? 0) +
-      assembled.messages.reduce((n, message) => n + messageChars(message), 0);
-    const context = buildContextBreakdown({
-      window: opts.window,
-      reserved: opts.reserved,
-      charsPerToken: opts.charsPerToken,
-      parts,
-    });
-    this.promptStats.set(sessionId, {
-      chars,
-      parts,
-      window: opts.window,
-      reserved: opts.reserved,
-    });
-    const session = await this.store.mutateSession(sessionId, (current) => {
-      current.context = context;
-    });
-    if (session) this.hub.broadcast({ type: "session.updated", session });
-    return context;
+    return recordPromptContext(this.internals, sessionId, assembled, opts);
   }
 
   private async applyUsage(
@@ -8297,398 +3990,51 @@ export class SessionService {
     /** Price the spend at this provider/model instead of the session's (a routed child). */
     pricedAs?: { providerId: string; model: string },
   ): Promise<void> {
-    const { inputTokens, outputTokens, cachedInputTokens, cacheWriteTokens, estimated } = ev;
-    const delta = { inputTokens, outputTokens, cachedInputTokens, cacheWriteTokens, estimated };
-    const stats = messageId ? this.promptStats.get(sessionId) : undefined;
-    const session = await this.store.mutateSession(sessionId, (current) => {
-      if (messageId) {
-        const msg = current.messages.find((m) => m.id === messageId);
-        if (msg) msg.usage = addUsage(msg.usage, delta);
-        const input = msg?.usage?.inputTokens ?? 0;
-        if (stats && input > 0) {
-          current.charsPerToken = calibrateCharsPerToken(stats.chars, input, current.charsPerToken);
-          current.context = buildContextBreakdown({
-            window: stats.window,
-            reserved: stats.reserved,
-            charsPerToken: current.charsPerToken,
-            measuredUsed: input,
-            cachedInputTokens: msg?.usage?.cachedInputTokens ?? ev.cachedInputTokens,
-            parts: stats.parts,
-          });
-        }
-      }
-      current.usage = addUsage(current.usage, delta);
-    });
-    if (session) {
-      this.hub.broadcast({ type: "session.updated", session });
-      this.recordSpend(pricedAs ? { ...session, ...pricedAs } : session, delta);
-    }
+    return applyUsage(this.internals, sessionId, messageId, ev, pricedAs);
   }
 
   private async appendDelta(sessionId: string, messageId: string, delta: string): Promise<void> {
-    const session = await this.store.mutateSession(
-      sessionId,
-      (current) => {
-        const msg = current.messages.find((m) => m.id === messageId);
-        if (msg) msg.content += delta;
-      },
-      { persist: "later" },
-    );
-    if (!session) return;
-    this.hub.broadcast({ type: "chat.delta", sessionId, messageId, delta });
+    return appendDelta(this.internals, sessionId, messageId, delta);
   }
 
   private async appendThinking(sessionId: string, messageId: string, text: string): Promise<void> {
-    if (!text) return;
-    let applied = "";
-    await this.store.mutateSession(
-      sessionId,
-      (current) => {
-        const msg = current.messages.find((m) => m.id === messageId);
-        if (!msg) return;
-        const next = appendThinkingText(msg.thinking, text);
-        applied = next.slice(msg.thinking?.length ?? 0);
-        msg.thinking = next;
-      },
-      { persist: "later" },
-    );
-    if (applied) {
-      this.hub.broadcast({
-        type: "chat.thinkingDelta",
-        sessionId,
-        messageId,
-        delta: applied,
-      });
-    }
-    this.noteThinking(sessionId, text);
+    return appendThinking(this.internals, sessionId, messageId, text);
   }
 
   private noteThinking(sessionId: string, text: string): void {
-    const first = !this.thinkingBuf.has(sessionId);
-    const next = `${this.thinkingBuf.get(sessionId) ?? ""}${text}`.slice(-2_000);
-    this.thinkingBuf.set(sessionId, next);
-    const snippet = formatThinkingSnippet(next);
-    if (first) {
-      this.hub.broadcast({ type: "chat.thinking", sessionId, snippet });
-      return;
-    }
-    if (this.thinkingTimers.has(sessionId)) return;
-    const timer = setTimeout(() => {
-      this.thinkingTimers.delete(sessionId);
-      const buf = this.thinkingBuf.get(sessionId);
-      if (!buf) return;
-      this.hub.broadcast({
-        type: "chat.thinking",
-        sessionId,
-        snippet: formatThinkingSnippet(buf),
-      });
-    }, 80);
-    timer.unref?.();
-    this.thinkingTimers.set(sessionId, timer);
+    return noteThinking(this.internals, sessionId, text);
   }
 
   private clearThinking(sessionId: string): void {
-    const had = this.thinkingBuf.has(sessionId) || this.thinkingTimers.has(sessionId);
-    this.thinkingBuf.delete(sessionId);
-    const timer = this.thinkingTimers.get(sessionId);
-    if (timer) clearTimeout(timer);
-    this.thinkingTimers.delete(sessionId);
-    if (had) this.hub.broadcast({ type: "chat.thinking", sessionId, snippet: "" });
+    return clearThinking(this.internals, sessionId);
   }
 
   private async onVmStatus(id: string, status: string, error?: string): Promise<void> {
-    const vm = this.getMachine(id);
-    if (vm) {
-      try {
-        await this.persistVm(vm);
-      } catch {
-        /* store may already be torn down in tests */
-      }
-    }
-    this.hub.broadcast({ type: "vm.status", id, status: status as VmInstance["status"], error });
-    if (vm) this.hub.broadcast({ type: "vm.updated", vm: redactVm(vm) });
-    try {
-      const sessions = await this.store.loadSessions();
-      const session = sessions.find((s) => s.vmId === id);
-      if (!session) return;
-      if (status === "stopped" || status === "error")
-        this.computerCapabilitiesProbed.delete(session.id);
-      if (
-        vm &&
-        isGuestReady(status) &&
-        sessionRuntime(session) === "vm" &&
-        !this.computerCapabilitiesProbed.has(session.id)
-      ) {
-        const guest = this.guests.forVm(vm);
-        if (guest.liveGuest) {
-          this.computerCapabilitiesProbed.add(session.id);
-          void (async () => {
-            const abort = new AbortController();
-            const timer = setTimeout(() => abort.abort(), 5000);
-            try {
-              const result = await guest.execute(
-                { name: "computer_capabilities", args: {} },
-                abort.signal,
-              );
-              if (!abort.signal.aborted)
-                await this.appendMessage(session.id, {
-                  id: randomUUID(),
-                  role: "system",
-                  content: `Computer capabilities at boot:\n${wrapHostileToolOutput("computer_capabilities", result.output.slice(0, 8000))}`,
-                  createdAt: now(),
-                });
-            } catch {
-              /* A missing desktop must not prevent the guest booting. */
-            } finally {
-              clearTimeout(timer);
-            }
-          })();
-        }
-      }
-      if (isGuestReady(status) || status === "error" || status === "stopped") {
-        this.guestBoot.dropExpected(session.id);
-      }
-      if (status === "error") this.boots.fail(session.id, error || "Guest entered an error state.");
-      if (status === "stopped" && this.boots.isRunning(session.id)) this.boots.clear(session.id);
-      if (status === "error" || status === "stopped") {
-        this.imageBuildNoted.delete(session.id);
-        this.imageBuildFinished.delete(session.id);
-        this.clearImageProgress(session.id);
-      }
-      const chatting = this.aborts.has(session.id);
-      const mapped =
-        status === "running"
-          ? chatting
-            ? "running"
-            : "idle"
-          : status === "error"
-            ? "error"
-            : status === "stopped"
-              ? "stopped"
-              : chatting
-                ? "running"
-                : "provisioning";
-      const updated = await this.store.mutateSession(session.id, (current) => {
-        current.status = mapped;
-        current.error = error;
-      });
-      if (updated) this.hub.broadcast({ type: "session.updated", session: updated });
-      const note = bootNote(status, error, sessionRuntime(session));
-      const skipReadyNote = chatting && isGuestReady(status);
-      if (
-        note &&
-        !skipReadyNote &&
-        !session.messages.some((m) => m.role === "system" && m.content === note)
-      ) {
-        await this.appendMessage(session.id, {
-          id: randomUUID(),
-          role: "system",
-          content: note,
-          createdAt: now(),
-        });
-      }
-      if (status === "running") {
-        await this.cloneRepoIfNeeded(session.id);
-        await this.syncChatAttachments(session.id);
-        await this.syncWindowsShare(session.id);
-        await this.attachGuestMcp(session.id);
-        await this.maybeFinishBootSteps(session.id);
-      }
-      if (isGuestReady(status)) {
-        await this.syncGuestTree(session.id);
-        await this.resumeIgnoredStartPrompt(session.id);
-      }
-      if (status === "stopped" || status === "error") {
-        this.closeIdeTunnel(session.id);
-        this.mcp.detachGuest(session.id);
-      }
-    } catch {
-      /* store may already be torn down in tests */
-    }
+    return onVmStatus(this.internals, id, status, error);
   }
 
   private async syncWindowsShare(sessionId: string): Promise<void> {
-    const session = await this.get(sessionId);
-    if (!session || !isWindows(session.os) || !session.vmId) return;
-    const vm = this.hypervisor.get(session.vmId);
-    if (!vm) return;
-    const share = (await this.store.loadConfig()).advanced.hostSharePath?.trim();
-    if (!share) return;
-    try {
-      await syncHostShareToWindows(vm, share);
-    } catch {
-      /* guest SSH may not be ready yet */
-    }
+    return syncWindowsShare(this.internals, sessionId);
   }
 
   private async cloneRepoIfNeeded(sessionId: string): Promise<void> {
-    const inflight = this.cloneInflight.get(sessionId);
-    if (inflight) return inflight;
-    if (this.cloned.has(sessionId)) return;
-    const work = this.runCloneRepo(sessionId)
-      .finally(() => {
-        if (this.cloneInflight.get(sessionId) === work) this.cloneInflight.delete(sessionId);
-      })
-      .then(() => this.maybeFinishBootSteps(sessionId));
-    this.cloneInflight.set(sessionId, work);
-    return work;
+    return cloneRepoIfNeeded(this.internals, sessionId);
   }
 
   private async runCloneRepo(sessionId: string): Promise<void> {
-    if (this.cloned.has(sessionId)) return;
-    const session = await this.get(sessionId);
-    if (!session?.repo?.url) return;
-    const runtime = sessionRuntime(session);
-    if (runtime !== "host" && !session.vmId) return;
-    this.cloned.add(sessionId);
-    const config = await this.store.loadConfig();
-    const checkouts = isCanvasSession(session) ? [session.repo] : sessionRepoCheckouts(session);
-    if (
-      runtime === "host" &&
-      !this.isWorkerSession(session) &&
-      checkouts.some((checkout) => !this.liveCheckoutReady(session, checkout))
-    ) {
-      await this.boots.begin(sessionId, { kind: "host", key: bootHistoryKey("host"), repo: true });
-    }
-    this.boots.step(sessionId, "clone");
-    const workspace = workspacePath(session.os, runtime).replace(/\\/g, "/");
-    let anyOk = false;
-    try {
-      for (const [index, checkout] of checkouts.entries()) {
-        const dest =
-          isCanvasSession(session) && session.repo?.url
-            ? DESIGN_REPO_CONTEXT_PATH
-            : checkout.dest?.trim() || workspace;
-        if (this.liveCheckoutReady(session, checkout)) {
-          anyOk = true;
-          continue;
-        }
-        const forge = await this.sessionForgeFresh(config, session, checkout);
-        await this.appendMessage(sessionId, {
-          id: randomUUID(),
-          role: "system",
-          content: cloneStartNote({
-            url: checkout.url,
-            dest,
-            runtime,
-            design: isCanvasSession(session),
-          }),
-          createdAt: now(),
-        });
-        this.broadcastCloneProgress(sessionId, cloneStartProgress(), true);
-        const result = await this.executeTool(
-          sessionId,
-          {
-            name: "git_clone",
-            args: {
-              url: checkout.url,
-              dest,
-              ref: checkout.ref ?? "",
-              pull: index === 0 ? session.pull?.number : undefined,
-              token: forge?.token ?? "",
-              forge: checkout.forge ?? forge?.kind,
-            },
-          },
-          {
-            ignoreAllowlist: true,
-            onOutput: (chunk) => {
-              const acc = `${this.cloneOutputBuf.get(sessionId) ?? ""}${chunk}`;
-              this.cloneOutputBuf.set(sessionId, acc.length > 8000 ? acc.slice(-4000) : acc);
-              const parsed = parseGitCloneProgress(acc);
-              if (parsed) this.broadcastCloneProgress(sessionId, parsed);
-            },
-          },
-        );
-        const output = redactText(result.output, forge?.token ? [forge.token] : []);
-        const hint = result.ok ? undefined : gitCloneAuthFailureHint(output);
-        this.broadcastCloneProgress(sessionId, cloneDoneProgress(), true);
-        await this.appendMessage(sessionId, {
-          id: randomUUID(),
-          role: "system",
-          content: result.ok
-            ? isCanvasSession(session)
-              ? `Cloned ${checkout.url} into ${dest} for canvas context (read-only reference)`
-              : `Cloned ${checkout.url} into the ${runtime === "host" ? "host workspace" : "guest"} at ${dest}`
-            : `Clone failed: ${output}${hint ? `\n${hint}` : ""}`,
-          createdAt: now(),
-        });
-        if (result.ok) anyOk = true;
-      }
-      this.clearCloneProgress(sessionId);
-      if (!anyOk) this.boots.fail(sessionId, "Clone failed");
-      if (anyOk && !isCanvasSession(session) && session.vmId) {
-        const live = this.getMachine(session.vmId);
-        if (live) await this.applyWorkspaceEnvironment(sessionId, live).catch(() => undefined);
-      }
-      await this.landStudioWorkspace(session.id);
-    } catch (err) {
-      this.cloned.delete(sessionId);
-      const message = err instanceof Error ? err.message : "clone failed";
-      this.boots.fail(sessionId, message);
-      await this.appendMessage(sessionId, {
-        id: randomUUID(),
-        role: "system",
-        content: `Clone skipped: ${message}`,
-        createdAt: now(),
-      });
-      this.clearCloneProgress(sessionId);
-    }
+    return runCloneRepo(this.internals, sessionId);
   }
 
   private broadcastCloneProgress(sessionId: string, progress: CloneProgress, force = false): void {
-    const prev = this.cloneProgressAt.get(sessionId);
-    const t = Date.now();
-    const percent = !force && prev ? Math.max(prev.percent, progress.percent) : progress.percent;
-    const sameBar = Boolean(prev && percent === prev.percent && progress.phase === prev.phase);
-    const sameDetail = Boolean(prev && sameCloneProgressDetail(prev, progress));
-    if (!force && prev && sameBar && sameDetail && t - prev.t < 200) return;
-    if (!force && prev && sameBar && !sameDetail && t - prev.t < 80) return;
-    this.cloneProgressAt.set(sessionId, {
-      t,
-      percent,
-      phase: progress.phase,
-      received: progress.received,
-      rate: progress.rate,
-      phasePercent: progress.phasePercent,
-      size: progress.size,
-      total: progress.total,
-    });
-    this.hub.broadcast({
-      type: "clone.progress",
-      sessionId,
-      percent,
-      phase: progress.phase,
-      done: progress.done,
-      phasePercent: progress.phasePercent,
-      received: progress.received,
-      total: progress.total,
-      size: progress.size,
-      rate: progress.rate,
-    });
+    return broadcastCloneProgress(this.internals, sessionId, progress, force);
   }
 
   private clearCloneProgress(sessionId: string): void {
-    this.cloneProgressAt.delete(sessionId);
-    this.cloneOutputBuf.delete(sessionId);
-    this.hub.broadcast({
-      type: "clone.progress",
-      sessionId,
-      percent: 100,
-      phase: "Done",
-      done: true,
-      clear: true,
-    });
+    return clearCloneProgress(this.internals, sessionId);
   }
 
   private queueImageBuild(vmId: string, progress: ImageBuildProgress): void {
-    const vm = this.docker.get(vmId) ?? this.getMachine(vmId);
-    const sessionId = vm?.sessionId;
-    if (!sessionId) return;
-    const next = (this.imageBuildChain.get(sessionId) ?? Promise.resolve()).then(
-      () => this.applyImageBuild(sessionId, vm, progress),
-      () => this.applyImageBuild(sessionId, vm, progress),
-    );
-    this.imageBuildChain.set(sessionId, next);
+    return queueImageBuild(this.internals, vmId, progress);
   }
 
   private async applyImageBuild(
@@ -8696,30 +4042,7 @@ export class SessionService {
     vm: VmInstance,
     progress: ImageBuildProgress,
   ): Promise<void> {
-    const image = vm.dockerImage ?? "locus/agent:0.1";
-    if (!progress.done && !this.imageBuildNoted.has(sessionId)) {
-      this.imageBuildNoted.add(sessionId);
-      await this.appendMessage(sessionId, {
-        id: randomUUID(),
-        role: "system",
-        content: imageBuildStartNote(image),
-        createdAt: now(),
-      });
-      this.broadcastImageProgress(sessionId, progress, true);
-      return;
-    }
-    this.broadcastImageProgress(sessionId, progress);
-    if (!progress.done) return;
-    if (this.imageBuildNoted.has(sessionId) && !this.imageBuildFinished.has(sessionId)) {
-      this.imageBuildFinished.add(sessionId);
-      await this.appendMessage(sessionId, {
-        id: randomUUID(),
-        role: "system",
-        content: imageBuildDoneNote(image),
-        createdAt: now(),
-      });
-    }
-    this.clearImageProgress(sessionId);
+    return applyImageBuild(this.internals, sessionId, vm, progress);
   }
 
   private broadcastImageProgress(
@@ -8727,35 +4050,11 @@ export class SessionService {
     progress: ImageBuildProgress,
     force = false,
   ): void {
-    const prev = this.imageBuildAt.get(sessionId);
-    const t = Date.now();
-    const percent = !force && prev ? Math.max(prev.percent, progress.percent) : progress.percent;
-    const next: ImageBuildProgress = { ...progress, percent };
-    if (!force && prev && sameImageBuildProgress(prev, next) && t - prev.t < 200) return;
-    this.imageBuildAt.set(sessionId, { t, ...next });
-    this.hub.broadcast({
-      type: "image.progress",
-      sessionId,
-      percent,
-      phase: progress.phase,
-      done: progress.done,
-      step: progress.step,
-      total: progress.total,
-      cached: progress.cached,
-      detail: progress.detail,
-    });
+    return broadcastImageProgress(this.internals, sessionId, progress, force);
   }
 
   private clearImageProgress(sessionId: string): void {
-    this.imageBuildAt.delete(sessionId);
-    this.hub.broadcast({
-      type: "image.progress",
-      sessionId,
-      percent: 100,
-      phase: "Done",
-      done: true,
-      clear: true,
-    });
+    return clearImageProgress(this.internals, sessionId);
   }
 
   private async persistVm(vm: VmInstance): Promise<void> {
@@ -8984,16 +4283,7 @@ export class SessionService {
   }
 
   async flagNeedsHuman(id: string, message: string): Promise<AgentSession> {
-    const detail = message.trim() || "Needs you";
-    const updated = await this.store.mutateSession(id, (current) => {
-      current.needsHuman = detail;
-    });
-    if (!updated) throw new Error("Session not found");
-    this.hub.broadcast({ type: "session.updated", session: updated });
-    if (updated.projectId) {
-      await this.projects?.relayMemberNeedsHuman(id, detail).catch(() => undefined);
-    }
-    return updated;
+    return flagNeedsHuman(this.internals, id, message);
   }
 
   /**
@@ -9006,352 +4296,11 @@ export class SessionService {
     call: { name: string; arguments: Record<string, unknown> },
     run: () => Promise<ToolResult>,
   ): Promise<{ toolCallId: string }> {
-    await this.require(sessionId);
-    const id = randomUUID();
-    const pending = this.awaitApproval(sessionId, id, new AbortController().signal);
-    await this.appendMessage(sessionId, {
-      id: randomUUID(),
-      role: "assistant",
-      content: "",
-      toolCalls: [{ id, ...call, approval: "needed", startedAt: now() }],
-      createdAt: now(),
-    });
-    void pending.then(async ({ decision }) => {
-      let result: ToolResult = { ok: false, output: `Operator ${decision} ${call.name}.` };
-      if (decision === "approved") {
-        result = await run().catch((err: unknown) => ({
-          ok: false,
-          output: err instanceof Error ? err.message : String(err),
-        }));
-      }
-      const updated = await this.store.mutateSession(sessionId, (current) => {
-        const row = current.messages.flatMap((m) => m.toolCalls ?? []).find((t) => t.id === id);
-        if (!row) return;
-        row.finishedAt = now();
-        row.result = result.output;
-        if (!result.ok) row.error = result.output;
-      });
-      if (updated) this.hub.broadcast({ type: "session.updated", session: updated });
-    });
-    return { toolCallId: id };
+    return requestOperatorApproval(this.internals, sessionId, call, run);
   }
 
   async patchMeta(id: string, patch: PatchSessionInput): Promise<AgentSession> {
-    const session = await this.require(id);
-    let config: LocusConfig | undefined;
-    const loadConfig = async () => (config ??= await this.store.loadConfig());
-    const next: Partial<
-      Pick<
-        AgentSession,
-        | "title"
-        | "pinned"
-        | "archived"
-        | "providerId"
-        | "model"
-        | "reasoningEffort"
-        | "instructions"
-        | "allowedTools"
-        | "network"
-        | "vision"
-        | "webSearch"
-        | "liveChrome"
-        | "playbook"
-        | "palette"
-        | "designSystemId"
-        | "assetStyleId"
-        | "gameStyleId"
-        | "playToken"
-        | "assetBuild"
-        | "assetPack"
-        | "assetRefs"
-        | "assetAppliedBuild"
-        | "designTune"
-        | "plan"
-        | "queue"
-        | "queuePaused"
-        | "compare"
-        | "preview"
-        | "role"
-        | "maxUsd"
-        | "maxMs"
-        | "autonomy"
-        | "defaultSubagent"
-        | "bypassGates"
-        | "subscriptions"
-        | "needsHuman"
-        | "viewMode"
-      >
-    > = {};
-    if (typeof patch.title === "string") {
-      const title = patch.title.trim();
-      if (!title) throw new Error("Title is required");
-      next.title = title;
-    }
-    if (
-      session.offline &&
-      (patch.providerId !== undefined ||
-        patch.model !== undefined ||
-        (patch.network !== undefined && patch.network !== "none") ||
-        patch.webSearch ||
-        patch.liveChrome)
-    )
-      throw new Error("Offline project sessions use the saved local model and network settings");
-    if (typeof patch.pinned === "boolean") next.pinned = patch.pinned;
-    if (typeof patch.archived === "boolean") next.archived = patch.archived;
-    if (typeof patch.providerId === "string") {
-      const loaded = await loadConfig();
-      if (!loaded.providers.some((p) => p.id === patch.providerId)) {
-        throw new Error("Unknown provider");
-      }
-      next.providerId = patch.providerId;
-    }
-    if (typeof patch.model === "string") {
-      const model = patch.model.trim();
-      if (!model) throw new Error("Model is required");
-      const providerId =
-        typeof patch.providerId === "string" ? patch.providerId : session.providerId;
-      const provider = (await loadConfig()).providers.find((row) => row.id === providerId);
-      next.model = provider && isCodexCliProvider(provider) ? normalizeCodexCliModel(model) : model;
-    }
-    if (patch.providerId !== undefined || patch.model !== undefined) {
-      const effectiveProvider = (await loadConfig()).providers.find(
-        (row) => row.id === (next.providerId ?? session.providerId),
-      );
-      if (effectiveProvider && isCodexCliProvider(effectiveProvider)) {
-        const effectiveModel = next.model ?? session.model;
-        if (effectiveModel) next.model = normalizeCodexCliModel(effectiveModel);
-      }
-    }
-    if (patch.reasoningEffort === null) next.reasoningEffort = undefined;
-    else if (patch.reasoningEffort !== undefined) {
-      if (!isCodexReasoningEffort(patch.reasoningEffort)) {
-        throw new Error("Unknown Codex reasoning effort");
-      }
-      next.reasoningEffort = patch.reasoningEffort;
-    }
-    if (patch.instructions === null) next.instructions = undefined;
-    else if (typeof patch.instructions === "string") {
-      next.instructions = patch.instructions.trim() || undefined;
-    }
-    if (patch.allowedTools === null) next.allowedTools = undefined;
-    else if (Array.isArray(patch.allowedTools)) {
-      const names = parseToolAllowlist(session.os, patch.allowedTools, sessionRuntime(session));
-      next.allowedTools = names.length ? names : undefined;
-    }
-    if (patch.network !== undefined) {
-      if (!isNetworkJail(patch.network)) throw new Error("Unknown network jail");
-      const config = await this.store.loadConfig();
-      const forced = policyForcedJail(config.managedPolicy);
-      if (forced && patch.network === "open") {
-        throw new Error(`Managed policy requires the ${forced} network jail`);
-      }
-      next.network = patch.network;
-    }
-    if (patch.vision !== undefined) {
-      if (!isVisionMode(patch.vision)) throw new Error("Unknown vision mode");
-      next.vision = patch.vision;
-    }
-    if (typeof patch.webSearch === "boolean") next.webSearch = patch.webSearch;
-    if (typeof patch.liveChrome === "boolean") {
-      if (patch.liveChrome) {
-        const config = await this.store.loadConfig();
-        if (!policyAllowsLiveChrome(config.managedPolicy)) {
-          throw new Error("Managed policy does not allow Use my Chrome");
-        }
-      }
-      next.liveChrome = patch.liveChrome;
-    }
-    if (patch.playbook === null) next.playbook = undefined;
-    else if (typeof patch.playbook === "string") {
-      next.playbook = patch.playbook.trim() || undefined;
-    }
-    if (patch.palette === null) next.palette = undefined;
-    else if (patch.palette !== undefined) {
-      const parsed = parseDesignPalette(patch.palette);
-      if (!parsed) throw new Error("Invalid color palette");
-      next.palette = parsed;
-    }
-    if (patch.designSystemId === null) next.designSystemId = undefined;
-    else if (typeof patch.designSystemId === "string") {
-      const id = patch.designSystemId.trim();
-      if (!id) next.designSystemId = undefined;
-      else {
-        const system = resolveDesignSystem(id, await this.store.loadDesignSystems());
-        const kit = isGameSession(session)
-          ? resolveGameKit(id)
-          : isAssetSession(session)
-            ? resolveAssetKit(id)
-            : undefined;
-        if (kit) next.designSystemId = kit.id;
-        else if (!system) throw new Error("Design system not found");
-        else {
-          next.designSystemId = system.id;
-          if (patch.palette === undefined) next.palette = system.palette;
-        }
-      }
-    }
-    if (patch.assetStyleId === null) next.assetStyleId = undefined;
-    else if (typeof patch.assetStyleId === "string") {
-      const id = patch.assetStyleId.trim();
-      if (!id) next.assetStyleId = undefined;
-      else {
-        const style = resolveAssetStyle(id, await this.store.loadAssetStyles());
-        if (!style) throw new Error("Asset style not found");
-        next.assetStyleId = style.id;
-        if (patch.palette === undefined && style.palette) next.palette = style.palette;
-      }
-    }
-    if (patch.gameStyleId === null) next.gameStyleId = undefined;
-    else if (typeof patch.gameStyleId === "string") {
-      const id = patch.gameStyleId.trim();
-      if (!id) next.gameStyleId = undefined;
-      else {
-        const style = resolveGameStyle(id, await this.store.loadGameStyles());
-        if (!style) throw new Error("Game style not found");
-        next.gameStyleId = style.id;
-        if (patch.palette === undefined && style.palette) next.palette = style.palette;
-        if (patch.designTune === undefined) {
-          next.designTune = tuneFromFeel(GAME_FEEL_PRESETS[style.juice], session.designTune);
-        }
-      }
-    }
-    if (patch.playToken === null) next.playToken = undefined;
-    else if (typeof patch.playToken === "string" && patch.playToken.trim()) {
-      next.playToken = patch.playToken.trim();
-    }
-    if (patch.assetBuild === null) next.assetBuild = undefined;
-    else if (patch.assetBuild !== undefined) {
-      next.assetBuild = resolveAssetBuild(patch.assetBuild);
-    }
-    if (patch.assetPack === null) next.assetPack = undefined;
-    else if (patch.assetPack !== undefined) next.assetPack = patch.assetPack;
-    if (patch.assetRefs === null) next.assetRefs = undefined;
-    else if (patch.assetRefs !== undefined) {
-      next.assetRefs = parseSessionAssetRefs(patch.assetRefs) ?? [];
-    }
-    if (patch.assetAppliedBuild === null) next.assetAppliedBuild = undefined;
-    else if (patch.assetAppliedBuild !== undefined) {
-      next.assetAppliedBuild = resolveAssetBuild(patch.assetAppliedBuild);
-    }
-    if (patch.designTune === null) next.designTune = undefined;
-    else if (patch.designTune !== undefined) {
-      next.designTune = parseDesignTune(patch.designTune);
-    }
-    if (patch.plan === null) next.plan = undefined;
-    else if (patch.plan && Array.isArray(patch.plan.items)) {
-      const items = patch.plan.items
-        .map((item, index) => ({
-          id: typeof item.id === "string" && item.id.trim() ? item.id.trim() : `p${index + 1}`,
-          text: typeof item.text === "string" ? item.text.trim() : "",
-          status: isPlanStepStatus(item.status) ? item.status : undefined,
-          owner: item.owner === "operator" || item.owner === "model" ? item.owner : undefined,
-        }))
-        .filter((item) => item.text);
-      next.plan = items.length
-        ? {
-            items,
-            messageId: patch.plan.messageId,
-            phase: patch.plan.phase === "proposed" ? "proposed" : "accepted",
-          }
-        : undefined;
-    }
-    if (patch.queue === null) {
-      next.queue = undefined;
-      next.queuePaused = undefined;
-    } else if (patch.queue !== undefined) {
-      const queue = normalizePromptQueue(patch.queue);
-      next.queue = queue.length ? queue : undefined;
-      if (!queue.length) next.queuePaused = undefined;
-    }
-    if (patch.queuePaused === false) next.queuePaused = undefined;
-    else if (patch.queuePaused === true) next.queuePaused = true;
-    if (patch.compare === null) next.compare = undefined;
-    else if (patch.compare !== undefined) {
-      const parsed = parseSessionCompare(patch.compare);
-      if (!parsed) throw new Error("Invalid compare");
-      next.compare = parsed;
-    }
-    if (patch.preview === null) next.preview = undefined;
-    else if (patch.preview !== undefined) {
-      const parsed = parseSessionPreview(patch.preview);
-      if (!parsed) throw new Error("Invalid preview");
-      next.preview = parsed;
-    }
-    if (patch.role === null) next.role = undefined;
-    else if (patch.role !== undefined) {
-      if (!isAgentRole(patch.role)) throw new Error("Unknown role");
-      next.role = patch.role;
-    }
-    if (patch.maxUsd === null) next.maxUsd = undefined;
-    else if (typeof patch.maxUsd === "number") {
-      next.maxUsd = patch.maxUsd > 0 ? patch.maxUsd : undefined;
-    }
-    if (patch.maxMs === null) next.maxMs = undefined;
-    else if (typeof patch.maxMs === "number") {
-      next.maxMs = patch.maxMs > 0 ? Math.round(patch.maxMs) : undefined;
-    }
-    if (patch.autonomy === null) next.autonomy = undefined;
-    else if (patch.autonomy !== undefined) {
-      if (!isAutonomyTier(patch.autonomy)) throw new Error("Unknown autonomy tier");
-      if (patch.autonomy === "autonomous") {
-        const config = await this.store.loadConfig();
-        if (!policyAllowsAutonomous(config.managedPolicy)) {
-          throw new Error("Managed policy does not allow Autonomous mode");
-        }
-      }
-      next.autonomy = patch.autonomy;
-    }
-    if (patch.bypassGates !== undefined) {
-      const gates = parseHarnessGates(patch.bypassGates);
-      const denied = policyRejectsGateBypass(gates, (await loadConfig()).managedPolicy);
-      if (denied) throw new Error(denied);
-      next.bypassGates = gates;
-    }
-    if (patch.defaultSubagent !== undefined) {
-      if (!isSubagentKind(patch.defaultSubagent)) throw new Error("Unknown sub-agent kind");
-      next.defaultSubagent = patch.defaultSubagent;
-    }
-    if (patch.subscriptions === null) next.subscriptions = undefined;
-    else if (patch.subscriptions !== undefined) {
-      const rows = normalizeSubscriptions(patch.subscriptions);
-      next.subscriptions = rows.length ? rows : undefined;
-    }
-    if (patch.needsHuman === null) next.needsHuman = undefined;
-    if (patch.viewMode === null || patch.viewMode === "chat") next.viewMode = undefined;
-    else if (patch.viewMode !== undefined) {
-      if (!isSessionViewMode(patch.viewMode)) throw new Error("Unknown view mode");
-      next.viewMode = patch.viewMode;
-    }
-    const saved = await this.patch(id, next);
-    if (typeof next.designSystemId === "string") {
-      if (isGameSession(session)) {
-        await this.design.landGameKit(id, next.designSystemId);
-      } else if (isAssetSession(session)) {
-        await this.design.landAssetKit(id, next.designSystemId);
-      } else {
-        await this.design.landKit(id, next.designSystemId);
-      }
-    }
-    if (typeof next.assetStyleId === "string" && isAssetSession(session)) {
-      await this.design.applyAssetStyleBrief(id, next.assetStyleId);
-    }
-    if (typeof next.gameStyleId === "string" && isGameSession(session)) {
-      await this.design.applyGameStyleBrief(id, next.gameStyleId);
-    }
-    if (next.assetBuild && isAssetSession(session)) {
-      await this.design.applyAssetBuildBrief(id, next.assetBuild);
-    }
-    if (
-      isCanvasSession(session) &&
-      session.status !== "running" &&
-      (next.palette !== undefined ||
-        next.designSystemId !== undefined ||
-        next.designTune !== undefined)
-    ) {
-      await this.design.paintLive(id);
-    }
-    if (patch.queuePaused === false) await this.drainQueue(id);
-    return this.get(id).then((row) => row ?? saved);
+    return patchMeta(this.internals, id, patch);
   }
 
   async previewStatus(sessionId: string): Promise<SessionPreviewStatus> {
@@ -9552,20 +4501,7 @@ export class SessionService {
     session: AgentSession,
     html?: string | null,
   ): Promise<string | undefined> {
-    if (!html?.trim() || !isCanvasSession(session)) return undefined;
-    try {
-      const systems = await this.store.loadDesignSystems();
-      const system = resolveDesignSystem(session.designSystemId, systems);
-      const issues = enforceDesignAdherence(html, {
-        kit: Boolean(system?.kit),
-        palette: resolveDesignPalette(session.palette ?? system?.palette),
-        tokenCss: system ? designTokenCssVars(applyDesignTune(system, session.designTune)) : "",
-        tokens: system?.tokens,
-      }).issues;
-      return issues.length ? formatAdherenceNudge(issues) : undefined;
-    } catch {
-      return undefined;
-    }
+    return leftoverAdherenceNudge(this.internals, session, html);
   }
 
   private async appendDesignAdherence(
@@ -9574,41 +4510,7 @@ export class SessionService {
     result: ToolResult,
     opts?: { ignoreAllowlist?: boolean },
   ): Promise<ToolResult> {
-    if (session.offline || opts?.ignoreAllowlist || !result.ok) return result;
-    if (!isCanvasSession(session)) return result;
-    if (req.name !== "file_write" && req.name !== "apply_patch") return result;
-    const path =
-      req.name === "file_write" && typeof req.args.path === "string" ? req.args.path : "";
-    const isCanvas =
-      isDesignCanvasPath(path) ||
-      (req.name === "apply_patch" &&
-        typeof req.args.patch === "string" &&
-        /index\.html/i.test(req.args.patch));
-    if (!isCanvas) return result;
-    try {
-      const canvas = await this.design.readCanvas(session.id);
-      if (!canvas.html?.trim()) return result;
-      const systems = await this.store.loadDesignSystems();
-      const system = resolveDesignSystem(session.designSystemId, systems);
-      const enforced = enforceDesignAdherence(canvas.html, {
-        kit: Boolean(system?.kit),
-        palette: resolveDesignPalette(session.palette ?? system?.palette),
-        tokenCss: system ? designTokenCssVars(applyDesignTune(system, session.designTune)) : "",
-        tokens: system?.tokens,
-      });
-      if (enforced.patched && enforced.html !== canvas.html) {
-        await this.workspace.writeWorkspace(session.id, "index.html", enforced.html);
-      }
-      if (enforced.issues.length) {
-        this.canvasAdherence.set(session.id, formatAdherenceNudge(enforced.issues));
-        const extra = formatAdherenceNudge(enforced.issues);
-        return { ...result, output: result.output ? `${result.output}\n\n${extra}` : extra };
-      }
-      this.canvasAdherence.delete(session.id);
-    } catch {
-      /* preview still restyles */
-    }
-    return result;
+    return appendDesignAdherence(this.internals, session, req, result, opts);
   }
 
   private async appendLintFeedback(
@@ -9617,44 +4519,14 @@ export class SessionService {
     result: ToolResult,
     opts?: { ignoreAllowlist?: boolean },
   ): Promise<ToolResult> {
-    if (session.offline || opts?.ignoreAllowlist) return result;
-    let next = result;
-    if (result.ok && (req.name === "file_write" || req.name === "apply_patch")) {
-      const lint = await runWorkspaceVerify(this.workspaceRoot(session), "lint", {
-        skipSlow: true,
-      });
-      if (lint.ran && !lint.ok) {
-        const extra =
-          lint.failureKind === "missing-toolchain"
-            ? `Lint skipped: \`${lint.command ?? "lint"}\` is not available on the host. The edit was kept.`
-            : lintOutputLooksLikeMissingDeps(lint.output)
-              ? "Lint skipped: workspace dependencies are not installed (`npm install`). The edit was kept."
-              : `Lint (not reverted):\n${lint.output}`;
-        next = { ...next, output: next.output ? `${next.output}\n\n${extra}` : extra };
-      }
-    }
-    return this.appendPostToolUseHooks(session, req, next, opts);
+    return appendLintFeedback(this.internals, session, req, result, opts);
   }
 
   private async runPreToolUseHooks(
     session: AgentSession,
     name: string,
   ): Promise<ToolResult | undefined> {
-    const hooks = hooksForTool(
-      await loadRepoHooks(this.workspaceRoot(session)),
-      "PreToolUse",
-      name,
-    );
-    for (const hook of hooks) {
-      const ran = await runRepoHook(this.workspaceRoot(session), hook);
-      if (ran.ran && !ran.ok) {
-        return {
-          ok: false,
-          output: `Harness blocked ${name}: PreToolUse hook failed.\n${ran.output}`,
-        };
-      }
-    }
-    return undefined;
+    return runPreToolUseHooks(this.internals, session, name);
   }
 
   private async appendPostToolUseHooks(
@@ -9663,41 +4535,11 @@ export class SessionService {
     result: ToolResult,
     opts?: { ignoreAllowlist?: boolean },
   ): Promise<ToolResult> {
-    if (opts?.ignoreAllowlist || !result.ok) return result;
-    const hooks = hooksForTool(
-      await loadRepoHooks(this.workspaceRoot(session)),
-      "PostToolUse",
-      req.name,
-    );
-    let output = result.output;
-    for (const hook of hooks) {
-      const ran = await runRepoHook(this.workspaceRoot(session), hook);
-      if (!ran.ran) continue;
-      const extra = ran.ok
-        ? `PostToolUse:\n${ran.output}`
-        : `PostToolUse (not reverted):\n${ran.output}`;
-      output = output ? `${output}\n\n${extra}` : extra;
-    }
-    return output === result.output ? result : { ...result, output };
+    return appendPostToolUseHooks(this.internals, session, req, result, opts);
   }
 
   private async runStopHooks(session: AgentSession): Promise<void> {
-    if (session.offline) return;
-    const hooks = (await loadRepoHooks(this.workspaceRoot(session))).Stop;
-    for (const hook of hooks) {
-      const ran = await runRepoHook(this.workspaceRoot(session), hook);
-      if (ran.ran && !ran.ok) {
-        await this.traces.write({
-          t: now(),
-          kind: "blocked",
-          level: "warn",
-          sessionId: session.id,
-          name: "Stop",
-          ok: false,
-          detail: ran.output.slice(0, 2000),
-        });
-      }
-    }
+    return runStopHooks(this.internals, session);
   }
 
   private async rememberBackgroundProcess(
@@ -9757,158 +4599,23 @@ export class SessionService {
   }
 
   private async applyReviewVerdict(sessionId: string, session: AgentSession): Promise<void> {
-    if (!isReviewSession(session) || session.needsHuman) return;
-    if (!shouldApplyReviewVerdict(session.messages)) return;
-    const verdict = parseReviewSessionVerdict(session.messages);
-    const uninspectedPass = reviewPassNeedsInspect(session.messages);
-    if (isCleanPass(verdict) && !uninspectedPass) return;
-    const message = uninspectedPass ? REVIEW_PASS_NEEDS_INSPECT : formatVerdictFailure(verdict);
-    await this.traces.write({
-      t: now(),
-      kind: "blocked",
-      level: "warn",
-      sessionId,
-      name: verdict ? "review" : "verdict",
-      ok: false,
-      detail: message,
-    });
-    await this.store.mutateSession(sessionId, (current) => {
-      current.needsHuman = message;
-    });
-    const updated = await this.get(sessionId);
-    if (updated && this.peerHandoffs.has(sessionId)) {
-      await this.deliverPeerHandoff(sessionId, updated, {
-        kind: "needs_you",
-        detail: message,
-      }).catch(() => undefined);
-    } else if (session.projectId) {
-      await this.projects?.relayMemberNeedsHuman(sessionId, message).catch(() => undefined);
-    }
+    return applyReviewVerdict(this.internals, sessionId, session);
   }
 
   private async applyGenerationQuality(sessionId: string, session: AgentSession): Promise<void> {
-    if (!isCanvasSession(session) || session.needsHuman) return;
-    const html = (await this.design.readCanvas(sessionId).catch(() => ({ html: null }))).html;
-    const kind = isGameSession(session) ? "game" : isAssetSession(session) ? "asset" : "design";
-    const message = generationQualityNeedsHuman({
-      kind,
-      html,
-      assetSlugs: (session.assetRefs ?? []).map((row) => row.slug),
-    });
-    if (!message) return;
-    await this.traces.write({
-      t: now(),
-      kind: "blocked",
-      level: "warn",
-      sessionId,
-      name: "generation",
-      ok: false,
-      detail: message,
-    });
-    await this.store.mutateSession(sessionId, (current) => {
-      current.needsHuman = message;
-    });
-    const updated = await this.get(sessionId);
-    if (updated && this.peerHandoffs.has(sessionId)) {
-      await this.deliverPeerHandoff(sessionId, updated, {
-        kind: "needs_you",
-        detail: message,
-      }).catch(() => undefined);
-    } else if (session.projectId) {
-      await this.projects?.relayMemberNeedsHuman(sessionId, message).catch(() => undefined);
-    }
+    return applyGenerationQuality(this.internals, sessionId, session);
   }
 
   private async applyDesignAdherence(sessionId: string, session: AgentSession): Promise<void> {
-    if (!isDesignSession(session) || session.needsHuman) return;
-    const html = (await this.design.readCanvas(sessionId).catch(() => ({ html: null }))).html;
-    if (!(await this.leftoverAdherenceNudge(session, html))) return;
-    const message = DESIGN_ADHERENCE_NEEDS_HUMAN;
-    await this.traces.write({
-      t: now(),
-      kind: "blocked",
-      level: "warn",
-      sessionId,
-      name: "adherence",
-      ok: false,
-      detail: message,
-    });
-    await this.store.mutateSession(sessionId, (current) => {
-      current.needsHuman = message;
-    });
-    const updated = await this.get(sessionId);
-    if (updated && this.peerHandoffs.has(sessionId)) {
-      await this.deliverPeerHandoff(sessionId, updated, {
-        kind: "needs_you",
-        detail: message,
-      }).catch(() => undefined);
-    } else if (session.projectId) {
-      await this.projects?.relayMemberNeedsHuman(sessionId, message).catch(() => undefined);
-    }
+    return applyDesignAdherence(this.internals, sessionId, session);
   }
 
   private async applyStudioFollowUp(sessionId: string, session: AgentSession): Promise<void> {
-    if (!isCanvasSession(session) || session.needsHuman) return;
-    const html = (await this.design.readCanvas(sessionId).catch(() => ({ html: null }))).html;
-    const userText = turnUserPrompt(session.messages);
-    const turnStartHtml = this.studioTurnStart.get(sessionId);
-    const message = isGameSession(session)
-      ? (gameFollowUpNeedsHuman(userText, html) ??
-        gameIterateUnchangedNeedsHuman({ userText, html, turnStartHtml }))
-      : isAssetSession(session)
-        ? assetIterateUnchangedNeedsHuman({ userText, html, turnStartHtml })
-        : designIterateUnchangedNeedsHuman({ userText, html, turnStartHtml });
-    if (!message) return;
-    await this.traces.write({
-      t: now(),
-      kind: "blocked",
-      level: "warn",
-      sessionId,
-      name: "follow_up",
-      ok: false,
-      detail: message,
-    });
-    await this.store.mutateSession(sessionId, (current) => {
-      current.needsHuman = message;
-    });
-    const updated = await this.get(sessionId);
-    if (updated && this.peerHandoffs.has(sessionId)) {
-      await this.deliverPeerHandoff(sessionId, updated, {
-        kind: "needs_you",
-        detail: message,
-      }).catch(() => undefined);
-    } else if (session.projectId) {
-      await this.projects?.relayMemberNeedsHuman(sessionId, message).catch(() => undefined);
-    }
+    return applyStudioFollowUp(this.internals, sessionId, session);
   }
 
   private async applyCodingVerify(sessionId: string, session: AgentSession): Promise<void> {
-    if (!isCodingLoopSession(session) || session.needsHuman) return;
-    const message = codingTurnNeedsHuman(session.messages, await this.codingVerifyOptions(session));
-    if (!message) return;
-    await this.traces.write({
-      t: now(),
-      kind: "blocked",
-      level: "warn",
-      sessionId,
-      name: "verify",
-      ok: false,
-      detail: message,
-    });
-    // A sample run that misses is not a question for a person: its chat offers another model.
-    if (isSampleSession(session)) return;
-    await this.store.mutateSession(sessionId, (current) => {
-      current.needsHuman = message;
-    });
-    const updated = await this.get(sessionId);
-    if (updated && this.peerHandoffs.has(sessionId)) {
-      await this.deliverPeerHandoff(sessionId, updated, {
-        kind: "needs_you",
-        detail: message,
-      }).catch(() => undefined);
-    } else if (session.projectId) {
-      await this.projects?.relayMemberNeedsHuman(sessionId, message).catch(() => undefined);
-    }
+    return applyCodingVerify(this.internals, sessionId, session);
   }
 
   private policyFor(session: AgentSession, config: LocusConfig): ApprovalPolicy {

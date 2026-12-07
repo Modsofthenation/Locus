@@ -2,6 +2,7 @@ import type { Hono } from "hono";
 import type { SampleTaskInput } from "@locus/shared";
 import { startSampleTask, type SampleTaskDeps } from "../session/sampleTask.js";
 import { errorJson } from "./sessionJson.js";
+import { loadFirstRunReport, markFirstRunAt } from "../core/firstRun.js";
 
 /**
  * `POST /api/sample-task`: Host agent on the bundled sample repo with a fix-the-receipt prompt.
@@ -22,11 +23,16 @@ export function registerSampleTaskRoutes(app: Hono, deps: SampleTaskDeps): void 
     const work = startSampleTask(deps, input);
     inflight = work;
     try {
-      return c.json(await work, 201);
+      const started = await work;
+      await markFirstRunAt(deps.dataDir, "sampleStartedAt");
+      return c.json(started, 201);
     } catch (err) {
       return errorJson(c, err);
     } finally {
       inflight = undefined;
     }
   });
+
+  /** Install → sample start → sample merged, against the three-minute first-run target. */
+  app.get("/api/first-run", async (c) => c.json(await loadFirstRunReport(deps.dataDir)));
 }

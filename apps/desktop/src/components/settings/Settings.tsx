@@ -47,7 +47,6 @@ import {
   type VmTemplate,
   type WorkerBackend,
   newSlackReviewer,
-  applySlackReviewerPreset,
 } from "@locus/shared";
 import { api, type HypervisorStatus } from "@/lib/api";
 import { installAppUpdate, installOutcomeMessage, updateVersionLabel } from "@/lib/appUpdate";
@@ -80,7 +79,7 @@ import { Select } from "@/components/layout/Select";
 import { MenuItem, OverflowMenu } from "@/components/layout/OverflowMenu";
 import { AUTONOMY_SELECT_OPTIONS } from "@/lib/formOptions";
 import { blankSkill, configForSave } from "@/lib/configPersist";
-import { openSettings, useStore } from "@/state/store";
+import { openSettings, sectionForSession, useStore } from "@/state/store";
 import { reviewSessions } from "@/lib/dashboard";
 import { PairingQr } from "./PairingQr";
 import {
@@ -104,6 +103,9 @@ import {
 } from "./SettingsCards";
 import { PolicyBanner, policyControlLocked } from "./PolicyBanner";
 import { AppearanceSettings } from "./AppearanceSettings";
+import { LabsSettings } from "./LabsSettings";
+import { labsEnabled } from "@/lib/labs";
+import { loadSidebarPrefs } from "@/lib/sidebarPrefs";
 import { NotificationSettings } from "./NotificationSettings";
 import { BenchmarkSettings } from "./BenchmarkSettings";
 import { StorageSettings } from "./StorageSettings";
@@ -528,6 +530,17 @@ export function Settings({
 
   if (!draft || (state.section !== "settings" && !reviewing)) return null;
   const current = draft;
+  const sidebarPrefs = loadSidebarPrefs();
+  const draftLabsOn = labsEnabled({
+    saved: draft.labs,
+    mode: parseProductMode(draft.productMode),
+    railDefaults: sidebarPrefs.railDefaults,
+    pinned: sidebarPrefs.pinnedSections,
+    usedSections: [
+      ...state.sessions.map(sectionForSession),
+      ...(state.boards.length ? (["board"] as const) : []),
+    ],
+  });
   const oauthCallback = forgeOauthCallbackUrl(current.advanced.bindPort);
   const connectedKinds = new Set(
     (current.integrations ?? []).filter(integrationConnected).map((row) => row.kind),
@@ -1265,8 +1278,8 @@ export function Settings({
           onToggleExpand={(id) => setExpandedReviewer((open) => (open === id ? null : id))}
           onAdd={(preset) => {
             const rows = current.slackReviewers ?? [];
-            const blank = newSlackReviewer(crypto.randomUUID(), rows.length);
-            const next = preset ? applySlackReviewerPreset(blank, preset) : blank;
+            // New reviewers start on low noise unless another preset was picked.
+            const next = newSlackReviewer(crypto.randomUUID(), rows.length, preset);
             appendList("slackReviewers", next);
             setExpandedReviewer(next.id);
           }}
@@ -1495,6 +1508,7 @@ export function Settings({
 
         {tab === "appearance" && (
           <AppearanceSettings
+            showSwarm={draftLabsOn}
             theme={appearanceTheme}
             savedTheme={state.config?.theme ?? draft.theme}
             productMode={draft.productMode}
@@ -1532,6 +1546,14 @@ export function Settings({
               })
             }
             onEditor={(patch) => setDraft((prev) => (prev ? { ...prev, ...patch } : prev))}
+          />
+        )}
+
+        {tab === "labs" && (
+          <LabsSettings
+            enabled={draftLabsOn}
+            automatic={typeof draft.labs !== "boolean"}
+            onChange={(labs) => setDraft((prev) => (prev ? { ...prev, labs } : prev))}
           />
         )}
 
