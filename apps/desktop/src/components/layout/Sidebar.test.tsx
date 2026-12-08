@@ -139,6 +139,9 @@ const session: AgentSession = {
   updatedAt: "2020-01-01T00:00:00.000Z",
 };
 
+/** Labs areas listed in More, as for an install that already uses them. */
+const LABS_ON = { labs: true } as NonNullable<UiState["config"]>;
+
 describe("Sidebar", () => {
   let host: HTMLDivElement;
   let root: Root;
@@ -334,8 +337,19 @@ describe("Sidebar", () => {
     }
   });
 
-  it("lists every unpinned surface in the More menu", () => {
+  it("keeps Labs areas out of More on a new install", () => {
     render({ ...initialState, sessions: [session] });
+    act(() => {
+      (host.querySelector(".rail-more summary") as HTMLElement | null)?.click();
+    });
+    const moreItems = [...host.querySelectorAll(".rail-more .rail-more-name")].map(
+      (el) => el.textContent,
+    );
+    expect(moreItems).toEqual(["Projects", "Slack", "Brain", "Jobs"]);
+  });
+
+  it("lists every unpinned surface in the More menu", () => {
+    render({ ...initialState, config: LABS_ON, sessions: [session] });
     act(() => {
       (host.querySelector(".rail-more summary") as HTMLElement | null)?.click();
     });
@@ -427,7 +441,7 @@ describe("Sidebar", () => {
   });
 
   it("suggests IDE after the palette opens it", () => {
-    render({ ...initialState, sessions: [session] });
+    render({ ...initialState, config: LABS_ON, sessions: [session] });
     act(() => noteRailSignal("ide"));
     act(() => {
       (host.querySelector(".rail-more summary") as HTMLElement | null)?.click();
@@ -438,7 +452,7 @@ describe("Sidebar", () => {
   });
 
   it("moves between a More row and its pin toggle with the arrow keys", () => {
-    render({ ...initialState, sessions: [session] });
+    render({ ...initialState, config: LABS_ON, sessions: [session] });
     act(() => {
       (host.querySelector(".rail-more summary") as HTMLElement | null)?.click();
     });
@@ -559,6 +573,7 @@ describe("Sidebar", () => {
     ).toEqual([
       "Appearance",
       "Notifications",
+      "Labs",
       "Providers",
       "MCP",
       "Skills",
@@ -1207,7 +1222,11 @@ describe("Sidebar", () => {
 
   it("moves a pinned section up the rail", () => {
     function Harness() {
-      const [state, dispatch] = useReducer(reducer, { ...initialState, sessions: [session] });
+      const [state, dispatch] = useReducer(reducer, {
+        ...initialState,
+        config: LABS_ON,
+        sessions: [session],
+      });
       return (
         <Store.Provider value={{ state, dispatch }}>
           <Sidebar />
@@ -1288,7 +1307,7 @@ describe("Sidebar", () => {
   });
 
   it("pins Games onto the rail from More", () => {
-    render({ ...initialState, sessions: [session] });
+    render({ ...initialState, config: LABS_ON, sessions: [session] });
     act(() => {
       (host.querySelector(".rail-more summary") as HTMLElement | null)?.click();
     });

@@ -349,6 +349,7 @@ describe("paletteItems", () => {
     expect(tabs).toEqual([
       "appearance",
       "notifications",
+      "labs",
       "providers",
       "mcp",
       "skills",

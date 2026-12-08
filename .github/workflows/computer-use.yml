@@ -18,6 +18,10 @@ jobs:
           cache: npm
       - run: npm ci --no-audit --no-fund
       - run: sudo apt-get update && sudo apt-get install -y python3-pyatspi python3-gi gir1.2-gtk-3.0 at-spi2-core dbus-x11 xvfb
+      - name: Install Google Chrome
+        run: |
+          wget -qO /tmp/google-chrome.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
+          sudo apt-get install -y /tmp/google-chrome.deb
       - name: Run real browser and GTK tasks in an isolated desktop session
         run: dbus-run-session -- xvfb-run -a npm run test:computer
         env:

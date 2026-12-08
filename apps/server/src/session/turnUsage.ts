@@ -1,0 +1,287 @@
+/**
+ * Token usage, context budget, spend caps, and streamed text and thinking for a turn.
+ */
+import { randomUUID } from "node:crypto";
+import type { AgentSession, ChatMessage } from "@locus/shared";
+import {
+  addUsage,
+  type TokenUsage,
+  appendThinkingText,
+  formatThinkingSnippet,
+  messageChars,
+  modelContextWindow,
+  reservedOutputTokens,
+  contextBudget,
+  buildContextBreakdown,
+  calibrateCharsPerToken,
+  collectPromptContextParts,
+  toolCatalogChars,
+  isMcpToolName,
+} from "@locus/shared";
+import { formatProgressReport, lastAssistantText, isSpawnAgentToolName } from "@locus/shared";
+import { now, type SessionInternals } from "./sessionInternals.js";
+
+export function recordSpend(svc: SessionInternals, session: AgentSession, delta: TokenUsage): void {
+  void svc.store
+    .loadConfig()
+    .then((config) => svc.budgets.record(session, delta, config))
+    .catch(() => undefined);
+}
+
+/** Server-enforced daily caps (global / automation / project). True when the turn must stop. */
+export async function stopForDailyBudget(
+  svc: SessionInternals,
+  sessionId: string,
+  turnId: string,
+  round: number,
+): Promise<boolean> {
+  const session = await svc.require(sessionId);
+  const verdict = await svc.budgets.check(session, await svc.store.loadConfig());
+  if (verdict.ok) return false;
+  await svc.appendMessage(sessionId, {
+    id: randomUUID(),
+    role: "system",
+    content: verdict.message,
+    createdAt: now(),
+  });
+  const updated = await svc.store.mutateSession(sessionId, (current) => {
+    current.needsHuman = verdict.message;
+  });
+  if (updated) svc.hub.broadcast({ type: "session.updated", session: updated });
+  await svc.traces.write({
+    t: now(),
+    kind: "governor",
+    level: "warn",
+    sessionId,
+    turnId,
+    round,
+    ok: false,
+    detail: verdict.message,
+    args: { budget: verdict.scope, budgetId: verdict.id, reason: verdict.reason },
+  });
+  if (session.remoteGuestId) {
+    await svc.destroyWorkerGuest(session).catch(() => undefined);
+  }
+  return true;
+}
+
+export async function reportBudgetStop(
+  svc: SessionInternals,
+  sessionId: string,
+  turnId: string,
+  round: number,
+  session: AgentSession,
+  reason: string,
+): Promise<void> {
+  await svc.appendMessage(sessionId, {
+    id: randomUUID(),
+    role: "system",
+    content: formatProgressReport({
+      reason,
+      scratchpad: session.scratchpad,
+      tasks: session.taskList,
+      lastAssistant: lastAssistantText(session.messages),
+    }),
+    createdAt: now(),
+  });
+  await svc.traces.write({
+    t: now(),
+    kind: "governor",
+    level: "warn",
+    sessionId,
+    turnId,
+    round,
+    detail: reason,
+  });
+  if (svc.isWorkerSession(session)) {
+    const latest = await svc.require(sessionId).catch(() => undefined);
+    if (latest?.vmId || latest?.remoteGuestId) {
+      await svc.destroyWorkerGuest(latest).catch(() => undefined);
+    }
+  }
+}
+
+export function contextBudgetFor(
+  svc: SessionInternals,
+  session: { model: string },
+  provider?: { kind?: string; baseUrl?: string },
+): { window: number; reserved: number; budget: number } {
+  const window = modelContextWindow(session.model, provider?.kind);
+  const reserved = reservedOutputTokens(session.model, provider);
+  return { window, reserved, budget: contextBudget({ window, reservedOutput: reserved }) };
+}
+
+export async function recordPromptContext(
+  svc: SessionInternals,
+  sessionId: string,
+  assembled: {
+    system: string;
+    cacheBlocks: string[];
+    volatilePrefix?: string;
+    messages: ChatMessage[];
+  },
+  opts: {
+    window: number;
+    reserved: number;
+    charsPerToken: number;
+    tools: Array<{ name: string; description?: string }>;
+    rulesChars: number;
+    skillsChars: number;
+    conversationChars: number;
+  },
+): Promise<NonNullable<AgentSession["context"]>> {
+  const mcpTools = opts.tools.filter((tool) => isMcpToolName(tool.name));
+  const subagentTools = opts.tools.filter((tool) => isSpawnAgentToolName(tool.name));
+  const otherTools = opts.tools.filter(
+    (tool) => !isMcpToolName(tool.name) && !isSpawnAgentToolName(tool.name),
+  );
+  const parts = collectPromptContextParts({
+    systemChars: assembled.system.length,
+    toolsChars: toolCatalogChars(otherTools),
+    rulesChars: opts.rulesChars,
+    skillsChars: opts.skillsChars,
+    mcpChars: toolCatalogChars(mcpTools),
+    subagentChars: toolCatalogChars(subagentTools),
+    repoChars: assembled.cacheBlocks.reduce((n, block) => n + block.length, 0),
+    conversationChars: opts.conversationChars,
+  });
+  const chars =
+    assembled.system.length +
+    assembled.cacheBlocks.reduce((n, block) => n + block.length, 0) +
+    (assembled.volatilePrefix?.length ?? 0) +
+    assembled.messages.reduce((n, message) => n + messageChars(message), 0);
+  const context = buildContextBreakdown({
+    window: opts.window,
+    reserved: opts.reserved,
+    charsPerToken: opts.charsPerToken,
+    parts,
+  });
+  svc.promptStats.set(sessionId, {
+    chars,
+    parts,
+    window: opts.window,
+    reserved: opts.reserved,
+  });
+  const session = await svc.store.mutateSession(sessionId, (current) => {
+    current.context = context;
+  });
+  if (session) svc.hub.broadcast({ type: "session.updated", session });
+  return context;
+}
+
+export async function applyUsage(
+  svc: SessionInternals,
+  sessionId: string,
+  messageId: string | undefined,
+  ev: TokenUsage,
+  /** Price the spend at this provider/model instead of the session's (a routed child). */
+  pricedAs?: { providerId: string; model: string },
+): Promise<void> {
+  const { inputTokens, outputTokens, cachedInputTokens, cacheWriteTokens, estimated } = ev;
+  const delta = { inputTokens, outputTokens, cachedInputTokens, cacheWriteTokens, estimated };
+  const stats = messageId ? svc.promptStats.get(sessionId) : undefined;
+  const session = await svc.store.mutateSession(sessionId, (current) => {
+    if (messageId) {
+      const msg = current.messages.find((m) => m.id === messageId);
+      if (msg) msg.usage = addUsage(msg.usage, delta);
+      const input = msg?.usage?.inputTokens ?? 0;
+      if (stats && input > 0) {
+        current.charsPerToken = calibrateCharsPerToken(stats.chars, input, current.charsPerToken);
+        current.context = buildContextBreakdown({
+          window: stats.window,
+          reserved: stats.reserved,
+          charsPerToken: current.charsPerToken,
+          measuredUsed: input,
+          cachedInputTokens: msg?.usage?.cachedInputTokens ?? ev.cachedInputTokens,
+          parts: stats.parts,
+        });
+      }
+    }
+    current.usage = addUsage(current.usage, delta);
+  });
+  if (session) {
+    svc.hub.broadcast({ type: "session.updated", session });
+    svc.recordSpend(pricedAs ? { ...session, ...pricedAs } : session, delta);
+  }
+}
+
+export async function appendDelta(
+  svc: SessionInternals,
+  sessionId: string,
+  messageId: string,
+  delta: string,
+): Promise<void> {
+  const session = await svc.store.mutateSession(
+    sessionId,
+    (current) => {
+      const msg = current.messages.find((m) => m.id === messageId);
+      if (msg) msg.content += delta;
+    },
+    { persist: "later" },
+  );
+  if (!session) return;
+  svc.hub.broadcast({ type: "chat.delta", sessionId, messageId, delta });
+}
+
+export async function appendThinking(
+  svc: SessionInternals,
+  sessionId: string,
+  messageId: string,
+  text: string,
+): Promise<void> {
+  if (!text) return;
+  let applied = "";
+  await svc.store.mutateSession(
+    sessionId,
+    (current) => {
+      const msg = current.messages.find((m) => m.id === messageId);
+      if (!msg) return;
+      const next = appendThinkingText(msg.thinking, text);
+      applied = next.slice(msg.thinking?.length ?? 0);
+      msg.thinking = next;
+    },
+    { persist: "later" },
+  );
+  if (applied) {
+    svc.hub.broadcast({
+      type: "chat.thinkingDelta",
+      sessionId,
+      messageId,
+      delta: applied,
+    });
+  }
+  svc.noteThinking(sessionId, text);
+}
+
+export function noteThinking(svc: SessionInternals, sessionId: string, text: string): void {
+  const first = !svc.thinkingBuf.has(sessionId);
+  const next = `${svc.thinkingBuf.get(sessionId) ?? ""}${text}`.slice(-2_000);
+  svc.thinkingBuf.set(sessionId, next);
+  const snippet = formatThinkingSnippet(next);
+  if (first) {
+    svc.hub.broadcast({ type: "chat.thinking", sessionId, snippet });
+    return;
+  }
+  if (svc.thinkingTimers.has(sessionId)) return;
+  const timer = setTimeout(() => {
+    svc.thinkingTimers.delete(sessionId);
+    const buf = svc.thinkingBuf.get(sessionId);
+    if (!buf) return;
+    svc.hub.broadcast({
+      type: "chat.thinking",
+      sessionId,
+      snippet: formatThinkingSnippet(buf),
+    });
+  }, 80);
+  timer.unref?.();
+  svc.thinkingTimers.set(sessionId, timer);
+}
+
+export function clearThinking(svc: SessionInternals, sessionId: string): void {
+  const had = svc.thinkingBuf.has(sessionId) || svc.thinkingTimers.has(sessionId);
+  svc.thinkingBuf.delete(sessionId);
+  const timer = svc.thinkingTimers.get(sessionId);
+  if (timer) clearTimeout(timer);
+  svc.thinkingTimers.delete(sessionId);
+  if (had) svc.hub.broadcast({ type: "chat.thinking", sessionId, snippet: "" });
+}

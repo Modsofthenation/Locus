@@ -189,6 +189,15 @@ describe("worktree parallel agents", () => {
     const merged = await sessions.mergeWorker(parent.id, one.id);
     expect(merged.messages.at(-1)?.content).toContain(`Merged ${one.worktree!.branch}`);
     expect(await readFile(join(source, "app.ts"), "utf8")).toBe("export const x = 2;\n");
+    expect(board[0]?.durationMs).toBeGreaterThanOrEqual(0);
+
+    // The merge is filed as a won race on this checkout.
+    const after = await sessions.workerBoard(parent.id);
+    expect(after.find((row) => row.id === one.id)?.pickRecord).toEqual({ wins: 1, races: 1 });
+    expect(after.find((row) => row.id === two.id)?.pickRecord).toEqual({ wins: 0, races: 1 });
+    expect(await sessions.workerPickSuggestions(parent.id)).toEqual([
+      { providerId: base.providerId, model: base.model, wins: 1, races: 1 },
+    ]);
 
     await sessions.discardWorker(two.id);
     expect(await sessions.get(two.id)).toBeUndefined();

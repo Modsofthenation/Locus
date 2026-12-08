@@ -154,6 +154,12 @@ export function SlackReviewerPostingSection(props: {
       ) : null}
       <SlackReviewerTriageFields reviewer={reviewer} onPatch={onPatch} />
       <SettingsToggleRow
+        label="Include Locus version in Slack messages"
+        on={reviewer.includeLocusVersion}
+        testId={`slack-reviewer-include-locus-version-${reviewer.id}`}
+        onChange={(includeLocusVersion) => onPatch({ includeLocusVersion })}
+      />
+      <SettingsToggleRow
         label="React on the original post"
         hint="Keeps the post's reaction stack in step with the review: picked up, comments, and per-round re-reviews. Uses your Slack account (reactions:write)."
         on={reviewer.reactions}

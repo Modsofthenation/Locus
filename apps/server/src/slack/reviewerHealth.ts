@@ -15,6 +15,7 @@ import {
   slackClientReady,
   slackFixLoopHealth,
   slackReviewerHealthStatus,
+  slackReviewerPausedUntil,
   slackReviewerNeededScopes,
   slackReviewAnalyzersOn,
   type AiProvider,
@@ -411,6 +412,29 @@ function modelChecks(reviewer: SlackReviewer, deps: SlackReviewerHealthDeps): Ch
   return out;
 }
 
+/** Paused from Slack (`@Locus pause`): new posts and `autoReview` PRs aren't reviewed. */
+function pausedChecks(reviewer: SlackReviewer, deps: SlackReviewerHealthDeps): Check[] {
+  const until = slackReviewerPausedUntil(reviewer, deps.now());
+  if (until === undefined) return [];
+  return [
+    check(
+      "paused",
+      "warn",
+      "Paused",
+      `Paused until ${new Date(until)
+        .toISOString()
+        .replace(/:\d\d\.\d{3}Z$/, " UTC")
+        .replace(
+          "T",
+          " ",
+        )}: PR links posted in the channel and new PRs from autoReview aren't reviewed. Watched review threads still work.`,
+      reviewer.slackCommands === "off"
+        ? "Choose Resume on the reviewer card."
+        : "Say `@Locus resume` in the channel, or choose Resume on the reviewer card.",
+    ),
+  ];
+}
+
 function policyChecks(reviewer: SlackReviewer, deps: SlackReviewerHealthDeps): Check[] {
   const out: Check[] = [];
   if (reviewer.forgeMode === "verdict") {
@@ -560,6 +584,28 @@ function productionChecks(reviewer: SlackReviewer, deps: SlackReviewerHealthDeps
   ];
 }
 
+/**
+ * A reviewer exported to another machine (`hostedElsewhere`) never runs here, so the two copies
+ * can't double-post. Warn so nobody mistakes the quiet copy for a broken one.
+ */
+export function hostedElsewhereChecks(reviewer: SlackReviewer): Check[] {
+  const mark = reviewer.hostedElsewhere;
+  if (!mark) return [];
+  const since = mark.at ? ` since ${mark.at.slice(0, 10)}` : "";
+  const detail = reviewer.enabled
+    ? `Turned on here, but it was moved to ${mark.host}${since}, so this copy doesn't poll or post. Two copies would post every review twice.`
+    : `Moved to ${mark.host}${since}. This copy doesn't poll or post, so the two can't double-post.`;
+  return [
+    check(
+      "hosted-elsewhere",
+      "warn",
+      "Runs on another machine",
+      detail,
+      `To run it here again, stop it on ${mark.host}, then run \`locus reviewers import <file>\` on this machine with the file you exported.`,
+    ),
+  ];
+}
+
 /** Run every check for `reviewer`. */
 export async function runSlackReviewerHealth(
   reviewer: SlackReviewer,
@@ -571,10 +617,12 @@ export async function runSlackReviewerHealth(
       ? await deps.slackProbe(reviewer.channelId).catch(() => undefined)
       : undefined;
   const checks = [
+    ...hostedElsewhereChecks(reviewer),
     ...slackChecks(reviewer, deps, probe),
     ...(await forgeChecks(reviewer, deps)),
     ...modelChecks(reviewer, deps),
     ...(await analyzerChecks(reviewer, deps)),
+    ...pausedChecks(reviewer, deps),
     ...policyChecks(reviewer, deps),
     ...(await accuracyWatchChecks(reviewer, deps)),
     ...productionChecks(reviewer, deps),

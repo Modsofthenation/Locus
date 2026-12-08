@@ -1,11 +1,13 @@
 /** Reviews → Reviewers → a reviewer → Slack preview and Status messages. */
 import {
   DEFAULT_SLACK_REVIEWER_STATUS,
+  formatSlackReviewerMessage,
   renderSlackReviewerStatus,
   type SlackReviewer,
   type SlackReviewerStatusTemplates,
   type SlackReviewOutcome,
 } from "@locus/shared";
+import { APP_VERSION } from "@/lib/appInfo";
 import {
   SLACK_PREVIEW_PR,
   SlackReviewerPreview,
@@ -70,6 +72,7 @@ export function SlackReviewerStatusSection(props: {
           value={reviewer.status[key]}
           model={sampleModel}
           cloneRepo={reviewer.cloneRepo}
+          includeLocusVersion={reviewer.includeLocusVersion}
           onChange={(value) =>
             onPatch((row) => ({ ...row, status: { ...row.status, [key]: value } }))
           }
@@ -84,6 +87,7 @@ function StatusTemplateField(props: {
   value: string;
   model: { model: string; provider: string };
   cloneRepo?: boolean;
+  includeLocusVersion: boolean;
   onChange: (value: string) => void;
 }) {
   const fallback = DEFAULT_SLACK_REVIEWER_STATUS[props.name];
@@ -126,7 +130,11 @@ function StatusTemplateField(props: {
       <div
         className="slack-md pr-md slack-reviewer-template-preview"
         data-testid={`slack-reviewer-status-preview-${props.name}`}
-        dangerouslySetInnerHTML={{ __html: slackPreviewHtml(text) }}
+        dangerouslySetInnerHTML={{
+          __html: slackPreviewHtml(
+            formatSlackReviewerMessage(text, props.includeLocusVersion, APP_VERSION),
+          ),
+        }}
       />
     </div>
   );

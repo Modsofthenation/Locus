@@ -45,6 +45,7 @@ import {
 import type { ControlPlane } from "./core/controlPlane.js";
 import { JsonStore } from "./core/store.js";
 import { applyPendingRestore } from "./core/backup.js";
+import { seedEnvSecrets } from "./core/envSecrets.js";
 import { persistCursorCliModels } from "./integrations/cursorCliCatalog.js";
 import { setPythonInterpreterOverride } from "./workspace/workspacePython.js";
 import { BrainService } from "./brain/brain.js";
@@ -84,6 +85,8 @@ if (restored.applied) {
 }
 const store = new JsonStore(dataDir);
 await store.init();
+// Headless installs pass Slack / forge / provider secrets as LOCUS_* variables (core/envSecrets.ts).
+await seedEnvSecrets(store);
 const config = await store.loadConfig();
 await syncChromeExtensionFiles(dataDir, {
   resourcesPath: electronResourcesPath(),

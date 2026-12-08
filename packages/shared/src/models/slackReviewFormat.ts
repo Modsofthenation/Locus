@@ -17,6 +17,15 @@ import type { SlackReviewerForgeMode, SlackReviewSeverity } from "./slackReviewe
 import type { SlackPriorFinding } from "./slackReviewPrompt.js";
 import type { SlackReviewOutcome } from "./slackReviewRequests.js";
 
+/** Append the Locus version as a Slack message footer when enabled. */
+export function formatSlackReviewerMessage(
+  text: string,
+  includeVersion: boolean,
+  version: string,
+): string {
+  return includeVersion ? `${text}\n\n_Locus v${version}_` : text;
+}
+
 /**
  * "Resolved 2 of 3 earlier findings. " for the `{progress}` placeholder, or "" on a first review.
  * Earlier findings the model did not mention count as open: unconfirmed is not fixed.

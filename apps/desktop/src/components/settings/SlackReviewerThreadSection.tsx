@@ -194,6 +194,8 @@ const MENTION_OUTCOME: Record<SlackMentionOutcome, string> = {
   limit: "Answer limit",
   "not-allowed": "Not allowed",
   stopped: "Post closed",
+  paused: "Paused",
+  settings: "Settings command",
 };
 
 /** Messages that tagged this reviewer and what it did with each, newest first. */

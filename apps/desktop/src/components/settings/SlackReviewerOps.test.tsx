@@ -5,6 +5,7 @@ import { parseSlackReviewer, type SlackReviewer } from "@locus/shared";
 
 const apiMock = vi.hoisted(() => ({
   slackReviewerSendDigest: vi.fn(),
+  slackReviewerSendImpact: vi.fn(),
   slackReviewerHealth: vi.fn(),
 }));
 vi.mock("@/lib/api", () => ({ api: apiMock }));
@@ -103,6 +104,50 @@ describe("reviewer ops in the card", () => {
     await act(async () => send.click());
     expect(q(host, '[data-testid="slack-reviewer-digest-result"]').textContent).toBe(
       "No open PRs to list",
+    );
+  });
+
+  it("edits the weekly impact post and sends it now", async () => {
+    let reviewer: SlackReviewer = parseSlackReviewer({ id: "r1", channelId: "C1" })!;
+    const persist = vi.fn(async () => true);
+    apiMock.slackReviewerSendImpact
+      .mockResolvedValueOnce({ posted: true, ts: "1.0", reviews: 12 })
+      .mockResolvedValueOnce({
+        posted: false,
+        reviews: 0,
+        reason: "No reviews in the last 7 days",
+      });
+    const render = () =>
+      root.render(
+        <SlackReviewerDigestFields
+          reviewer={reviewer}
+          onPatch={(patch) => {
+            reviewer = typeof patch === "function" ? patch(reviewer) : { ...reviewer, ...patch };
+            render();
+          }}
+          onPersist={persist}
+        />,
+      );
+    await act(async () => render());
+    expect(host.querySelector("#reviewer-impact-time")).toBeNull();
+    await act(async () =>
+      q<HTMLInputElement>(host, '[data-testid="slack-reviewer-impact-on-r1"]').click(),
+    );
+    expect(reviewer.impactReport.enabled).toBe(true);
+    const time = q<HTMLInputElement>(host, "#reviewer-impact-time");
+    expect(time.value).toBe("16:00");
+    expect(q(host, '[data-testid="slack-reviewer-impact-day-r1"]').textContent).toContain("Friday");
+
+    const send = q<HTMLButtonElement>(host, '[data-testid="slack-reviewer-impact-now-r1"]');
+    await act(async () => send.click());
+    expect(persist).toHaveBeenCalled();
+    expect(apiMock.slackReviewerSendImpact).toHaveBeenCalledWith("r1");
+    expect(q(host, '[data-testid="slack-reviewer-impact-result"]').textContent).toBe(
+      "Posted the impact post: 12 reviews this week.",
+    );
+    await act(async () => send.click());
+    expect(q(host, '[data-testid="slack-reviewer-impact-result"]').textContent).toBe(
+      "No reviews in the last 7 days",
     );
   });
 

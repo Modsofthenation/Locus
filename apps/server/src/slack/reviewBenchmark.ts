@@ -13,14 +13,17 @@ import { mkdir, readdir, readFile, rename, rm, unlink, writeFile } from "node:fs
 import { join } from "node:path";
 import {
   compareSlackBenchmarkRuns,
+  estimateSlackReviewPreviewUsd,
   isSlackBenchmarkId,
   isSlackBenchmarkSha,
   parsePullUrl,
+  parseSlackReviewPreviewCount,
   parseSlackBenchmarkExpectedList,
   parseSlackBenchmarkName,
   parseSlackBenchmarkOverride,
   parseSlackBenchmarkTolerance,
   pickSlackBenchmarkHead,
+  resolveUsageRates,
   scoreSlackBenchmarkRun,
   slackBenchmarkExpectedFromBugs,
   slackBenchmarkExpectedFromHistory,
@@ -37,6 +40,7 @@ import {
   SLACK_BENCHMARK_MAX_LATER_COMMITS,
   SLACK_BENCHMARK_MAX_RUNS,
   SLACK_BENCHMARK_MAX_SETS,
+  SLACK_REVIEW_PREVIEW_MAX_REPOS,
   type GitForgeAccount,
   type LocusConfig,
   type ParsedPullUrl,
@@ -51,12 +55,15 @@ import {
   type SlackBenchmarkSet,
   type SlackBenchmarkSetDetail,
   type SlackBenchmarkSetSummary,
+  type SlackReviewPreview,
+  type SlackReviewPreviewEstimate,
+  type SlackReviewPreviewState,
   type SlackReviewRun,
 } from "@locus/shared";
 import type { JsonStore } from "../core/store.js";
 import type { SlackReviewerDeps, SlackReviewerForge } from "./reviewerDeps.js";
 import type { SlackReviewPin } from "./reviewerState.js";
-import { errorText } from "./reviewerHelpers.js";
+import { errorText, pickReviewProvider } from "./reviewerHelpers.js";
 import { readSlackBenchmarkHistory } from "./reviewBenchmarkHistory.js";
 import {
   findSlackBenchmarkLaterBugs,
@@ -84,6 +91,8 @@ export interface SlackReviewBenchmarkHost {
   now(): number;
   /** Base-branch history for `later-bug` findings. Defaults to the forge's `listCommits`. */
   history?: SlackBenchmarkHistory;
+  /** Costs of the reviewer's recent reviews, newest first, for the preview's estimate. */
+  pastReviewUsd?(reviewerId: string): Promise<number[]>;
 }
 
 /** A 4xx for the HTTP layer: bad input, missing set, or a limit. */
@@ -102,6 +111,14 @@ interface ActiveRun {
   stop?: string;
   done: Promise<void>;
 }
+
+interface ActivePreview {
+  preview: SlackReviewPreview;
+  entry: ActiveRun;
+}
+
+/** Merged PRs a preview reads per PR it wants, at most, before giving up on finding more. */
+const PREVIEW_READS_PER_PR = 3;
 
 function shortId(): string {
   return randomBytes(6).toString("hex");
@@ -144,6 +161,8 @@ function parseRepoInput(
 
 export class SlackReviewBenchmarks {
   private readonly active = new Map<string, ActiveRun>();
+  /** Previews in progress, by reviewer id. */
+  private readonly previews = new Map<string, ActivePreview>();
   private readonly locks = new Map<string, Promise<unknown>>();
 
   constructor(private readonly host: SlackReviewBenchmarkHost) {}
@@ -569,7 +588,7 @@ export class SlackReviewBenchmarks {
     config: LocusConfig,
     candidate: { url: string; pr: ParsedPullUrl },
     tolerance: number,
-    opts: { bugsOnly?: boolean; budget?: SlackBenchmarkBugBudget } = {},
+    opts: { bugsOnly?: boolean; budget?: SlackBenchmarkBugBudget; allowEmpty?: boolean } = {},
   ): Promise<SlackBenchmarkCase | string> {
     const { pr } = candidate;
     const account = await this.host.forgeAccount(config, pr);
@@ -578,9 +597,12 @@ export class SlackReviewBenchmarks {
     // Later bugs need the PR's state, merge commit and files, which the review history doesn't
     // carry: read the PR itself only when this forge can list the base branch's commits.
     const history = this.host.history ?? forgeBenchmarkHistory(this.host.forge);
-    const full = history
-      ? await this.host.forge.getPull(account, pr.owner, pr.repo, pr.number).catch(() => undefined)
-      : undefined;
+    const full =
+      history || opts.allowEmpty
+        ? await this.host.forge
+            .getPull(account, pr.owner, pr.repo, pr.number)
+            .catch(() => undefined)
+        : undefined;
     const bugs =
       history && full
         ? await findSlackBenchmarkLaterBugs({
@@ -600,8 +622,9 @@ export class SlackReviewBenchmarks {
     const firstBase = pull.commits[0]?.parents?.[0];
     const fullHead = full?.headSha;
     // No human comments but a later bug: review the merged head, with only the bugs expected.
+    // A preview (`allowEmpty`) reviews it even with nothing expected.
     const pick =
-      typeof picked === "string" && bugs.length && fullHead
+      typeof picked === "string" && (bugs.length || opts.allowEmpty) && fullHead
         ? {
             headSha: fullHead,
             ...(firstBase ? { baseSha: firstBase } : {}),
@@ -656,7 +679,7 @@ export class SlackReviewBenchmarks {
     if (opts.bugsOnly && !laterBugs.length) {
       return "its later fixes changed lines the reviewed head didn't have";
     }
-    if (!expected.length) return "no expected findings";
+    if (!expected.length && !opts.allowEmpty) return "no expected findings";
     return {
       id: shortId(),
       url: candidate.url,
@@ -846,9 +869,251 @@ export class SlackReviewBenchmarks {
     return compareSlackBenchmarkRuns(left, right);
   }
 
-  /** Resolves when every run in progress has finished (tests). */
+  /** Resolves when every run and preview in progress has finished (tests). */
   async idle(): Promise<void> {
-    while (this.active.size) await Promise.all([...this.active.values()].map((row) => row.done));
+    while (this.active.size || this.previews.size) {
+      await Promise.all(
+        [...this.active.values(), ...[...this.previews.values()].map((row) => row.entry)].map(
+          (row) => row.done,
+        ),
+      );
+    }
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // Preview on recent PRs: the reviewer's last few merged PRs as a benchmark run of their own.
+  // Only the latest preview is kept, in `…/<reviewer>/preview.json`; it never shows in Benchmark.
+
+  private previewPath(reviewerId: string): string {
+    return join(this.root, folderName(reviewerId), "preview.json");
+  }
+
+  private async savePreview(preview: SlackReviewPreview): Promise<void> {
+    await this.locked(`preview:${preview.reviewerId}`, () =>
+      this.writeJson(this.previewPath(preview.reviewerId), preview),
+    );
+  }
+
+  /** The latest preview (one left in progress by a restart reads as failed) and the estimate. */
+  async getPreview(reviewerId: string): Promise<SlackReviewPreviewState> {
+    const config = await this.reviewerExists(reviewerId);
+    const live = this.previews.get(reviewerId)?.preview;
+    let preview = live ?? (await this.readJson<SlackReviewPreview>(this.previewPath(reviewerId)));
+    if (preview && !Array.isArray(preview.cases)) preview = undefined;
+    if (preview && !live && (preview.status === "reading" || preview.status === "running")) {
+      const why = "Locus stopped during the preview";
+      preview = {
+        ...preview,
+        status: "failed",
+        reason: why,
+        cases: preview.cases.map((row) =>
+          row.status === "queued" || row.status === "running"
+            ? { ...row, status: "skipped", reason: why }
+            : row,
+        ),
+      };
+    }
+    return { preview: preview ?? null, estimate: await this.previewEstimate(config, reviewerId) };
+  }
+
+  private async previewEstimate(
+    config: LocusConfig,
+    reviewerId: string,
+  ): Promise<SlackReviewPreviewEstimate> {
+    const reviewer = (config.slackReviewers ?? []).find((row) => row.id === reviewerId)!;
+    const pick = pickReviewProvider(config, reviewer);
+    const rates = pick ? resolveUsageRates(pick.provider, pick.model) : undefined;
+    const pastUsd = (await this.host.pastReviewUsd?.(reviewerId).catch(() => [])) ?? [];
+    return estimateSlackReviewPreviewUsd({ reviewer, ...(rates ? { rates } : {}), pastUsd });
+  }
+
+  /**
+   * Start a preview: the newest `count` (default 5, at most 10) merged PRs across `repos` (at most
+   * 3), each reviewed as a pinned dry run on the reviewer's saved settings, at the commit people
+   * first reviewed (or the merged head), and scored against their comments, later fixes and later
+   * bugs. Nothing is posted or recorded; spend goes to the daily ledger. `maxUsd` stops starting
+   * reviews once the preview's estimated spend reaches it. One preview per reviewer at a time.
+   * Returns at once; poll `getPreview`.
+   */
+  async startPreview(
+    reviewerId: string,
+    input: { repos?: unknown; count?: unknown; maxUsd?: unknown } = {},
+  ): Promise<SlackReviewPreview> {
+    const config = await this.reviewerExists(reviewerId);
+    const reviewer = (config.slackReviewers ?? []).find((row) => row.id === reviewerId)!;
+    if (this.previews.has(reviewerId))
+      throw new SlackBenchmarkError("A preview is already running", 409);
+    const raw = Array.isArray(input.repos)
+      ? input.repos
+      : typeof input.repos === "string"
+        ? [input.repos]
+        : [];
+    const repoTexts = [
+      ...new Set(
+        raw.filter((row): row is string => typeof row === "string").map((row) => row.trim()),
+      ),
+    ].filter(Boolean);
+    if (!repoTexts.length) throw new SlackBenchmarkError("Pick a repo to preview");
+    if (repoTexts.length > SLACK_REVIEW_PREVIEW_MAX_REPOS)
+      throw new SlackBenchmarkError(`At most ${SLACK_REVIEW_PREVIEW_MAX_REPOS} repos at once`);
+    const repos = repoTexts.map((text) => {
+      const repo = parseRepoInput(text);
+      if (!repo) throw new SlackBenchmarkError(`${text}: use owner/repo or the repo's URL`);
+      return repo;
+    });
+    if (!this.host.forge.listPulls)
+      throw new SlackBenchmarkError("This forge can't list pull requests");
+    const maxRaw =
+      input.maxUsd === undefined || input.maxUsd === null || input.maxUsd === ""
+        ? undefined
+        : Number(input.maxUsd);
+    if (maxRaw !== undefined && (!Number.isFinite(maxRaw) || maxRaw <= 0 || maxRaw > 1_000)) {
+      throw new SlackBenchmarkError("maxUsd must be a number above 0, at most 1000");
+    }
+    const capped = await this.dailyCapReached();
+    if (capped) throw new SlackBenchmarkError(capped, 409);
+    const preview: SlackReviewPreview = {
+      id: randomUUID(),
+      reviewerId,
+      status: "reading",
+      repos: repos.map((row) => `${row.owner}/${row.repo}`),
+      count: parseSlackReviewPreviewCount(input.count),
+      ...(maxRaw !== undefined ? { maxUsd: maxRaw } : {}),
+      tolerance: parseSlackBenchmarkTolerance(undefined),
+      startedAt: this.stamp(),
+      skipped: [],
+      cases: [],
+    };
+    const run: SlackBenchmarkRun = {
+      id: preview.id,
+      setId: "preview",
+      reviewerId,
+      setName: "Preview",
+      status: "running",
+      startedAt: preview.startedAt,
+      tolerance: preview.tolerance,
+      ...(maxRaw !== undefined ? { maxUsd: maxRaw } : {}),
+      // The same rows: the run fills in the preview's cases as it goes.
+      cases: preview.cases,
+    };
+    // Registered before the first await, so a second start is refused.
+    const entry: ActiveRun = { run, cancelled: false, done: Promise.resolve() };
+    this.previews.set(reviewerId, { preview, entry });
+    const limit = Math.min(4, Math.max(1, reviewer.maxConcurrentReviews || 1));
+    entry.done = (async () => {
+      await this.savePreview(preview);
+      const set = await this.readPreviewPulls(config, preview, repos, entry);
+      if (entry.cancelled) {
+        preview.status = "cancelled";
+        preview.finishedAt = this.stamp();
+        await this.savePreview(preview);
+        return;
+      }
+      if (!set.cases.length) {
+        preview.status = "failed";
+        preview.reason = "No merged pull requests could be reviewed";
+        preview.finishedAt = this.stamp();
+        await this.savePreview(preview);
+        return;
+      }
+      preview.status = "running";
+      await this.savePreview(preview);
+      await this.execute(entry, set, limit, () => this.savePreview(preview));
+      preview.status = run.status;
+      if (run.reason) preview.reason = run.reason;
+      if (run.finishedAt) preview.finishedAt = run.finishedAt;
+      await this.savePreview(preview);
+    })()
+      .catch(async (err: unknown) => {
+        preview.status = "failed";
+        preview.reason = errorText(err);
+        preview.finishedAt = this.stamp();
+        await this.savePreview(preview).catch(() => undefined);
+      })
+      .finally(() => {
+        this.previews.delete(reviewerId);
+      });
+    return preview;
+  }
+
+  /** Stop the preview: no more PRs are read or reviewed; reviews already running finish. */
+  async cancelPreview(reviewerId: string): Promise<SlackReviewPreview | null> {
+    await this.reviewerExists(reviewerId);
+    const live = this.previews.get(reviewerId);
+    if (live) {
+      live.entry.cancelled = true;
+      return live.preview;
+    }
+    return (await this.getPreview(reviewerId)).preview;
+  }
+
+  /**
+   * Read the newest merged PRs of `repos` into the preview's cases, queued, until it has `count`.
+   * A PR that can't be a case (no diff, an unsupported forge) is skipped with why; at most 3 reads
+   * per PR wanted.
+   */
+  private async readPreviewPulls(
+    config: LocusConfig,
+    preview: SlackReviewPreview,
+    repos: Array<Pick<ParsedPullUrl, "host" | "owner" | "repo" | "repoUrl">>,
+    entry: ActiveRun,
+  ): Promise<{ cases: SlackBenchmarkCase[] }> {
+    const listPulls = this.host.forge.listPulls!;
+    const listed: Array<{ url: string; pr: ParsedPullUrl; at: string }> = [];
+    for (const repo of repos) {
+      if (entry.cancelled) break;
+      try {
+        const account = await this.host.forgeAccount(config, repo);
+        const rows = await listPulls.call(this.host.forge, account, repo.owner, repo.repo, "all");
+        for (const row of rows) {
+          if (row.state !== "merged") continue;
+          const url = row.url || `${repo.repoUrl}/pull/${row.number}`;
+          const pr = parsePullUrl(url);
+          if (pr) listed.push({ url, pr, at: row.updatedAt ?? "" });
+        }
+      } catch (err) {
+        preview.skipped.push({
+          url: repo.repoUrl,
+          reason: `couldn't list pull requests (${errorText(err)})`,
+        });
+      }
+    }
+    if (!listed.length && !preview.skipped.length) {
+      preview.skipped.push({ url: "", reason: "no merged pull requests listed" });
+    }
+    listed.sort((a, b) => b.at.localeCompare(a.at));
+    const cases: SlackBenchmarkCase[] = [];
+    const budget: SlackBenchmarkBugBudget = { diffs: SLACK_BENCHMARK_MAX_BUG_DIFFS_PER_BUILD };
+    let reads = 0;
+    for (const candidate of listed) {
+      if (entry.cancelled || cases.length >= preview.count) break;
+      if (reads >= preview.count * PREVIEW_READS_PER_PR) break;
+      reads += 1;
+      try {
+        const made = await this.caseFromPull(config, candidate, preview.tolerance, {
+          budget,
+          allowEmpty: true,
+        });
+        if (typeof made === "string") {
+          preview.skipped.push({ url: candidate.url, reason: made });
+          continue;
+        }
+        cases.push(made);
+        preview.cases.push({
+          caseId: made.id,
+          pr: made.pr,
+          url: made.url,
+          ...(made.title ? { title: made.title } : {}),
+          headSha: made.headSha,
+          expected: structuredClone(made.expected),
+          status: "queued",
+        });
+        await this.savePreview(preview).catch(() => undefined);
+      } catch (err) {
+        preview.skipped.push({ url: candidate.url, reason: errorText(err) });
+      }
+    }
+    return { cases };
   }
 
   private async pruneRuns(reviewerId: string, setId: string, keep: string): Promise<void> {
@@ -888,7 +1153,12 @@ export class SlackReviewBenchmarks {
     return undefined;
   }
 
-  private async execute(entry: ActiveRun, set: SlackBenchmarkSet, limit: number): Promise<void> {
+  private async execute(
+    entry: ActiveRun,
+    set: Pick<SlackBenchmarkSet, "cases">,
+    limit: number,
+    save: (run: SlackBenchmarkRun) => Promise<void> = (run) => this.saveRun(run),
+  ): Promise<void> {
     const run = entry.run;
     const byId = new Map(set.cases.map((row) => [row.id, row]));
     let next = 0;
@@ -908,7 +1178,7 @@ export class SlackReviewBenchmarks {
         if (entry.cancelled) return;
         const source = byId.get(row.caseId)!;
         row.status = "running";
-        await this.saveRun(run).catch(() => undefined);
+        await save(run).catch(() => undefined);
         const started = this.host.now();
         try {
           const result = await this.host.review(
@@ -924,7 +1194,7 @@ export class SlackReviewBenchmarks {
           row.reason = errorText(err);
         }
         row.elapsedMs = this.host.now() - started;
-        await this.saveRun(run).catch(() => undefined);
+        await save(run).catch(() => undefined);
       }
     };
     await Promise.all(Array.from({ length: Math.min(limit, run.cases.length) }, worker));
@@ -938,7 +1208,7 @@ export class SlackReviewBenchmarks {
     run.status = entry.cancelled ? "cancelled" : entry.stop ? "stopped" : "done";
     if (entry.stop && !entry.cancelled) run.reason = entry.stop;
     run.finishedAt = this.stamp();
-    await this.saveRun(run);
+    await save(run);
   }
 }
 

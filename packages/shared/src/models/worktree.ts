@@ -60,6 +60,10 @@ export interface WorkerBoardRow {
   verdict?: { verdict: "PASS" | "FAIL"; risk: "low" | "high"; reasons: string[] };
   /** Estimated spend for this agent's turns. */
   usd?: number;
+  /** How long the attempt has worked: first message to last, or to now while running. */
+  durationMs?: number;
+  /** This provider + model's record in earlier races on the same checkout. */
+  pickRecord?: { wins: number; races: number };
 }
 
 export interface WorkerConnectionStatus {

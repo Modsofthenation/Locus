@@ -83,7 +83,7 @@ vi.mock("@/lib/api", () => ({
     rotateChromeExtension: vi.fn(),
     checkUpdates: vi.fn(async () => ({
       status: "unavailable",
-      current: "0.33.0",
+      current: "0.34.0",
       message: "No GitHub release found yet. Check for updates works after a v* tag is published.",
     })),
     refreshCursorCli: vi.fn(async () => ({ changed: false, models: [] })),
@@ -389,6 +389,7 @@ describe("Settings", () => {
     expect(buttons.map((el) => el.querySelector(".settings-nav-label")?.textContent)).toEqual([
       "Appearance",
       "Notifications",
+      "Labs",
       "Providers",
       "MCP",
       "Skills",

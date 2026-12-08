@@ -953,6 +953,15 @@ export function registerSessionRoutes(
     }
   });
 
+  /** Models that won earlier races on this agent's checkout, best record first. */
+  app.get("/api/sessions/:id/workers/picks", async (c) => {
+    try {
+      return c.json(await opts.sessions.workerPickSuggestions(c.req.param("id")));
+    } catch (err) {
+      return errorJson(c, err);
+    }
+  });
+
   /** Order the group's attempts best-first (model judge, or a heuristic when none is set up). */
   app.post("/api/sessions/:id/workers/rank", async (c) => {
     try {

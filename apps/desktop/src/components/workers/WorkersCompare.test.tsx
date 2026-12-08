@@ -1,7 +1,12 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AgentSession, LocusConfig, WorkerBoardRow } from "@locus/shared";
+import {
+  SAMPLE_RACE_TITLE,
+  type AgentSession,
+  type LocusConfig,
+  type WorkerBoardRow,
+} from "@locus/shared";
 import { WorkersBoard } from "./WorkersBoard";
 import { api } from "@/lib/api";
 import { askConfirm } from "@/lib/dialog";
@@ -15,6 +20,7 @@ vi.mock("@/lib/api", () => ({
     discardWorker: vi.fn(async () => ({ ok: true })),
     rankWorkers: vi.fn(),
     chat: vi.fn(async () => ({})),
+    firstRun: vi.fn(async () => ({ totalMs: 150_000, targetMs: 180_000 })),
   },
 }));
 vi.mock("@/lib/dialog", () => ({ askConfirm: vi.fn(async () => true) }));
@@ -83,16 +89,16 @@ describe("WorkersBoard compare view", () => {
     vi.clearAllMocks();
   });
 
-  async function render() {
+  async function render(top: AgentSession = parent) {
     await act(async () => {
       root.render(
         <Store.Provider
           value={{
-            state: { ...initialState, config, sessions: [parent], selectedId: "p" },
+            state: { ...initialState, config, sessions: [top], selectedId: "p" },
             dispatch: (action) => actions.push(action),
           }}
         >
-          <WorkersBoard session={parent} initialView="compare" onClose={vi.fn()} />
+          <WorkersBoard session={top} initialView="compare" onClose={vi.fn()} />
         </Store.Provider>,
       );
     });
@@ -142,6 +148,54 @@ describe("WorkersBoard compare view", () => {
     expect(vi.mocked(api.discardWorker).mock.calls.map((c) => c[0])).toEqual(["w2", "w3"]);
     expect(actions).toContainEqual({ type: "deleted", id: "w2" });
     expect(actions).toContainEqual({ type: "deleted", id: "w3" });
+  });
+
+  it("offers a pull request carrying the comparison after a pick", async () => {
+    vi.mocked(api.mergeWorker).mockResolvedValue(parent);
+    vi.mocked(askConfirm).mockResolvedValueOnce(false);
+    await render();
+    await act(async () => button(col("1"), "Pick this one").click());
+    const banner = document.querySelector('[data-testid="workers-picked"]') as HTMLElement;
+    expect(banner.textContent).toContain("Merged attempt 1");
+    await act(async () => button(banner, "Open pull request").click());
+    const [id, prompt] = vi.mocked(api.chat).mock.calls.at(-1)! as unknown as [string, string];
+    expect(id).toBe("p");
+    expect(prompt).toContain("Parallel attempts");
+    expect(prompt).toContain("| 1 (picked) | Claude Code · opus | Tests pass |");
+    expect(prompt).toContain("| 2 | Codex CLI · gpt | Tests fail |");
+    expect(banner.textContent).toContain("Asked the agent to open a pull request");
+  });
+
+  it("shows the first-run time after picking a sample attempt", async () => {
+    vi.mocked(api.mergeWorker).mockResolvedValue(parent);
+    vi.mocked(askConfirm).mockResolvedValueOnce(false);
+    await render({ ...parent, title: SAMPLE_RACE_TITLE });
+    await act(async () => button(col("1"), "Pick this one").click());
+    expect(document.querySelector('[data-testid="first-run-time"]')?.textContent).toBe(
+      "First run to merged fix: 2m 30s (target under 3m 0s).",
+    );
+  });
+
+  it("shows time and past record, and ranks once every attempt has stopped", async () => {
+    vi.mocked(api.workerBoard).mockResolvedValue([
+      row("w1", { durationMs: 200_000, pickRecord: { wins: 3, races: 4 } }),
+      row("w2", { durationMs: 45_000 }),
+    ]);
+    vi.mocked(api.rankWorkers).mockResolvedValue({
+      source: "heuristic",
+      entries: [
+        { id: "w2", rank: 1, reason: "Tests pass" },
+        { id: "w1", rank: 2, reason: "No tests run" },
+      ],
+    });
+    vi.mocked(api.rankWorkers).mockClear();
+    await render();
+    expect(col("1")!.textContent).toContain("3m 20s");
+    expect(col("1")!.textContent).toContain("Won 3 of 4 races here");
+    expect(col("2")!.textContent).toContain("45s");
+    expect(col("2")!.textContent).not.toContain("Record");
+    expect(api.rankWorkers).toHaveBeenCalledTimes(1);
+    expect(col("2")!.textContent).toContain("#1");
   });
 
   it("keeps the others when discard is declined", async () => {

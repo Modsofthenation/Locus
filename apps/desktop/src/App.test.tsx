@@ -49,7 +49,7 @@ vi.mock("@/lib/api", () => ({
       connected: false,
       tabs: [],
     })),
-    checkUpdates: vi.fn(async () => ({ status: "unavailable", current: "0.33.0" })),
+    checkUpdates: vi.fn(async () => ({ status: "unavailable", current: "0.34.0" })),
     workersStatus: vi.fn(async () => []),
     tailscale: vi.fn(async () => ({
       installed: false,
@@ -314,7 +314,7 @@ describe("App mobile shell", () => {
   it("keeps the workspace skip target on Docker and Settings", async () => {
     setUiShell("desktop");
     saveInterfaceMode("full");
-    vi.mocked(api.config).mockResolvedValue(config);
+    vi.mocked(api.config).mockResolvedValue({ ...config, labs: true }); // Docker is a Labs area
     vi.mocked(api.sessions).mockResolvedValue([session]);
     host = document.createElement("div");
     document.body.appendChild(host);

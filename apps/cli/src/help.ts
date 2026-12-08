@@ -89,6 +89,7 @@ Codebase:
 
 Slack:
   locus slack status|login|logout|channels|history|replies|send|react|gif|ask|star|unstar
+  locus reviewers list|health|export|import
 
 Grafana:
   locus grafana status|dashboards|get|query
@@ -270,6 +271,17 @@ open, you do not need to start a second server — point the CLI at it with
 
 Existing Slack apps need docs/slack-app-manifest.yaml, a reinstall, and Sign in
 again before --as bot works.`,
+  reviewers: `Slack PR reviewers. Move them between machines (docs/slack-reviewer-hosting.md).
+
+  locus reviewers list
+  locus reviewers health [name|id …]
+      The setup health check. Exit 1 when a check fails.
+  locus reviewers export [name|id …] [--out file] [--to host] [--keep-running]
+      Writes the reviewers (all by default) with no secrets, lists the variables to set on
+      the other machine, and stops them here so the two machines can't double-post.
+      --keep-running leaves them running here (a backup).
+  locus reviewers import <file>
+      Adds or replaces reviewers by id. Imported reviewers run on this machine.`,
   grafana: `Grafana explorer. Uses the vaulted Settings → Integrations token.
 
   locus grafana status

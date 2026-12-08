@@ -12,6 +12,7 @@ Operator guides for running Locus. Screenshots used by the README gallery are in
 | [../SECURITY.md](../SECURITY.md) | Threat model, vault, jail, vulnerability reporting |
 | [architecture.md](architecture.md) | Control plane, repo layout, where code lives |
 | [product-focus.md](product-focus.md) | Proposal: what Locus is best at, core vs Labs, measured targets |
+| [labs.md](labs.md) | Labs areas (Design, Games, Assets, Android, IDE, Board, Grafana, Docker, Phone, Swarm) and Settings → Labs |
 | [../CONTEXT.md](../CONTEXT.md) | Domain vocabulary (Agent, Guest, Forge, Turn) |
 | [../CONTRIBUTING.md](../CONTRIBUTING.md) | Setup, checks, PR expectations |
 
@@ -31,7 +32,9 @@ Operator guides for running Locus. Screenshots used by the README gallery are in
 | [ci.md](ci.md) | `locus ci run`, GitHub Action, telemetry, audit, budgets |
 | [ci-fix-loop.md](ci-fix-loop.md) | CI failure logs, Fix with agent, risk-gated merge |
 | [slack.md](slack.md) | Local Slack client and Ask Locus |
-| [slack-pr-reviewer.md](slack-pr-reviewer.md) | Review every PR link posted in a Slack channel, with progress in the thread |
+| [slack-reviewer-quickstart.md](slack-reviewer-quickstart.md) | Set up a Slack PR reviewer in 5 minutes |
+| [slack-pr-reviewer.md](slack-pr-reviewer.md) | Slack PR reviewer reference: every setting, check and endpoint |
+| [slack-reviewer-hosting.md](slack-reviewer-hosting.md) | Run your team's reviewer on a server, headless and always on |
 | [phone.md](phone.md) | LAN pairing, Android app, phone shell |
 | [android-builder.md](android-builder.md) | Native Android app workspace, emulator canvas, Gradle tests and APK builds |
 | [chrome-extension.md](chrome-extension.md) | Host Use my Chrome (unpacked MV3 extension) |

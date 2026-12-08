@@ -1,12 +1,12 @@
 import { withRiskConfirm } from "@/lib/riskGate";
-import type { AgentSession, WorkerBoardRow } from "@locus/shared";
-import { compareGroup } from "@locus/shared";
+import type { AgentSession, FirstRunReport, WorkerBoardRow } from "@locus/shared";
+import { compareGroup, formatAttemptDuration, isSampleSession } from "@locus/shared";
 import { useCallback, useEffect, useState } from "react";
 import { Modal } from "@/components/layout/Modal";
 import { api } from "@/lib/api";
 import { askConfirm } from "@/lib/dialog";
 import { sessionNeedsYou } from "@/lib/mobileShell";
-import { discardOthersTitle, otherAttempts } from "@/lib/workerCompare";
+import { discardOthersTitle, mergedPullRequestPrompt, otherAttempts } from "@/lib/workerCompare";
 import { useStore } from "@/state/store";
 import { DiffBlock } from "./WorkerDiff";
 import { WorkersCompare } from "./WorkersCompare";
@@ -48,6 +48,10 @@ export function WorkersBoard({
   const [busy, setBusy] = useState<string | null>(null);
   const [diffs, setDiffs] = useState<Record<string, string>>({});
   const [open, setOpen] = useState<string | null>(null);
+  /** The attempt just picked, with the race it won; offers a PR carrying the comparison. */
+  const [picked, setPicked] = useState<{ row: WorkerBoardRow; all: WorkerBoardRow[] } | null>(null);
+  const [prAsked, setPrAsked] = useState(false);
+  const [firstRun, setFirstRun] = useState<FirstRunReport | null>(null);
 
   const refresh = useCallback(async () => {
     try {
@@ -114,6 +118,14 @@ export function WorkersBoard({
   /** Merge one attempt, then offer to discard the rest in one confirm. */
   async function pick(row: WorkerBoardRow, all: WorkerBoardRow[]) {
     if (!(await merge(row))) return;
+    setPicked({ row, all });
+    setPrAsked(false);
+    if (isSampleSession(state.sessions.find((s) => s.id === parentId) ?? session)) {
+      void api
+        .firstRun()
+        .then(setFirstRun)
+        .catch(() => undefined);
+    }
     const others = otherAttempts(all, row.id);
     if (!others.length) return;
     const ok = await askConfirm({
@@ -175,6 +187,39 @@ export function WorkersBoard({
           : `Each agent works on its own branch${list.some((row) => row.worktreePath) ? " in a separate git worktree" : ""}. Merge the one you want into the base checkout, open a PR from it, or discard the rest.`}
       </p>
       {error ? <p className="scrim-note is-danger">{error}</p> : null}
+      {picked ? (
+        <div className="workers-compare-bar" role="status" data-testid="workers-picked">
+          <span className="hint">
+            {prAsked
+              ? `Asked the agent to open a pull request for attempt ${picked.row.role}.`
+              : `Merged attempt ${picked.row.role}. Open a pull request with this comparison in its description?`}
+          </span>
+          {firstRun?.totalMs !== undefined ? (
+            <span className="hint" data-testid="first-run-time">
+              First run to merged fix: {formatAttemptDuration(firstRun.totalMs)} (target under{" "}
+              {formatAttemptDuration(firstRun.targetMs)}).
+            </span>
+          ) : null}
+          {prAsked ? null : (
+            <button
+              type="button"
+              className="btn small primary"
+              disabled={Boolean(busy)}
+              onClick={() =>
+                void act(parentId, "Open PR", async () => {
+                  await api.chat(
+                    parentId,
+                    mergedPullRequestPrompt(picked.row, picked.all, providerName),
+                  );
+                  setPrAsked(true);
+                })
+              }
+            >
+              {busy === `${parentId}:Open PR` ? "Asking…" : "Open pull request"}
+            </button>
+          )}
+        </div>
+      ) : null}
       {rows === null ? <p className="hint">Loading…</p> : null}
       {view === "compare" ? (
         <WorkersCompare

@@ -7,6 +7,8 @@ import {
   extractPullUrls,
   slackMentionsReviewer,
   slackPostStopped,
+  slackReviewerPausedUntil,
+  slackReviewerRepoAllowed,
   slackReviewerRequesterAllowed,
   type LocusConfig,
   type SlackReviewer,
@@ -16,6 +18,7 @@ import { autoReviewPostTs, reviewerStateFor, type StateFile } from "./reviewerSt
 import { canonicalPullUrl, isReviewablePost, reviewerMentionIds } from "./reviewerHelpers.js";
 import { handleChannelMention, recordMention } from "./reviewerMentions.js";
 import { requestOptionsFor } from "./reviewerRepoContext.js";
+import { handleReviewerCommand, pausedReply } from "./reviewerCommands.js";
 
 /**
  * Read the channel since the reviewer's cursor and queue a review for each PR link in a new post.
@@ -40,11 +43,24 @@ export async function scanChannel(
   if (!newest) return false;
   const autoPosts = autoReviewPostTs(rs);
   const mentionIds = reviewer.reviewOnMention ? reviewerMentionIds(config, reviewer) : [];
+  // Read even with `slackCommands` off: `help` always answers (the handler skips the rest).
+  const commandIds = reviewerMentionIds(config, reviewer);
   for (const message of rows) {
     if (Number(message.ts) <= Number(rs.cursor)) continue;
     if (!isReviewablePost(message)) continue;
     // The reviewer's own "New PR" post: its review is already queued.
     if (ctx.ownPosts.has(message.ts) || autoPosts.has(message.ts)) continue;
+    // "@Locus quieter", "@Locus pause for 2h": a settings command, never a review request.
+    if (
+      commandIds.length &&
+      (await handleReviewerCommand(ctx, reviewer, rs, {
+        message,
+        replyTs: message.ts,
+        mentionIds: commandIds,
+      }))
+    ) {
+      continue;
+    }
     const tagged = mentionIds.length > 0 && slackMentionsReviewer(message.text, mentionIds);
     const note = (outcome: "not-allowed" | "stopped") => {
       if (tagged) {
@@ -67,6 +83,23 @@ export async function scanChannel(
       continue;
     }
     const pulls = extractPullUrls(message.text);
+    // Paused (`@Locus pause`): say so in the post's thread instead of reviewing. Links to repos
+    // this reviewer doesn't review stay silent, as always.
+    const paused = pulls.some((pr) => slackReviewerRepoAllowed(reviewer, pr))
+      ? slackReviewerPausedUntil(reviewer, ctx.now())
+      : undefined;
+    if (paused !== undefined) {
+      await ctx.postInThread(reviewer, message.ts, pausedReply(reviewer, paused, commandIds));
+      if (tagged) {
+        recordMention(ctx, rs, {
+          channelId: reviewer.channelId,
+          message,
+          mentionIds,
+          outcome: "paused",
+        });
+      }
+      continue;
+    }
     // Tagged: logged, and a post with no PR link gets an answer in its thread.
     if (tagged) {
       await handleChannelMention(ctx, reviewer, rs, message, mentionIds, pulls);

@@ -27,6 +27,22 @@ export interface SlackReviewerStaleNudge {
   maxPerPr: number;
 }
 
+/** The weekly impact post (`impactReport`): what the reviewer did for the team in the last 7 days. */
+export interface SlackReviewerImpactReport {
+  /** Post it once a week. Default false for saved reviewers, true for new ones. */
+  enabled: boolean;
+  /** Day of the week it is due, 0 (Sunday) to 6 (Saturday), local time. Default 5 (Friday). */
+  weekday: number;
+  /** Local time (`HH:MM`) on `weekday` from which the week's post is due. Default 16:00. */
+  time: string;
+}
+
+export const DEFAULT_SLACK_REVIEWER_IMPACT_REPORT: SlackReviewerImpactReport = {
+  enabled: false,
+  weekday: 5,
+  time: "16:00",
+};
+
 export const DEFAULT_SLACK_REVIEWER_DIGEST: SlackReviewerDigest = {
   enabled: false,
   time: "09:00",
@@ -81,6 +97,20 @@ export function parseSlackReviewerDigest(raw: unknown): SlackReviewerDigest {
   };
 }
 
+export function parseSlackReviewerImpactReport(raw: unknown): SlackReviewerImpactReport {
+  const value = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const defaults = DEFAULT_SLACK_REVIEWER_IMPACT_REPORT;
+  const weekday = typeof value.weekday === "string" ? Number(value.weekday) : value.weekday;
+  return {
+    enabled: value.enabled === true,
+    weekday:
+      typeof weekday === "number" && Number.isInteger(weekday) && weekday >= 0 && weekday <= 6
+        ? weekday
+        : defaults.weekday,
+    time: parseSlackDigestTime(value.time) ?? defaults.time,
+  };
+}
+
 export function parseSlackReviewerStaleNudge(raw: unknown): SlackReviewerStaleNudge {
   const value = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
   const defaults = DEFAULT_SLACK_REVIEWER_STALE_NUDGE;
@@ -115,6 +145,43 @@ export function slackDigestDue(
     .split(":")
     .map(Number) as [number, number];
   return now.getHours() * 60 + now.getMinutes() >= hour * 60 + minute;
+}
+
+/**
+ * ISO week of `date` in this computer's local time, `YYYY-Www` (`2026-W49`). Weeks start on
+ * Monday; week 1 holds the year's first Thursday.
+ */
+export function slackIsoWeek(date: Date): string {
+  // Local calendar day, counted in UTC so daylight saving can't shift it.
+  const day = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
+  const weekday = (day.getUTCDay() + 6) % 7;
+  day.setUTCDate(day.getUTCDate() - weekday + 3); // Thursday of this week
+  const year = day.getUTCFullYear();
+  const week = 1 + Math.floor((day.getTime() - Date.UTC(year, 0, 1)) / (7 * 24 * 60 * 60_000));
+  return `${year}-W${String(week).padStart(2, "0")}`;
+}
+
+/**
+ * Whether this week's impact post is due at `now` (local time): enabled, at or after `weekday`
+ * at `time` in the current ISO week (Monday to Sunday), and not posted yet this week (`lastWeek`,
+ * a `slackIsoWeek`). A post missed while Locus was off goes out at the next poll before the week
+ * ends.
+ */
+export function slackImpactReportDue(
+  report: SlackReviewerImpactReport,
+  now: Date,
+  lastWeek: string | undefined,
+): boolean {
+  if (!report.enabled) return false;
+  if (lastWeek === slackIsoWeek(now)) return false;
+  const [hour, minute] = (
+    parseSlackDigestTime(report.time) ?? DEFAULT_SLACK_REVIEWER_IMPACT_REPORT.time
+  )
+    .split(":")
+    .map(Number) as [number, number];
+  const isoDay = (day: number) => (day + 6) % 7;
+  const at = isoDay(now.getDay()) * 1440 + now.getHours() * 60 + now.getMinutes();
+  return at >= isoDay(report.weekday) * 1440 + hour * 60 + minute;
 }
 
 /** Who a PR in the digest is waiting on. */

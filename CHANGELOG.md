@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 0.34.0 — 2026-12-07
+
+Host Slack reviewers on a server, preview them on recent PRs, tune them from Slack, keep Labs off the rail until you want them, and Compare that remembers winners. Settings → About is **0.34.0**.
+
+**Slack reviewers.** Run a reviewer on an always-on server with Docker Compose; export from the desktop so the same reviewer never runs twice. New reviewers start on the low-noise preset. Preview on recent PRs as dry runs, then turn it on. Change settings from Slack (`quieter`, `pause`, `skip`, `undo`). A weekly impact post reports what it caught. `@Locus help` lists what the reviewer understands.
+
+**Desktop.** Settings → Labs keeps Design, Games, Assets, Android, IDE, Board, Grafana and Docker out of More until Labs is on; existing use keeps them. Compare shows how long each attempt has worked and its record on this checkout. Merging files the race; Run in parallel can Race these past winners. After Pick this one, Open pull request pushes the merged result. First-run timing is recorded against a three-minute target.
+
+**Also.** A five-minute Slack reviewer quick start. The README leads with the core loop; Labs detail lives in its own guide.
+
 ## 0.33.0 — 2026-12-06
 
 Race three agents on first run and pick the winner, a live swarm on Home, a café-receipt sample you can see, 16 more crafted themes, and Slack reviewers that scan for secrets, prove findings, and follow fixes through. Settings → About is **0.33.0**.

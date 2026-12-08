@@ -3,8 +3,8 @@ import type { SlackReviewerService } from "../slack/slackReviewer.js";
 import { errorMessage } from "./sessionJson.js";
 
 /**
- * Slack reviewer operations: post the digest now, the setup health check and the accuracy watch. See
- * docs/slack-pr-reviewer.md#digest-and-nudges and #health-check.
+ * Slack reviewer operations: post the digest or the weekly impact post now, the setup health check
+ * and the accuracy watch. See docs/slack-pr-reviewer.md#digest-and-nudges and #health-check.
  */
 export function registerSlackReviewerOpsRoutes(app: Hono, reviewers?: SlackReviewerService): void {
   /** Post the reviewer's digest now. `{ posted, ts?, pulls, text?, reason? }`. */
@@ -12,6 +12,19 @@ export function registerSlackReviewerOpsRoutes(app: Hono, reviewers?: SlackRevie
     if (!reviewers) return c.json({ error: "Slack reviewers are not running" }, 503);
     try {
       return c.json(await reviewers.sendDigestNow(c.req.param("id")));
+    } catch (err) {
+      return c.json({ error: errorMessage(err) }, 400);
+    }
+  });
+
+  /**
+   * Post the reviewer's weekly impact post now; doesn't count as the week's post.
+   * `{ posted, ts?, reviews, text?, reason? }`.
+   */
+  app.post("/api/slack/reviewers/:id/impact", async (c) => {
+    if (!reviewers) return c.json({ error: "Slack reviewers are not running" }, 503);
+    try {
+      return c.json(await reviewers.sendImpactNow(c.req.param("id")));
     } catch (err) {
       return c.json({ error: errorMessage(err) }, 400);
     }

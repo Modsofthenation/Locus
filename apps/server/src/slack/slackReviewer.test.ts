@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import serverPackage from "../../package.json" with { type: "json" };
 import {
   parseSlackReviewers,
   parseSlackReviewerPolling,
@@ -450,6 +451,7 @@ describe("SlackReviewerService", () => {
     expect(h.posts[0]!.text).toContain("`claude-opus-5-5` (Anthropic)");
     expect(h.posts[1]!.text).toContain("Left 1 comment");
     expect(h.posts[1]!.text).toContain("900 cached");
+    expect(h.posts.every((row) => !row.text.includes("Locus v"))).toBe(true);
 
     expect(h.reviews).toHaveLength(1);
     expect(h.reviews[0]!.event).toBe("COMMENT");
@@ -3055,7 +3057,8 @@ describe("triggers beyond a Slack post, and parallel reviews", () => {
   });
 
   it("auto review primes without a backlog, then reviews a new PR under a channel post", async () => {
-    const h = await harness({ autoReview: true, repos: ["acme/api"] });
+    const h = await harness({ autoReview: true, repos: ["acme/api"], includeLocusVersion: true });
+    const footer = `\n\n_Locus v${serverPackage.version}_`;
     h.openPulls = [openPull(1), openPull(2, { draft: true })];
     await prime(h);
     await h.service.idle();
@@ -3067,11 +3070,12 @@ describe("triggers beyond a Slack post, and parallel reviews", () => {
     await h.service.idle();
     expect(h.posts[0]).toMatchObject({ channel: "C1", threadTs: undefined, as: "bot" });
     expect(h.posts[0]!.text).toBe(
-      ":mag: New PR <https://github.com/acme/api/pull/12|acme/api#12> by alice: Add &lt;B&gt;",
+      `:mag: New PR <https://github.com/acme/api/pull/12|acme/api#12> by alice: Add &lt;B&gt;${footer}`,
     );
     expect(h.requests).toHaveLength(1);
     const rootTs = "501.0";
     expect(h.posts.slice(1).every((row) => row.threadTs === rootTs)).toBe(true);
+    expect(h.posts.slice(1).every((row) => row.text.endsWith(footer))).toBe(true);
     expect(h.posts.at(-1)!.text).toContain("Left 1 comment");
     expect(h.reviews).toHaveLength(1);
 
@@ -4536,9 +4540,10 @@ describe("buttons, fix requests and forge reactions", () => {
   }
 
   it("posts the final reply with buttons, keeping the template text", async () => {
-    const h = await reviewedWithButtons();
+    const h = await reviewedWithButtons({ includeLocusVersion: true });
     const last = h.posts.at(-1)!;
     expect(last.text).toContain("1. *major* _bug_ `src/a.ts:2` B is wrong");
+    expect(last.text).toContain(`\n\n_Locus v${serverPackage.version}_`);
     const blocks = last.blocks as Block[];
     expect(blocks[0]).toMatchObject({ type: "section", text: { text: last.text } });
     const ids = blocks.flatMap((row) => row.elements?.map((el) => el.action_id) ?? []);
@@ -5058,6 +5063,40 @@ describe("digest, stale nudges and health", () => {
     const sent = await h.service.sendDigestNow("r1");
     expect(sent).toMatchObject({ posted: true, pulls: 1 });
     await expect(h.service.sendDigestNow("nope")).rejects.toThrow("Choose an enabled reviewer");
+  });
+
+  it("posts the weekly impact post from a poll once a week, never as a request", async () => {
+    const h = await harness({ impactReport: { enabled: true, weekday: 5, time: "16:00" } });
+    let now = WED;
+    h.deps.now = () => now;
+    h.service = new SlackReviewerService(h.store, h.deps);
+    await prime(h);
+    h.history.push(post("101.0", "please look https://github.com/acme/api/pull/7"));
+    await h.service.tick();
+    await h.service.idle();
+    expect(h.requests).toHaveLength(1);
+    expect(h.posts.some((row) => row.text.includes("*Review impact this week*"))).toBe(false);
+
+    // Friday 16:30 local.
+    now = new Date(2026, 11, 4, 16, 30).getTime();
+    h.posts.length = 0;
+    await h.service.tick();
+    await h.service.idle();
+    const impact = h.posts.filter((row) => row.text.includes("*Review impact this week*"));
+    expect(impact).toHaveLength(1);
+    expect(impact[0]).toMatchObject({ channel: "C1", threadTs: undefined });
+    expect(impact[0]!.text).toContain("• 1 review · 1 PR");
+    h.history.push(post("700.0", impact[0]!.text, { userId: "UBOT" }));
+    now += 60_000;
+    await h.service.tick();
+    await h.service.idle();
+    expect(h.requests).toHaveLength(1);
+    expect(h.posts.filter((row) => row.text.includes("*Review impact this week*"))).toHaveLength(1);
+
+    // "Send now" posts again, and doesn't count as the week's post.
+    const sent = await h.service.sendImpactNow("r1");
+    expect(sent).toMatchObject({ posted: true, reviews: 1 });
+    await expect(h.service.sendImpactNow("nope")).rejects.toThrow("Choose an enabled reviewer");
   });
 
   it("nudges a review thread that sat idle, once per afterHours", async () => {

@@ -54,7 +54,7 @@ import {
   type ThreadEntry,
 } from "./reviewerState.js";
 import { dismiss } from "./reviewerThreads.js";
-import { errorText } from "./reviewerHelpers.js";
+import { errorText, reviewerMessage } from "./reviewerHelpers.js";
 import { beginFixLoop } from "./reviewerFixLoop.js";
 
 /** The line a watched thread gets when "stop watching" (or the button) drops it. */
@@ -371,7 +371,7 @@ export async function handleReviewerAction(
   const tell = async (text: string, publicFallback = true) => {
     if (event.respond) {
       try {
-        await event.respond(text);
+        await event.respond(reviewerMessage(reviewer, text));
         return;
       } catch {
         /* fall back to the thread */

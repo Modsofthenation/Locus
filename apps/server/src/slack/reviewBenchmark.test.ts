@@ -5,6 +5,8 @@ import { Hono } from "hono";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   parseSlackReviewers,
+  slackReviewPreviewHeadline,
+  summarizeSlackReviewPreview,
   type AiProvider,
   type DailyBudgetStatus,
   type GitForgeAccount,
@@ -647,5 +649,109 @@ describe("Slack reviewer benchmark", () => {
       "human-comment",
       "later-fix",
     ]);
+  });
+});
+
+describe("Slack reviewer preview on recent PRs", () => {
+  it("reviews the newest merged PRs as dry runs and scores them against later comments", async () => {
+    const h = await harness();
+    // PR 2 has no inline comments: it is reviewed at its merged head with nothing expected.
+    h.compare["ba5e2222...d1d1d1d1"] = [
+      { path: "src/a.ts", status: "modified", patch: patch(10, 5) },
+    ];
+    const before = await h.service.benchmarks.getPreview("r1");
+    expect(before.preview).toBeNull();
+    expect(before.estimate.basis).toBe("price");
+    expect(before.estimate.perPrUsd).toBeGreaterThan(0);
+
+    const started = await h.service.benchmarks.startPreview("r1", { repos: [REPO], count: 5 });
+    expect(started).toMatchObject({ status: "reading", repos: [REPO], count: 5 });
+    await expect(h.service.benchmarks.startPreview("r1", { repos: [REPO] })).rejects.toThrow(
+      /already running/,
+    );
+    await h.service.benchmarks.idle();
+
+    const { preview } = await h.service.benchmarks.getPreview("r1");
+    expect(preview!.status).toBe("done");
+    expect(
+      preview!.cases.map((row) => [
+        row.pr,
+        row.title,
+        row.headSha,
+        row.status,
+        row.expected.length,
+      ]),
+    ).toEqual([
+      ["acme/api#1", "Add parser", "c1c1c1c1", "done", 2],
+      ["acme/api#2", "Docs", "d1d1d1d1", "done", 0],
+    ]);
+    const summary = summarizeSlackReviewPreview(preview!);
+    expect(summary).toMatchObject({ prs: 2, findings: 2, flaggedPrs: 2, matched: 1 });
+    expect(slackReviewPreviewHeadline(summary)).toBe(
+      "Would have flagged 2 issues on 2 PRs; 1 matches things people later commented on or fixed.",
+    );
+    // Nothing posted or recorded, and the preview is not a benchmark set.
+    expect(h.posted).toBe(0);
+    expect(h.slackPosts).toBe(0);
+    expect(h.service.recentRuns()).toEqual([]);
+    expect(await h.service.benchmarks.listSets("r1")).toEqual([]);
+  });
+
+  it("refuses to start at the daily cap, stops at its own limit, and cancels", async () => {
+    const h = await harness();
+    h.compare["ba5e2222...d1d1d1d1"] = h.compare["ba5e1111...c1c1c1c1"]!;
+    h.budget = { ...h.budget, spentUsd: 5, capUsd: 5 };
+    await expect(h.service.benchmarks.startPreview("r1", { repos: [REPO] })).rejects.toThrow(
+      /Daily spend cap/,
+    );
+    h.budget = { ...h.budget, spentUsd: 0 };
+    await expect(h.service.benchmarks.startPreview("r1", { repos: [] })).rejects.toThrow(
+      /Pick a repo/,
+    );
+
+    await h.service.benchmarks.startPreview("r1", { repos: [REPO], maxUsd: 0.01 });
+    await h.service.benchmarks.idle();
+    const limited = (await h.service.benchmarks.getPreview("r1")).preview!;
+    expect(limited.status).toBe("stopped");
+    expect(limited.cases.map((row) => row.status)).toEqual(["done", "skipped"]);
+
+    let release!: () => void;
+    h.gate = new Promise((resolve) => (release = resolve));
+    h.requests.length = 0;
+    await h.service.benchmarks.startPreview("r1", { repos: [REPO] });
+    for (let i = 0; i < 50 && !h.requests.length; i++) await new Promise((r) => setTimeout(r, 5));
+    const cancelled = await h.service.benchmarks.cancelPreview("r1");
+    expect(cancelled!.status).toBe("running");
+    release();
+    await h.service.benchmarks.idle();
+    const after = (await h.service.benchmarks.getPreview("r1")).preview!;
+    expect(after.status).toBe("cancelled");
+    expect(after.cases.map((row) => row.status)).toEqual(["done", "skipped"]);
+  });
+
+  it("serves the preview routes", async () => {
+    const h = await harness();
+    const app = new Hono();
+    registerSlackRoutes(app, {} as SlackGateway, {} as SlackOauth, h.store, h.service);
+    const base = "/api/slack/reviewers/r1/preview";
+    const started = await app.request(base, {
+      method: "POST",
+      body: JSON.stringify({ repos: [REPO], count: 1 }),
+      headers: { "content-type": "application/json" },
+    });
+    expect(started.status).toBe(200);
+    expect(await started.json()).toMatchObject({ status: "reading", count: 1 });
+    await h.service.benchmarks.idle();
+    const state = (await (await app.request(base)).json()) as {
+      preview: { status: string; cases: unknown[] };
+      estimate: { basis: string };
+    };
+    expect(state.preview).toMatchObject({ status: "done" });
+    expect(state.preview.cases).toHaveLength(1);
+    expect(state.estimate.basis).toBe("price");
+    const cancel = await app.request(`${base}/cancel`, { method: "POST" });
+    expect(cancel.status).toBe(200);
+    const missing = await app.request("/api/slack/reviewers/nope/preview");
+    expect(missing.status).toBe(404);
   });
 });

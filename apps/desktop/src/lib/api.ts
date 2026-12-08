@@ -29,6 +29,8 @@ import type {
   CreateLinkedRepoInput,
   CreateSessionInput,
   WorkerBoardRow,
+  WorkerPickStat,
+  FirstRunReport,
   WorkerRanking,
   WorktreeAgentSpec,
   DebugLogDetail,
@@ -85,6 +87,8 @@ import type {
   SlackBenchmarkSet,
   SlackBenchmarkSetDetail,
   SlackBenchmarkSetSummary,
+  SlackReviewPreview,
+  SlackReviewPreviewState,
   SlackSearchHit,
   GrafanaAlert,
   GrafanaBriefing,
@@ -764,6 +768,9 @@ export const api = {
   workerBoard: (id: string) => json<WorkerBoardRow[]>(`/api/sessions/${id}/workers/board`),
   rankWorkers: (id: string) =>
     json<WorkerRanking>(`/api/sessions/${id}/workers/rank`, { method: "POST" }),
+  firstRun: () => json<FirstRunReport>("/api/first-run"),
+  workerPickSuggestions: (id: string) =>
+    json<WorkerPickStat[]>(`/api/sessions/${id}/workers/picks`),
   discardWorker: (id: string) =>
     json<{ ok: true }>(`/api/sessions/${id}/workers/discard`, { method: "POST" }),
   fanout: (body: { create: CreateSessionInput; agents: WorktreeAgentSpec[]; prompt: string }) =>
@@ -2118,6 +2125,15 @@ export const api = {
       `/api/slack/reviewers/${encodeURIComponent(id)}/digest`,
       { method: "POST" },
     ),
+  /**
+   * Post a reviewer's weekly impact post now, whatever the day. Doesn't count as the week's post.
+   * Nothing is posted with no review in the last 7 days (`posted: false` with a `reason`).
+   */
+  slackReviewerSendImpact: (id: string) =>
+    json<{ posted: boolean; ts?: string; reviews: number; text?: string; reason?: string }>(
+      `/api/slack/reviewers/${encodeURIComponent(id)}/impact`,
+      { method: "POST" },
+    ),
   /** Setup health check: Slack, forge, model and budget checks, each with a fix. No model call. */
   slackReviewerHealth: (id: string) =>
     json<SlackReviewerHealthReport>(`/api/slack/reviewers/${encodeURIComponent(id)}/health`),
@@ -2140,6 +2156,23 @@ export const api = {
   slackReviewerAccuracyWatch: (id: string) =>
     json<SlackAccuracyWatchResponse>(
       `/api/slack/reviewers/${encodeURIComponent(id)}/accuracy-watch`,
+    ),
+  /** The reviewer's latest preview on recent PRs (or null) and the estimated cost per PR. */
+  slackReviewerPreview: (id: string) =>
+    json<SlackReviewPreviewState>(`/api/slack/reviewers/${encodeURIComponent(id)}/preview`),
+  /** Review the newest merged PRs of `repos` as dry runs; poll `slackReviewerPreview`. */
+  slackReviewerPreviewStart: (
+    id: string,
+    body: { repos: string[]; count?: number; maxUsd?: number },
+  ) =>
+    json<SlackReviewPreview>(`/api/slack/reviewers/${encodeURIComponent(id)}/preview`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  slackReviewerPreviewCancel: (id: string) =>
+    json<SlackReviewPreview | null>(
+      `/api/slack/reviewers/${encodeURIComponent(id)}/preview/cancel`,
+      { method: "POST" },
     ),
   /** A reviewer's benchmark sets with the newest run's score. */
   slackBenchmarkSets: (id: string) =>

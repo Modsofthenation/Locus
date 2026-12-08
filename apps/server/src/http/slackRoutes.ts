@@ -14,6 +14,7 @@ import type { SlackReviewerService } from "../slack/slackReviewer.js";
 import { errorMessage } from "./sessionJson.js";
 import { registerSlackBenchmarkRoutes } from "./slackBenchmarkRoutes.js";
 import { registerSlackReviewerOpsRoutes } from "./slackReviewerOpsRoutes.js";
+import { registerSlackReviewerHostingRoutes } from "./slackReviewerHostingRoutes.js";
 import { registerSlackTuneRoutes } from "./slackTuneRoutes.js";
 
 export function registerSlackRoutes(
@@ -192,6 +193,7 @@ export function registerSlackRoutes(
   registerSlackBenchmarkRoutes(app, reviewers);
   registerSlackReviewerOpsRoutes(app, reviewers);
   registerSlackTuneRoutes(app, reviewers);
+  registerSlackReviewerHostingRoutes(app, store);
 
   app.post("/api/slack/oauth/start", async (c) => {
     try {

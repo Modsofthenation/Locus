@@ -151,6 +151,7 @@ import { sessionMatchesQuery } from "@/lib/sessionSearch";
 import { sidebarBrandSubtitle } from "@/lib/sidebarCopy";
 import { matchAltDigit } from "@/lib/shortcuts";
 import {
+  sectionForSession,
   sectionQuery,
   sessionFitsSection,
   openSettings,
@@ -180,6 +181,7 @@ import {
   unpinRailSection,
 } from "@/lib/railNav";
 import { swarmShellKeepsSection } from "@/lib/productMode";
+import { filterLabsFromMore, isLabsSection, labsEnabled } from "@/lib/labs";
 import {
   addRailSignal,
   markRailHintDone,
@@ -473,7 +475,19 @@ export function Sidebar() {
     id,
     ...sectionMeta[id as Exclude<UiSection, "settings">],
   }));
-  const secondarySections = (lite ? [] : railSections.more).map((id) => ({
+  const labsOn = labsEnabled({
+    saved: state.config?.labs,
+    mode: productMode,
+    railDefaults,
+    pinned: pinnedSections,
+    usedSections: [
+      ...state.sessions.map(sectionForSession),
+      ...(state.boards.length ? (["board"] as const) : []),
+    ],
+  });
+  const secondarySections = (
+    lite ? [] : filterLabsFromMore(railSections.more, labsOn, state.section)
+  ).map((id) => ({
     id,
     ...sectionMeta[id as Exclude<UiSection, "settings">],
   }));
@@ -494,7 +508,7 @@ export function Sidebar() {
           dockerFound: Boolean(state.setup?.dockerFound),
           dockerAgents: state.sessions.some((s) => !s.archived && s.runtime === "docker"),
         }),
-      ],
+      ].filter((section) => labsOn || !isLabsSection(section)),
     });
   const inboxAll = buildInboxRows({
     sessions: state.sessions.filter((s) => sessionMatchesSurface(s, productMode)),

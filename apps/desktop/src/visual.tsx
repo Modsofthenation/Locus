@@ -86,6 +86,8 @@ type VisualScreen = (typeof SCREENS)[number];
 
 const config: LocusConfig = {
   theme: "ember",
+  // Screens show every rail section, as for an install that uses Labs areas.
+  labs: true,
   providers: [
     {
       id: "p1",
@@ -330,7 +332,7 @@ function stubApi(): void {
   api.checkUpdates = async () =>
     ({
       status: "unavailable",
-      current: "0.33.0",
+      current: "0.34.0",
       message: "No GitHub release found yet.",
     }) as never;
 }

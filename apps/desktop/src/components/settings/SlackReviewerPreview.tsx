@@ -2,6 +2,7 @@ import { useState } from "react";
 import {
   applySlackEmoji,
   formatSlackReviewFindings,
+  formatSlackReviewerMessage,
   formatSlackReviewUsage,
   formatSlackRiskVar,
   formatSlackSuggestedReviewers,
@@ -18,6 +19,7 @@ import {
   type SlackReviewTriage,
   type SlackSuggestReviewersMode,
 } from "@locus/shared";
+import { APP_VERSION } from "@/lib/appInfo";
 import { formatMarkdown } from "@/lib/markdown";
 
 /** Sample PR the preview reviews. Real messages carry each review's own values. */
@@ -387,7 +389,7 @@ export function SlackReviewerPreview(props: {
             avatarUrl={asMe ? props.me?.avatarUrl : undefined}
             you={asMe}
             app={!asMe}
-            text={reply.text}
+            text={formatSlackReviewerMessage(reply.text, reviewer.includeLocusVersion, APP_VERSION)}
             buttons={reply.buttons}
             testId={`slack-reviewer-preview-reply-${reply.key}`}
           />

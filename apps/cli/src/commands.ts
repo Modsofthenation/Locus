@@ -91,6 +91,12 @@ import {
   cmdConfigTelemetryTest,
 } from "./controls.js";
 import { cmdCiRun } from "./ci.js";
+import {
+  cmdReviewersExport,
+  cmdReviewersHealth,
+  cmdReviewersImport,
+  cmdReviewersList,
+} from "./reviewers.js";
 
 export interface Ctx {
   client: LocusClient;
@@ -290,6 +296,12 @@ const ROUTES: Array<{ path: string[]; run: Handler }> = [
   { path: ["slack", "gif"], run: cmdSlackGif },
   { path: ["slack", "ask"], run: cmdSlackAsk },
   { path: ["slack"], run: cmdSlackHelp },
+
+  { path: ["reviewers", "list"], run: cmdReviewersList },
+  { path: ["reviewers", "health"], run: cmdReviewersHealth },
+  { path: ["reviewers", "export"], run: cmdReviewersExport },
+  { path: ["reviewers", "import"], run: cmdReviewersImport },
+  { path: ["reviewers"], run: async (ctx) => ctx.writeln(helpFor(["reviewers"])) },
 
   { path: ["grafana", "status"], run: cmdGrafanaStatus },
   { path: ["grafana", "dashboards"], run: cmdGrafanaDashboards },

@@ -20,6 +20,9 @@ import {
   type SlackReviewerStats,
   type SlackReviewActive,
   type SlackReviewRun,
+  type SlackReviewRunsResponse,
+  type SlackReviewerSettingsChange,
+  slackReviewerPausedUntil,
   slackFindingTags,
   slackFindingWhere,
   type SlackReviewThread,
@@ -42,6 +45,7 @@ import { EmptyHint } from "@/components/layout/EmptyHero";
 import { ModelPicker } from "./ModelPicker";
 import { SlackReviewerAccuracy } from "./SlackReviewerAccuracy";
 import { SlackReviewerBenchmark } from "./SlackReviewerBenchmark";
+import { SlackReviewerRecentPreview } from "./SlackReviewerRecentPreview";
 import {
   SlackReviewerDigestFields,
   SlackReviewerHealth,
@@ -65,6 +69,11 @@ import { SlackReviewerPerRepoSection } from "./SlackReviewerPerRepoSection";
 import { SlackReviewerExecutionSection } from "./SlackReviewerExecutionSection";
 import { SlackReviewerContextSection } from "./SlackReviewerContextSection";
 import { SlackReviewerThreadSection } from "./SlackReviewerThreadSection";
+import {
+  SlackReviewerPausedState,
+  SlackReviewerSlackChanges,
+  useSlackChangeSync,
+} from "./SlackReviewerSlackCommands";
 import { SlackReviewerBudgetSection } from "./SlackReviewerBudgetSection";
 import {
   SlackReviewerPreviewSection,
@@ -184,6 +193,7 @@ export function SlackReviewerSettings(props: {
   const [threads, setThreads] = useState<SlackReviewThread[]>([]);
   const [pollStatus, setPollStatus] = useState<Record<string, SlackReviewerPollStatus>>({});
   const [today, setToday] = useState<Record<string, SlackReviewerToday>>({});
+  const [slackChanges, setSlackChanges] = useState<SlackReviewRunsResponse["slackChanges"]>();
   const [budget, setBudget] = useState<DailyBudgetStatus | null>(null);
   const [runsError, setRunsError] = useState<string | null>(null);
 
@@ -197,6 +207,7 @@ export function SlackReviewerSettings(props: {
       setThreads(result.threads ?? []);
       setPollStatus(result.polling ?? {});
       setToday(result.today ?? {});
+      setSlackChanges(result.slackChanges ?? {});
       setRunsError(null);
     } catch (err) {
       setRunsError(err instanceof Error ? err.message : "Could not load recent reviews");
@@ -254,6 +265,8 @@ export function SlackReviewerSettings(props: {
   }, [busy, loadRuns]);
 
   const reviewerName = (id: string) => props.reviewers.find((row) => row.id === id)?.name;
+  // Settings changed from Slack (`@Locus quieter`): into the draft, so a save here keeps them.
+  useSlackChangeSync(slackChanges, props.reviewers, props.onPatch);
 
   // Per-reviewer insight data: newest run, what is queued or running, and the stats window.
   const insights = useMemo(() => {
@@ -431,6 +444,7 @@ export function SlackReviewerSettings(props: {
               insight={insights[reviewer.id]!}
               budget={budget}
               runs={runs}
+              slackChanges={slackChanges?.[reviewer.id]}
               onOpenChat={props.onOpenChat}
               expanded={props.expanded === reviewer.id}
               onToggleExpand={() => props.onToggleExpand(reviewer.id)}
@@ -664,6 +678,8 @@ function SlackReviewerCard(props: {
   budget?: DailyBudgetStatus | null;
   /** Recent runs of every reviewer; the Overview tab lists this reviewer's. */
   runs: SlackReviewRun[];
+  /** Settings changed from Slack, newest first. */
+  slackChanges?: SlackReviewerSettingsChange[];
   onOpenChat?: (channelId: string, threadTs: string) => void;
   expanded: boolean;
   onToggleExpand: () => void;
@@ -753,6 +769,19 @@ function SlackReviewerCard(props: {
     if (!props.expanded) props.onToggleExpand();
   }
 
+  // A reviewer that hasn't reviewed anything yet gets the preview first on Setup.
+  const fresh = !myRuns.length && !props.stats?.reviews;
+  const recentPreview = (
+    <SlackReviewerRecentPreview
+      reviewer={reviewer}
+      prominent={fresh}
+      on={on}
+      missing={missing}
+      onPersist={props.onPersist}
+      onTurnOn={() => (missing ? fixMissing() : onPatch({ enabled: true }))}
+    />
+  );
+
   const channelOptions: SelectOption[] = [
     { value: "", label: "Choose a channel" },
     ...props.channels
@@ -813,6 +842,9 @@ function SlackReviewerCard(props: {
           >
             {missing === "channel" ? "Needs a channel" : "Needs a model"}
           </button>
+        ) : on && slackReviewerPausedUntil(reviewer, Date.now()) !== undefined ? (
+          // Paused from Slack (`@Locus pause`): until when, and Resume.
+          <SlackReviewerPausedState reviewer={reviewer} onPatch={onPatch} />
         ) : (
           <span
             className="provider-card-state slack-reviewer-state"
@@ -915,9 +947,12 @@ function SlackReviewerCard(props: {
               </ul>
             ) : (
               <p className="hint">
-                No reviews yet. Post a PR link in the channel, use Run now, or try one in Setup.
+                No reviews yet. Post a PR link in the channel, use Run now, or preview it on recent
+                PRs in Setup.
               </p>
             )}
+
+            <SlackReviewerSlackChanges reviewerId={reviewer.id} changes={props.slackChanges} />
 
             <SlackReviewerHealth reviewer={reviewer} onPersist={props.onPersist} />
 
@@ -931,6 +966,7 @@ function SlackReviewerCard(props: {
           </CardPanel>
 
           <CardPanel reviewerId={reviewer.id} id="setup" active={activeTab}>
+            {fresh ? recentPreview : null}
             <div className="grid-2">
               <div className="field">
                 <label htmlFor={`reviewer-name-${reviewer.id}`}>Name</label>
@@ -1068,6 +1104,7 @@ function SlackReviewerCard(props: {
             />
 
             <TestReview reviewer={reviewer} onPersist={props.onPersist} onRan={props.onRan} />
+            {fresh ? null : recentPreview}
             <SlackReviewerPresetPicker reviewer={reviewer} onPatch={onPatch} />
           </CardPanel>
 

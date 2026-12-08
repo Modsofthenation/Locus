@@ -9,6 +9,10 @@ import {
 } from "./slackReviewReactions.js";
 import { parseSlackReviewAnalyzers, type SlackReviewAnalyzers } from "./slackReviewTools.js";
 import {
+  parseSlackReviewerHostedElsewhere,
+  type SlackReviewerHostedElsewhere,
+} from "./slackReviewerHosting.js";
+import {
   parseSlackSpecialistPasses,
   parseSlackSpecialistWhen,
   type SlackSpecialistPass,
@@ -20,10 +24,19 @@ import {
 } from "./slackReviewOwners.js";
 import {
   parseSlackReviewerDigest,
+  parseSlackReviewerImpactReport,
   parseSlackReviewerStaleNudge,
   type SlackReviewerDigest,
+  type SlackReviewerImpactReport,
   type SlackReviewerStaleNudge,
 } from "./slackReviewerDigest.js";
+import { applySlackReviewerPreset, type SlackReviewerPreset } from "./slackReviewerPresets.js";
+import {
+  parseSlackReviewerCommandMode,
+  parseSlackReviewerPausedUntil,
+  SLACK_REVIEWER_COMMAND_MODE_NEW_DEFAULT,
+  type SlackReviewerCommandMode,
+} from "./slackReviewerCommandConfig.js";
 
 /** `comment` posts a COMMENT review. `verdict` may APPROVE / REQUEST_CHANGES. `none` stays in Slack. */
 export const SLACK_REVIEWER_FORGE_MODES = ["comment", "verdict", "none"] as const;
@@ -95,6 +108,8 @@ export interface SlackReviewer {
   model?: string;
   /** Identity for thread replies. Default `bot` so teammates can tell the reviewer from you. */
   postAs: SlackPostAs;
+  /** Add the sending Locus instance's version to Slack messages. Default off. */
+  includeLocusVersion: boolean;
   forgeMode: SlackReviewerForgeMode;
   /** Findings below this severity are dropped before posting. Default `minor`. */
   minSeverity: SlackReviewSeverity;
@@ -344,6 +359,11 @@ export interface SlackReviewer {
   digest: SlackReviewerDigest;
   /** One gentle reply in a review thread after a PR sat idle for `afterHours`. Off by default. */
   staleNudge: SlackReviewerStaleNudge;
+  /**
+   * A weekly post to the channel with what the reviewer did in the last 7 days (reviews, findings,
+   * fixes, votes, spend). Off for saved reviewers, on for new ones.
+   */
+  impactReport: SlackReviewerImpactReport;
   /** Templates with `{pr}`, `{title}`, `{url}`, `{author}`, `{model}`, `{provider}`, `{files}`, `{tokens}`, `{checkout}`, `{options}`, `{config}`, `{comments}`, `{summary}`, `{progress}`, `{risk}`, `{reviewers}`, `{walkthrough}`, `{testPlan}`, `{usage}`, `{providerUsage}`, `{reason}`, `{sha}`, `{findings}`, `{ahead}`, `{dismissed}`. */
   status: SlackReviewerStatusTemplates;
   /**
@@ -420,6 +440,25 @@ export interface SlackReviewer {
    * approval in Locus. Off by default.
    */
   fixLoop: SlackReviewFixLoop;
+  /**
+   * Set by `locus reviewers export` on the copy that was moved to another machine. A marked
+   * reviewer never polls or posts here, even when `enabled`, so two machines can't double-post.
+   * Importing the reviewer on this machine clears it. See docs/slack-reviewer-hosting.md.
+   */
+  hostedElsewhere?: SlackReviewerHostedElsewhere;
+  /**
+   * Who may change this reviewer's settings by tagging it in Slack (`@Locus quieter`, `@Locus
+   * pause for 2h`, `@Locus skip docs/**`, `@Locus undo`). See `SLACK_REVIEWER_COMMAND_MODES`.
+   * `off` for saved reviewers without the field, `requesters` for new ones.
+   */
+  slackCommands: SlackReviewerCommandMode;
+  /**
+   * While this ISO time is in the future, no new review starts from a channel post, a tag in an
+   * unwatched thread or `autoReview`. Watched review threads keep working. Set by `@Locus pause`
+   * (at most `SLACK_REVIEWER_PAUSE_MAX_DAYS` ahead), cleared by `@Locus resume` or Resume in
+   * Settings. Absent = not paused.
+   */
+  pausedUntil?: string;
 }
 
 /** `productionContext`: Sentry issues and incident.io incidents for the changed files. */
@@ -1029,6 +1068,8 @@ export function parseSlackReviewer(raw: unknown, index = 0): SlackReviewer | und
   const model = str(value.model).trim();
   const verifyProviderId = str(value.verifyProviderId).trim();
   const verifyModel = str(value.verifyModel).trim();
+  const pausedUntil = parseSlackReviewerPausedUntil(value.pausedUntil);
+  const hostedElsewhere = parseSlackReviewerHostedElsewhere(value.hostedElsewhere);
   return {
     id,
     name: str(value.name).trim() || `PR reviewer ${index + 1}`,
@@ -1038,6 +1079,7 @@ export function parseSlackReviewer(raw: unknown, index = 0): SlackReviewer | und
     ...(providerId ? { providerId } : {}),
     ...(model ? { model } : {}),
     postAs: value.postAs === "user" ? "user" : "bot",
+    includeLocusVersion: value.includeLocusVersion === true,
     forgeMode: oneOf(value.forgeMode, SLACK_REVIEWER_FORGE_MODES, "comment"),
     minSeverity: oneOf(value.minSeverity, SLACK_REVIEW_SEVERITIES, "minor"),
     minConfidence: oneOf(value.minConfidence, SLACK_REVIEW_CONFIDENCES, "low"),
@@ -1122,6 +1164,7 @@ export function parseSlackReviewer(raw: unknown, index = 0): SlackReviewer | und
     suggestReviewers: oneOf(value.suggestReviewers, SLACK_SUGGEST_REVIEWERS_MODES, "names"),
     digest: parseSlackReviewerDigest(value.digest),
     staleNudge: parseSlackReviewerStaleNudge(value.staleNudge),
+    impactReport: parseSlackReviewerImpactReport(value.impactReport),
     status: parseStatus(value.status),
     shadows: parseSlackReviewerShadows(value.shadows),
     autoTune: oneOf(value.autoTune, SLACK_REVIEW_AUTO_TUNE_MODES, "off"),
@@ -1136,6 +1179,9 @@ export function parseSlackReviewer(raw: unknown, index = 0): SlackReviewer | und
     productionContext: parseSlackReviewProductionContext(value.productionContext),
     crossRepoImpact: parseSlackReviewCrossRepoImpact(value.crossRepoImpact),
     fixLoop: parseSlackReviewFixLoop(value.fixLoop),
+    ...(hostedElsewhere ? { hostedElsewhere } : {}),
+    slackCommands: parseSlackReviewerCommandMode(value.slackCommands),
+    ...(pausedUntil ? { pausedUntil } : {}),
   };
 }
 
@@ -1387,14 +1433,33 @@ export function parseSlackPathPrompts(raw: unknown): SlackReviewerPathPrompt[] {
   return out;
 }
 
-/** A new reviewer as Settings adds it: defaults, no channel yet. */
-export function newSlackReviewer(id: string, index = 0): SlackReviewer {
-  return parseSlackReviewer({ id, channelId: "" }, index)!;
+/**
+ * A new reviewer as Settings adds it: defaults, no channel yet, the weekly impact post on, and
+ * `preset` applied (`low-noise` unless another is picked), so a new reviewer starts quiet.
+ * Saved reviewers keep the plain parse defaults.
+ */
+export function newSlackReviewer(
+  id: string,
+  index = 0,
+  preset: SlackReviewerPreset = "low-noise",
+): SlackReviewer {
+  const blank = parseSlackReviewer(
+    {
+      id,
+      channelId: "",
+      impactReport: { enabled: true },
+      slackCommands: SLACK_REVIEWER_COMMAND_MODE_NEW_DEFAULT,
+    },
+    index,
+  )!;
+  return applySlackReviewerPreset(blank, preset);
 }
 
-/** Reviewers the service polls: enabled and pointed at a channel. */
+/** Reviewers the service polls: enabled, pointed at a channel, and not moved to another machine. */
 export function activeSlackReviewers(reviewers: SlackReviewer[] | undefined): SlackReviewer[] {
-  return (reviewers ?? []).filter((row) => row.enabled && row.channelId.trim());
+  return (reviewers ?? []).filter(
+    (row) => row.enabled && row.channelId.trim() && !row.hostedElsewhere,
+  );
 }
 
 export function parseSlackReviewers(raw: unknown): SlackReviewer[] {

@@ -47,6 +47,7 @@ import {
   parseBudgetSettings,
   parseTelemetrySettings,
   telemetryEndpointError,
+  keepSlackReviewerHostedMarks,
   type LocusConfig,
 } from "@locus/shared";
 import { validateTemplate as validateVmTemplate } from "@locus/hypervisor";
@@ -78,6 +79,11 @@ export function prepareSavedConfig(
 ): ConfigSaveResult {
   const merged = mergeSecrets(current, body);
   merged.managedPolicy = current.managedPolicy;
+  // Only POST /api/slack/reviewers/import moves a reviewer back (slackReviewerHosting.ts).
+  merged.slackReviewers = keepSlackReviewerHostedMarks(
+    current.slackReviewers,
+    merged.slackReviewers,
+  );
   return normalizeSavedConfig(merged, body.theme, dataDir);
 }
 

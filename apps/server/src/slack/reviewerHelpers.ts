@@ -12,6 +12,7 @@ import {
   SLACK_REVIEW_CI_LOGS_MAX,
   formatSlackReviewBody,
   formatSlackReviewComment,
+  formatSlackReviewerMessage,
   hasUsableKey,
   isSlackRereviewRequest,
   parsePullUrl,
@@ -32,10 +33,15 @@ import {
   type TokenUsage,
   SLACK_REVIEW_VERIFY_MAX,
 } from "@locus/shared";
+import serverPackage from "../../package.json" with { type: "json" };
 import type { PostReviewInput } from "../git/forgeAdapter.js";
 import { resolveCheckoutPath } from "./reviewCheckout.js";
 import { ReviewSandboxError } from "./reviewSandbox.js";
 import type { SlackReviewerForge } from "./reviewerDeps.js";
+
+export function reviewerMessage(reviewer: SlackReviewer, text: string): string {
+  return formatSlackReviewerMessage(text, reviewer.includeLocusVersion, serverPackage.version);
+}
 
 export function addUsage(
   usage: TokenUsage & { cacheWriteTokens?: number },
