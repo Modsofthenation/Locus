@@ -251,7 +251,7 @@ test.describe("visual regression", () => {
   }) => {
     await openScreen(page, "appearance-generated", "ember");
     const root = page.locator("html");
-    await page.getByText("Automatic themes and workspace accents", { exact: true }).click();
+    await page.getByText("Automatic themes, schedules and workspace themes", { exact: true }).click();
     await page.getByLabel("Light theme").selectOption("delft");
     await page.getByLabel("Dark theme").selectOption("nightbus");
     await page.getByLabel("Follow system appearance").check();
