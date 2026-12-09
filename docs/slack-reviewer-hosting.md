@@ -24,7 +24,7 @@ This writes every reviewer to `reviewers.json` (name them to pick some: `locus r
 
 ```bash
 git clone https://github.com/Modsofthenation/Locus.git locus && cd locus
-git checkout v0.35.0                      # the version your desktop runs
+git checkout v0.36.0                      # the version your desktop runs
 cp deploy/locus.env.example deploy/locus.env
 chmod 600 deploy/locus.env
 ```
@@ -115,7 +115,7 @@ Run it under systemd or another supervisor with `Restart=always`. Use the CLI on
 ## Upgrading
 
 ```bash
-git fetch --tags && git checkout v0.35.0
+git fetch --tags && git checkout v0.36.0
 docker compose -f deploy/docker-compose.yml up -d --build
 ```
 

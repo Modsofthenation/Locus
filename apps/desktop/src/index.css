@@ -25451,8 +25451,35 @@ button.slack-reviewer-state-fix:focus-visible {
   color: var(--text);
 }
 .swarm-filter[aria-pressed="true"] {
-  background: var(--hover);
+  background: color-mix(in oklch, var(--accent) 18%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--accent) 40%, transparent);
   color: var(--text);
+}
+/* A live beacon before the title while anything is in flight. */
+.agent-swarm:not(.is-dormant) #dash-swarm-title::before {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: var(--space-2);
+  border-radius: var(--radius-pill);
+  background: var(--ok);
+  box-shadow: 0 0 0 0 color-mix(in oklch, var(--ok) 60%, transparent);
+  vertical-align: 1px;
+  animation: swarm-beacon 2s ease-out infinite;
+}
+.agent-swarm.has-waiting:not(.is-dormant) #dash-swarm-title::before {
+  background: var(--warn);
+  --beacon: var(--warn);
+}
+@keyframes swarm-beacon {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in oklch, var(--beacon, var(--ok)) 60%, transparent);
+  }
+  70%,
+  100% {
+    box-shadow: 0 0 0 7px color-mix(in oklch, var(--beacon, var(--ok)) 0%, transparent);
+  }
 }
 .swarm-layout {
   display: grid;
@@ -25475,9 +25502,79 @@ button.slack-reviewer-state-fix:focus-visible {
 .swarm-sky {
   position: relative;
   overflow: hidden;
-  border: 1px solid var(--line);
+  border: 1px solid color-mix(in oklch, var(--accent) 12%, var(--line));
   border-radius: var(--radius-lg);
-  background: var(--bg);
+  background:
+    radial-gradient(
+      ellipse 70% 60% at 50% 50%,
+      color-mix(in oklch, var(--accent) 4%, var(--bg)) 0%,
+      var(--bg) 70%
+    ),
+    var(--bg);
+  box-shadow: inset 0 1px 0 color-mix(in oklch, var(--text) 5%, transparent);
+}
+/* Full screen: the sky fills the screen and the roster scrolls beside it. "overlay" (no native
+   full screen) covers the window instead. */
+.agent-swarm.is-full {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  flex-direction: column;
+  width: auto;
+  height: auto;
+  margin: 0;
+  padding: var(--space-3) var(--space-4) var(--space-4);
+  border: 0;
+  border-radius: 0;
+  background: var(--bg-1);
+}
+.agent-swarm.is-full .swarm-layout {
+  flex: 1;
+  min-height: 0;
+  grid-template-columns: minmax(0, 1fr) minmax(260px, 360px);
+  align-items: stretch;
+}
+.agent-swarm.is-full .swarm-stage {
+  min-height: 0;
+}
+.agent-swarm.is-full .swarm-sky {
+  flex: 1;
+  min-height: 0;
+}
+.agent-swarm.is-full .swarm-sky canvas {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+}
+.agent-swarm.is-full .swarm-roster,
+.agent-swarm.is-full .swarm-idle {
+  min-height: 0;
+  overflow-y: auto;
+}
+@media (max-width: 760px) {
+  .agent-swarm.is-full .swarm-layout {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 2fr) minmax(0, 1fr);
+  }
+}
+/* A faint honeycomb texture under the canvas. */
+.swarm-sky::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image: radial-gradient(
+    circle,
+    color-mix(in oklch, var(--text) 9%, transparent) 1px,
+    transparent 1.2px
+  );
+  background-size: 18px 18px;
+  -webkit-mask-image: radial-gradient(ellipse at center, black 10%, transparent 75%);
+  mask-image: radial-gradient(ellipse at center, black 10%, transparent 75%);
+  pointer-events: none;
+}
+.swarm-sky canvas {
+  position: relative;
 }
 .swarm-sky canvas {
   display: block;
@@ -25502,9 +25599,12 @@ button.slack-reviewer-state-fix:focus-visible {
   margin: 0;
   padding: var(--space-1-5) var(--space-2-5);
   overflow: hidden;
-  border: 1px solid var(--line);
+  border: 1px solid color-mix(in oklch, var(--accent) 30%, var(--line));
   border-radius: var(--radius-md);
-  background: color-mix(in oklch, var(--bg-1) 88%, transparent);
+  background: color-mix(in oklch, var(--bg-1) 80%, transparent);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 6px 20px -10px rgb(0 0 0 / 0.5);
   color: var(--muted);
   font-size: var(--type-xs);
   text-overflow: ellipsis;
@@ -25561,43 +25661,127 @@ button.slack-reviewer-state-fix:focus-visible {
   border-radius: var(--radius-pill);
   background: var(--lane, var(--muted));
 }
+.swarm-roster-extras .swarm-bead:last-of-type {
+  width: 9px;
+  height: 9px;
+  box-shadow: 0 0 0 2px color-mix(in oklch, var(--lane, var(--muted)) 22%, transparent);
+}
 .swarm-roster {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--space-1);
   margin: 0;
   padding: 0;
   list-style: none;
   min-width: 0;
 }
 .swarm-roster-row {
+  --row: var(--swarm-agent-body);
+  position: relative;
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: start;
   gap: var(--space-2-5);
   width: 100%;
-  padding: var(--space-2);
-  border: 0;
+  padding: var(--space-2) var(--space-2-5);
+  overflow: hidden;
+  border: 1px solid transparent;
   border-radius: var(--radius-md);
-  background: none;
+  background: linear-gradient(
+    90deg,
+    color-mix(in oklch, var(--row) 9%, transparent),
+    transparent 55%
+  );
   color: inherit;
   font: inherit;
   text-align: left;
+  transition:
+    background-color 0.15s ease,
+    border-color 0.15s ease,
+    transform 0.15s ease;
+}
+/* A bar in the run's colour down the left edge. */
+.swarm-roster-row::before {
+  content: "";
+  position: absolute;
+  top: 6px;
+  bottom: 6px;
+  left: 0;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--row);
+}
+.swarm-roster-row:has(.kind-design) {
+  --row: var(--swarm-design-body);
+}
+.swarm-roster-row:has(.kind-review),
+.swarm-roster-row:has(.kind-slack-review) {
+  --row: var(--swarm-review-body);
+}
+.swarm-roster-row:has(.kind-job) {
+  --row: var(--swarm-job-body);
+}
+.swarm-roster-row:has(.phase-error) {
+  --row: var(--danger);
+}
+.swarm-roster-row:has(.phase-done) {
+  --row: var(--ok);
+}
+.swarm-roster-row:has(.phase-needs-you) {
+  --row: var(--warn);
+  border-color: color-mix(in oklch, var(--warn) 35%, transparent);
+  background: linear-gradient(
+    90deg,
+    color-mix(in oklch, var(--warn) 16%, transparent),
+    color-mix(in oklch, var(--warn) 4%, transparent)
+  );
 }
 button.swarm-roster-row {
   cursor: pointer;
 }
 .swarm-roster-row:hover,
 .swarm-roster-row.is-hot {
-  background: var(--hover);
+  border-color: color-mix(in oklch, var(--row) 40%, transparent);
+  background-color: var(--hover);
+  transform: translateX(2px);
 }
 .swarm-roster-dot {
   --body: var(--swarm-agent-body);
+  position: relative;
   width: 10px;
   height: 10px;
   margin-top: 4px;
   border-radius: var(--radius-pill);
   background: var(--body);
+}
+/* Busy runs breathe a ring around their dot. */
+.swarm-roster-dot:is(
+    .phase-tool,
+    .phase-testing,
+    .phase-thinking,
+    .phase-reviewing,
+    .phase-booting
+  )::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border: 1.5px solid var(--body);
+  border-radius: inherit;
+  opacity: 0;
+  animation: swarm-ring 1.8s ease-out infinite;
+}
+.swarm-roster-dot.phase-thinking::after {
+  animation-duration: 2.8s;
+}
+@keyframes swarm-ring {
+  0% {
+    transform: scale(0.6);
+    opacity: 0.8;
+  }
+  100% {
+    transform: scale(1.5);
+    opacity: 0;
+  }
 }
 .swarm-roster-dot.kind-design {
   --body: var(--swarm-design-body);
@@ -25612,6 +25796,12 @@ button.swarm-roster-row {
 .swarm-roster-dot.phase-needs-you {
   --body: var(--warn);
   box-shadow: 0 0 0 3px var(--warn-subtle);
+  animation: swarm-attention 1.2s ease-in-out infinite alternate;
+}
+@keyframes swarm-attention {
+  to {
+    box-shadow: 0 0 0 5px var(--warn-subtle);
+  }
 }
 .swarm-roster-dot.phase-error {
   --body: var(--danger);
@@ -25620,6 +25810,7 @@ button.swarm-roster-row {
 .swarm-roster-dot.phase-done {
   background: none;
   border: 1.5px solid var(--body);
+  box-shadow: none;
 }
 .swarm-roster-dot.phase-done {
   border-color: var(--ok);
@@ -25651,8 +25842,8 @@ button.swarm-roster-row {
   margin-top: 2px;
 }
 .swarm-roster-progress {
-  width: 56px;
-  height: 4px;
+  width: 64px;
+  height: 5px;
   margin-left: var(--space-1-5);
   overflow: hidden;
   border-radius: var(--radius-pill);
@@ -25661,14 +25852,32 @@ button.swarm-roster-row {
 .swarm-roster-progress span {
   display: block;
   height: 100%;
-  background: var(--ok);
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--accent), var(--ok));
   transition: width 0.6s ease;
 }
 .swarm-roster-time {
+  padding: 1px var(--space-1-5);
+  border-radius: var(--radius-pill);
+  background: color-mix(in oklch, var(--text) 5%, transparent);
   color: var(--muted);
   font-size: var(--type-xs);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+@media (prefers-reduced-motion: reduce) {
+  .agent-swarm #dash-swarm-title::before,
+  .swarm-roster-dot,
+  .swarm-roster-dot::after {
+    animation: none !important;
+  }
+  .swarm-roster-row {
+    transition: none;
+  }
+  .swarm-roster-row:hover,
+  .swarm-roster-row.is-hot {
+    transform: none;
+  }
 }
 
 /* Slack reviewer → Accuracy */

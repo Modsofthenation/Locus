@@ -66,6 +66,7 @@ function actionForIndex(index) {
 /**
  * Wire tray, badge and notifications. `electron` is the module (injected for tests);
  * `getWindow` returns the main BrowserWindow; `icon` is a path to the app icon.
+ * `quickChat` (optional) adds "Start quick chat": `{ open(), accelerator() }`.
  */
 function installAmbient({
   electron,
@@ -74,6 +75,7 @@ function installAmbient({
   icon,
   platform = process.platform,
   senderOk,
+  quickChat,
 }) {
   const { app, Menu, Notification, Tray, nativeImage } = electron;
   let tray;
@@ -104,6 +106,16 @@ function installAmbient({
         { label: copy.needs, enabled: status.needsYou > 0, click: () => send({ action: "inbox" }) },
         { label: copy.run, enabled: false },
         { type: "separator" },
+        ...(quickChat
+          ? [
+              {
+                label: "Start quick chat",
+                accelerator: quickChat.accelerator?.(),
+                registerAccelerator: false,
+                click: () => quickChat.open(),
+              },
+            ]
+          : []),
         { label: "Show Locus", click: () => showWindow() },
         { label: "Quit Locus", click: () => app.quit() },
       ]),
@@ -163,6 +175,10 @@ function installAmbient({
   });
 
   return {
+    /** Raise the main window and hand it an action (quick chat submit). */
+    sendAction: (payload) => send(payload),
+    /** Rebuild the tray menu, e.g. once the quick chat shortcut has registered. */
+    refresh: () => rebuildMenu(),
     destroy() {
       tray?.destroy();
       tray = undefined;

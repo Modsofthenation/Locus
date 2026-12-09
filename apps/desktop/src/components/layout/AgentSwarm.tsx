@@ -24,6 +24,7 @@ import {
   foragerPoint,
   hitFlock,
   hiveRadius,
+  rangeOrbit,
   resizeSwarm,
   stepSwarm,
   syncSwarm,
@@ -68,6 +69,7 @@ const DORMANT_ROWS: SwarmRun[] = [0, 1, 2].map((n) => ({
 
 type Palette = {
   bg: string;
+  panel: string;
   line: string;
   text: string;
   muted: string;
@@ -81,17 +83,30 @@ type Palette = {
   dark: boolean;
 };
 
+const RANGES: SwarmRange[] = [0, 1, 2];
+let scratchCtx: CanvasRenderingContext2D | null | undefined;
+
 /** Resolve theme tokens (including color-mix) to colours a canvas accepts. */
 function readPalette(probe: HTMLElement): Palette {
+  // Normalise every token to rgb() so it can take an alpha for glows and gradients.
+  scratchCtx ??= document.createElement("canvas").getContext?.("2d", { willReadFrequently: true });
+  const scratch = scratchCtx;
   const color = (token: string) => {
     probe.style.color = `var(${token})`;
-    return getComputedStyle(probe).color || "#888";
+    const raw = getComputedStyle(probe).color || "#888";
+    if (!scratch) return raw;
+    scratch.clearRect(0, 0, 1, 1);
+    scratch.fillStyle = raw;
+    scratch.fillRect(0, 0, 1, 1);
+    const [r, g, b] = scratch.getImageData(0, 0, 1, 1).data;
+    return `rgb(${r}, ${g}, ${b})`;
   };
   const bg = color("--bg");
   const rgb = bg.match(/[\d.]+/g)?.map(Number) ?? [0, 0, 0];
   const dark = (rgb[0]! * 299 + rgb[1]! * 587 + rgb[2]! * 114) / 1000 < 128;
   return {
     bg,
+    panel: color("--bg-1"),
     line: color("--line"),
     text: color("--text"),
     muted: color("--muted"),
@@ -114,6 +129,32 @@ function readPalette(probe: HTMLElement): Palette {
   };
 }
 
+/** `rgb(r, g, b)` at an alpha. Colours that did not normalise come back unchanged. */
+function alpha(color: string, a: number): string {
+  const rgb = color.match(/^rgba?\(([\d.]+),\s*([\d.]+),\s*([\d.]+)/);
+  return rgb ? `rgba(${rgb[1]}, ${rgb[2]}, ${rgb[3]}, ${Math.max(0, Math.min(1, a))})` : color;
+}
+
+/** A soft round glow: `color` at `a` in the middle, fading to nothing at `r`. */
+function glow(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  r: number,
+  color: string,
+  a: number,
+) {
+  if (r <= 0 || a <= 0) return;
+  const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+  g.addColorStop(0, alpha(color, a));
+  g.addColorStop(0.45, alpha(color, a * 0.45));
+  g.addColorStop(1, alpha(color, 0));
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.fill();
+}
+
 function flockColor(flock: SwarmFlock, palette: Palette): string {
   if (flock.leaving || flock.run.phase === "done") return palette.ok;
   if (flock.run.phase === "needs-you") return palette.warn;
@@ -121,10 +162,10 @@ function flockColor(flock: SwarmFlock, palette: Palette): string {
   return palette.kind[flock.run.kind];
 }
 
-function hexPath(ctx: CanvasRenderingContext2D, x: number, y: number, r: number) {
+function hexPath(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, turn = 0) {
   ctx.beginPath();
   for (let i = 0; i < 6; i++) {
-    const a = (Math.PI / 3) * i + Math.PI / 6;
+    const a = (Math.PI / 3) * i + Math.PI / 6 + turn;
     const px = x + r * Math.cos(a);
     const py = y + r * Math.sin(a);
     if (i === 0) ctx.moveTo(px, py);
@@ -133,8 +174,171 @@ function hexPath(ctx: CanvasRenderingContext2D, x: number, y: number, r: number)
   ctx.closePath();
 }
 
+function pillPath(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number) {
+  const r = h / 2;
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.arc(x + w - r, y + r, r, -Math.PI / 2, Math.PI / 2);
+  ctx.lineTo(x + r, y + h);
+  ctx.arc(x + r, y + r, r, Math.PI / 2, (Math.PI * 3) / 2);
+  ctx.closePath();
+}
+
 function clip(text: string, max = 24): string {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+/** The sky behind everything: a glow around the hive and the three range orbits. */
+function drawBackdrop(
+  ctx: CanvasRenderingContext2D,
+  sim: SwarmSim,
+  palette: Palette,
+  hive: number,
+) {
+  const { width: w, height: h } = sim;
+  const reach = Math.max(w, h) * 0.62;
+  glow(ctx, 0, 0, reach, palette.accent, palette.dark ? 0.07 : 0.05);
+
+  const busy = new Set<SwarmRange>();
+  for (const flock of sim.flocks.values()) if (!flock.leaving) busy.add(flock.run.range);
+  ctx.lineWidth = 1;
+  for (const range of RANGES) {
+    const { rx, ry } = rangeOrbit(sim, range);
+    const on = busy.has(range);
+    ctx.setLineDash(range === 0 ? [2, 6] : range === 1 ? [1, 7] : [1, 9]);
+    ctx.lineDashOffset = -sim.time * (8 - range * 2);
+    ctx.strokeStyle = alpha(on ? palette.accent : palette.muted, on ? 0.32 : 0.16);
+    ctx.beginPath();
+    ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.setLineDash([]);
+  ctx.lineDashOffset = 0;
+
+  // A wide, slow ring of light turning around the hive.
+  ctx.save();
+  ctx.rotate(sim.time * 0.18);
+  ctx.strokeStyle = alpha(palette.accent, 0.16);
+  ctx.lineWidth = 1;
+  ctx.setLineDash([hive * 0.5, hive * 0.35]);
+  ctx.beginPath();
+  ctx.arc(0, 0, hive * 2.85, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
+  ctx.setLineDash([]);
+}
+
+/** Locus at the centre: a honeycomb that breathes, lights a cell per run, and ripples on arrivals. */
+function drawHive(
+  ctx: CanvasRenderingContext2D,
+  sim: SwarmSim,
+  palette: Palette,
+  hive: number,
+  live: number,
+  wantsYou: boolean,
+) {
+  const tone = wantsYou ? palette.warn : palette.accent;
+  const breathe = 0.5 + 0.5 * Math.sin(sim.time * (wantsYou ? 4 : 1.5));
+  glow(ctx, 0, 0, hive * (2 + breathe * 0.3), tone, (palette.dark ? 0.13 : 0.08) + breathe * 0.04);
+
+  // Six cells around the core; one lights per run in flight.
+  const lit = Math.min(6, live + (wantsYou ? 1 : 0));
+  for (let i = 0; i < 6; i++) {
+    const a = (Math.PI / 3) * i - Math.PI / 2;
+    const x = Math.cos(a) * hive * 1.74;
+    const y = Math.sin(a) * hive * 1.74;
+    hexPath(ctx, x, y, hive * 0.86);
+    if (i < lit) {
+      const g = ctx.createLinearGradient(x, y - hive, x, y + hive);
+      g.addColorStop(0, alpha(tone, palette.dark ? 0.22 : 0.16));
+      g.addColorStop(1, alpha(tone, 0.04));
+      ctx.fillStyle = g;
+      ctx.fill();
+      ctx.strokeStyle = alpha(tone, 0.5);
+    } else {
+      ctx.strokeStyle = alpha(palette.muted, 0.28);
+    }
+    ctx.lineWidth = 1;
+    ctx.stroke();
+  }
+
+  // Ripples as foragers and homecomers arrive.
+  if (sim.pulse > 0) {
+    const color = sim.pulseLane ? palette.lane[sim.pulseLane] : palette.accent;
+    for (const lag of [0, 0.35]) {
+      const p = Math.max(0, sim.pulse - lag);
+      if (!p) continue;
+      ctx.strokeStyle = alpha(color, p * 0.6);
+      ctx.lineWidth = 1.5 + p * 1.5;
+      hexPath(ctx, 0, 0, hive * (1.05 + (1 - p) * 1.9));
+      ctx.stroke();
+    }
+    glow(ctx, 0, 0, hive * 1.4, color, sim.pulse * 0.18);
+  }
+
+  // The core cell.
+  hexPath(ctx, 0, 0, hive);
+  ctx.fillStyle = palette.hiveFill;
+  ctx.fill();
+  const face = ctx.createLinearGradient(0, -hive, 0, hive);
+  face.addColorStop(0, alpha(tone, palette.dark ? 0.24 : 0.16));
+  face.addColorStop(1, alpha(tone, 0.06));
+  ctx.fillStyle = face;
+  ctx.fill();
+  ctx.save();
+  ctx.shadowColor = alpha(tone, 0.5);
+  ctx.shadowBlur = 3 + breathe * 3;
+  ctx.strokeStyle = tone;
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.restore();
+  // An inner rim, turned a little, for depth.
+  hexPath(ctx, 0, 0, hive * 0.78, Math.PI / 6);
+  ctx.strokeStyle = alpha(tone, 0.28);
+  ctx.lineWidth = 1;
+  ctx.stroke();
+}
+
+/** The count and name on the hive, painted last so foragers never cover them. */
+function drawHiveLabel(
+  ctx: CanvasRenderingContext2D,
+  palette: Palette,
+  hive: number,
+  live: number,
+) {
+  ctx.save();
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.shadowColor = alpha(palette.bg, 0.9);
+  ctx.shadowBlur = 6;
+  // Room across the core cell's middle band, with a margin inside its walls.
+  const room = hive * 1.45;
+  const spaced = "letterSpacing" in ctx;
+  const fit = (text: string, weight: number, size: number, tracking = 0) => {
+    const set = (px: number) => {
+      ctx.font = `${weight} ${px}px Outfit, system-ui, sans-serif`;
+      if (spaced) ctx.letterSpacing = `${(px * tracking).toFixed(2)}px`;
+    };
+    set(size);
+    const scale = Math.min(1, room / Math.max(1, ctx.measureText(text).width));
+    const px = Math.floor(size * scale * 10) / 10;
+    set(px);
+    return px;
+  };
+  const count = String(live);
+  // The name shows only where it fits legibly inside the cell; a tiny hive keeps just the count.
+  const nameSize = fit("LOCUS", 600, Math.max(7, hive * 0.28), 0.16);
+  const showName = nameSize >= 6.5;
+  ctx.fillStyle = palette.text;
+  fit(count, 700, Math.round(hive * (showName ? 0.72 : 0.9)));
+  ctx.fillText(count, 0, showName ? -hive * 0.14 : 0);
+  if (showName) {
+    ctx.fillStyle = alpha(palette.text, 0.65);
+    fit("LOCUS", 600, nameSize, 0.16);
+    ctx.fillText("LOCUS", 0, hive * 0.42);
+  }
+  ctx.restore();
 }
 
 function drawSwarm(
@@ -153,84 +357,107 @@ function drawSwarm(
   if (filming) {
     ctx.fillStyle = palette.bg;
     ctx.fillRect(0, 0, w, h);
-    ctx.fillStyle = palette.muted;
-    ctx.font = `500 11px Outfit, system-ui, sans-serif`;
-    ctx.textAlign = "left";
-    ctx.textBaseline = "bottom";
-    ctx.fillText(`Locus · ${live} live`, 10, h - 8);
   }
   ctx.translate(w / 2, h / 2);
   const hive = hiveRadius(sim);
+  const flocks = [...sim.flocks.values()];
+  const wantsYou = flocks.some((f) => !f.leaving && f.run.phase === "needs-you");
 
-  // Honeycomb hive: six faint cells around the core cell.
+  drawBackdrop(ctx, sim, palette, hive);
+
+  // Tethers: a faint thread from the hive to each flock, flowing inward.
   ctx.lineWidth = 1;
-  ctx.strokeStyle = palette.line;
-  for (let i = 0; i < 6; i++) {
-    const a = (Math.PI / 3) * i;
-    hexPath(ctx, Math.cos(a) * hive * 1.74, Math.sin(a) * hive * 1.74, hive * 0.92);
+  ctx.setLineDash([2, 5]);
+  ctx.lineDashOffset = sim.time * 14;
+  for (const flock of flocks) {
+    if (flock.leaving || !flock.particles.length || flock.run.phase === "needs-you") continue;
+    const d = Math.hypot(flock.cx, flock.cy);
+    if (d < hive * 1.6) continue;
+    const ux = flock.cx / d;
+    const uy = flock.cy / d;
+    const sx = ux * hive * 1.1;
+    const sy = uy * hive * 1.1;
+    const ex = flock.cx - ux * flock.radius;
+    const ey = flock.cy - uy * flock.radius;
+    const bend = 0.12 * flock.spin;
+    const g = ctx.createLinearGradient(sx, sy, ex, ey);
+    const color = flockColor(flock, palette);
+    const strength = flock.key === hot ? 0.75 : 0.32;
+    g.addColorStop(0, alpha(color, strength * 0.3));
+    g.addColorStop(1, alpha(color, strength));
+    ctx.strokeStyle = g;
+    ctx.beginPath();
+    ctx.moveTo(sx, sy);
+    ctx.quadraticCurveTo(
+      (sx + ex) / 2 - (ey - sy) * bend,
+      (sy + ey) / 2 + (ex - sx) * bend,
+      ex,
+      ey,
+    );
     ctx.stroke();
   }
-  if (sim.pulse > 0) {
-    ctx.globalAlpha = sim.pulse * 0.5;
-    ctx.fillStyle = sim.pulseLane ? palette.lane[sim.pulseLane] : palette.accent;
-    hexPath(ctx, 0, 0, hive * (1.15 + sim.pulse * 0.5));
-    ctx.fill();
-    ctx.globalAlpha = 1;
-  }
-  hexPath(ctx, 0, 0, hive);
-  ctx.fillStyle = palette.hiveFill;
-  ctx.fill();
-  const wantsYou = [...sim.flocks.values()].some((f) => !f.leaving && f.run.phase === "needs-you");
-  ctx.strokeStyle = wantsYou ? palette.warn : palette.accent;
-  ctx.lineWidth = 1.6;
-  ctx.stroke();
-  ctx.fillStyle = palette.text;
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.font = `600 ${Math.round(hive * 0.8)}px Outfit, system-ui, sans-serif`;
-  ctx.fillText(String(live), 0, -hive * 0.12);
-  ctx.fillStyle = palette.muted;
-  ctx.font = `500 ${Math.max(8, Math.round(hive * 0.34))}px Outfit, system-ui, sans-serif`;
-  ctx.fillText("LOCUS", 0, hive * 0.5);
+  ctx.setLineDash([]);
+  ctx.lineDashOffset = 0;
 
-  // Foragers: one per tool call, out to the hive and back, in the lane's colour.
+  // Auras: each flock sits in a soft glow of its colour.
+  for (const flock of flocks) {
+    if (!flock.particles.length) continue;
+    const isHot = flock.key === hot;
+    const strength = (palette.dark ? 0.1 : 0.06) * (isHot ? 1.8 : 1) * (flock.leaving ? 0.5 : 1);
+    glow(ctx, flock.cx, flock.cy, flock.radius * 1.7 + 8, flockColor(flock, palette), strength);
+  }
+
+  drawHive(ctx, sim, palette, hive, live, wantsYou);
+
+  // Foragers: one per tool call, out to the hive and back, a comet in the lane's colour.
   ctx.lineCap = "round";
   for (const forager of sim.foragers) {
     const u = (sim.time - forager.t0) / FORAGER_S;
     const head = foragerPoint(sim, forager, u);
     if (!head) continue;
-    ctx.strokeStyle = palette.lane[forager.lane];
-    ctx.fillStyle = palette.lane[forager.lane];
-    ctx.lineWidth = 1.4;
-    ctx.beginPath();
-    let first = true;
-    for (let k = 6; k >= 0; k--) {
-      const point = foragerPoint(sim, forager, Math.max(0, u - k * 0.012));
+    const color = palette.lane[forager.lane];
+    let prev: { x: number; y: number } | undefined;
+    for (let k = 10; k >= 0; k--) {
+      const point = foragerPoint(sim, forager, Math.max(0, u - k * 0.01));
       if (!point) continue;
-      if (first) ctx.moveTo(point.x, point.y);
-      else ctx.lineTo(point.x, point.y);
-      first = false;
+      if (prev) {
+        ctx.strokeStyle = alpha(color, 0.08 + (1 - k / 10) * 0.7);
+        ctx.lineWidth = 0.8 + (1 - k / 10) * 1.8;
+        ctx.beginPath();
+        ctx.moveTo(prev.x, prev.y);
+        ctx.lineTo(point.x, point.y);
+        ctx.stroke();
+      }
+      prev = point;
     }
-    ctx.globalAlpha = 0.6;
-    ctx.stroke();
-    ctx.globalAlpha = 1;
+    glow(ctx, head.x, head.y, 6, color, 0.3);
+    ctx.fillStyle = palette.dark ? alpha(palette.text, 0.95) : color;
     ctx.beginPath();
-    ctx.arc(head.x, head.y, 2.4, 0, Math.PI * 2);
+    ctx.arc(head.x, head.y, 1.6, 0, Math.PI * 2);
     ctx.fill();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.arc(head.x, head.y, 2.8, 0, Math.PI * 2);
+    ctx.stroke();
   }
 
-  // The flocks: each particle a short dart along its heading.
-  ctx.globalCompositeOperation = palette.dark ? "lighter" : "source-over";
-  for (const flock of sim.flocks.values()) {
+  // The flocks: each particle a short dart along its heading with a bright head. Plain
+  // blending keeps each flock its own colour over its aura (additive blending washes to white).
+  for (const flock of flocks) {
     const body = flockColor(flock, palette);
     const lane = flock.run.lane ? palette.lane[flock.run.lane] : body;
-    ctx.lineWidth = flock.key === hot ? 2.2 : 1.7;
+    const width = flock.key === hot ? 2.4 : 1.9;
     for (const p of flock.particles) {
-      ctx.strokeStyle = p.homing ? palette.ok : p.tint && isLive(flock.run) ? lane : body;
+      const color = p.homing ? palette.ok : p.tint && isLive(flock.run) ? lane : body;
+      const fade = p.sub >= 0 ? 0.7 : 1;
       const tail = trails ? p.trail : [];
-      // Tapered trail: older segments fainter, ending in the particle's head.
+      ctx.strokeStyle = color;
+      // Tapered trail: older segments fainter and thinner, ending in the particle's head.
       for (let k = 0; k + 3 < tail.length; k += 2) {
-        ctx.globalAlpha = (0.12 + (k / tail.length) * 0.4) * (p.sub >= 0 ? 0.7 : 1);
+        const f = k / tail.length;
+        ctx.globalAlpha = (0.1 + f * 0.5) * fade;
+        ctx.lineWidth = width * (0.4 + f * 0.6);
         ctx.beginPath();
         ctx.moveTo(tail[k]!, tail[k + 1]!);
         ctx.lineTo(tail[k + 2]!, tail[k + 3]!);
@@ -238,7 +465,8 @@ function drawSwarm(
       }
       const v = Math.hypot(p.vx, p.vy) || 1;
       const len = Math.min(4, 1.2 + v * 0.04);
-      ctx.globalAlpha = p.sub >= 0 ? 0.7 : 0.95;
+      ctx.globalAlpha = 0.95 * fade;
+      ctx.lineWidth = width;
       ctx.beginPath();
       ctx.moveTo(
         tail.length >= 2 ? tail[tail.length - 2]! : p.x - (p.vx / v) * len,
@@ -246,28 +474,67 @@ function drawSwarm(
       );
       ctx.lineTo(p.x, p.y);
       ctx.stroke();
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, width * 0.75, 0, Math.PI * 2);
+      ctx.fill();
     }
   }
   ctx.globalAlpha = 1;
-  ctx.globalCompositeOperation = "source-over";
 
-  // Name tags and the hover ring.
+  drawHiveLabel(ctx, palette, hive, live);
+
+  // Name tags: a pill above each flock with its colour, and the hover ring.
   ctx.font = `500 11px Outfit, system-ui, sans-serif`;
-  ctx.textBaseline = "bottom";
-  for (const flock of sim.flocks.values()) {
+  ctx.textBaseline = "middle";
+  ctx.textAlign = "left";
+  for (const flock of flocks) {
     if (flock.leaving || !flock.particles.length || flock.run.phase === "needs-you") continue;
     const isHot = flock.key === hot;
+    const color = flockColor(flock, palette);
     if (isHot) {
       ctx.setLineDash([3, 4]);
-      ctx.strokeStyle = palette.text;
-      ctx.lineWidth = 1;
+      ctx.lineDashOffset = -sim.time * 12;
+      ctx.strokeStyle = alpha(color, 0.9);
+      ctx.lineWidth = 1.2;
       ctx.beginPath();
-      ctx.arc(flock.cx, flock.cy, flock.radius + 6, 0, Math.PI * 2);
+      ctx.arc(flock.cx, flock.cy, flock.radius + 7, 0, Math.PI * 2);
       ctx.stroke();
       ctx.setLineDash([]);
+      ctx.lineDashOffset = 0;
     }
-    ctx.fillStyle = isHot ? palette.text : palette.muted;
-    ctx.fillText(clip(flock.run.tag ?? flock.run.title), flock.cx, flock.cy - flock.radius - 8);
+    const label = clip(flock.run.tag ?? flock.run.title);
+    // Dormant scouts have no name.
+    if (!label) continue;
+    const tw = ctx.measureText(label).width;
+    const pw = tw + 22;
+    const ph = 18;
+    const px = Math.max(-w / 2 + 4, Math.min(w / 2 - pw - 4, flock.cx - pw / 2));
+    const py = Math.max(-h / 2 + 4, flock.cy - flock.radius - ph - 8);
+    // A tag never covers the hive's count; hover still names the flock.
+    const nx = Math.max(px, Math.min(0, px + pw));
+    const ny = Math.max(py, Math.min(0, py + ph));
+    if (!isHot && Math.hypot(nx, ny) < hive * 1.1) continue;
+    pillPath(ctx, px, py, pw, ph);
+    ctx.fillStyle = alpha(palette.panel, isHot ? 0.95 : 0.78);
+    ctx.fill();
+    ctx.strokeStyle = alpha(color, isHot ? 0.9 : 0.4);
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(px + 9, py + ph / 2, 2.6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = isHot ? palette.text : alpha(palette.text, 0.82);
+    ctx.fillText(label, px + 16, py + ph / 2 + 0.5);
+  }
+
+  if (filming) {
+    ctx.fillStyle = palette.muted;
+    ctx.font = `500 11px Outfit, system-ui, sans-serif`;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "bottom";
+    ctx.fillText(`Locus · ${live} live`, -w / 2 + 10, h / 2 - 8);
   }
   ctx.restore();
 }
@@ -369,6 +636,8 @@ export function AgentSwarm(props: {
   const [filter, setFilter] = useState<SwarmFilter>("all");
   const [hot, setHot] = useState<string | null>(null);
   const [recording, setRecording] = useState<{ stop: () => void; until: number } | null>(null);
+  /** "native": the browser's full screen; "overlay": the window, where that is refused. */
+  const [full, setFull] = useState<"native" | "overlay" | null>(null);
   const all = useMemo(
     () =>
       buildSwarm({
@@ -403,7 +672,10 @@ export function AgentSwarm(props: {
   const needsYou = all.filter((row) => row.phase === "needs-you").length;
   const live = all.filter(isLive).length - needsYou;
 
+  const sectionRef = useRef<HTMLElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
+  const fullRef = useRef(false);
+  fullRef.current = Boolean(full) && !collapsed;
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const probeRef = useRef<HTMLSpanElement>(null);
   const simRef = useRef<SwarmSim | null>(null);
@@ -429,13 +701,16 @@ export function AgentSwarm(props: {
     let size = { w: 0, h: 0 };
     const fit = () => {
       const w = Math.max(200, Math.round(wrap.clientWidth));
-      const h = Math.min(MAX_CANVAS_H, Math.round(w * 0.82));
+      // Full screen: the sky takes whatever height the layout gives it.
+      const h = fullRef.current
+        ? Math.max(200, Math.round(wrap.clientHeight))
+        : Math.min(MAX_CANVAS_H, Math.round(w * 0.82));
       if (w === size.w && h === size.h) return;
       size = { w, h };
       const dpr = window.devicePixelRatio || 1;
       canvas.width = Math.round(w * dpr);
       canvas.height = Math.round(h * dpr);
-      canvas.style.height = `${h}px`;
+      canvas.style.height = fullRef.current ? "" : `${h}px`;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       if (!simRef.current) {
         simRef.current = createSwarm(w, h);
@@ -535,6 +810,45 @@ export function AgentSwarm(props: {
       event.clientY - rect.top - sim.height / 2,
     );
   };
+  // Leaving full screen by Esc or the browser's own controls.
+  useEffect(() => {
+    if (!full) return;
+    if (full === "native") {
+      const sync = () => {
+        if (document.fullscreenElement !== sectionRef.current) setFull(null);
+      };
+      document.addEventListener("fullscreenchange", sync);
+      return () => document.removeEventListener("fullscreenchange", sync);
+    }
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setFull(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [full]);
+  // Unmounting while in full screen (leaving Home) gives the screen back.
+  useEffect(
+    () => () => {
+      if (sectionRef.current && document.fullscreenElement === sectionRef.current) {
+        void document.exitFullscreen?.().catch(() => undefined);
+      }
+    },
+    [],
+  );
+
+  const toggleFull = () => {
+    const section = sectionRef.current;
+    if (full) {
+      if (document.fullscreenElement) void document.exitFullscreen?.().catch(() => undefined);
+      setFull(null);
+      return;
+    }
+    if (section && typeof section.requestFullscreen === "function") {
+      setFull("native");
+      section.requestFullscreen().catch(() => setFull("overlay"));
+    } else setFull("overlay");
+  };
+
   const toggleHidden = () => {
     setHidden((value) => {
       writeSwarmHidden(!value);
@@ -551,7 +865,8 @@ export function AgentSwarm(props: {
 
   return (
     <section
-      className={`dash-panel agent-swarm${collapsed ? " is-collapsed" : ""}${dormant ? " is-dormant" : ""}`}
+      ref={sectionRef}
+      className={`dash-panel agent-swarm${collapsed ? " is-collapsed" : ""}${dormant ? " is-dormant" : ""}${needsYou ? " has-waiting" : ""}${fullRef.current ? " is-full" : ""}`}
       data-testid="dash-swarm"
       id="dash-swarm"
       aria-labelledby="dash-swarm-title"
@@ -590,7 +905,19 @@ export function AgentSwarm(props: {
                 : "Record 15s"}
             </button>
           ) : null}
-          {firstRun ? null : (
+          {collapsed ? null : (
+            <button
+              type="button"
+              className="btn small ghost"
+              data-testid="swarm-fullscreen"
+              aria-pressed={Boolean(full)}
+              title={full ? "Exit full screen (Esc)" : "Show the swarm full screen"}
+              onClick={toggleFull}
+            >
+              {full ? "Exit full screen" : "Full screen"}
+            </button>
+          )}
+          {firstRun || full ? null : (
             <button
               type="button"
               className="btn small ghost"

@@ -83,6 +83,7 @@ import { resolveUiShell, setUiShell, type UiShell } from "@/lib/mobileShell";
 import { needsYouCount, needsYouKeys } from "@/lib/needsYou";
 import { ambientCounts, needsYouNotice, runAmbientAction, showNeedsYouNotice } from "@/lib/ambient";
 import { desktopBridge } from "@/lib/closeGuard";
+import { startQuickChat } from "@/lib/hostAgent";
 import { showErrorNotice } from "@/lib/notice";
 import { phoneToken } from "@/lib/phoneAuth";
 import { useBackgroundUpdateCheck } from "@/lib/appUpdate";
@@ -771,6 +772,21 @@ export function App() {
           api.resolveApproval(sessionId, callId, decision),
         onError: (err, decision) =>
           showErrorNotice(err, decision === "approved" ? "Could not approve" : "Could not deny"),
+        startQuickChat: async (prompt) => {
+          const config = configRef.current;
+          if (!config) {
+            showErrorNotice(null, "Locus is still loading. Try quick chat again in a moment.");
+            return;
+          }
+          try {
+            const session = await startQuickChat({ config, prompt });
+            dispatch({ type: "session", session });
+            dispatch({ type: "select", id: session.id });
+            dispatch({ type: "inbox", open: false });
+          } catch (err) {
+            showErrorNotice(err, "Could not start quick chat");
+          }
+        },
       });
     });
   }, [dispatch]);

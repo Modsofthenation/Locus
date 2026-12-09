@@ -22,6 +22,10 @@ The shared Guest tool list Host and Docker catalogs are derived from. Host adds 
 
 Turn policy after a Design / Game / Asset round: look, incomplete canvas, quality, juice, sculpt, unused assets, mutate follow-up. Model, tool, and CLI Turns share one `pickStudioContinue` policy; coding / review / ops continue stays on the Turn module.
 
+## Quick chat
+
+A Host agent with no repo and no `hostDir`, so the control plane gives it a private folder (`hostWorkspaceDir`). Started from the desktop tray's **Start quick chat** or the global shortcut (`electron/quick-entry.cjs`): a floating box collects the prompt and the main window's renderer creates the chat (`startQuickChat` in `lib/hostAgent.ts`). Not Terminal mode and not a Sample task.
+
 ## Session
 
 Persisted agent state: messages, queue, checkpoints, linked repo, preview. Desktop streaming applies **Session merge** so a list-view snapshot does not wipe a fuller local transcript.

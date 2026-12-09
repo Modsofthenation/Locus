@@ -146,15 +146,30 @@ function behaviour(flock: SwarmFlock): PhaseBehaviour {
   return PHASE_BEHAVIOUR[flock.leaving ? "done" : flock.run.phase];
 }
 
+/** The ellipse a range's anchors travel on, hive-centred. Drawn as the range's orbit ring. */
+export function rangeOrbit(
+  sim: Pick<SwarmSim, "width" | "height">,
+  range: SwarmRange,
+  reachScale = 1,
+): { rx: number; ry: number } {
+  const reach = RANGE_DISTANCE[range] * reachScale;
+  // Ranges are ellipses that fill the canvas, so a wide panel is not one clump in the middle.
+  return {
+    rx: Math.max(halfSize(sim), sim.width / 2 - 34) * reach,
+    ry: Math.max(40, sim.height / 2 - 30) * reach,
+  };
+}
+
 function anchorFor(sim: SwarmSim, flock: SwarmFlock): { x: number; y: number } {
   const phase = flock.leaving ? "done" : flock.run.phase;
   // Needing you or finished: the flock comes home to the hive.
   if (phase === "needs-you" || phase === "done") return { x: 0, y: 0 };
   const range = flock.run.range;
-  const reach = RANGE_DISTANCE[range] * (phase === "queued" ? 0.55 : phase === "error" ? 1.04 : 1);
-  // Ranges are ellipses that fill the canvas, so a wide panel is not one clump in the middle.
-  const rx = Math.max(halfSize(sim), sim.width / 2 - 34) * reach;
-  const ry = Math.max(40, sim.height / 2 - 30) * reach;
+  const { rx, ry } = rangeOrbit(
+    sim,
+    range,
+    phase === "queued" ? 0.55 : phase === "error" ? 1.04 : 1,
+  );
   let angle = flock.slot + sim.time * RANGE_DRIFT[range];
   // Reviewers sweep back and forth across their patch, like a scan.
   if (phase === "reviewing") angle += 0.32 * Math.sin(sim.time * 0.7 + flock.slot * 3);

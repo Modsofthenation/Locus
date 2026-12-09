@@ -8,7 +8,7 @@ services:
     build:
       context: ..
       dockerfile: apps/server/Dockerfile
-    image: locus/server:0.35.0
+    image: locus/server:0.36.0
     restart: unless-stopped
     # Tokens go into the encrypted vault in /data at start, then leave the environment.
     env_file: locus.env

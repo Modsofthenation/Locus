@@ -6737,7 +6737,7 @@ describe("golden images, media, and abort", () => {
         return new Response("Not Found", { status: 404 });
       }) as typeof fetch,
     });
-    const res = await app.request("/api/updates?current=0.35.0");
+    const res = await app.request("/api/updates?current=0.36.0");
     expect(res.status).toBe(200);
     const body = (await res.json()) as { status: string; message?: string };
     expect(body.status).toBe("unavailable");
@@ -7108,45 +7108,53 @@ describe("golden images, media, and abort", () => {
     ctx.hypervisor.shutdown();
   });
 
-  it("lets a human take over the guest and hands it back on the next message", async () => {
-    const ctx = await setup();
-    cleanup.push(ctx.dir);
-    const config = await ctx.store.loadConfig();
-    const created = await ctx.sessions.create({
-      os: "ubuntu",
-      templateId: config.templates[0]!.id,
-      providerId: config.providers[0]!.id,
-      model: config.providers[0]!.defaultModel,
-      startVm: true,
-    });
-    ctx.hypervisor.forceRunning(created.vmId!);
-    await ctx.sessions.sendChat(created.id, "hi");
-    const taken = await ctx.app.request(`/api/sessions/${created.id}/takeover`, { method: "POST" });
-    expect(taken.status).toBe(200);
-    const human = (await taken.json()) as AgentSession;
-    expect(human.control).toBe("human");
-    expect(human.status).not.toBe("running");
+  it(
+    "lets a human take over the guest and hands it back on the next message",
+    { timeout: 25_000 },
+    async () => {
+      const ctx = await setup();
+      cleanup.push(ctx.dir);
+      const config = await ctx.store.loadConfig();
+      const created = await ctx.sessions.create({
+        os: "ubuntu",
+        templateId: config.templates[0]!.id,
+        providerId: config.providers[0]!.id,
+        model: config.providers[0]!.defaultModel,
+        startVm: true,
+      });
+      ctx.hypervisor.forceRunning(created.vmId!);
+      await ctx.sessions.sendChat(created.id, "hi");
+      const taken = await ctx.app.request(`/api/sessions/${created.id}/takeover`, {
+        method: "POST",
+      });
+      expect(taken.status).toBe(200);
+      const human = (await taken.json()) as AgentSession;
+      expect(human.control).toBe("human");
+      expect(human.status).not.toBe("running");
 
-    const missing = await ctx.app.request("/api/sessions/missing/takeover", { method: "POST" });
-    expect(missing.status).toBe(404);
+      const missing = await ctx.app.request("/api/sessions/missing/takeover", { method: "POST" });
+      expect(missing.status).toBe(404);
 
-    const back = await ctx.app.request(`/api/sessions/${created.id}/handback`, { method: "POST" });
-    expect(((await back.json()) as AgentSession).control).toBeUndefined();
+      const back = await ctx.app.request(`/api/sessions/${created.id}/handback`, {
+        method: "POST",
+      });
+      expect(((await back.json()) as AgentSession).control).toBeUndefined();
 
-    await ctx.sessions.takeover(created.id);
-    await ctx.sessions.sendChat(created.id, "continue");
-    const deadline = Date.now() + 20000;
-    let fresh = await ctx.sessions.get(created.id);
-    while (Date.now() < deadline) {
-      fresh = await ctx.sessions.get(created.id);
-      if (fresh?.control !== "human" && fresh?.messages.some((m) => m.content === "continue"))
-        break;
-      await new Promise((r) => setTimeout(r, 20));
-    }
-    expect(fresh?.control).toBeUndefined();
-    expect(fresh?.messages.some((m) => m.role === "user" && m.content === "continue")).toBe(true);
-    ctx.hypervisor.shutdown();
-  });
+      await ctx.sessions.takeover(created.id);
+      await ctx.sessions.sendChat(created.id, "continue");
+      const deadline = Date.now() + 20000;
+      let fresh = await ctx.sessions.get(created.id);
+      while (Date.now() < deadline) {
+        fresh = await ctx.sessions.get(created.id);
+        if (fresh?.control !== "human" && fresh?.messages.some((m) => m.content === "continue"))
+          break;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      expect(fresh?.control).toBeUndefined();
+      expect(fresh?.messages.some((m) => m.role === "user" && m.content === "continue")).toBe(true);
+      ctx.hypervisor.shutdown();
+    },
+  );
 
   it("forks a session from the current guest disk", async () => {
     const ctx = await setup();

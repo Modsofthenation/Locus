@@ -122,4 +122,18 @@ describe("runAmbientAction", () => {
     expect(onError).toHaveBeenCalled();
     expect(dispatch).toHaveBeenLastCalledWith({ type: "select", id: "s1" });
   });
+
+  it("hands a quick chat prompt to startQuickChat without selecting anything", async () => {
+    const dispatch = vi.fn();
+    const resolveApproval = vi.fn();
+    const startQuickChat = vi.fn().mockResolvedValue(undefined);
+    await runAmbientAction(
+      { action: "quickChat", prompt: "rename the files" },
+      { dispatch, resolveApproval, startQuickChat },
+    );
+    expect(startQuickChat).toHaveBeenCalledWith("rename the files");
+    await runAmbientAction({ action: "quickChat" }, { dispatch, resolveApproval, startQuickChat });
+    expect(startQuickChat).toHaveBeenLastCalledWith("");
+    expect(dispatch).not.toHaveBeenCalled();
+  });
 });
