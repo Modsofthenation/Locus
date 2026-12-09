@@ -65,7 +65,10 @@ describe("ambient helpers", () => {
 });
 
 describe("installAmbient", () => {
-  function setup(platform = "darwin") {
+  function setup(
+    platform = "darwin",
+    quickChat?: { open: () => void; accelerator?: () => string | undefined },
+  ) {
     const handlers = new Map<string, Listener>();
     const sent: unknown[] = [];
     const win = {
@@ -108,6 +111,7 @@ describe("installAmbient", () => {
       getWindow: () => win,
       icon: "icon.png",
       platform,
+      quickChat,
     });
     return { handlers, sent, win, notes, tray, app };
   }
@@ -133,5 +137,30 @@ describe("installAmbient", () => {
     notes[0]!.handlers.get("click")!();
     expect(sent.at(-1)).toEqual({ action: "open", sessionId: "s1", callId: "c1" });
     expect(win.show).toHaveBeenCalled();
+  });
+
+  it("adds Start quick chat to the tray menu when wired", () => {
+    const open = vi.fn();
+    const { handlers, tray } = setup("linux", {
+      open,
+      accelerator: () => "CommandOrControl+Alt+Space",
+    });
+    handlers.get(ambient.STATUS)!({}, { running: 0, needsYou: 0 });
+    const menu = tray.setContextMenu.mock.calls.at(-1)![0] as Array<{
+      label?: string;
+      accelerator?: string;
+      click?: () => void;
+    }>;
+    const item = menu.find((row) => row.label === "Start quick chat");
+    expect(item?.accelerator).toBe("CommandOrControl+Alt+Space");
+    item!.click!();
+    expect(open).toHaveBeenCalled();
+  });
+
+  it("leaves the quick chat item out when not wired", () => {
+    const { handlers, tray } = setup("linux");
+    handlers.get(ambient.STATUS)!({}, { running: 0, needsYou: 0 });
+    const menu = tray.setContextMenu.mock.calls.at(-1)![0] as Array<{ label?: string }>;
+    expect(menu.some((row) => row.label === "Start quick chat")).toBe(false);
   });
 });

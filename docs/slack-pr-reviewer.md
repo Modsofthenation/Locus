@@ -1336,7 +1336,7 @@ A reviewer with an empty `channelId` is kept as a draft and never polled. Everyt
 | `prompt` | Your review instructions, appended to the fixed contract. Use it for house rules, stack-specific risks, and what to ignore. Name a skill as `/name` to send it with every review (see [Skills](#skills)). |
 | `providerId`, `model` | Empty means the Slack account's default provider/model, then the first enabled API provider with a key. A CLI agent runs only when it is the reviewer's provider or the Slack default, never as that last fallback. A CLI agent with no model runs on its own default. Cursor Cloud can't run reviews. |
 | `postAs` | `bot` (Locus app, needs bot `chat:write`) or `user` (posts as you). |
-| `includeLocusVersion` | Adds a footer such as `Locus v0.35.0` to Slack messages from this reviewer. Off by default. In the reviewer’s **Posting and severity** section, turn on **Include Locus version in Slack messages**. |
+| `includeLocusVersion` | Adds a footer such as `Locus v0.36.0` to Slack messages from this reviewer. Off by default. In the reviewer’s **Posting and severity** section, turn on **Include Locus version in Slack messages**. |
 | `forgeMode` | `comment`: always a COMMENT review. `verdict`: APPROVE when there is no blocker or major finding, REQUEST_CHANGES when there is. `none`: Slack only. |
 | `minSeverity` | `blocker`, `major`, `minor` or `nit`. Findings below this level are dropped before posting. |
 | `minConfidence` | `low` (keep all), `medium` or `high`. Findings the model is less sure of are dropped before posting; a blocker never is. Settings → Posting and severity → **Model confidence**. See [What a finding carries](#what-a-finding-carries). |

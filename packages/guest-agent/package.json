@@ -1,6 +1,6 @@
 {
   "name": "@locus/guest-agent",
-  "version": "0.35.0",
+  "version": "0.36.0",
   "private": true,
   "description": "Guest tool catalog and SSH/WinRM/docker-exec adapters",
   "type": "module",

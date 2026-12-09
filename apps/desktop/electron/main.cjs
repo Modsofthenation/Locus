@@ -13,6 +13,7 @@ const { randomUUID } = require("node:crypto");
 const { join } = require("node:path");
 const { installAmbient } = require("./ambient.cjs");
 const { installCloseGuard, senderIsWindow } = require("./close-guard.cjs");
+const { installQuickEntry } = require("./quick-entry.cjs");
 const {
   controlPlaneKeepAlive,
   desktopServerRecordPath,
@@ -141,12 +142,20 @@ const closeGuard = installCloseGuard({
   ipcMain,
   getWindow: () => mainWindow,
 });
-installAmbient({
+// Quick chat box: the main window's renderer starts a Host agent in a private folder.
+const quickEntry = installQuickEntry({
+  electron: require("electron"),
+  ipcMain,
+  preload: join(__dirname, "quick-entry-preload.cjs"),
+  onSubmit: (prompt) => ambient.sendAction({ action: "quickChat", prompt }),
+});
+const ambient = installAmbient({
   electron: require("electron"),
   ipcMain,
   getWindow: () => mainWindow,
   icon: appIcon,
   senderOk: (event) => senderIsWindow(event, () => mainWindow),
+  quickChat: quickEntry,
 });
 /** Set by restart-for-update / restart-after-restore: stop the plane even with Keep running. */
 let forceStopServer = false;
@@ -454,6 +463,8 @@ app
     win.on("close", (event) => {
       closeGuard.onCloseAttempt(event);
     });
+    // A hidden quick chat box would otherwise keep window-all-closed from firing.
+    win.on("closed", () => quickEntry.destroy());
     win.webContents.setWindowOpenHandler(({ url }) => {
       // The system browser has no operator cookie: download control-plane files here.
       if (isControlPlaneApiUrl(url, [new URL(uiUrl).origin, CONTROL_PLANE_ORIGIN])) {
@@ -478,6 +489,7 @@ app
       win.webContents.setZoomLevel(applyZoomLevel(win.webContents.getZoomLevel(), action));
     });
     await loadUrlWithRetry(win, uiUrl);
+    if (quickEntry.registerShortcut()) ambient.refresh();
   })
   .catch((err) => {
     const message = err instanceof Error ? err.message : String(err);
@@ -492,6 +504,10 @@ app
 
 app.on("window-all-closed", () => {
   app.quit();
+});
+
+app.on("will-quit", () => {
+  quickEntry.destroy();
 });
 
 app.on("before-quit", (event) => {

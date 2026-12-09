@@ -98,4 +98,22 @@ describe("AgentSwarm", () => {
     expect(host.querySelector(".swarm-sky")).toBeNull();
     expect(localStorage.getItem("locus.home.swarmHidden")).toBe("1");
   });
+
+  it("goes full screen, falling back to covering the window, and leaves on Esc", () => {
+    render([session({ id: "a" })]);
+    const panel = host.querySelector('[data-testid="dash-swarm"]')!;
+    const toggle = host.querySelector<HTMLButtonElement>('[data-testid="swarm-fullscreen"]')!;
+    expect(toggle.textContent).toBe("Full screen");
+    // jsdom has no Fullscreen API, so this takes the in-window overlay.
+    act(() => toggle.click());
+    expect(panel.classList.contains("is-full")).toBe(true);
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    expect(toggle.textContent).toBe("Exit full screen");
+    // Hide makes no sense while full screen.
+    expect([...host.querySelectorAll("button")].some((b) => b.textContent === "Hide")).toBe(false);
+
+    act(() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
+    expect(panel.classList.contains("is-full")).toBe(false);
+    expect(toggle.textContent).toBe("Full screen");
+  });
 });

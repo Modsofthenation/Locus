@@ -1,6 +1,6 @@
 {
   "name": "@locus/compute",
-  "version": "0.35.0",
+  "version": "0.36.0",
   "private": true,
   "description": "Cloud compute placement, sandbox leases, and recovery",
   "type": "module",

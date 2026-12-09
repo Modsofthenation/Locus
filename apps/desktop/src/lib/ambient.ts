@@ -92,9 +92,15 @@ export async function runAmbientAction(
       decision: "approved" | "denied",
     ) => Promise<AgentSession>;
     onError?: (err: unknown, decision: "approved" | "denied") => void;
+    /** Quick chat box submit: start a Host agent in a private folder and open it. */
+    startQuickChat?: (prompt: string) => Promise<void>;
   },
 ): Promise<void> {
   const { dispatch } = deps;
+  if (payload.action === "quickChat") {
+    await deps.startQuickChat?.(typeof payload.prompt === "string" ? payload.prompt : "");
+    return;
+  }
   if (payload.action === "inbox") {
     dispatch({ type: "inbox", open: true });
     return;

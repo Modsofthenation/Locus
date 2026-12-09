@@ -354,7 +354,7 @@ function stubApi(): void {
   api.checkUpdates = async () =>
     ({
       status: "unavailable",
-      current: "0.35.0",
+      current: "0.36.0",
       message: "No GitHub release found yet.",
     }) as never;
 }

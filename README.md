@@ -21,7 +21,7 @@ Give the same task to several agents, compare their diffs and test results, and 
 
 ## Install
 
-Download the installer for your OS from [GitHub Releases](https://github.com/Modsofthenation/Locus/releases). The latest tagged version is **v0.35.0**. This README also covers changes on `main` that are listed under [Unreleased](CHANGELOG.md#unreleased).
+Download the installer for your OS from [GitHub Releases](https://github.com/Modsofthenation/Locus/releases). The latest tagged version is **v0.36.0**. This README also covers changes on `main` that are listed under [Unreleased](CHANGELOG.md#unreleased).
 
 - **Linux** offers AppImage, deb, and rpm. Check the download with `sha256sum -c SHA256SUMS-linux --ignore-missing` from the directory containing the installer and checksum file.
 - **macOS** uses a dmg. For an unsigned build, right-click the app and choose **Open** on first launch. Compare its hash against `SHA256SUMS-macos`.

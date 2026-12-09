@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.36.0 — 2026-12-09
+
+Quick chat from the tray, a livelier live swarm, and full-screen swarm. Settings → About is **0.36.0**.
+
+**Quick chat.** The tray menu has Start quick chat, and Ctrl+Alt+Space (⌘⌥Space on macOS) toggles a floating prompt from anywhere. Enter starts a Host agent in its own private folder — no repo, no worktree — and opens the chat. An empty prompt opens a blank quick chat.
+
+**Live swarm.** Home's swarm has a lit sky with foraging orbits, a hive that breathes and lights a cell per run, comet foragers, and coloured name pills. Full screen fills the screen with the hive and a scrolling roster. Reduced motion keeps the panel still.
+
 ## 0.35.0 — 2026-12-09
 
 Agents can start other kinds of agents, Gardener turns weeds into rules, indexing stays off the UI thread, and Slack reviewers check the preview, flags, overlap and merge. Settings → About is **0.35.0**.

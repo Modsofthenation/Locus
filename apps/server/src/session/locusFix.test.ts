@@ -237,8 +237,8 @@ describe("startLocusFix", () => {
   it("prefers the desktop's version, since a packaged server cannot read its own", async () => {
     const repo = await gitRepo(await tempDir());
     const created: Array<{ input: CreateSessionInput; source: string }> = [];
-    await startLocusFix(deps(repo, created), { sessionId: "bad", appVersion: "0.35.0" });
-    expect(created[0]!.input.prompt).toContain("Locus version: 0.35.0");
+    await startLocusFix(deps(repo, created), { sessionId: "bad", appVersion: "0.36.0" });
+    expect(created[0]!.input.prompt).toContain("Locus version: 0.36.0");
   });
 
   it("uses an explicit provider over the failed agent's", async () => {

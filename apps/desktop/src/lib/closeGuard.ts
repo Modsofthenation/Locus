@@ -30,11 +30,13 @@ export type LocusDesktopBridge = {
   onAmbientAction?: (callback: (payload: AmbientAction) => void) => () => void;
 };
 
-/** Tray menu or notification click, delivered from the desktop shell. */
+/** Tray menu, quick chat box, or notification click, delivered from the desktop shell. */
 export type AmbientAction = {
-  action: "open" | "inbox" | "approve" | "deny";
+  action: "open" | "inbox" | "approve" | "deny" | "quickChat";
   sessionId?: string;
   callId?: string;
+  /** `quickChat`: the prompt typed in the box (may be empty). */
+  prompt?: string;
 };
 
 declare global {
