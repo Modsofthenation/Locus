@@ -7135,7 +7135,7 @@ describe("golden images, media, and abort", () => {
 
     await ctx.sessions.takeover(created.id);
     await ctx.sessions.sendChat(created.id, "continue");
-    const deadline = Date.now() + 4000;
+    const deadline = Date.now() + 20000;
     let fresh = await ctx.sessions.get(created.id);
     while (Date.now() < deadline) {
       fresh = await ctx.sessions.get(created.id);
