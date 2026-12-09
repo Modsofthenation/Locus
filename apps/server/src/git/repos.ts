@@ -24,6 +24,13 @@ import {
   type CiFailureReport,
   formatReviewPrompt,
   formatSetupPrompt,
+  formatGardenPrompt,
+  gardenSessionTitle,
+  isWorkerSession,
+  isCodeIntelToolName,
+  toolsForRuntime,
+  type ComputerUseToolName,
+  type GardenWorkspace,
   parseAnyReviewVerdict,
   matchLinkedRepo,
   isOpenInboxPull,
@@ -83,6 +90,15 @@ export interface CiFixRequest {
 
 function stamp(): string {
   return new Date().toISOString();
+}
+
+/** A Docker recipe's tool list minus tools the Host catalog lacks (e.g. `start_process`). */
+function hostRecipeTools(
+  tools: ComputerUseToolName[] | undefined,
+): ComputerUseToolName[] | undefined {
+  if (!tools) return undefined;
+  const host = new Set<string>(toolsForRuntime("ubuntu", "host").map((tool) => tool.name));
+  return tools.filter((name) => host.has(name) || isCodeIntelToolName(name));
 }
 
 export class RepoService {
@@ -716,6 +732,109 @@ export class RepoService {
       }),
     );
     return { session: (await this.sessions.get(session.id)) ?? session };
+  }
+
+  /**
+   * Gardener: pull weeds from the repo (no number) or from one incoming pull request, and turn
+   * each weed into a rule so it cannot grow back. Coding kind, so it can commit the rules.
+   *
+   * Docker (default) clones into a container. Host works on this machine: in a new git worktree
+   * of `hostDir` when given, else of the repo's existing Host checkout, else in a fresh clone in
+   * a Locus-managed folder. It never edits the operator's checkout in place.
+   */
+  async startGardenSession(
+    id: string,
+    opts: { number?: number; focus?: string; runtime?: "docker" | "host"; hostDir?: string } = {},
+  ): Promise<{ session: Awaited<ReturnType<SessionService["create"]>> }> {
+    const runtime = opts.runtime ?? "docker";
+    const hostDir = opts.hostDir?.trim() || undefined;
+    if (hostDir && runtime !== "host") throw new Error("A folder only applies to a Host gardener");
+    const repo = await this.require(id);
+    const pull = opts.number ? await this.getPull(id, opts.number) : undefined;
+    const recipe = AGENT_RECIPES.find((row) => row.id === "gardener");
+    const config = await this.store.loadConfig();
+    const provider = config.providers.find((row) => row.enabled) ?? config.providers[0];
+    if (!provider) throw new Error("Add a provider in Settings");
+    const template = config.templates.find((row) => row.os === "ubuntu") ?? config.templates[0];
+    if (!template) throw new Error("Unknown template");
+    const base: CreateSessionInput = {
+      title: gardenSessionTitle(repo.name, pull),
+      os: "ubuntu",
+      templateId: template.id,
+      runtime,
+      providerId: provider.id,
+      model: provider.defaultModel,
+      repo: { ...repo.checkout },
+      repoId: repo.id,
+      pull: pull
+        ? {
+            number: pull.number,
+            url: pull.url,
+            title: pull.title,
+            state: pull.state,
+            headRef: pull.headRef,
+            baseRef: pull.baseRef,
+          }
+        : undefined,
+      playbook: recipe?.playbook,
+      allowedTools:
+        runtime === "host" ? hostRecipeTools(recipe?.allowedTools) : recipe?.allowedTools,
+      startVm: true,
+    };
+    const atHead = pull ? { ...repo.checkout, ref: pull.headRef || repo.checkout.ref } : undefined;
+    const fresh = async (workspace: GardenWorkspace) =>
+      this.sessions.create({
+        ...base,
+        ...(workspace === "docker"
+          ? { dockerImage: recipe?.dockerImage ?? DEFAULT_DOCKER_IMAGE }
+          : {}),
+        repo: atHead ?? base.repo,
+      });
+    type Created = Awaited<ReturnType<SessionService["create"]>>;
+    let workspace: GardenWorkspace = runtime === "docker" ? "docker" : "host-worktree";
+    let session: Created | undefined;
+    if (runtime === "docker") {
+      session = await fresh(workspace);
+    } else if (hostDir) {
+      // An explicit folder must work as asked: errors surface instead of falling back.
+      session = await this.sessions.create({ ...base, hostDir, worktree: true });
+    } else {
+      const source = await this.hostCheckoutSession(repo.id);
+      // A checkout that cannot take a worktree (no commits, gone) falls back to a fresh clone.
+      if (source) {
+        session = await this.sessions
+          .create({ ...base, worktreeFrom: source })
+          .catch(() => undefined);
+      }
+      if (!session) {
+        workspace = "host-clone";
+        session = await fresh(workspace);
+      }
+    }
+    await this.sessions.sendChat(
+      session.id,
+      formatGardenPrompt({
+        repoName: repo.name,
+        repoUrl: repo.checkout.url,
+        pull,
+        focus: opts.focus,
+        workspace,
+      }),
+    );
+    return { session: (await this.sessions.get(session.id)) ?? session };
+  }
+
+  /** The repo's Host checkout on this machine to branch a worktree from, if there is one. */
+  private async hostCheckoutSession(repoId: string): Promise<string | undefined> {
+    const checkout = await resolveArchitectureRoot(
+      this.store.dataDir,
+      await this.sessions.list(),
+      repoId,
+    );
+    if (checkout?.runtime !== "host") return undefined;
+    const source = await this.sessions.get(checkout.sessionId);
+    if (!source || source.placement === "worker" || isWorkerSession(source)) return undefined;
+    return source.id;
   }
 
   async architecture(id: string): Promise<ArchitectureAnalysis> {

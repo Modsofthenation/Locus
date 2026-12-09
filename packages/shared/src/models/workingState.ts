@@ -7,6 +7,7 @@ import { SUBAGENT_KINDS } from "./subagentKind.js";
 import { HOST_SESSIONS_TOOL_NAME } from "./hostSessions.js";
 import { DOCKER_SWARM_TOOL_NAME } from "./dockerSwarm.js";
 import { CODE_INTEL_TOOL_NAMES } from "./codeIntel.js";
+import { CREATE_AGENT_TOOL, CREATE_AGENT_TOOL_NAME } from "./createAgent.js";
 
 export const TASK_ITEM_STATUSES = ["pending", "in_progress", "done", "cancelled"] as const;
 export type TaskItemStatus = (typeof TASK_ITEM_STATUSES)[number];
@@ -37,6 +38,7 @@ const RUNTIME_TOOL_NAMES = new Set([
   TASK_LIST_TOOL_NAME,
   REPO_MAP_TOOL_NAME,
   SPAWN_AGENT_TOOL_NAME,
+  CREATE_AGENT_TOOL_NAME,
   HOST_SESSIONS_TOOL_NAME,
   DOCKER_SWARM_TOOL_NAME,
   REMEMBER_TOOL_NAME,
@@ -162,6 +164,7 @@ export const RUNTIME_TOOLS: ExtraToolDef[] = [
   TASK_LIST_TOOL,
   REPO_MAP_TOOL,
   SPAWN_AGENT_TOOL,
+  CREATE_AGENT_TOOL,
 ];
 
 export function formatWorkingState(state?: AgentWorkingState): string {

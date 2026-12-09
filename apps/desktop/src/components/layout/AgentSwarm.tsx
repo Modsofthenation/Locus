@@ -359,8 +359,8 @@ export function AgentSwarm(props: {
   onOpen?: (target: SwarmTarget) => void;
   agentWord?: string;
   /**
-   * Shown beside a dormant hive when nothing has run yet, in place of hiding the swarm: the
-   * first-run call to action. Without it an empty swarm renders nothing.
+   * Shown beside a dormant hive when nothing has run yet: the first-run call to action. Without
+   * it a quiet swarm still shows the resting hive, with a note in place of the roster.
    */
   idle?: ReactNode;
 }) {
@@ -382,10 +382,11 @@ export function AgentSwarm(props: {
     [props.sessions, props.waitingIds, props.slackActive, props.runs, props.automations, now],
   );
   const hasRows = all.length > 0;
-  const dormant = !hasRows && Boolean(props.idle);
-  const showSky = hasRows || dormant;
+  // Nothing in flight: the hive rests with a few idle bees, but the swarm stays on Home.
+  const dormant = !hasRows;
+  const firstRun = dormant && Boolean(props.idle);
   // The first-run call to action never hides with the swarm.
-  const collapsed = hidden && !dormant;
+  const collapsed = hidden && !firstRun;
   useEffect(() => {
     if (!hasRows) return;
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
@@ -417,7 +418,7 @@ export function AgentSwarm(props: {
 
   // Canvas lifecycle: size, palette, and the animation loop.
   useEffect(() => {
-    if (collapsed || !showSky) return;
+    if (collapsed) return;
     const canvas = canvasRef.current;
     const wrap = wrapRef.current;
     const probe = probeRef.current;
@@ -496,12 +497,10 @@ export function AgentSwarm(props: {
       // A re-show starts a fresh sky.
       simRef.current = null;
     };
-  }, [collapsed, showSky]);
+  }, [collapsed]);
 
   // A clip outlives neither the swarm nor Home.
   useEffect(() => () => recording?.stop(), [recording]);
-
-  if (!showSky) return null;
 
   const record = () => {
     const canvas = canvasRef.current;
@@ -559,7 +558,7 @@ export function AgentSwarm(props: {
     >
       <header className="dash-panel-head">
         <h3 id="dash-swarm-title">
-          {dormant ? "Your hive is quiet" : "Live swarm"}
+          {firstRun ? "Your hive is quiet" : "Live swarm"}
           {count ? <span className="dash-panel-count">{count}</span> : null}
         </h3>
         <div className="swarm-head-actions">
@@ -591,7 +590,7 @@ export function AgentSwarm(props: {
                 : "Record 15s"}
             </button>
           ) : null}
-          {dormant ? null : (
+          {firstRun ? null : (
             <button
               type="button"
               className="btn small ghost"
@@ -613,11 +612,13 @@ export function AgentSwarm(props: {
                 className={hotRow?.target ? "is-pointing" : undefined}
                 role="img"
                 aria-label={
-                  dormant
+                  firstRun
                     ? "The Locus hive, waiting for its first run."
-                    : `Live swarm: ${live} ${props.agentWord ?? "agents"} and runs working around the Locus hive${
-                        needsYou ? `, ${needsYou} waiting for you` : ""
-                      }. The list beside it describes each one.`
+                    : dormant
+                      ? "The Locus hive, resting. Nothing is running right now."
+                      : `Live swarm: ${live} ${props.agentWord ?? "agents"} and runs working around the Locus hive${
+                          needsYou ? `, ${needsYou} waiting for you` : ""
+                        }. The list beside it describes each one.`
                 }
                 onPointerMove={(event) => setHot(pointAt(event)?.key ?? null)}
                 onPointerLeave={() => setHot(null)}
@@ -642,9 +643,13 @@ export function AgentSwarm(props: {
               ))}
             </ul>
           </div>
-          {dormant ? (
+          {firstRun ? (
             <div className="swarm-idle" data-testid="swarm-idle">
               {props.idle}
+            </div>
+          ) : dormant ? (
+            <div className="swarm-idle swarm-quiet" data-testid="swarm-quiet">
+              <p>Nothing in flight. Agents, reviews and jobs show up here as soon as they start.</p>
             </div>
           ) : (
             <ol className="swarm-roster" aria-label="Runs in the swarm">

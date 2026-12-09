@@ -10,6 +10,7 @@ import {
 import { buildCiReport } from "./forgeCi.js";
 import type {
   CommitFileInput,
+  CommitStatusInput,
   CreatedPull,
   ForgeAdapter,
   ReviewCommentReactions,
@@ -31,6 +32,7 @@ export type { ForgeFetcher } from "./forgeHttp.js";
 export type {
   ForgeAdapter,
   CommitFileInput,
+  CommitStatusInput,
   CreatePullInput,
   CreatedPull,
   PostCommentInput,
@@ -281,6 +283,20 @@ export class ForgeClient {
     } catch {
       return [];
     }
+  }
+
+  /** Set a named status on a commit. Throws on failure and on forges without statuses. */
+  async setCommitStatus(
+    account: GitForgeAccount,
+    owner: string,
+    repo: string,
+    input: CommitStatusInput,
+  ): Promise<void> {
+    const adapter = this.adapter(account);
+    if (!adapter.setCommitStatus) {
+      throw new Error(`Commit statuses are not supported on ${account.kind}`);
+    }
+    await adapter.setCommitStatus(account, owner, repo, input);
   }
 
   /** Create `branch` from `base` with one file written on it. Throws on forges without it. */

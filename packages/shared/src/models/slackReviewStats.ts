@@ -57,6 +57,11 @@ export interface SlackReviewStatsDay {
   resolved?: number;
   /** Human inline comments on reviewed PRs that no finding matched (`learnFromMisses`). */
   missed?: number;
+  /**
+   * Reverts, bug fixes and new Sentry issues after a reviewed PR merged (`outcomeWatch`): ones a
+   * finding of the review flagged, and ones it didn't.
+   */
+  escaped?: { caught?: number; missed?: number };
   /** Findings sent to the `verifyFindings` check. */
   verified?: number;
   /** Findings the check rejected (never posted), by their severity before the check. */
@@ -104,6 +109,8 @@ export interface SlackReviewerStats {
   resolveRate?: number;
   /** Human inline comments on reviewed PRs no finding matched; left out when none. */
   missed?: number;
+  /** Bugs that showed up after merge (`outcomeWatch`), caught or missed by the review; left out when none. */
+  escaped?: { caught: number; missed: number };
   verified: number;
   rejected: number;
   downgraded: number;
@@ -492,6 +499,9 @@ export function summarizeSlackReviewStats(
     },
   };
   if (total.missed) out.missed = total.missed;
+  if (total.escaped?.caught || total.escaped?.missed) {
+    out.escaped = { caught: total.escaped.caught ?? 0, missed: total.escaped.missed ?? 0 };
+  }
   if (postedTotal > 0) {
     out.precisionAll = clamp01(1 - fpTotal / postedTotal);
     out.resolveRate = clamp01(resolved / postedTotal);

@@ -150,6 +150,56 @@ export async function proposeReviewerRepoNotes(
   if (!notes.length && !misses.length) {
     throw new Error(`No remembered dismissals or misses for ${repo}`);
   }
+  const created = await openRepoFilePull(
+    ctx,
+    repo,
+    ({ existing }) => {
+      const withNotes = notes.length ? buildSlackReviewConventions(notes, existing) : existing;
+      const content = misses.length ? buildSlackReviewMissRules(misses, withNotes) : withNotes!;
+      return {
+        content,
+        unchangedError: `${SLACK_REVIEW_CONVENTIONS_PATH} already has these conventions`,
+      };
+    },
+    {
+      path: SLACK_REVIEW_CONVENTIONS_PATH,
+      title: SLACK_REVIEW_CONVENTIONS_TITLE,
+      body: (owner, name) =>
+        slackReviewConventionsBody(notes.length, `${owner}/${name}`, misses.length),
+      branch: (taken) => slackReviewConventionsBranch(new Date(ctx.now()), taken),
+    },
+  );
+  const { branch } = created;
+  return {
+    url: created.url,
+    number: created.number,
+    branch,
+    notes: notes.length,
+    misses: misses.length,
+  };
+}
+
+/**
+ * Commit one file to a new branch of a repo (`host/owner/repo` key) and open a PR from it, with the
+ * forge account for that repo: read the file on the default branch, let `build` write the new
+ * content from it, refuse when nothing changes, then commit and open the PR. Shared by the
+ * REVIEW.md proposal above and rule suggestions (`reviewerRules.ts`). GitHub, GitLab, Bitbucket,
+ * Gitea and Forgejo.
+ */
+export async function openRepoFilePull(
+  ctx: SlackReviewerContext,
+  repo: string,
+  build: (input: { existing: string | undefined; base: string }) => {
+    content: string;
+    unchangedError: string;
+  },
+  opts: {
+    path: string;
+    title: string;
+    body: (owner: string, name: string) => string;
+    branch: (taken: string[]) => string;
+  },
+): Promise<{ url: string; number: number; branch: string }> {
   const target = parseSlackRepoNotesKey(repo);
   if (!target) throw new Error(`Not a repo: ${repo}`);
   const config = await ctx.store.loadConfig();
@@ -163,7 +213,7 @@ export async function proposeReviewerRepoNotes(
     !readFile
   ) {
     throw new Error(
-      `Proposing REVIEW.md is not supported on this forge (${account.kind}). GitHub, GitLab, Bitbucket, Gitea and Forgejo only.`,
+      `Proposing changes is not supported on this forge (${account.kind}). GitHub, GitLab, Bitbucket, Gitea and Forgejo only.`,
     );
   }
   const forge = ctx.forge as Required<SlackReviewerForge>;
@@ -171,32 +221,25 @@ export async function proposeReviewerRepoNotes(
   const branches = await forge.listBranches(account, owner, name);
   const base = branches.defaultBranch;
   if (!base) throw new Error(`Couldn't find the default branch of ${owner}/${name}`);
-  const existing = await forge.readFile(account, owner, name, SLACK_REVIEW_CONVENTIONS_PATH, base);
-  const withNotes = notes.length ? buildSlackReviewConventions(notes, existing) : existing;
-  const content = misses.length ? buildSlackReviewMissRules(misses, withNotes) : withNotes!;
+  const existing = await forge.readFile(account, owner, name, opts.path, base);
+  const { content, unchangedError } = build({ existing, base });
   if (existing !== undefined && content.trim() === existing.replace(/\r\n/g, "\n").trim()) {
-    throw new Error(`${SLACK_REVIEW_CONVENTIONS_PATH} on ${base} already has these conventions`);
+    throw new Error(`${unchangedError} (on ${base})`);
   }
-  const branch = slackReviewConventionsBranch(new Date(ctx.now()), branches.branches);
+  const branch = opts.branch(branches.branches);
   await forge.commitFileToNewBranch(account, owner, name, {
     branch,
     base,
-    path: SLACK_REVIEW_CONVENTIONS_PATH,
+    path: opts.path,
     content,
-    message: SLACK_REVIEW_CONVENTIONS_TITLE,
+    message: opts.title,
     expectNew: existing === undefined,
   });
   const created = await forge.createPull(account, owner, name, {
-    title: SLACK_REVIEW_CONVENTIONS_TITLE,
-    body: slackReviewConventionsBody(notes.length, `${owner}/${name}`, misses.length),
+    title: opts.title,
+    body: opts.body(owner, name),
     head: branch,
     base,
   });
-  return {
-    url: created.url,
-    number: created.number,
-    branch,
-    notes: notes.length,
-    misses: misses.length,
-  };
+  return { url: created.url, number: created.number, branch };
 }

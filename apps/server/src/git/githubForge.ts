@@ -44,6 +44,7 @@ import {
 } from "./forgeAdapter.js";
 import { fetchGithubCheckLog, githubCheckRunStatus, listGithubCheckRuns } from "./forgeCi.js";
 import { commitGiteaFileToNewBranch } from "./forgeCommitFile.js";
+import { setGithubCommitStatus } from "./forgeCommitStatus.js";
 
 function githubCompatible(account: GitForgeAccount): boolean {
   return account.kind === "gitea" || account.kind === "forgejo";
@@ -1390,6 +1391,8 @@ export function createGithubForgeAdapter(fetchFn: ForgeFetcher): ForgeAdapter {
       resolveGithubReviewThreads(fetchFn, account, owner, repo, number, pick),
     reviewCommentReactions: (account, owner, repo, number, pick) =>
       githubReviewCommentReactions(fetchFn, account, owner, repo, number, pick),
+    setCommitStatus: (account, owner, repo, input) =>
+      setGithubCommitStatus(fetchFn, account, owner, repo, input),
     commitFileToNewBranch: (account, owner, repo, input) =>
       commitGithubFileToNewBranch(fetchFn, account, owner, repo, input),
     reviewHistory: (account, owner, repo, number) =>

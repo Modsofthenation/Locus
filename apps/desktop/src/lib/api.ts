@@ -77,6 +77,8 @@ import type {
   SlackReviewAccuracyHint,
   SlackReviewer,
   SlackReviewTuneEntry,
+  SlackRuleSuggestion,
+  SlackRuleSuggestionsResponse,
   SlackShadowsResponse,
   SlackAccuracyWatchResponse,
   SlackBenchmarkBuildResult,
@@ -1941,6 +1943,11 @@ export const api = {
     json<AgentSession>(`/api/repos/${id}/agents`, { method: "POST", body: JSON.stringify(input) }),
   startSetupSession: (id: string) =>
     json<AgentSession>(`/api/repos/${id}/setup-environment`, { method: "POST" }),
+  startGardenSession: (
+    id: string,
+    input: { number?: number; focus?: string; runtime?: "docker" | "host"; hostDir?: string } = {},
+  ) =>
+    json<AgentSession>(`/api/repos/${id}/garden`, { method: "POST", body: JSON.stringify(input) }),
   repoArchitecture: (id: string) => json<ArchitectureAnalysis>(`/api/repos/${id}/architecture`),
   suggestArchitecture: (id: string, input: { scope: ArchScope; target?: string }) =>
     json<AgentSession>(`/api/repos/${id}/architecture/suggest`, {
@@ -2151,6 +2158,27 @@ export const api = {
     json<{ entry: SlackReviewTuneEntry; patch: Partial<SlackReviewer> }>(
       `/api/slack/reviewers/${encodeURIComponent(id)}/tune/revert`,
       { method: "POST", body: JSON.stringify({ entryId }) },
+    ),
+  /** Rule suggestions drafted from findings confirmed on several PRs, newest first. */
+  slackReviewerRules: (id: string) =>
+    json<SlackRuleSuggestionsResponse>(`/api/slack/reviewers/${encodeURIComponent(id)}/rules`),
+  /** Look for recurring findings now, whatever the daily limit. Returns the suggestions added. */
+  slackReviewerRulesRun: (id: string) =>
+    json<{ added: SlackRuleSuggestion[] }>(
+      `/api/slack/reviewers/${encodeURIComponent(id)}/rules/run`,
+      { method: "POST" },
+    ),
+  /** Open a PR adding a suggested rule (REVIEW.md bullet or Semgrep file). */
+  slackReviewerRuleAdd: (id: string, ruleId: string) =>
+    json<SlackRuleSuggestion>(
+      `/api/slack/reviewers/${encodeURIComponent(id)}/rules/${encodeURIComponent(ruleId)}/add`,
+      { method: "POST" },
+    ),
+  /** Dismiss a suggested rule; it isn't suggested again. */
+  slackReviewerRuleDismiss: (id: string, ruleId: string) =>
+    json<SlackRuleSuggestion>(
+      `/api/slack/reviewers/${encodeURIComponent(id)}/rules/${encodeURIComponent(ruleId)}/dismiss`,
+      { method: "POST" },
     ),
   /** The reviewer's accuracy watch: its settings and recent scheduled or on-change runs. */
   slackReviewerAccuracyWatch: (id: string) =>

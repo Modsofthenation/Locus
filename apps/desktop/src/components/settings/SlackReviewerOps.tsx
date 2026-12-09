@@ -348,6 +348,17 @@ export function SlackReviewerDigestFields(props: {
           />
         </div>
       ) : null}
+      {impact.enabled ? (
+        <SettingsToggleRow
+          label="Add trends"
+          hint="A Trends block in the weekly post: the 3 finding categories with the most findings this week, the change from last week, and the repo and folder most of them came from, plus the category that dropped most. Counts by area, never by person: it points at where docs, tests or a REVIEW.md rule would help."
+          on={impact.trends === true}
+          testId={`slack-reviewer-impact-trends-${reviewer.id}`}
+          onChange={(trends) =>
+            onPatch((row) => ({ ...row, impactReport: { ...row.impactReport, trends } }))
+          }
+        />
+      ) : null}
       <div className="slack-reviewer-actions">
         <BusyButton
           className="btn small"

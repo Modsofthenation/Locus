@@ -355,6 +355,14 @@ describe("electron packaging", () => {
     expect(checked.status, checked.stderr).toBe(0);
   });
 
+  it("bundles the CPU worker beside the control plane where cpuPool looks for it", () => {
+    const script = readFileSync(join(desktopRoot, "scripts/bundle-server.mjs"), "utf8");
+    expect(script).toContain('"apps/server/src/core/cpuWorker.ts"');
+    expect(script).toContain('join(dirname(outfile), "cpuWorker.mjs")');
+    const pool = readFileSync(join(desktopRoot, "../server/src/core/cpuPool.ts"), "utf8");
+    expect(pool).toContain('new URL("./cpuWorker.mjs", import.meta.url)');
+  });
+
   it("inlines vscode language services and ships typescript-ls beside the bundle", async () => {
     const script = readFileSync(join(desktopRoot, "scripts/bundle-server.mjs"), "utf8");
     expect(script).toMatch(/external:\s*\[[^\]]*"typescript-ls"/);

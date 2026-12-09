@@ -138,6 +138,14 @@ export async function bundleControlPlane(
       outfile,
     }),
   );
+  // Worker-thread entry for CPU-bound jobs (`apps/server/src/core/cpuPool.ts` looks for it beside
+  // index.mjs). Without it the control plane still works and runs those jobs inline.
+  await esbuild.build(
+    serverEsbuildOptions({
+      entryPoints: [join(repoRoot, "apps/server/src/core/cpuWorker.ts")],
+      outfile: join(dirname(outfile), "cpuWorker.mjs"),
+    }),
+  );
   await copyTypescriptPackage(join(desktopRoot, "build", "server-typescript-ls"));
   // Playwright resolves browsers and its protocol files relative to its own package.
   await cp(

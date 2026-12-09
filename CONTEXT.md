@@ -78,6 +78,10 @@ A session-less body of work (`~/.locus/projects/<id>/project.json` plus a `conte
 
 The local catalog of linked remotes, PR inbox, issue inbox, and review sessions.
 
+## Gardener
+
+A Docker coding agent (`POST /api/repos/:id/garden`, recipe `gardener`) that pulls weeds from a linked repo or one open pull request and turns each into a rule: an enforceable check first, otherwise a line in `.locus/rules.md` that later agents read. On a PR it comments and opens a separate rules PR; it never pushes to the PR branch. Not **Architecture analysis** (heuristic, no model call), not a review session (read-only verdict), and not **Brain** memory.
+
 ## Architecture analysis
 
 A Codebase tab on a linked repo. Three sections — **Repo**, **Feature**, and **Code** — read a Host or Docker checkout and suggest behaviour-preserving improvements (deep modules, one owner, one way, derived lists, sealed internals, blast radius). Improve with agent applies the ones that still hold. Not Brain (knowledge graph), not load path (PR impact), and not Change Stack (review walkthrough).

@@ -18,6 +18,8 @@ import {
   redactSlackSecrets,
   estimateTokens,
   formatSlackReviewConfigVar,
+  formatSlackStackLine,
+  slackReviewStackNote,
   formatSlackReviewOptionsVar,
   planSlackReviewParts,
   reviewPlural,
@@ -55,6 +57,8 @@ import {
   readProductionContext,
 } from "./reviewerProduction.js";
 import { readCrossRepoImpact } from "./reviewerCrossRepo.js";
+import { NO_FLAGS, readFlagContext } from "./reviewerFlags.js";
+import { NO_OVERLAP, readOpenPrOverlap } from "./reviewerOverlap.js";
 import { withFreshForgeToken } from "../git/forgeOauth.js";
 
 /** Context the diff alone doesn't carry: CI, the issues the PR closes, and the repo's rules. */
@@ -70,6 +74,14 @@ export async function gatherReviewContext(
   });
   // Sentry / incident.io lookups (10 s at most) run while the rest is read; never throws.
   const producing = gatherProduction(ctx, run);
+  // Flag checks in the diff, and their rollout (10 s at most); never throws.
+  const flagging = readFlagContext({
+    reviewer,
+    files: pull.files,
+    integrations: run.config.integrations,
+    pinned: Boolean(run.job.pin),
+    ...(ctx.deps.fetch ? { fetchFn: ctx.deps.fetch } : {}),
+  }).catch(() => ({ ...NO_FLAGS, note: "Feature flags: lookup failed" }));
   // Uses of changed exports, routes, events, fields and keys in the other linked repos; runs
   // alongside the rest (it fetches those repos), and fetches nothing when no contract changed.
   const crossRepoReading = reviewer.crossRepoImpact.enabled
@@ -87,6 +99,23 @@ export async function gatherReviewContext(
         ...(ctx.deps.crossRepoGrep ? { grep: ctx.deps.crossRepoGrep } : {}),
       }).catch(() => ({ section: "", usage: "", note: "Cross-repo impact: search failed" }))
     : undefined;
+  // Clashes with the repo's other open PRs. Off for a pinned replay: today's open PRs aren't the
+  // ones that were open then.
+  const overlapReading =
+    reviewer.overlapCheck.enabled && !run.job.pin
+      ? readOpenPrOverlap({
+          settings: reviewer.overlapCheck,
+          forge: ctx.forge,
+          account,
+          pr,
+          pull: {
+            number: pr.number,
+            headRef: pull.headRef,
+            baseRef: pull.baseRef,
+            files: pull.files,
+          },
+        })
+      : Promise.resolve(NO_OVERLAP);
   const ci = reviewer.ciContext ? summarizeSlackReviewChecks(pull.checks) : undefined;
   const issues = reviewer.linkedIssues
     ? await readLinkedIssues(ctx.forge, account, pr, pull.body)
@@ -102,6 +131,8 @@ export async function gatherReviewContext(
   if (ticketsRead.note) run.trace?.note(ticketsRead.note);
   const tickets = ticketsRead.section;
   const production = await producing;
+  const flags = await flagging;
+  if (flags.note) run.trace?.note(flags.note);
   const ciLogs =
     ci?.failing.length && reviewer.ciLogs ? await readCiLogs(ctx.forge, account, pr, pull) : "";
   const discussion = reviewer.prDiscussion ? buildSlackReviewDiscussion(pull.comments) : "";
@@ -146,12 +177,15 @@ export async function gatherReviewContext(
   for (const note of checks.notes) run.trace?.note(note);
   const crossRepoRead = (await crossRepoReading) ?? { section: "", usage: "", note: "" };
   if (crossRepoRead.note) run.trace?.note(crossRepoRead.note);
+  const overlap = await overlapReading;
+  if (overlap.note) run.trace?.note(overlap.note);
   const withContext = Object.assign(run, {
     checks,
     ci,
     issues,
     tickets,
     production,
+    flags,
     ciLogs,
     discussion,
     repoNotes,
@@ -161,6 +195,7 @@ export async function gatherReviewContext(
     guidelineFiles,
     crossRepo: crossRepoRead.section,
     crossRepoUsage: crossRepoRead.usage,
+    overlap,
     pathPrompts: "",
   });
   withContext.pathPrompts = buildPathPrompts(withContext);
@@ -277,6 +312,7 @@ export function buildReviewUser(run: ReviewPlanned, partIndex?: number): string 
     ...(issues ? { issues } : {}),
     ...(tickets ? { tickets } : {}),
     ...(run.production.section ? { production: run.production.section } : {}),
+    ...(run.flags.section ? { flags: run.flags.section } : {}),
     ...(guidelineFiles.length
       ? { guidelines: buildSlackReviewGuidelines(guidelineFiles, pull.baseRef, guidelineOpts) }
       : {}),
@@ -289,6 +325,8 @@ export function buildReviewUser(run: ReviewPlanned, partIndex?: number): string 
     ...(analyzersSection ? { analyzers: analyzersSection } : {}),
     ...(checks.dependencySection ? { dependencies: checks.dependencySection } : {}),
     ...(run.crossRepo ? { crossRepo: run.crossRepo } : {}),
+    ...(run.overlap.section ? { overlap: run.overlap.section } : {}),
+    ...(run.stack && run.reviewer.stackedPrs ? { stack: slackReviewStackNote(run.stack) } : {}),
   });
   const followUp =
     priorFindings.length || dismissed.length
@@ -326,16 +364,19 @@ export async function planReviewDiff(
   const system = run.system;
   const contextChars =
     run.pathPrompts.length +
+    (run.stack && reviewer.stackedPrs ? slackReviewStackNote(run.stack).length : 0) +
     (ci?.line.length ?? 0) +
     issues.length +
     tickets.length +
     run.production.section.length +
+    run.flags.section.length +
     Math.min(ciLogs.length, SLACK_REVIEW_CI_LOGS_MAX + 400) +
     discussion.length +
     repoNotes.length +
     repoFixes.length +
     run.checks.dependencySection.length +
     run.crossRepo.length +
+    run.overlap.section.length +
     repoMisses.length +
     (guidelineFiles.length
       ? buildSlackReviewGuidelines(guidelineFiles, pull.baseRef, guidelineOpts).length
@@ -465,7 +506,9 @@ export async function announceReview(
     ).toLocaleString("en-US"),
     checkout: checkoutMode ? ", with the repo checked out to check callers and tests" : "",
     options: formatSlackReviewOptionsVar(run.effective.options),
-    config: formatSlackReviewConfigVar(run.effective.compact),
+    config:
+      formatSlackReviewConfigVar(run.effective.compact) +
+      (reviewer.stackedPrs ? formatSlackStackLine(run.stack) : ""),
     title: pull.title,
     author: pull.author,
     sha: pull.headSha.slice(0, 7),

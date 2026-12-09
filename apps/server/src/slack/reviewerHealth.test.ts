@@ -311,6 +311,21 @@ describe("reviewer health check: accuracy watch", () => {
   });
 });
 
+describe("reviewer health check: outcome watch", () => {
+  it("notes when the watch has neither commits nor Sentry to read", async () => {
+    const on = reviewer({ outcomeWatch: { enabled: true } });
+    const none = byId(await runSlackReviewerHealth(on, deps().deps));
+    expect(none["outcome-watch"]).toMatchObject({ status: "ok" });
+    expect(none["outcome-watch"]!.detail).toContain("nothing to read");
+    const { deps: d } = deps();
+    d.forge = { ...d.forge, listCommits: async () => [], compareCommits: async () => [] };
+    expect(byId(await runSlackReviewerHealth(on, d))["outcome-watch"]).toBeUndefined();
+    expect(
+      byId(await runSlackReviewerHealth(reviewer(), deps().deps))["outcome-watch"],
+    ).toBeUndefined();
+  });
+});
+
 describe("reviewer health check: production context", () => {
   it("notes, without warning, that production context has no account to read", async () => {
     const none = byId(await runSlackReviewerHealth(reviewer(), deps().deps));
@@ -328,6 +343,30 @@ describe("reviewer health check: production context", () => {
       await runSlackReviewerHealth(reviewer({ productionContext: false }), deps().deps),
     );
     expect(off["production-context"]).toBeUndefined();
+  });
+});
+
+describe("reviewer health check: feature flags", () => {
+  it("notes a rollout provider with no account, and nothing without a provider", async () => {
+    const none = byId(await runSlackReviewerHealth(reviewer(), deps().deps));
+    expect(none["flag-context"]).toBeUndefined();
+    const ld = reviewer({ flagContext: { provider: "launchdarkly" } });
+    const missing = byId(await runSlackReviewerHealth(ld, deps().deps));
+    expect(missing["flag-context"]).toMatchObject({ status: "ok" });
+    expect(missing["flag-context"]!.detail).toContain("no LaunchDarkly account");
+    const account = {
+      id: "ld",
+      kind: "launchdarkly",
+      baseUrl: "https://app.launchdarkly.com",
+      token: "api-1",
+    };
+    const withAccount = byId(
+      await runSlackReviewerHealth(
+        ld,
+        deps({ config: { integrations: [slackAccount, account] } }).deps,
+      ),
+    );
+    expect(withAccount["flag-context"]).toBeUndefined();
   });
 });
 

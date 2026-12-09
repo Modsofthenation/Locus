@@ -3988,10 +3988,12 @@ describe("parentExtraTools", () => {
     expect(names).toEqual([WEBSEARCH_TOOL.name, MCP_CALL_NAME]);
   });
 
-  it("hides spawn_agent from a nested coding turn", () => {
+  it("hides spawn_agent and create_agent from a nested coding turn", () => {
     const names = parentExtraTools({ ...extraBase, inSubagent: true }).map((tool) => tool.name);
     expect(names).toEqual([
-      ...RUNTIME_TOOLS.filter((tool) => tool.name !== "spawn_agent").map((tool) => tool.name),
+      ...RUNTIME_TOOLS.filter(
+        (tool) => tool.name !== "spawn_agent" && tool.name !== "create_agent",
+      ).map((tool) => tool.name),
       "code_definition",
       "code_references",
       "code_symbols",
@@ -4101,6 +4103,7 @@ describe("parentExtraTools", () => {
     const names = parentExtraTools({ ...extraBase, isProject: true }).map((tool) => tool.name);
     expect(names).toEqual(expect.arrayContaining(["subscribe", "unsubscribe", "task_list"]));
     expect(names).not.toContain("spawn_agent");
+    expect(names).not.toContain("create_agent");
     expect(names).not.toContain("repo_map");
     expect(
       parentExtraTools({ ...extraBase, isProject: true, planTurn: true }).map((tool) => tool.name),
@@ -4119,7 +4122,14 @@ describe("parentExtraTools", () => {
       pluginTools: [extra("plugin_status_list")],
     }).map((tool) => tool.name);
     expect(names).toEqual(
-      expect.arrayContaining(["scratchpad", "task_list", "repo_map", "spawn_agent", "remember"]),
+      expect.arrayContaining([
+        "scratchpad",
+        "task_list",
+        "repo_map",
+        "spawn_agent",
+        "create_agent",
+        "remember",
+      ]),
     );
     expect(names).toContain(READ_SKILL_TOOL.name);
     expect(names).toContain(ASK_USER_TOOL.name);

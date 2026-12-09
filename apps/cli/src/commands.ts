@@ -276,6 +276,7 @@ const ROUTES: Array<{ path: string[]; run: Handler }> = [
   { path: ["repo", "merge"], run: cmdRepoMerge },
   { path: ["repo", "agent"], run: cmdRepoAgent },
   { path: ["repo", "setup"], run: cmdRepoSetup },
+  { path: ["repo", "garden"], run: cmdRepoGarden },
   { path: ["repo", "fix-session"], run: cmdRepoFixSession },
   { path: ["repo", "review-session"], run: cmdRepoReviewSession },
   { path: ["repo", "stack"], run: cmdRepoStack },
@@ -1864,6 +1865,28 @@ async function cmdRepoAgent(ctx: Ctx): Promise<void> {
 async function cmdRepoSetup(ctx: Ctx): Promise<void> {
   const repo = await resolveRepo(ctx, need(ctx.args, 0, "repo id"));
   const session = await ctx.client.post<AgentSession>(`/api/repos/${repo.id}/setup-environment`);
+  done(ctx, session, () => formatSession(session));
+}
+
+async function cmdRepoGarden(ctx: Ctx): Promise<void> {
+  const repo = await resolveRepo(ctx, need(ctx.args, 0, "repo id"));
+  const pr = flagStr(ctx.flags, "pr");
+  const number = pr === undefined ? undefined : Number(pr.replace(/^#/, ""));
+  if (number !== undefined && (!Number.isInteger(number) || number <= 0)) {
+    throw new Error("--pr must be a pull request number");
+  }
+  const hostDir = flagStr(ctx.flags, "host-dir") ?? flagStr(ctx.flags, "dir");
+  const runtime = ctx.flags.host || hostDir ? "host" : flagStr(ctx.flags, "runtime");
+  if (runtime !== undefined && runtime !== "docker" && runtime !== "host") {
+    throw new Error("--runtime must be docker or host");
+  }
+  const focus = flagStr(ctx.flags, "focus");
+  const session = await ctx.client.post<AgentSession>(`/api/repos/${repo.id}/garden`, {
+    ...(number ? { number } : {}),
+    ...(runtime ? { runtime } : {}),
+    ...(hostDir ? { hostDir } : {}),
+    ...(focus ? { focus } : {}),
+  });
   done(ctx, session, () => formatSession(session));
 }
 

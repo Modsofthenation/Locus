@@ -28,6 +28,7 @@ import {
   isMcpDiscoveryToolName,
   isPlanReadTool,
   isSpawnAgentToolName,
+  isCreateAgentToolName,
   isRepoMapToolName,
   parseUnifiedDiff,
   planExecCommandsAreSafe,
@@ -651,7 +652,11 @@ export function parentExtraTools(input: ParentExtraToolsInput): ExtraToolDef[] {
   } else if (!input.isDesign) {
     extras.push(
       ...RUNTIME_TOOLS.filter((tool) => {
-        if (isSpawnAgentToolName(tool.name) && (input.inSubagent || input.isProject)) return false;
+        if (
+          (isSpawnAgentToolName(tool.name) || isCreateAgentToolName(tool.name)) &&
+          (input.inSubagent || input.isProject)
+        )
+          return false;
         if (isRepoMapToolName(tool.name) && input.isProject) return false;
         return true;
       }),

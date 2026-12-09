@@ -364,7 +364,7 @@ export interface SlackReviewer {
    * fixes, votes, spend). Off for saved reviewers, on for new ones.
    */
   impactReport: SlackReviewerImpactReport;
-  /** Templates with `{pr}`, `{title}`, `{url}`, `{author}`, `{model}`, `{provider}`, `{files}`, `{tokens}`, `{checkout}`, `{options}`, `{config}`, `{comments}`, `{summary}`, `{progress}`, `{risk}`, `{reviewers}`, `{walkthrough}`, `{testPlan}`, `{usage}`, `{providerUsage}`, `{reason}`, `{sha}`, `{findings}`, `{ahead}`, `{dismissed}`. */
+  /** Templates with `{pr}`, `{title}`, `{url}`, `{author}`, `{model}`, `{provider}`, `{files}`, `{tokens}`, `{checkout}`, `{options}`, `{config}`, `{comments}`, `{summary}`, `{progress}`, `{risk}`, `{reviewers}`, `{overlaps}`, `{walkthrough}`, `{testPlan}`, `{usage}`, `{providerUsage}`, `{reason}`, `{sha}`, `{findings}`, `{ahead}`, `{dismissed}`. */
   status: SlackReviewerStatusTemplates;
   /**
    * Shadow configurations: after each live review that ran to the end, the same PR at the same
@@ -440,6 +440,55 @@ export interface SlackReviewer {
    * approval in Locus. Off by default.
    */
   fixLoop: SlackReviewFixLoop;
+  /**
+   * Outcome watch: after a reviewed PR merges, watch its base branch and production for a few days
+   * for a revert, a bug-fix commit that changes lines the PR added, or a new Sentry issue in those
+   * lines. Report each in the review thread as caught or missed, and add misses to a benchmark set
+   * so accuracy and auto-tune learn from what actually escaped. Off by default.
+   */
+  outcomeWatch: SlackReviewOutcomeWatch;
+  /**
+   * Merge gate: set a commit status (GitHub, Gitea) or pipeline status (GitLab) on the PR head,
+   * failing while findings at or above `blockOn` are open, so branch protection can require it.
+   * Fixing, dismissing or a clean re-review turns it green. Off by default.
+   */
+  mergeGate: SlackReviewMergeGate;
+  /**
+   * Open-PR overlap: compare the PR with the repo's other open PRs and flag ones that edit the same
+   * lines, or that add uses of a symbol, route or event this PR removes or renames (and the other
+   * way round). Off by default: it reads every open PR's diff.
+   */
+  overlapCheck: SlackReviewOverlapCheck;
+  /**
+   * Feature-flag context: find flag checks the diff adds or removes and risky code that isn't
+   * behind one, and (with a LaunchDarkly or Unleash account) read each flag's rollout in
+   * `environment`, so the risk line says how much traffic the change really reaches. On by
+   * default; the rollout lookup needs an account.
+   */
+  flagContext: SlackReviewFlagContext;
+  /**
+   * Visual check: for PRs that change UI files and have a preview deployment, screenshot the
+   * affected routes on the preview and on the base deployment, attach them to the thread, and let
+   * the model look for layout breaks. Off by default.
+   */
+  visualCheck: SlackReviewVisualCheck;
+  /**
+   * Rule suggestions: when the same confirmed finding (fixed or 👍) keeps recurring across PRs,
+   * propose a REVIEW.md rule or a lint / Semgrep rule that would catch it without a review. Off by
+   * default.
+   */
+  ruleSuggestions: SlackReviewRuleSuggestions;
+  /**
+   * Stacked PRs: when a PR's base branch is another open PR's head, say so, review only this
+   * layer, carry dismissals from PRs lower in the stack, and don't re-review the lower layer's
+   * commits when it merges and the base is retargeted. On by default.
+   */
+  stackedPrs: boolean;
+  /**
+   * Release notes: draft one user-facing changelog line from the review's walkthrough and add it to
+   * the final reply (and the forge review). Off by default.
+   */
+  releaseNotes: boolean;
   /**
    * Set by `locus reviewers export` on the copy that was moved to another machine. A marked
    * reviewer never polls or posts here, even when `enabled`, so two machines can't double-post.
@@ -597,6 +646,319 @@ export function parseSlackReviewFixLoop(raw: unknown): SlackReviewFixLoop {
   };
 }
 
+/** `outcomeWatch`: what happened to a reviewed PR after it merged. */
+export interface SlackReviewOutcomeWatch {
+  enabled: boolean;
+  /** Days after the merge to keep watching (1–60). Default 14. */
+  days: number;
+  /** Look for reverts and bug-fix commits on the base branch. Default true. */
+  commits: boolean;
+  /** Look for new Sentry issues with a frame in lines the PR added (needs a Sentry account). Default true. */
+  sentry: boolean;
+  /** Post each outcome in the review thread. Default true. */
+  postInThread: boolean;
+  /** Add a missed outcome as a case to this reviewer's `Escaped bugs` benchmark set. Default true. */
+  addToBenchmark: boolean;
+}
+
+export const SLACK_REVIEW_OUTCOME_WATCH_DEFAULT: SlackReviewOutcomeWatch = {
+  enabled: false,
+  days: 14,
+  commits: true,
+  sentry: true,
+  postInThread: true,
+  addToBenchmark: true,
+};
+
+export function parseSlackReviewOutcomeWatch(raw: unknown): SlackReviewOutcomeWatch {
+  const d = SLACK_REVIEW_OUTCOME_WATCH_DEFAULT;
+  if (raw === true) return { ...d, enabled: true };
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ...d };
+  const value = raw as Record<string, unknown>;
+  return {
+    enabled: value.enabled === true,
+    days: int(value.days, d.days, 1, 60),
+    commits: value.commits !== false,
+    sentry: value.sentry !== false,
+    postInThread: value.postInThread !== false,
+    addToBenchmark: value.addToBenchmark !== false,
+  };
+}
+
+/** Severities a merge gate can block on. */
+export const SLACK_REVIEW_GATE_SEVERITIES = ["blocker", "major", "minor"] as const;
+export type SlackReviewGateSeverity = (typeof SLACK_REVIEW_GATE_SEVERITIES)[number];
+
+/** `mergeGate`: a commit status branch protection can require. */
+export interface SlackReviewMergeGate {
+  enabled: boolean;
+  /** Status name (context) shown on the PR, 1–80 characters. Default `locus/review`. */
+  context: string;
+  /** Fail while an open finding is at or above this severity. Default `major`. */
+  blockOn: SlackReviewGateSeverity;
+  /** Set the status to pending while a review runs. Default true. */
+  pendingWhileReviewing: boolean;
+  /** When a review fails or is skipped for size or budget, fail the status instead of leaving it pending. Default false. */
+  failOnError: boolean;
+}
+
+export const SLACK_REVIEW_MERGE_GATE_DEFAULT: SlackReviewMergeGate = {
+  enabled: false,
+  context: "locus/review",
+  blockOn: "major",
+  pendingWhileReviewing: true,
+  failOnError: false,
+};
+
+export function parseSlackReviewMergeGate(raw: unknown): SlackReviewMergeGate {
+  const d = SLACK_REVIEW_MERGE_GATE_DEFAULT;
+  if (raw === true) return { ...d, enabled: true };
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ...d };
+  const value = raw as Record<string, unknown>;
+  const context = str(value.context).trim().replace(/\s+/g, " ").slice(0, 80);
+  return {
+    enabled: value.enabled === true,
+    context: context || d.context,
+    blockOn: (SLACK_REVIEW_GATE_SEVERITIES as readonly string[]).includes(str(value.blockOn))
+      ? (value.blockOn as SlackReviewGateSeverity)
+      : d.blockOn,
+    pendingWhileReviewing: value.pendingWhileReviewing !== false,
+    failOnError: value.failOnError === true,
+  };
+}
+
+/** `overlapCheck`: clashes with the repo's other open PRs. */
+export interface SlackReviewOverlapCheck {
+  enabled: boolean;
+  /** Other open PRs read per review, newest first (1–50). Default 20. */
+  maxPrs: number;
+  /** Flag PRs that edit the same lines (within `nearLines`). Default true. */
+  sameLines: boolean;
+  /** Lines apart that still count as the same place (0–20). Default 3. */
+  nearLines: number;
+  /** Flag PRs that use a symbol, route or event this PR removes or renames, and the other way round. Default true. */
+  contracts: boolean;
+  /** Clashes kept for the prompt and the reply (1–20). Default 8. */
+  maxHits: number;
+}
+
+export const SLACK_REVIEW_OVERLAP_DEFAULT: SlackReviewOverlapCheck = {
+  enabled: false,
+  maxPrs: 20,
+  sameLines: true,
+  nearLines: 3,
+  contracts: true,
+  maxHits: 8,
+};
+
+export function parseSlackReviewOverlapCheck(raw: unknown): SlackReviewOverlapCheck {
+  const d = SLACK_REVIEW_OVERLAP_DEFAULT;
+  if (raw === true) return { ...d, enabled: true };
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ...d };
+  const value = raw as Record<string, unknown>;
+  return {
+    enabled: value.enabled === true,
+    maxPrs: int(value.maxPrs, d.maxPrs, 1, 50),
+    sameLines: value.sameLines !== false,
+    nearLines: int(value.nearLines, d.nearLines, 0, 20),
+    contracts: value.contracts !== false,
+    maxHits: int(value.maxHits, d.maxHits, 1, 20),
+  };
+}
+
+/** Flag services whose rollout `flagContext` can read. `none` = diff only. */
+export const SLACK_REVIEW_FLAG_PROVIDERS = ["none", "launchdarkly", "unleash"] as const;
+export type SlackReviewFlagProvider = (typeof SLACK_REVIEW_FLAG_PROVIDERS)[number];
+
+/** `flagContext`: feature flags in the diff and their rollout. */
+export interface SlackReviewFlagContext {
+  enabled: boolean;
+  /** Where to read rollout from. Default `none`. */
+  provider: SlackReviewFlagProvider;
+  /** Environment whose rollout counts (LaunchDarkly environment key, Unleash environment). Default `production`. */
+  environment: string;
+  /** LaunchDarkly project key, or Unleash project id. Default `default`. */
+  project: string;
+  /**
+   * Extra function or hook names that check a flag, beyond the built-in list
+   * (`useFlag`, `isEnabled`, `variation`, `boolVariation`, `isFeatureEnabled`, …). At most 20.
+   */
+  helpers: string[];
+  /** Ask the model to say when risky code (auth, payments, migrations, data deletion) ships without a flag. Default true. */
+  warnUnflagged: boolean;
+}
+
+export const SLACK_REVIEW_FLAG_CONTEXT_DEFAULT: SlackReviewFlagContext = {
+  enabled: true,
+  provider: "none",
+  environment: "production",
+  project: "default",
+  helpers: [],
+  warnUnflagged: true,
+};
+
+export function parseSlackReviewFlagContext(raw: unknown): SlackReviewFlagContext {
+  const d = SLACK_REVIEW_FLAG_CONTEXT_DEFAULT;
+  if (raw === false) return { ...d, helpers: [], enabled: false };
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ...d, helpers: [] };
+  const value = raw as Record<string, unknown>;
+  const word = (v: unknown, fallback: string) =>
+    str(v)
+      .trim()
+      .replace(/[^A-Za-z0-9._-]/g, "")
+      .slice(0, 80) || fallback;
+  return {
+    enabled: value.enabled !== false,
+    provider: (SLACK_REVIEW_FLAG_PROVIDERS as readonly string[]).includes(str(value.provider))
+      ? (value.provider as SlackReviewFlagProvider)
+      : d.provider,
+    environment: word(value.environment, d.environment),
+    project: word(value.project, d.project),
+    helpers: strList(value.helpers, 20)
+      .map((row) => row.trim())
+      .filter((row) => /^[A-Za-z_$][A-Za-z0-9_$.]{0,79}$/.test(row)),
+    warnUnflagged: value.warnUnflagged !== false,
+  };
+}
+
+/** `visualCheck`: screenshots of the routes a UI change touches. */
+export interface SlackReviewVisualCheck {
+  enabled: boolean;
+  /**
+   * Globs of files that count as UI (a PR touching none is skipped). Default
+   * `**\/*.{tsx,jsx,vue,svelte,css,scss,html}`.
+   */
+  uiPaths: string[];
+  /**
+   * Where to find the preview URL: `deployments` (the forge's deployment statuses, as Vercel,
+   * Netlify and Render set them), or a URL template with `{number}`, `{branch}` and `{sha}`
+   * (`https://pr-{number}.preview.acme.dev`). Default `deployments`.
+   */
+  previewUrl: string;
+  /** URL of the deployment to compare with (the base), or empty to skip the comparison. */
+  baseUrl: string;
+  /**
+   * File glob → route paths to screenshot (`src/pages/settings/** = /settings, /settings/billing`).
+   * A changed file that matches no row adds `/`.
+   */
+  routes: Record<string, string[]>;
+  /** Routes screenshotted per review (1–8). Default 3. */
+  maxRoutes: number;
+  /** Viewport widths in CSS pixels (320–2560), at most 3. Default 1280 and 390. */
+  widths: number[];
+  /** Send the screenshots to the model to look for layout breaks (needs a vision model). Default true. */
+  inspect: boolean;
+}
+
+export const SLACK_REVIEW_VISUAL_CHECK_DEFAULT: SlackReviewVisualCheck = {
+  enabled: false,
+  uiPaths: ["**/*.{tsx,jsx,vue,svelte,css,scss,html}"],
+  previewUrl: "deployments",
+  baseUrl: "",
+  routes: {},
+  maxRoutes: 3,
+  widths: [1280, 390],
+  inspect: true,
+};
+
+function httpUrl(value: unknown): string {
+  const text = str(value).trim().slice(0, 500);
+  return /^https?:\/\/[^\s]+$/i.test(text) ? text : "";
+}
+
+export function parseSlackReviewVisualCheck(raw: unknown): SlackReviewVisualCheck {
+  const d = SLACK_REVIEW_VISUAL_CHECK_DEFAULT;
+  const fresh = (): SlackReviewVisualCheck => ({
+    ...d,
+    uiPaths: [...d.uiPaths],
+    routes: {},
+    widths: [...d.widths],
+  });
+  if (raw === true) return { ...fresh(), enabled: true };
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return fresh();
+  const value = raw as Record<string, unknown>;
+  const routes: Record<string, string[]> = {};
+  if (value.routes && typeof value.routes === "object" && !Array.isArray(value.routes)) {
+    for (const [glob, list] of Object.entries(value.routes as Record<string, unknown>).slice(
+      0,
+      50,
+    )) {
+      const key = glob.trim().slice(0, 200);
+      const paths = (typeof list === "string" ? list.split(",") : strList(list, 20))
+        .map((row) => row.trim())
+        .filter((row) => row.startsWith("/") && row.length <= 300 && !/\s/.test(row))
+        .slice(0, 10);
+      if (key && paths.length) routes[key] = paths;
+    }
+  }
+  const previewGiven = str(value.previewUrl).trim();
+  const widths = (Array.isArray(value.widths) ? value.widths : [])
+    .map((w) => (typeof w === "number" ? w : Number(w)))
+    .filter((w) => Number.isFinite(w))
+    .map((w) => Math.min(2560, Math.max(320, Math.round(w))))
+    .filter((w, i, all) => all.indexOf(w) === i)
+    .slice(0, 3);
+  const uiPaths = strList(value.uiPaths, 30)
+    .map((row) => row.trim())
+    .filter(Boolean);
+  return {
+    enabled: value.enabled === true,
+    uiPaths: uiPaths.length ? uiPaths : [...d.uiPaths],
+    previewUrl:
+      previewGiven === "deployments" || !previewGiven
+        ? "deployments"
+        : httpUrl(previewGiven) || d.previewUrl,
+    baseUrl: httpUrl(value.baseUrl),
+    routes,
+    maxRoutes: int(value.maxRoutes, d.maxRoutes, 1, 8),
+    widths: widths.length ? widths : [...d.widths],
+    inspect: value.inspect !== false,
+  };
+}
+
+/** Kinds of rule `ruleSuggestions` may propose. */
+export const SLACK_REVIEW_RULE_KINDS = ["review-md", "semgrep", "eslint"] as const;
+export type SlackReviewRuleKind = (typeof SLACK_REVIEW_RULE_KINDS)[number];
+
+/** `ruleSuggestions`: turn recurring confirmed findings into rules. */
+export interface SlackReviewRuleSuggestions {
+  enabled: boolean;
+  /** Confirmed findings of one kind, on different PRs, before a rule is proposed (2–20). Default 3. */
+  minOccurrences: number;
+  /** Look back this many days for recurrences (7–180). Default 60. */
+  windowDays: number;
+  /** Kinds of rule to propose, in order of preference. Default all three. */
+  kinds: SlackReviewRuleKind[];
+  /** Post the proposal in the reviewer's channel (else it only shows in Settings). Default true. */
+  postInChannel: boolean;
+}
+
+export const SLACK_REVIEW_RULE_SUGGESTIONS_DEFAULT: SlackReviewRuleSuggestions = {
+  enabled: false,
+  minOccurrences: 3,
+  windowDays: 60,
+  kinds: ["review-md", "semgrep", "eslint"],
+  postInChannel: true,
+};
+
+export function parseSlackReviewRuleSuggestions(raw: unknown): SlackReviewRuleSuggestions {
+  const d = SLACK_REVIEW_RULE_SUGGESTIONS_DEFAULT;
+  if (raw === true) return { ...d, kinds: [...d.kinds], enabled: true };
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ...d, kinds: [...d.kinds] };
+  const value = raw as Record<string, unknown>;
+  const kinds = strList(value.kinds, 10).filter(
+    (row, i, all): row is SlackReviewRuleKind =>
+      (SLACK_REVIEW_RULE_KINDS as readonly string[]).includes(row) && all.indexOf(row) === i,
+  );
+  return {
+    enabled: value.enabled === true,
+    minOccurrences: int(value.minOccurrences, d.minOccurrences, 2, 20),
+    windowDays: int(value.windowDays, d.windowDays, 7, 180),
+    kinds: kinds.length ? kinds : [...d.kinds],
+    postInChannel: value.postInChannel !== false,
+  };
+}
+
 /** `proveFindings`: try to reproduce serious bug findings with a test in a sandbox. */
 export interface SlackReviewProve {
   enabled: boolean;
@@ -706,6 +1068,12 @@ export const SLACK_REVIEWER_OVERRIDE_KEYS = [
   "learnFromMisses",
   "productionContext",
   "crossRepoImpact",
+  "overlapCheck",
+  "flagContext",
+  "visualCheck",
+  "mergeGate",
+  "stackedPrs",
+  "releaseNotes",
 ] as const satisfies ReadonlyArray<keyof SlackReviewer>;
 export type SlackReviewerOverrideKey = (typeof SLACK_REVIEWER_OVERRIDE_KEYS)[number];
 export type SlackReviewerOverride = Partial<Pick<SlackReviewer, SlackReviewerOverrideKey>>;
@@ -764,6 +1132,8 @@ export interface SlackReviewerRepoOverride {
   pathPrompts?: SlackReviewerPathPrompt[];
   cloneRepo?: boolean;
   maxCostUsd?: number;
+  /** Replaces the reviewer's `mergeGate` for these repos (a required check on some repos only). */
+  mergeGate?: SlackReviewMergeGate;
 }
 
 /** `modelRoutes` row: every condition set in `when` must hold; an empty `when` always matches. */
@@ -808,13 +1178,13 @@ export const DEFAULT_SLACK_REVIEWER_STATUS: SlackReviewerStatusTemplates = {
   started:
     ":eyes: Looking at {pr} now. Model: `{model}` ({provider}). Reviewing {files} at ~{tokens} tokens of diff{checkout}.{options}{config}",
   commented:
-    ":memo: Left {comments} on {pr}. {progress}{summary}{risk}{reviewers}{findings}\n_{usage}_",
+    ":memo: Left {comments} on {pr}. {progress}{summary}{risk}{reviewers}{overlaps}{findings}\n_{usage}_",
   approved:
-    ":white_check_mark: Looks good, approved {pr}. {progress}{summary}{risk}{reviewers}{findings}\n_{usage}_",
+    ":white_check_mark: Looks good, approved {pr}. {progress}{summary}{risk}{reviewers}{overlaps}{findings}\n_{usage}_",
   changesRequested:
-    ":x: Requested changes on {pr}: {comments}. {progress}{summary}{risk}{reviewers}{findings}\n_{usage}_",
+    ":x: Requested changes on {pr}: {comments}. {progress}{summary}{risk}{reviewers}{overlaps}{findings}\n_{usage}_",
   clean:
-    ":white_check_mark: Looks good, no issues found in {pr}. {progress}{summary}{risk}{reviewers}\n_{usage}_",
+    ":white_check_mark: Looks good, no issues found in {pr}. {progress}{summary}{risk}{reviewers}{overlaps}\n_{usage}_",
   failed: ":warning: Couldn't review {pr}: {reason}",
   skipped: ":fast_forward: Skipped {pr}: {reason}",
   queued: ":hourglass_flowing_sand: Queued {pr} behind {ahead}. It starts when those finish.",
@@ -1053,7 +1423,8 @@ function parseStatus(raw: unknown): SlackReviewerStatusTemplates {
   const out = { ...DEFAULT_SLACK_REVIEWER_STATUS };
   for (const key of Object.keys(out) as Array<keyof SlackReviewerStatusTemplates>) {
     const text = str(value[key]).trim();
-    if (text) out[key] = text.slice(0, 1_000);
+    // A saved copy of the default from before `{overlaps}` existed gets the current default.
+    if (text && text !== out[key].replace("{overlaps}", "")) out[key] = text.slice(0, 1_000);
   }
   return out;
 }
@@ -1179,6 +1550,14 @@ export function parseSlackReviewer(raw: unknown, index = 0): SlackReviewer | und
     productionContext: parseSlackReviewProductionContext(value.productionContext),
     crossRepoImpact: parseSlackReviewCrossRepoImpact(value.crossRepoImpact),
     fixLoop: parseSlackReviewFixLoop(value.fixLoop),
+    outcomeWatch: parseSlackReviewOutcomeWatch(value.outcomeWatch),
+    mergeGate: parseSlackReviewMergeGate(value.mergeGate),
+    overlapCheck: parseSlackReviewOverlapCheck(value.overlapCheck),
+    flagContext: parseSlackReviewFlagContext(value.flagContext),
+    visualCheck: parseSlackReviewVisualCheck(value.visualCheck),
+    ruleSuggestions: parseSlackReviewRuleSuggestions(value.ruleSuggestions),
+    stackedPrs: value.stackedPrs !== false,
+    releaseNotes: value.releaseNotes === true,
     ...(hostedElsewhere ? { hostedElsewhere } : {}),
     slackCommands: parseSlackReviewerCommandMode(value.slackCommands),
     ...(pausedUntil ? { pausedUntil } : {}),
@@ -1328,6 +1707,9 @@ export function parseSlackRepoOverrides(raw: unknown): SlackReviewerRepoOverride
       ...(value.maxCostUsd !== undefined && value.maxCostUsd !== null && value.maxCostUsd !== ""
         ? { maxCostUsd: clampSlackReviewerCost(value.maxCostUsd) }
         : {}),
+      ...(value.mergeGate !== undefined && value.mergeGate !== null
+        ? { mergeGate: parseSlackReviewMergeGate(value.mergeGate) }
+        : {}),
     });
     if (out.length >= SLACK_REVIEWER_REPO_OVERRIDES_MAX) break;
   }
@@ -1447,7 +1829,7 @@ export function newSlackReviewer(
     {
       id,
       channelId: "",
-      impactReport: { enabled: true },
+      impactReport: { enabled: true, trends: true },
       slackCommands: SLACK_REVIEWER_COMMAND_MODE_NEW_DEFAULT,
     },
     index,

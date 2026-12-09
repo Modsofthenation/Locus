@@ -252,6 +252,7 @@ vi.mock("@/lib/api", () => ({
     createSession: vi.fn(),
     startRepoAgent: vi.fn(),
     startSetupSession: vi.fn(),
+    startGardenSession: vi.fn(),
     startFixSession: vi.fn(),
     importRepos: vi.fn(),
     linkRepo: vi.fn(),
@@ -1502,6 +1503,75 @@ describe("CodebasePane", () => {
       await Promise.resolve();
     });
     expect(api.startSetupSession).toHaveBeenCalledWith("r1");
+  });
+
+  it("starts a gardener on the whole repo from the repo header", async () => {
+    const garden: AgentSession = {
+      id: "a-garden",
+      title: "Garden · acme/app",
+      os: "ubuntu",
+      templateId: "ubuntu-24.04",
+      providerId: "p",
+      model: "grok-4",
+      status: "idle",
+      runtime: "docker",
+      repoId: "r1",
+      messages: [],
+      createdAt: "2020-01-01T00:00:00.000Z",
+      updatedAt: "2020-01-01T00:00:00.000Z",
+    };
+    vi.mocked(api.startGardenSession).mockResolvedValue(garden);
+    render({
+      ...initialState,
+      section: "codebase",
+      repos: [repo],
+      selectedRepoId: "r1",
+    });
+    await act(async () => {
+      (host.querySelector('.codebase-head [aria-label="Repo actions"]') as HTMLElement).click();
+    });
+    const gardenBtn = [...host.querySelectorAll(".menu-item")].find(
+      (btn) => btn.textContent === "Garden",
+    );
+    await act(async () => {
+      (gardenBtn as HTMLButtonElement).click();
+      await Promise.resolve();
+    });
+    expect(api.startGardenSession).toHaveBeenCalledWith("r1", {});
+  });
+
+  it("starts a Host gardener from the repo header", async () => {
+    vi.mocked(api.startGardenSession).mockResolvedValue({
+      id: "a-garden-host",
+      title: "Garden · acme/app",
+      os: "ubuntu",
+      templateId: "ubuntu-24.04",
+      providerId: "p",
+      model: "grok-4",
+      status: "idle",
+      runtime: "host",
+      repoId: "r1",
+      messages: [],
+      createdAt: "2020-01-01T00:00:00.000Z",
+      updatedAt: "2020-01-01T00:00:00.000Z",
+    });
+    render({
+      ...initialState,
+      section: "codebase",
+      repos: [repo],
+      selectedRepoId: "r1",
+    });
+    await act(async () => {
+      (host.querySelector('.codebase-head [aria-label="Repo actions"]') as HTMLElement).click();
+    });
+    const hostBtn = [...host.querySelectorAll(".menu-item")].find(
+      (btn) => btn.textContent === "Garden on Host",
+    );
+    await act(async () => {
+      (hostBtn as HTMLButtonElement).click();
+      await Promise.resolve();
+    });
+    expect(api.startGardenSession).toHaveBeenCalledWith("r1", { runtime: "host" });
   });
 
   it("filters the PR inbox by open, draft, and all including Bitbucket drafts", async () => {

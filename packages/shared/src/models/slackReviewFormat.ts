@@ -248,6 +248,8 @@ export function renderSlackReviewerStatus(
   return renderSlackReviewerTemplate(template, {
     pr: `<${pr.url}|${pr.label}>`,
     url: pr.url,
+    // Only a review that found clashes with other open PRs fills `{overlaps}`.
+    overlaps: "",
     ...vars,
   });
 }

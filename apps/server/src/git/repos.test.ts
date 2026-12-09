@@ -896,6 +896,94 @@ describe("repos api", () => {
     expect(reused.repoId).toBe(repo.id);
   });
 
+  it("starts a gardener on the repo that turns weeds into rules", async () => {
+    const ctx = await setup();
+    cleanup.push(ctx.dir);
+    const created = await ctx.app.request("/api/repos", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ url: "https://github.com/acme/app" }),
+    });
+    const repo = (await created.json()) as LinkedRepo;
+    const bad = await ctx.app.request(`/api/repos/${repo.id}/garden`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ number: -1 }),
+    });
+    expect(bad.status).toBe(400);
+    const res = await ctx.app.request(`/api/repos/${repo.id}/garden`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ focus: "error handling" }),
+    });
+    expect(res.status).toBe(201);
+    const session = (await res.json()) as AgentSession;
+    expect(session.runtime).toBe("docker");
+    expect(session.kind).not.toBe("review");
+    expect(session.repoId).toBe(repo.id);
+    expect(session.title).toMatch(/^Garden · /);
+    expect(session.playbook).toMatch(/\.locus\/rules\.md/);
+    expect(session.pull).toBeUndefined();
+    const prompt = session.messages.find((row) => row.role === "user")?.content ?? "";
+    expect(prompt).toContain("https://github.com/acme/app");
+    expect(prompt).toContain("Operator focus: error handling");
+  });
+
+  it("starts a Host gardener in a worktree or a fresh clone, never the checkout itself", async () => {
+    const ctx = await setup();
+    cleanup.push(ctx.dir);
+    const created = await ctx.app.request("/api/repos", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ url: "https://github.com/acme/app" }),
+    });
+    const repo = (await created.json()) as LinkedRepo;
+    const post = (body: unknown) =>
+      ctx.app.request(`/api/repos/${repo.id}/garden`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    expect((await post({ runtime: "vm" })).status).toBe(400);
+    expect((await post({ hostDir: "/tmp/x" })).status).not.toBe(201);
+
+    // No Host checkout yet: a fresh clone in a Locus-managed folder.
+    const cloneRes = await post({ runtime: "host" });
+    expect(cloneRes.status).toBe(201);
+    const clone = (await cloneRes.json()) as AgentSession;
+    expect(clone.runtime).toBe("host");
+    expect(clone.worktree).toBeUndefined();
+    expect(clone.dockerImage).toBeUndefined();
+    const clonePrompt = clone.messages.find((row) => row.role === "user")?.content ?? "";
+    expect(clonePrompt).toContain("fresh clone of");
+
+    // An explicit folder gets its own worktree; the folder itself stays on its branch.
+    const src = await mkdtemp(join(tmpdir(), "locus-garden-src-"));
+    cleanup.push(src);
+    const git = (...args: string[]) =>
+      execFileSync("git", args, { cwd: src, stdio: "pipe" }).toString().trim();
+    git("init", "-q", "-b", "main");
+    await writeFile(join(src, "a.ts"), "export const one = 1;\n");
+    git("add", ".");
+    git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "init");
+    const wtRes = await post({ runtime: "host", hostDir: src });
+    expect(wtRes.status).toBe(201);
+    const wt = (await wtRes.json()) as AgentSession;
+    expect(wt.runtime).toBe("host");
+    expect(wt.worktree?.source).toBeTruthy();
+    expect(wt.hostDir).not.toBe(src);
+    expect(git("rev-parse", "--abbrev-ref", "HEAD")).toBe("main");
+    const wtPrompt = wt.messages.find((row) => row.role === "user")?.content ?? "";
+    expect(wtPrompt).toContain("new git worktree of the operator's local");
+
+    // With a Host checkout of the repo on this machine, the next Host gardener branches from it.
+    const reuseRes = await post({ runtime: "host" });
+    expect(reuseRes.status).toBe(201);
+    const reused = (await reuseRes.json()) as AgentSession;
+    expect(reused.worktree?.source).toBeTruthy();
+    expect(reused.hostDir).not.toBe(wt.hostDir);
+  });
+
   it("starts a fix session on the PR head with the reviewer findings", async () => {
     const fetchFn: typeof fetch = async (input) => {
       const url = String(input);

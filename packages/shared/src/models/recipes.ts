@@ -2,6 +2,7 @@ import { isCanvasSession, isIdeSession, type SessionKind, type VisionMode } from
 import type { ComputerUseToolName } from "./tools.js";
 import { CODE_INTEL_READ_TOOL_NAMES } from "./codeIntel.js";
 import { isWindows, type AgentRuntime, type GuestOs } from "./vm.js";
+import { GARDENER_PLAYBOOK } from "./gardener.js";
 
 export interface AgentRecipe {
   id: string;
@@ -377,6 +378,19 @@ export const AGENT_RECIPES: AgentRecipe[] = [
       "Clone the repo, run the test suite, and fix failures with patches until green. Commit on a feature branch and open a PR.",
     playbook:
       "You are a repo fixer. Work in /workspace. Reproduce the failure, apply_patch, re-run tests, commit on a feature branch, and open a PR when green. Push and PR wait for approval.",
+    allowedTools: REPO_FIX_TOOLS,
+  },
+  {
+    id: "gardener",
+    title: "Gardener",
+    blurb:
+      "Pull weeds from a codebase or an incoming PR and turn each one into a rule so it cannot grow back.",
+    runtime: "docker",
+    os: "ubuntu",
+    dockerImage: "locus/agent",
+    prompt:
+      "Garden this repository: find a few weeds, pull them, and add a rule for each (lint, test, CI, or .locus/rules.md) so it cannot grow back. Commit on a feature branch and open a PR.",
+    playbook: GARDENER_PLAYBOOK,
     allowedTools: REPO_FIX_TOOLS,
   },
   {

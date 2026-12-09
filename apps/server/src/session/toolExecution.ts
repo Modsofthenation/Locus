@@ -10,6 +10,7 @@ import { fillGitForgeArgs } from "./gitForgeArgs.js";
 import { executeGodotMcp } from "../godot/godotMcp.js";
 import { executeUnrealMcp } from "../unreal/unrealMcp.js";
 import { executeBlenderMcp } from "../blender/blenderMcp.js";
+import { executeCreateAgentTool } from "./createAgentTool.js";
 import type {
   AgentSession,
   ComputerUseToolName,
@@ -199,6 +200,20 @@ export async function executeRuntimeTool(
     });
     svc.repoMapCache.set(sessionId, { text, at: Date.now(), query: query ?? "" });
     return { ok: true, output: text };
+  }
+  if (req.name === "create_agent") {
+    return executeCreateAgentTool(
+      {
+        require: (id) => svc.require(id),
+        loadSessions: () => svc.store.loadSessions(),
+        loadConfig: () => svc.store.loadConfig(),
+        isWorkerSession: (session) => svc.isWorkerSession(session),
+        inSubagent: (id) => svc.inSubagent.has(id),
+        create: (input, createOpts) => svc.create(input, createOpts),
+      },
+      sessionId,
+      req.args,
+    );
   }
   if (req.name === "spawn_agent") {
     if (svc.inSubagent.has(sessionId)) {

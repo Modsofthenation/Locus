@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+## 0.35.0 — 2026-12-09
+
+Agents can start other kinds of agents, Gardener turns weeds into rules, indexing stays off the UI thread, and Slack reviewers check the preview, flags, overlap and merge. Settings → About is **0.35.0**.
+
+**Agents.** Ask a chat to make a design, game, asset, review or coding agent and it starts a separate persistent chat of that type, linked to its parent. Coding children on Host get their own git worktree. At most four running children per chat and two levels deep.
+
+**Gardener.** Codebase → Garden (or Garden with agent on a PR) pulls weeds and turns each into a rule so it cannot grow back: an enforceable lint, test or CI check when it can, otherwise a line under Garden in `.locus/rules.md`.
+
+**Desktop.** Indexing (grep and repo symbols) runs on worker threads so a large checkout no longer stalls the UI. Home always shows the live swarm; when nothing is running the hive rests instead of hiding the panel.
+
+**Slack reviewers.** Visual check screenshots preview deployments of UI PRs. Feature flags inform the risk line with production rollout. Open-PR overlap flags clashes with other open PRs. Stacked PRs review only this layer. Merge gate sets a commit status branch protection can require. Recurring confirmed findings become rule suggestions. After merge, outcome watch looks for reverts, later fixes and new Sentry issues. The weekly impact post includes category trends. Draft a release note on the review.
+
 ## 0.34.0 — 2026-12-07
 
 Host Slack reviewers on a server, preview them on recent PRs, tune them from Slack, keep Labs off the rail until you want them, and Compare that remembers winners. Settings → About is **0.34.0**.

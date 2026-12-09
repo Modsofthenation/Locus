@@ -892,6 +892,7 @@ describe("locus CLI", () => {
       checkout: { url: "https://github.com/Modsofthenation/Locus" },
     };
     let reuse: unknown;
+    const gardenBodies: unknown[] = [];
     mock = await listen({
       "GET /api/repos": () => [repo],
       "GET /api/sessions": () => [session],
@@ -902,6 +903,10 @@ describe("locus CLI", () => {
       },
       "POST /api/repos/repo-1/pulls/12/fix-session": () => session,
       "POST /api/repos/repo-1/setup-environment": () => session,
+      "POST /api/repos/repo-1/garden": (_req, _url, body) => {
+        gardenBodies.push(body);
+        return session;
+      },
       "GET /api/sessions/sess-aaa111/memories": () => ({
         memories: [{ id: "m1", text: "Default branch is main" }],
       }),
@@ -924,6 +929,17 @@ describe("locus CLI", () => {
     expect(fix.code).toBe(0);
     const setup = await cli(["repo", "setup", "repo-1"]);
     expect(setup.code).toBe(0);
+    expect((await cli(["repo", "garden", "repo-1"])).code).toBe(0);
+    expect(
+      (await cli(["repo", "garden", "repo-1", "--host", "--pr", "#12", "--focus", "errors"])).code,
+    ).toBe(0);
+    expect((await cli(["repo", "garden", "repo-1", "--host-dir", "/src/app"])).code).toBe(0);
+    expect((await cli(["repo", "garden", "repo-1", "--runtime", "vm"])).code).not.toBe(0);
+    expect(gardenBodies).toEqual([
+      {},
+      { number: 12, runtime: "host", focus: "errors" },
+      { runtime: "host", hostDir: "/src/app" },
+    ]);
     const listed = await cli(["agent", "memory", "sess-aaa"]);
     expect(listed.code).toBe(0);
     expect(listed.stdout).toContain("Default branch is main");

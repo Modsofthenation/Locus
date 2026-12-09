@@ -221,7 +221,7 @@ describe("EmptyState recipes", () => {
   it("keeps the Home task draft when leaving focused cloud setup", async () => {
     vi.mocked(api.e2bReleaseTemplate).mockResolvedValue({
       release: {
-        version: "0.34.0",
+        version: "0.35.0",
         template: "locus/locus-worker-v0-32-0",
         templateId: "demo",
         rate: { hourlyUsd: 0.6, verifiedOn: new Date().toISOString().slice(0, 10) },

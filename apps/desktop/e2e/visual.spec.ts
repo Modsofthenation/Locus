@@ -251,9 +251,7 @@ test.describe("visual regression", () => {
   }) => {
     await openScreen(page, "appearance-generated", "ember");
     const root = page.locator("html");
-    await page
-      .getByText("Automatic themes, schedules and workspace themes", { exact: true })
-      .click();
+    await page.getByText("Automatic themes and workspace accents", { exact: true }).click();
     await page.getByLabel("Light theme").selectOption("delft");
     await page.getByLabel("Dark theme").selectOption("nightbus");
     await page.getByLabel("Follow system appearance").check();
@@ -269,7 +267,7 @@ test.describe("visual regression", () => {
 
     await page.getByTestId("theme-filter-generated").click();
     await page.getByText("Import and export theme packs", { exact: true }).click();
-    await page.getByLabel("Or paste a theme").fill(
+    await page.getByLabel("Or paste theme JSON").fill(
       JSON.stringify({
         format: "locus-theme-pack",
         version: 1,

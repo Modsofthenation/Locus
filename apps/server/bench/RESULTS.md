@@ -1,3 +1,21 @@
+# Worker threads for CPU-bound indexing (2026-12-08)
+
+Raw numbers: [`results-2026-12-08-workers-off.json`](results-2026-12-08-workers-off.json) (`LOCUS_CPU_WORKERS=0`, the old inline path) and [`results-2026-12-08-workers-on.json`](results-2026-12-08-workers-on.json) (default, 3 workers). vscode at depth 1 (22,385 tracked files), 4-core cloud container, 3 runs each. **Stalls ≥25** counts every event-loop stall of 25 ms or more, summed over the runs.
+
+| Operation | Workers off | Workers on |
+|---|---:|---:|
+| Grep index build, median ms | 18,577 | 17,321 |
+| Grep index build, stalls ≥25 / worst ms | 51 / 80 | **3 / 48** |
+| Grep index build, main-thread heap growth | 191 MB | **11 MB** |
+| 3 grep index builds at once (a race), median ms | 51,635 | **19,366** |
+| 3 builds at once, stalls ≥25 / worst ms | 171 / 154 | **9 / 90** |
+| Repo index cold build, stalls ≥25 / worst ms | 7 / 145 | 6 / 114 |
+
+Notes:
+- Building the grep index now reads files and collects posting lists on a worker thread (`core/cpuPool.ts`). The build takes about as long, but the main thread is free while it runs. The remaining stalls are not from the build: an isolated trace showed none or one per build, with no main-thread GC pause over 20 ms.
+- Parallel builds run on separate workers, so three attempts indexing their worktrees together finish in about the time of one instead of three times as long.
+- The repo index barely changes. ctags parsing and symbol extraction moved to the worker, but most of its stall comes from the walk itself (20k `lstat` promises settled on the main thread), which a worker would not help.
+
 # Workspace performance on real repositories (2026-11-12, v0.20.0)
 
 Raw numbers: [`results-2026-11-12.json`](results-2026-11-12.json) (before) and [`results-2026-11-12-after.json`](results-2026-11-12-after.json) (after the fixes). Harness: [`repoPerf.ts`](repoPerf.ts), [`editGrepLoop.ts`](editGrepLoop.ts).

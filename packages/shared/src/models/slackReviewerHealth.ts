@@ -56,7 +56,8 @@ export function slackReviewerNeededScopes(
   reviewer: Pick<
     SlackReviewer,
     "postAs" | "reactions" | "authorSlackIds" | "allowedRequesters" | "excludedUsers"
-  >,
+  > &
+    Partial<Pick<SlackReviewer, "visualCheck">>,
 ): SlackReviewerScopeNeed[] {
   const out: SlackReviewerScopeNeed[] = [
     {
@@ -66,6 +67,14 @@ export function slackReviewerNeededScopes(
       required: true,
     },
   ];
+  if (reviewer.visualCheck?.enabled) {
+    out.push({
+      scope: "files:write",
+      token: reviewer.postAs === "bot" ? "bot" : "user",
+      why: "post visual check screenshots in the thread (`visualCheck`)",
+      required: false,
+    });
+  }
   if (reviewer.reactions) {
     out.push({
       scope: "reactions:write",

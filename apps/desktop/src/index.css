@@ -25670,3 +25670,175 @@ button.swarm-roster-row {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+
+/* Slack reviewer → Accuracy */
+.slack-accuracy-window {
+  margin-left: var(--space-1-5);
+  font-weight: var(--weight-regular);
+  font-size: var(--type-xs);
+  color: var(--faint);
+}
+.slack-accuracy {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.slack-accuracy-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: var(--space-2);
+}
+.slack-accuracy-tile {
+  padding: var(--space-2-5) var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--pill);
+  min-width: 0;
+}
+.slack-accuracy-tile-label {
+  font-size: var(--type-xs);
+  color: var(--faint);
+}
+.slack-accuracy-tile-value {
+  margin-top: 2px;
+  font-size: var(--type-xl);
+  font-weight: var(--weight-semibold);
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.slack-accuracy-tile.tone-danger .slack-accuracy-tile-value {
+  color: var(--danger-text);
+}
+.slack-accuracy-tile-detail {
+  margin-top: 2px;
+  font-size: var(--type-xs);
+  color: var(--muted);
+  line-height: 1.35;
+}
+.slack-accuracy-tables {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  padding: var(--space-1) var(--space-3);
+}
+.slack-accuracy-table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: var(--type-sm);
+  font-variant-numeric: tabular-nums;
+}
+.slack-accuracy-table + .slack-accuracy-table {
+  border-top: 1px solid var(--line);
+}
+.slack-accuracy-col-label {
+  width: 22%;
+}
+.slack-accuracy-col-num {
+  width: 11%;
+}
+.slack-accuracy-col-meter {
+  width: 22%;
+}
+.slack-accuracy-table th,
+.slack-accuracy-table td {
+  padding: 5px var(--space-2);
+  text-align: left;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.slack-accuracy-table th {
+  padding-top: var(--space-2-5);
+  font-size: var(--type-xs);
+  font-weight: var(--weight-semibold);
+  color: var(--faint);
+}
+.slack-accuracy-table th:first-child {
+  color: var(--text);
+}
+.slack-accuracy-table th:first-child,
+.slack-accuracy-table td:first-child {
+  padding-left: 0;
+}
+.slack-accuracy-table tbody tr:hover td {
+  background: var(--hover);
+}
+.slack-accuracy-table .num {
+  text-align: right;
+}
+.slack-accuracy-label {
+  color: var(--text);
+  text-transform: capitalize;
+}
+.slack-accuracy-zero {
+  color: var(--faint) !important;
+}
+.slack-accuracy-fp {
+  color: var(--danger-text) !important;
+  font-weight: var(--weight-semibold);
+}
+.slack-accuracy-sub {
+  color: var(--faint);
+}
+.slack-accuracy-meter {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.slack-accuracy-meter-value {
+  flex: 0 0 auto;
+  min-width: 3.5em;
+  text-align: right;
+  color: var(--text);
+}
+.slack-accuracy-meter-track {
+  flex: 1 1 auto;
+  height: 4px;
+  max-width: 120px;
+  border-radius: var(--radius-pill);
+  background: var(--line-strong);
+  overflow: hidden;
+}
+.slack-accuracy-meter-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--faint);
+}
+.slack-accuracy-meter.tone-ok .slack-accuracy-meter-fill {
+  background: var(--ok);
+}
+.slack-accuracy-meter.tone-warn .slack-accuracy-meter-fill {
+  background: var(--warn);
+}
+.slack-accuracy-meter.tone-danger .slack-accuracy-meter-fill {
+  background: var(--danger);
+}
+.slack-accuracy-meter.tone-danger .slack-accuracy-meter-value {
+  color: var(--danger-text);
+}
+.slack-accuracy-meter.tone-accent .slack-accuracy-meter-fill {
+  background: var(--accent);
+}
+.slack-accuracy-notes summary {
+  cursor: pointer;
+  font-size: var(--type-xs);
+  color: var(--faint);
+}
+.slack-accuracy-notes summary:hover {
+  color: var(--muted);
+}
+.slack-accuracy-notes .hint {
+  margin: var(--space-1-5) 0 0;
+  max-width: 72ch;
+}
+.slack-accuracy-autotune {
+  flex-direction: row;
+  align-items: center;
+  gap: var(--space-3);
+  margin-bottom: var(--space-1);
+}
+.slack-accuracy-autotune label {
+  margin: 0;
+}

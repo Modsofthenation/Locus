@@ -9,6 +9,9 @@
  * operation it records wall time (median of N runs), the worst event-loop stall seen
  * while it ran, heap growth, and on-disk cache size.
  *
+ * CPU-bound steps (grep index build, repo-index symbols) run on worker threads; set
+ * LOCUS_CPU_WORKERS=0 to measure the inline, main-thread path instead.
+ *
  * Repos are benchmarked read-only except for a handful of scratch files written to
  * simulate an edited checkout (removed again at the end).
  */
@@ -18,6 +21,7 @@ import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { monitorEventLoopDelay, performance } from "node:perf_hooks";
 import { formatRepoMap, searchRepoMap } from "@locus/shared";
+import { cpuPoolSize } from "../src/core/cpuPool.js";
 import {
   buildWorkspaceIndex,
   getWorkspaceIndex,
@@ -44,6 +48,8 @@ type Sample = {
   maxMs: number;
   /** Worst single event-loop stall while the op ran (ms). */
   maxLoopStallMs: number;
+  /** Event-loop stalls of 25 ms or more, summed over all runs. */
+  stallsOver25Ms?: number;
   heapDeltaMb?: number;
   note?: string;
 };
@@ -96,6 +102,7 @@ async function measure<T>(
 ): Promise<{ sample: Sample; last: T }> {
   const times: number[] = [];
   let stall = 0;
+  let stalls = 0;
   let heapDelta = 0;
   let last!: T;
   for (let i = 0; i < n; i++) {
@@ -104,11 +111,18 @@ async function measure<T>(
     const heap0 = process.memoryUsage().heapUsed;
     const h = monitorEventLoopDelay({ resolution: 5 });
     h.enable();
+    let lastTick = performance.now();
+    const tick = setInterval(() => {
+      const now = performance.now();
+      if (now - lastTick - 5 >= 25) stalls += 1;
+      lastTick = now;
+    }, 5);
     const t0 = performance.now();
     last = await fn(i);
     times.push(performance.now() - t0);
     // Let the histogram's timer fire once more so a purely synchronous op is recorded too.
     await new Promise((r) => setTimeout(r, 12));
+    clearInterval(tick);
     h.disable();
     stall = Math.max(stall, h.max / 1e6);
     heapDelta = Math.max(heapDelta, process.memoryUsage().heapUsed - heap0);
@@ -119,11 +133,12 @@ async function measure<T>(
     minMs: r1(Math.min(...times)),
     maxMs: r1(Math.max(...times)),
     maxLoopStallMs: r1(stall),
+    stallsOver25Ms: stalls,
     heapDeltaMb: mb(heapDelta),
     ...(opts.note ? { note: opts.note(last) } : {}),
   };
   console.log(
-    `  ${op.padEnd(44)} ${String(sample.medianMs).padStart(9)} ms  stall ${String(sample.maxLoopStallMs).padStart(7)} ms  heap +${sample.heapDeltaMb} MB${sample.note ? `  (${sample.note})` : ""}`,
+    `  ${op.padEnd(44)} ${String(sample.medianMs).padStart(9)} ms  stall ${String(sample.maxLoopStallMs).padStart(7)} ms (${String(stalls).padStart(3)} ≥25)  heap +${sample.heapDeltaMb} MB${sample.note ? `  (${sample.note})` : ""}`,
   );
   return { sample, last };
 }
@@ -150,7 +165,9 @@ async function benchRepo(dir: string): Promise<RepoResult> {
     samples: [],
     facts: {},
   };
-  console.log(`\n== ${name}: ${tracked.length} tracked files, ${result.checkoutMb} MB checkout`);
+  console.log(
+    `\n== ${name}: ${tracked.length} tracked files, ${result.checkoutMb} MB checkout, CPU workers: ${cpuPoolSize()}`,
+  );
   const push = (s: Sample) => result.samples.push(s);
   const scratch = mkdtempSync(join(tmpdir(), `locus-bench-${name}-`));
   const cacheDir = (i: number | string) => join(scratch, `idx-${i}`);
@@ -254,6 +271,16 @@ async function benchRepo(dir: string): Promise<RepoResult> {
     );
     push(sample);
     result.facts.grepGrams = last.postings.size;
+    // Parallel attempts each index their own worktree at once (Run in parallel / races).
+    push(
+      (
+        await measure("grep index: 3 builds at once (race)", runs, (i) =>
+          Promise.all(
+            [0, 1, 2].map((k) => buildGrepIndex(root, cacheDir(`race-${i}-${k}`), paths)),
+          ),
+        )
+      ).sample,
+    );
     result.facts.grepPostingsMb = mb(fileBytes(join(cacheDir("grep-0"), "grep-postings.bin")));
     // ensureGrepIndex reads files.jsonl from the same dir: seed the main cache dir.
     await buildGrepIndex(root, cacheDir("cold-0"), paths);

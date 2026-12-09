@@ -44,6 +44,8 @@ import {
 } from "./reviewPipelineModel.js";
 import { postReviewResult } from "./reviewPipelinePost.js";
 import { fixLoopPriorFindings } from "./reviewerFixLoop.js";
+import { openReviewGate } from "./reviewerGate.js";
+import { readReviewStack } from "./reviewStack.js";
 
 /** Review one PR: each stage in turn, until one ends the review. */
 export async function runReview(
@@ -69,7 +71,26 @@ export async function runReview(
   };
   const gated = await gateReview(ctx, start);
   if ("done" in gated) return gated.done;
-  const configured = await resolveReviewSettings(ctx, gated.run);
+  // Merge gate: pending now, the result (or why there is none) once the review ends.
+  const closeGate = await openReviewGate(ctx, {
+    reviewer: job.reviewer,
+    job,
+    sha: gated.run.pull.headSha,
+    account: gated.run.account,
+    ...(trace ? { trace } : {}),
+  }).catch(() => undefined);
+  let done: SlackReviewRun | undefined;
+  try {
+    done = await reviewGated(ctx, gated.run);
+    return done;
+  } finally {
+    await closeGate?.(done).catch(() => undefined);
+  }
+}
+
+/** Every stage after the gates. */
+async function reviewGated(ctx: ReviewPipelineContext, run: ReviewGated): Promise<SlackReviewRun> {
+  const configured = await resolveReviewSettings(ctx, run);
   const withContext = await gatherReviewContext(ctx, configured);
   const planned = await planReviewDiff(ctx, withContext);
   if ("done" in planned) return planned.done;
@@ -173,6 +194,29 @@ async function gateReview(
   const shaGate = gateReviewJob({ reviewer, pr, job, pull, lastReviewed });
   if (shaGate.action === "skip") {
     return { done: await skip(shaGate.reason, shaGate.sha, Boolean(shaGate.overridable)) };
+  }
+  // Stacked PRs: the open PRs under this one, their dismissals, and a retargeted, unchanged layer.
+  if (reviewer.stackedPrs && !job.pin) {
+    const stacked = await readReviewStack(
+      ctx.forge,
+      account,
+      pr,
+      pull,
+      reviewerState,
+      prior,
+      lastReviewed,
+    );
+    if (stacked.note) run.trace?.note(stacked.note);
+    if (stacked.retargetSkip && !job.dryRun && !job.force && !job.retry && !job.fullRereview) {
+      return { done: await skip(stacked.retargetSkip, pull.headSha, true) };
+    }
+    if (stacked.stack) {
+      Object.assign(run, {
+        stack: stacked.stack,
+        stackFingerprint: stacked.fingerprint,
+        stackDismissed: stacked.lowerDismissed,
+      });
+    }
   }
   // A benchmark replay starts fresh: no earlier findings or dismissals of this PR.
   const dismissed = job.pin ? [] : (prior?.dismissed ?? []);

@@ -105,6 +105,18 @@ export interface ReviewCommentReactions {
   reactions: Array<{ user: string; vote: "up" | "down"; bot?: boolean }>;
 }
 
+/** A named status on one commit (`setCommitStatus`). */
+export interface CommitStatusInput {
+  sha: string;
+  state: "pending" | "success" | "failure";
+  /** The status name branch protection requires (GitHub `context`, GitLab `name`, Bitbucket `key`). */
+  context: string;
+  description: string;
+  targetUrl?: string;
+  /** Used where a forge requires a URL and `targetUrl` is unset (Bitbucket): the PR. */
+  fallbackUrl?: string;
+}
+
 /** Inline comments whose reactions `reviewCommentReactions` reads at most, per call. */
 export const REVIEW_COMMENT_REACTIONS_MAX = 20;
 
@@ -265,6 +277,16 @@ export interface ForgeAdapter {
     repo: string,
     number: number,
   ): Promise<PullReviewHistory>;
+  /**
+   * Set a named status on a commit. Optional: GitHub, Gitea / Forgejo, GitLab and Bitbucket.
+   * Throws on failure (a token without status permission answers 403 / 404).
+   */
+  setCommitStatus?(
+    account: GitForgeAccount,
+    owner: string,
+    repo: string,
+    input: CommitStatusInput,
+  ): Promise<void>;
   /** CI jobs / check runs for a pull head. Forges without it fall back to `getPull().checks`. */
   listCheckRuns?(
     account: GitForgeAccount,

@@ -35,11 +35,12 @@ import { parseDockerImage } from "./models/vm.js";
 import { parseToolAllowlist } from "./models/tools.js";
 
 describe("agent recipes", () => {
-  it("ships PR reviewer, installer QA, and repo fixer", () => {
+  it("ships PR reviewer, installer QA, repo fixer, and gardener", () => {
     expect(AGENT_RECIPES.map((r) => r.id)).toEqual([
       "pr-reviewer",
       "installer-qa",
       "repo-fixer",
+      "gardener",
       "env-setup",
       "web-qa",
       "ops-loop",
@@ -100,6 +101,7 @@ describe("agent recipes", () => {
     expect(visibleRecipes([]).map((r) => r.id)).toEqual([
       "pr-reviewer",
       "repo-fixer",
+      "gardener",
       "env-setup",
       "web-qa",
       "ops-loop",
@@ -107,6 +109,7 @@ describe("agent recipes", () => {
     expect(visibleRecipes(["ubuntu"]).map((r) => r.id)).toEqual([
       "pr-reviewer",
       "repo-fixer",
+      "gardener",
       "env-setup",
       "web-qa",
       "ops-loop",
@@ -115,6 +118,7 @@ describe("agent recipes", () => {
       "pr-reviewer",
       "installer-qa",
       "repo-fixer",
+      "gardener",
       "env-setup",
       "web-qa",
       "ops-loop",
@@ -123,6 +127,7 @@ describe("agent recipes", () => {
       "pr-reviewer",
       "installer-qa",
       "repo-fixer",
+      "gardener",
       "env-setup",
       "web-qa",
       "ops-loop",

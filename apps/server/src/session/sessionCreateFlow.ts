@@ -77,6 +77,8 @@ export async function create(
      * under the data directory, e.g. the bundled sample repo). Never taken from a request.
      */
     worktreeSource?: string;
+    /** Server-only: wake this session when the first turn ends (create_agent parent). */
+    notifySessionId?: string;
   },
 ): Promise<AgentSession> {
   const config = await svc.store.loadConfig();
@@ -249,6 +251,7 @@ export async function create(
       input.prompt,
       await svc.storedCreateAttachments(session, input.attachments),
       input.assetIds,
+      opts?.notifySessionId,
     );
     return svc.require(session.id);
   }
@@ -331,6 +334,7 @@ export async function create(
       input.prompt,
       await svc.storedCreateAttachments(saved, input.attachments),
       input.assetIds,
+      opts?.notifySessionId,
     );
     return svc.require(session.id);
   }
@@ -383,6 +387,7 @@ export async function create(
     input.prompt,
     await svc.storedCreateAttachments(saved, input.attachments),
     input.assetIds,
+    opts?.notifySessionId,
   );
   return svc.require(session.id);
 }
@@ -393,6 +398,7 @@ export async function startFirstPrompt(
   prompt?: string,
   attachments?: ChatAttachment[],
   extraAssetIds?: string[],
+  notifySessionId?: string,
 ): Promise<void> {
   const text = prompt?.trim();
   if (!text && !attachments?.length) {
@@ -403,6 +409,7 @@ export async function startFirstPrompt(
     await svc.sendChat(sessionId, text || "", {
       attachments,
       assetRefs: extraAssetIds?.length ? extraAssetIds : undefined,
+      ...(notifySessionId ? { notifySessionId } : {}),
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Could not start the first turn";

@@ -30,12 +30,12 @@ export const SLACK_REVIEWER_PRESET_INFO: Record<
   budget: {
     label: "Budget",
     description:
-      "No checkout, no extra passes or other repos, smaller diff and reply, serious findings checked, $0.25 per review.",
+      "No checkout, no extra passes, other repos or open-PR overlap, smaller diff and reply, serious findings checked, $0.25 per review.",
   },
   thorough: {
     label: "Thorough",
     description:
-      "More lookups in the checkout, larger diffs split in parts, specialist passes on large PRs, uses checked in the other linked repos, uncertain findings checked.",
+      "More lookups in the checkout, larger diffs split in parts, specialist passes on large PRs, uses checked in the other linked repos, overlaps with other open PRs, uncertain findings checked.",
   },
 };
 
@@ -70,6 +70,7 @@ export type SlackReviewerPresetPatch = Partial<
     | "specialistPassesList"
     | "answerToolRounds"
     | "crossRepoImpact"
+    | "overlapCheck"
   >
 >;
 
@@ -135,6 +136,7 @@ export function slackReviewerPresetPatch(
         specialistPasses: false,
         answerToolRounds: 0,
         crossRepoImpact: { ...reviewer.crossRepoImpact, enabled: false },
+        overlapCheck: { ...reviewer.overlapCheck, enabled: false },
       };
     case "thorough":
       return {
@@ -149,6 +151,7 @@ export function slackReviewerPresetPatch(
         splitLargePrs: true,
         specialistPasses: true,
         crossRepoImpact: { ...reviewer.crossRepoImpact, enabled: true },
+        overlapCheck: { ...reviewer.overlapCheck, enabled: true },
       };
   }
 }
@@ -166,8 +169,8 @@ function show(field: keyof SlackReviewerPresetPatch, value: unknown): string {
     return text ? `${text.length.toLocaleString("en-US")} characters` : "empty";
   }
   if (field === "maxCostUsd") return Number(value) > 0 ? `$${Number(value)}` : "no cap";
-  if (field === "crossRepoImpact") {
-    return (value as SlackReviewer["crossRepoImpact"] | undefined)?.enabled ? "on" : "off";
+  if (field === "crossRepoImpact" || field === "overlapCheck") {
+    return (value as { enabled?: boolean } | undefined)?.enabled ? "on" : "off";
   }
   if (Array.isArray(value)) return value.length ? value.join(", ") : "none";
   if (typeof value === "boolean") return value ? "on" : "off";

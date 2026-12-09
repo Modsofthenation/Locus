@@ -967,6 +967,35 @@ export function CodebasePane() {
     }
   }
 
+  async function startGarden(number?: number, runtime: "docker" | "host" = "docker") {
+    if (!repo) return;
+    if (
+      runtime === "docker" &&
+      blockedOnDocker({
+        detail: "Garden pulls weeds and writes rules in a Docker container.",
+        retry: () => void startGarden(number),
+        host: hostAllowed ? () => void startGarden(number, "host") : undefined,
+      })
+    ) {
+      return;
+    }
+    setDockerBlock(null);
+    setBusy(true);
+    setError(null);
+    try {
+      const session = await api.startGardenSession(repo.id, {
+        ...(number ? { number } : {}),
+        ...(runtime === "host" ? { runtime } : {}),
+      });
+      dispatch({ type: "session", session });
+      dispatch({ type: "select", id: session.id });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not start the gardener");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function startFix(number: number) {
     if (!repo) return;
     if (
@@ -1451,6 +1480,14 @@ export function CodebasePane() {
             <MenuItem disabled={busy} onClick={() => void startSetup()}>
               Setup environment
             </MenuItem>
+            <MenuItem disabled={busy} onClick={() => void startGarden()}>
+              Garden
+            </MenuItem>
+            {hostAllowed ? (
+              <MenuItem disabled={busy} onClick={() => void startGarden(undefined, "host")}>
+                Garden on Host
+              </MenuItem>
+            ) : null}
             <MenuItem onClick={() => dispatch({ type: "newAutomation", open: true })}>
               New job
             </MenuItem>
@@ -1774,6 +1811,16 @@ export function CodebasePane() {
           onFix={() => {
             if (state.selectedPullNumber) void startFix(state.selectedPullNumber);
           }}
+          onGarden={() => {
+            if (state.selectedPullNumber) void startGarden(state.selectedPullNumber);
+          }}
+          onGardenHost={
+            hostAllowed
+              ? () => {
+                  if (state.selectedPullNumber) void startGarden(state.selectedPullNumber, "host");
+                }
+              : undefined
+          }
           onMerge={() => void mergePull()}
           onComment={() => void postComment()}
           onReview={() => void postReview()}
@@ -1975,6 +2022,9 @@ type PullDetailProps = {
   onStartReview: () => void;
   onStartAgent: () => void;
   onFix: () => void;
+  onGarden: () => void;
+  /** Absent when managed policy keeps agents off Host. */
+  onGardenHost?: () => void;
   onMerge: () => void;
   onComment: () => void;
   onReview: () => void;
@@ -2869,6 +2919,16 @@ function PullDetail(props: PullDetailProps) {
             <MenuItem disabled={props.busy} onClick={props.onStartAgent}>
               Start agent
             </MenuItem>
+            {pullClosed ? null : (
+              <MenuItem disabled={props.busy} onClick={props.onGarden}>
+                Garden with agent
+              </MenuItem>
+            )}
+            {pullClosed || !props.onGardenHost ? null : (
+              <MenuItem disabled={props.busy} onClick={props.onGardenHost}>
+                Garden on Host
+              </MenuItem>
+            )}
             <MenuItem
               disabled={props.busy || pull.state === "merged" || pull.draft}
               onClick={props.onMerge}

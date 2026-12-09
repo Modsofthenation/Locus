@@ -137,6 +137,10 @@ describe("reviewer ops in the card", () => {
     const time = q<HTMLInputElement>(host, "#reviewer-impact-time");
     expect(time.value).toBe("16:00");
     expect(q(host, '[data-testid="slack-reviewer-impact-day-r1"]').textContent).toContain("Friday");
+    await act(async () =>
+      q<HTMLInputElement>(host, '[data-testid="slack-reviewer-impact-trends-r1"]').click(),
+    );
+    expect(reviewer.impactReport.trends).toBe(true);
 
     const send = q<HTMLButtonElement>(host, '[data-testid="slack-reviewer-impact-now-r1"]');
     await act(async () => send.click());

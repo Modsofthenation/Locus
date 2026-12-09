@@ -3,6 +3,7 @@
  * inline vs general). Re-exported from `./slackReviewer.ts`.
  */
 import { parseSlackReviewTriage, type SlackReviewTriage } from "./slackReviewTriage.js";
+import { parseSlackReleaseNote } from "./slackReviewReleaseNote.js";
 import {
   oneOf,
   SLACK_REVIEW_CONFIDENCES,
@@ -82,7 +83,11 @@ export interface SlackFindingProof {
   test?: SlackFindingProofTest;
 }
 
-export const SLACK_REVIEW_FINDING_SOURCES = ["secret-scan", "dependency-check"] as const;
+export const SLACK_REVIEW_FINDING_SOURCES = [
+  "secret-scan",
+  "dependency-check",
+  "visual-check",
+] as const;
 export type SlackReviewFindingSource = (typeof SLACK_REVIEW_FINDING_SOURCES)[number];
 
 /** A finding no floor, filter or comment cap drops (a human dismissal still does). */
@@ -113,6 +118,8 @@ export interface SlackReviewResult {
   previous?: Array<{ id: number; resolved: boolean }>;
   /** Risk, walkthrough and test plan (`triage`), when the reply has them. */
   triage?: SlackReviewTriage;
+  /** One user-facing changelog line (`releaseNotes`); absent when the model said "none". */
+  releaseNote?: string;
 }
 
 /** The first balanced `{…}` in a model reply (strings and escapes respected), or undefined. */
@@ -215,12 +222,14 @@ export function parseSlackReviewResult(text: string): SlackReviewResult {
     }
   }
   const triage = parseSlackReviewTriage(value);
+  const releaseNote = parseSlackReleaseNote(value);
   return {
     verdict,
     summary: str(value.summary).trim().slice(0, 600),
     comments,
     ...(previous.length ? { previous } : {}),
     ...(triage ? { triage } : {}),
+    ...(releaseNote ? { releaseNote } : {}),
   };
 }
 

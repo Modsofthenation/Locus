@@ -12,7 +12,11 @@ import type { SlackPriorFinding } from "./slackReviewPrompt.js";
 import { matchesDismissedFinding, slackFindingSimilarity } from "./slackReviewPrompt.js";
 import type { SlackReviewOutcome, SlackReviewRun } from "./slackReviewRequests.js";
 import { slackReviewPullKey, slackReviewPullLabel } from "./slackReviewRequests.js";
-import type { SlackReviewSeverity } from "./slackReviewerConfig.js";
+import {
+  SLACK_REVIEW_CATEGORIES,
+  type SlackReviewCategory,
+  type SlackReviewSeverity,
+} from "./slackReviewerConfig.js";
 import type { SlackRepoFix } from "./slackReviewerFeedback.js";
 import { slackFindingFirstSentence } from "./slackReviewerFeedback.js";
 import {
@@ -164,6 +168,139 @@ export function slackImpactTopCatch(input: {
   return best?.row;
 }
 
+/** Categories a trends block lists at most. */
+export const SLACK_IMPACT_TRENDS_MAX = 3;
+
+/** One category in the trends block. */
+export interface SlackImpactTrend {
+  category: SlackReviewCategory;
+  /** Findings posted this week and the week before. */
+  week: number;
+  prior: number;
+  /** Where most of this week's findings of the category were: `owner/repo` and a folder. */
+  area?: { repo: string; folder: string; count: number };
+}
+
+/** What the trends block says: the busiest categories, and the one that dropped most. */
+export interface SlackImpactTrends {
+  top: SlackImpactTrend[];
+  /** A category with at least 2 fewer findings than the week before (the biggest drop). */
+  improved?: { category: SlackReviewCategory; week: number; prior: number };
+}
+
+/**
+ * The folder a finding is in, for trends: the first path segment, or the first two when the first
+ * is a common container (`src/auth`, `packages/shared`). Empty for a file at the repo root.
+ */
+export function slackImpactFolder(path: string): string {
+  const dirs = path
+    .replace(/^\.?\//, "")
+    .split("/")
+    .slice(0, -1);
+  if (!dirs.length) return "";
+  if (
+    dirs.length > 1 &&
+    /^(src|lib|app|apps|packages|services|internal|pkg|cmd)$/i.test(dirs[0]!)
+  ) {
+    return `${dirs[0]}/${dirs[1]}`;
+  }
+  return dirs[0]!;
+}
+
+/**
+ * Week-over-week trends by finding category, from the accuracy ledger (`week`, `prior`), with the
+ * repo and folder most of this week's findings of each category came from (this reviewer's recent
+ * runs in `[since, until]`). Counts per area, never per person: it is for coaching, not ranking.
+ * Undefined when no category had a finding this week.
+ */
+export function slackImpactTrends(input: {
+  week: SlackReviewerStats;
+  prior?: SlackReviewerStats;
+  reviewerId: string;
+  since: number;
+  until: number;
+  runs?: readonly SlackReviewRun[];
+}): SlackImpactTrends | undefined {
+  const posted = (stats: SlackReviewerStats | undefined, category: string) =>
+    stats?.byCategory[category as SlackReviewCategory]?.posted ?? 0;
+  const categories = SLACK_REVIEW_CATEGORIES.filter((category) => posted(input.week, category) > 0);
+  const areas = new Map<string, Map<string, { repo: string; folder: string; count: number }>>();
+  for (const run of input.runs ?? []) {
+    if (run.reviewerId !== input.reviewerId || run.dryRun) continue;
+    const at = Date.parse(run.at);
+    if (!Number.isFinite(at) || at < input.since || at > input.until) continue;
+    const pr = parsePullUrl(run.url);
+    if (!pr) continue;
+    const repo = `${pr.owner}/${pr.repo}`;
+    for (const finding of run.findings ?? []) {
+      if (!finding.category) continue;
+      const folder = slackImpactFolder(finding.path);
+      const byArea = areas.get(finding.category) ?? new Map();
+      const key = `${repo.toLowerCase()}\u0000${folder}`;
+      const row = byArea.get(key) ?? { repo, folder, count: 0 };
+      row.count++;
+      byArea.set(key, row);
+      areas.set(finding.category, byArea);
+    }
+  }
+  const top = categories
+    .map((category): SlackImpactTrend => {
+      const ranked = [...(areas.get(category)?.values() ?? [])].sort(
+        (a, b) =>
+          b.count - a.count || a.repo.localeCompare(b.repo) || a.folder.localeCompare(b.folder),
+      );
+      const area = ranked[0] && ranked[0].count >= 2 ? ranked[0] : undefined;
+      return {
+        category,
+        week: posted(input.week, category),
+        prior: posted(input.prior, category),
+        ...(area ? { area: { ...area } } : {}),
+      };
+    })
+    .sort((a, b) => b.week - a.week || b.week - b.prior - (a.week - a.prior))
+    .slice(0, SLACK_IMPACT_TRENDS_MAX);
+  let improved: SlackImpactTrends["improved"];
+  for (const category of SLACK_REVIEW_CATEGORIES) {
+    const week = posted(input.week, category);
+    const prior = posted(input.prior, category);
+    if (prior - week < 2) continue;
+    if (!improved || prior - week > improved.prior - improved.week)
+      improved = { category, week, prior };
+  }
+  if (!top.length && !improved) return undefined;
+  return { top, ...(improved ? { improved } : {}) };
+}
+
+/** ` (↑2)`, ` (↓1)`, ` (new)` or ` (=)` against last week. */
+function trendDelta(week: number, prior: number): string {
+  if (!prior) return " (new)";
+  const diff = week - prior;
+  return diff ? ` (${diff > 0 ? "↑" : "↓"}${Math.abs(diff)})` : " (=)";
+}
+
+/**
+ * The trends block of the weekly post, or "": the busiest categories with last week's change and
+ * where most of them were, and the category that dropped most. Framed as where to look, not who.
+ */
+export function formatSlackImpactTrends(trends: SlackImpactTrends | undefined): string {
+  if (!trends) return "";
+  const lines = trends.top.map((row) => {
+    const where = row.area
+      ? `, mostly in ${slackText(row.area.repo)}${row.area.folder ? ` \`${row.area.folder.replace(/`/g, "'")}\`` : ""} (${row.area.count})`
+      : "";
+    return `• _${row.category}_ ${row.week}${trendDelta(row.week, row.prior)}${where}`;
+  });
+  if (trends.improved) {
+    const { category, week, prior } = trends.improved;
+    lines.push(`• Fewer _${category}_ findings: ${week}, down from ${prior}`);
+  }
+  if (!lines.length) return "";
+  return [
+    "*Trends* _(where findings cluster, to guide docs, tests or a REVIEW.md rule; not a scoreboard)_",
+    ...lines,
+  ].join("\n");
+}
+
 /** Everything one impact post says. */
 export interface SlackImpactInput {
   /** This week's ledger totals (`slackImpactStats(…, 0)`). */
@@ -175,6 +312,8 @@ export interface SlackImpactInput {
   /** Repos reviewed this week, most reviewed first. */
   repos?: readonly string[];
   topCatch?: SlackImpactCatch;
+  /** Week-over-week trends by category (`impactReport.trends`). */
+  trends?: SlackImpactTrends;
 }
 
 function slackText(text: string): string {
@@ -252,5 +391,7 @@ export function formatSlackImpactReport(input: SlackImpactInput): string | undef
     const status = [top.severity, top.fixed ? "fixed" : ""].filter(Boolean).join(", ");
     out.push(`Top catch: <${top.url}|${slackText(top.label)}> ${slackText(top.text)} (${status})`);
   }
+  const trends = formatSlackImpactTrends(input.trends);
+  if (trends) out.push(trends);
   return out.join("\n");
 }

@@ -31,7 +31,7 @@ Select a linked repo. The header shows the forge, default ref, and open PR count
 | Automations | Jobs whose repo is this catalog row |
 | Settings | Display name, default ref, account, Docker image, **Auto-review new pull requests**, Unlink |
 
-**Continue** reopens the live coding agent bound to that repo (most recently updated). **Open product** is the same reuse (start the guest if it is stopped) even when no agent exists yet — it starts a coding chat from the repo's named environment when **Save as environment…** has bound one after setup. **New agent** / **Start agent** always starts a **new** coding chat and Docker container from that row (URL, ref, image, playbook). **Setup environment** starts a Docker agent that installs dependencies, starts the app, verifies a real product action, and writes `.locus/environment.json` so later agents run `install` then `start` after clone. When that setup session looks good, **Save as environment…** (agent menu, or `locus agent save-environment`) captures a golden workspace, stores a named environment without the setup recipe, and binds it to the repo so **Open product** / later **Start agent** boot from that image. **New automation** pre-fills a job from the same row. `Ctrl/Cmd+N` on Codebase opens Link repo or the New agent form. The command palette has a Codebase group (jump to a repo, open `#123`). CLI: `locus repo agent <id> --reuse` vs `--new`; `locus repo setup <id>` for environment setup.
+**Continue** reopens the live coding agent bound to that repo (most recently updated). **Open product** is the same reuse (start the guest if it is stopped) even when no agent exists yet — it starts a coding chat from the repo's named environment when **Save as environment…** has bound one after setup. **New agent** / **Start agent** always starts a **new** coding chat and Docker container from that row (URL, ref, image, playbook). **Setup environment** starts a Docker agent that installs dependencies, starts the app, verifies a real product action, and writes `.locus/environment.json` so later agents run `install` then `start` after clone. When that setup session looks good, **Save as environment…** (agent menu, or `locus agent save-environment`) captures a golden workspace, stores a named environment without the setup recipe, and binds it to the repo so **Open product** / later **Start agent** boot from that image. **New automation** pre-fills a job from the same row. **Garden** (repo actions menu) starts a Docker **Gardener** agent; see [Gardener](#gardener). `Ctrl/Cmd+N` on Codebase opens Link repo or the New agent form. The command palette has a Codebase group (jump to a repo, open `#123`). CLI: `locus repo agent <id> --reuse` vs `--new`; `locus repo setup <id>` for environment setup.
 
 ## Architecture
 
@@ -58,6 +58,39 @@ GitHub is the full thread model. GitLab notes and Bitbucket comments use the sam
 PR links in the artifact drawer open this page when the repo is linked; otherwise they open the forge.
 
 A coding chat can `subscribe` to a GitHub, GitLab, or Bitbucket pull request, or to that PR's **CI checks**. Locus polls `git_pr_get` and wakes that same thread; `kind: checks` also starts **Fix with agent** when a new check fails. This is not an automation run.
+
+## Gardener
+
+A codebase gardener. It notices weeds — dead code, a second way to do something the repo already does one way, swallowed errors, drift from `Locus.md` / `AGENTS.md` / `.locus/rules.md`, stale comments, missing tests — and turns every weed it pulls into a rule so it can't grow back.
+
+- **Garden** (repo actions menu) — a Docker agent on the default ref. **Garden on Host** runs the same agent on this machine (see [Host](#gardener-on-host)). It runs the existing tests and linters first, pulls at most five well-evidenced weeds with behaviour-preserving changes, adds a rule for each, and opens one pull request from `locus/garden-<date>` listing every weed and its rule.
+- **Garden with agent** (PR actions menu, open PRs) — a Docker agent at the PR head. **Garden on Host** is the same on this machine. Only lines the PR adds or changes count. It comments on each weed's hunk with the fix and the rule, does **not** push to the PR branch, commits only the new rules on `locus/garden-pr-<n>-<date>` from the base, opens a small rules PR that links the original, and ends with a COMMENT review.
+
+A rule is enforceable when it can be: a lint rule or config entry, a test, a type, or a CI check, run once against the weed to prove it catches it. Otherwise it is one line under `## Garden` in `.locus/rules.md` with the reason and the file it came from. Rules files share a 4,000 character budget in the agent prompt, so the gardener merges near-duplicates instead of adding them, and never weakens or deletes an existing test or rule. Push and PR wait for Approve like any other agent.
+
+### Gardener on Host
+
+A Host gardener's shell commands run on this machine as you, so it never edits a checkout in place:
+
+1. With a folder (`hostDir`), it works in a new git worktree of that folder on its own branch. The folder's own branch and files are untouched.
+2. Without one, it branches a worktree from the repo's existing Host checkout (an IDE folder or Host agent, the same one **Analyse** reads).
+3. With neither, it works in a fresh clone in a Locus-managed folder (at the PR head for a PR).
+
+Host gardeners get the gardener's tools minus Docker-only ones such as `start_process`. **Garden on Host** is hidden, and the API refuses Host, when managed policy keeps agents off Host. When Docker is down, **Garden** offers **Start on Host instead**.
+
+API: `POST /api/repos/:id/garden` with an optional `{ "number": 12, "focus": "error handling", "runtime": "host", "hostDir": "/path/to/checkout" }`. `runtime` is `docker` (default) or `host`; `hostDir` needs `host`.
+
+CLI:
+
+```bash
+locus repo garden <id>                          # whole repo, Docker
+locus repo garden <id> --host --focus "error handling"
+locus repo garden <id> --pr 12 --host-dir ~/src/app   # Host worktree of that folder
+```
+
+`--host-dir` implies `--host`. `--runtime docker|host` is the long form.
+
+The **Gardener** recipe is the same playbook for an agent you start yourself.
 
 ## CI checks
 

@@ -582,6 +582,13 @@ describe("SlackReviewerSettings", () => {
     expect(detail.textContent).toContain("Walkthrough");
     expect(detail.textContent).toContain("Test plan");
 
+    expect(done.textContent).not.toContain("Release note");
+    act(() => q<HTMLButtonElement>('[data-testid="slack-reviewer-release-notes-r1"]').click());
+    expect(seen.rows[0]!.releaseNotes).toBe(true);
+    expect(q('[data-testid="slack-reviewer-preview-reply-commented"]').textContent).toContain(
+      "Release note: Sessions now refresh",
+    );
+
     act(() => q<HTMLButtonElement>('[data-testid="slack-reviewer-triage-r1"]').click());
     expect(seen.rows[0]!.triage).toBe(false);
     expect(q('[data-testid="slack-reviewer-preview-reply-commented"]').textContent).not.toContain(
@@ -923,10 +930,12 @@ describe("previewReviewerModel", () => {
     act(() => q<HTMLButtonElement>('[data-testid="slack-reviewer-questions-r1"]').click());
     act(() => q<HTMLButtonElement>('[data-testid="slack-reviewer-guidelines-r1"]').click());
     act(() => q<HTMLButtonElement>('[data-testid="slack-reviewer-incremental-r1"]').click());
+    act(() => q<HTMLButtonElement>('[data-testid="slack-reviewer-stacked-r1"]').click());
     expect(seen.rows[0]).toMatchObject({
       answerQuestions: true,
       repoGuidelines: false,
       incrementalRereview: false,
+      stackedPrs: false,
     });
     // The CI approval hold only shows when the reviewer can approve.
     expect(host.querySelector('[data-testid="slack-reviewer-ci-hold-r1"]')).toBeNull();
@@ -1076,9 +1085,10 @@ describe("previewReviewerModel", () => {
     mount([reviewer()]);
     await flush();
     const text = q('[data-testid="slack-reviewer-accuracy-r1"]').textContent;
-    expect(text).toContain("6 reviews, 10 findings posted, 3 double-checked (1 dropped");
-    expect(text).toContain("Resolve rate 40%");
-    expect(text).toContain("$0.28 / week");
+    expect(text).toContain("Reviews6");
+    expect(text).toContain("Findings posted103 double-checked (1 dropped");
+    expect(text).toContain("Resolve rate40%");
+    expect(text).toContain("Spend$0.28per week");
     expect(text).toContain("major5180%");
     expect(text).toContain("minor5260%");
     expect(text).toContain("3 false positive, 1 by design, 0 won't fix");

@@ -22,6 +22,7 @@ import { SlackReviewerSuggestField } from "./SlackReviewerTriageFields";
 import { SettingsToggleRow } from "./SettingsBits";
 import { NumberField } from "./SlackReviewerFields";
 import { SlackReviewerFixLoopFields } from "./SlackReviewerFixLoopFields";
+import { SlackReviewerOutcomeFields } from "./SlackReviewerOutcomeFields";
 
 type Patch = Partial<SlackReviewer> | ((row: SlackReviewer) => SlackReviewer);
 
@@ -133,6 +134,7 @@ export function SlackReviewerThreadSection(props: {
       {reviewer.learnFromMisses ? (
         <RepoMisses reviewerId={reviewer.id} forges={props.forges} />
       ) : null}
+      <SlackReviewerOutcomeFields reviewer={reviewer} onPatch={onPatch} />
       <SettingsToggleRow
         label="Answer questions"
         hint={`@-mention ${reviewer.postAs === "user" ? "you" : "the Locus bot"} in the review thread to ask about the review. One small model call per question (at most ${10} per thread), counted in Recent reviews and your budget.`}

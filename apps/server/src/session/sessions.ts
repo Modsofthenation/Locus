@@ -1176,6 +1176,8 @@ export class SessionService {
        * under the data directory, e.g. the bundled sample repo). Never taken from a request.
        */
       worktreeSource?: string;
+      /** Server-only: wake this session when the first turn ends. */
+      notifySessionId?: string;
     },
   ): Promise<AgentSession> {
     return create(this.internals, input, opts);
@@ -1186,8 +1188,16 @@ export class SessionService {
     prompt?: string,
     attachments?: ChatAttachment[],
     extraAssetIds?: string[],
+    notifySessionId?: string,
   ): Promise<void> {
-    return startFirstPrompt(this.internals, sessionId, prompt, attachments, extraAssetIds);
+    return startFirstPrompt(
+      this.internals,
+      sessionId,
+      prompt,
+      attachments,
+      extraAssetIds,
+      notifySessionId,
+    );
   }
 
   /** First message for a new Swarm teammate — ask what their role on the team is. */

@@ -35,6 +35,11 @@ export interface SlackReviewerImpactReport {
   weekday: number;
   /** Local time (`HH:MM`) on `weekday` from which the week's post is due. Default 16:00. */
   time: string;
+  /**
+   * Add a Trends block: the busiest finding categories against last week and the repo and folder
+   * they cluster in. Default false for saved reviewers, true for new ones.
+   */
+  trends?: boolean;
 }
 
 export const DEFAULT_SLACK_REVIEWER_IMPACT_REPORT: SlackReviewerImpactReport = {
@@ -108,6 +113,7 @@ export function parseSlackReviewerImpactReport(raw: unknown): SlackReviewerImpac
         ? weekday
         : defaults.weekday,
     time: parseSlackDigestTime(value.time) ?? defaults.time,
+    ...(value.trends === true ? { trends: true } : {}),
   };
 }
 

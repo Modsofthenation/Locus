@@ -8,6 +8,7 @@ export interface ParsedArgs {
 
 const BOOLEAN_FLAGS = new Set([
   "json",
+  "host",
   "help",
   "h",
   "version",
@@ -58,6 +59,7 @@ const BOOLEAN_FLAGS = new Set([
 
 const VALUE_FLAGS = new Set([
   "api",
+  "focus",
   "url",
   "title",
   "runtime",

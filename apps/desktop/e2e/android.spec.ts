@@ -62,11 +62,10 @@ test("Android canvas maps scaled taps and swipes to emulator pixels and runs a n
   const bounds = (await screen.boundingBox())!;
   await screen.click({ position: { x: bounds.width / 2, y: bounds.height / 2 } });
   await expect.poll(() => inputs.length).toBe(1);
-  const tap = inputs[0] as { serial: string; input: { type: string; x: number; y: number } };
-  expect(tap.serial).toBe("emulator-5554");
-  expect(tap.input.type).toBe("tap");
-  expect(Math.abs(tap.input.x - 540)).toBeLessThanOrEqual(16);
-  expect(Math.abs(tap.input.y - 960)).toBeLessThanOrEqual(16);
+  expect(inputs[0]).toMatchObject({
+    serial: "emulator-5554",
+    input: { type: "tap", x: 540, y: 960 },
+  });
   await expect(page.getByRole("button", { name: "Back", exact: true })).toBeEnabled();
   await page.mouse.move(bounds.x + 30, bounds.y + 100);
   await page.mouse.down();
