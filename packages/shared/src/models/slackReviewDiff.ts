@@ -4,6 +4,7 @@
  */
 import type { PullFile } from "./repo.js";
 import { mergeSlackReviewTriage } from "./slackReviewTriage.js";
+import { mergeSlackReleaseNotes } from "./slackReviewReleaseNote.js";
 import {
   DEFAULT_REVIEW_IGNORE_GLOBS,
   SLACK_REVIEWER_LIMITS,
@@ -356,6 +357,7 @@ export function mergeSlackReviewResults(results: SlackReviewResult[]): SlackRevi
     "approve",
   );
   const triage = mergeSlackReviewTriage(results.map((row) => row.triage));
+  const releaseNote = mergeSlackReleaseNotes(results.map((row) => row.releaseNote));
   const status = new Map<number, boolean>();
   for (const row of results) {
     for (const prev of row.previous ?? []) {
@@ -374,6 +376,7 @@ export function mergeSlackReviewResults(results: SlackReviewResult[]): SlackRevi
     comments: results.flatMap((row) => row.comments),
     ...(status.size ? { previous: [...status].map(([id, resolved]) => ({ id, resolved })) } : {}),
     ...(triage ? { triage } : {}),
+    ...(releaseNote ? { releaseNote } : {}),
   };
 }
 

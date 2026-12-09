@@ -31,7 +31,7 @@ const STATUS_LABELS: Record<keyof SlackReviewerStatusTemplates, string> = {
 };
 
 const STATUS_PLACEHOLDERS =
-  "{pr} {url} {title} {author} {sha} {model} {provider} {files} {tokens} {checkout} {comments} {summary} {findings} {progress} {risk} {reviewers} {walkthrough} {testPlan} {usage} {reason} {ahead} {dismissed} {part}";
+  "{pr} {url} {title} {author} {sha} {model} {provider} {files} {tokens} {checkout} {comments} {summary} {findings} {progress} {risk} {reviewers} {overlaps} {walkthrough} {testPlan} {usage} {reason} {ahead} {dismissed} {part}";
 
 /** Sample model and provider for previews. */
 type SampleModel = { model: string; provider: string };

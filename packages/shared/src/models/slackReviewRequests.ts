@@ -8,6 +8,7 @@ import type { SlackReviewTriage } from "./slackReviewTriage.js";
 import type { SlackSuggestedReviewer } from "./slackReviewOwners.js";
 import type { SlackSpecialistPass } from "./slackReviewSpecialists.js";
 import type { SlackReviewProveRecord } from "./slackReviewProve.js";
+import type { SlackReviewVisualRecord } from "./slackReviewVisual.js";
 import type { SlackFixLoopRunRecord } from "./slackReviewFixLoop.js";
 import type { SlackReviewerStats } from "./slackReviewStats.js";
 import type { SlackReviewerPollStatus } from "./slackReviewerPolling.js";
@@ -76,6 +77,8 @@ export interface SlackReviewRun {
   effective?: string[];
   /** Risk, walkthrough and test plan the model gave (`triage`). */
   triage?: SlackReviewTriage;
+  /** The user-facing changelog line the model wrote (`releaseNotes`), when it wrote one. */
+  releaseNote?: string;
   /** People suggested for a human review (`suggestReviewers`). */
   suggestedReviewers?: SlackSuggestedReviewer[];
   /** Specialist passes that ran (`specialistPasses`), and how many findings two or more agreed on. */
@@ -92,6 +95,8 @@ export interface SlackReviewRun {
   secrets?: number;
   /** What `proveFindings` reproduced with a test in the sandbox, and the existing tests' run. */
   prove?: SlackReviewProveRecord;
+  /** What `visualCheck` screenshotted, posted and found. */
+  visual?: SlackReviewVisualRecord;
   /** This review checked a fix loop round (`fixLoop`): what it found fixed and what was left. */
   fixLoop?: SlackFixLoopRunRecord;
 }

@@ -14,10 +14,12 @@ import {
   slackChannelAllowed,
   slackClientReady,
   slackFixLoopHealth,
+  slackMergeGateHealth,
   slackReviewerHealthStatus,
   slackReviewerPausedUntil,
   slackReviewerNeededScopes,
   slackReviewAnalyzersOn,
+  slackVisualCheckHealth,
   type AiProvider,
   type LocusConfig,
   type SlackReviewer,
@@ -54,6 +56,23 @@ export interface SlackReviewerHealthDeps {
   isDir?: (path: string) => Promise<boolean>;
   /** Benchmark cases across the reviewer's sets, for the accuracy watch check. Absent: not checked. */
   benchmarkCases?: () => Promise<number>;
+  /** Tests: this machine's Chrome or Chromium for `visualCheck` (default: the host lookup). */
+  chromeBin?: () => string | undefined;
+  /** The last merge gate status the forge refused (`mergeGate`). */
+  gateError?: { at: string; pr: string; message: string };
+}
+
+/** With `visualCheck` on: a browser to screenshot with, and a model that can see the images. */
+async function visualCheckHealth(
+  reviewer: SlackReviewer,
+  deps: SlackReviewerHealthDeps,
+): Promise<SlackReviewerHealthCheck[]> {
+  if (!reviewer.visualCheck.enabled) return [];
+  const chromeBin = deps.chromeBin ?? (await import("@locus/guest-agent")).resolveHostChromeBin;
+  return slackVisualCheckHealth(reviewer, {
+    chrome: Boolean(chromeBin()),
+    cliModel: Boolean(pickReviewProvider(deps.config, reviewer)?.cli),
+  }).map((row) => check(row.id, row.status, row.title, row.detail, row.fix));
 }
 
 /** With an accuracy watch on, the reviewer needs a benchmark case to run. */
@@ -585,6 +604,30 @@ function productionChecks(reviewer: SlackReviewer, deps: SlackReviewerHealthDeps
 }
 
 /**
+ * Outcome watch (`outcomeWatch`) on with nothing it can read: no forge commit listing for
+ * reverts and fixes, and no Sentry account. A note, never a warning: merged PRs just go unwatched.
+ */
+function outcomeWatchChecks(reviewer: SlackReviewer, deps: SlackReviewerHealthDeps): Check[] {
+  const watch = reviewer.outcomeWatch;
+  if (!watch.enabled) return [];
+  const commits = watch.commits && Boolean(deps.forge.listCommits && deps.forge.compareCommits);
+  const sentry =
+    watch.sentry &&
+    (deps.config.integrations ?? []).some(
+      (row) => row.kind === "sentry" && integrationHasToken(row),
+    );
+  if (commits || sentry) return [];
+  return [
+    check(
+      "outcome-watch",
+      "ok",
+      "Outcome watch",
+      "On, but it has nothing to read: this forge can't list commits for reverts and fixes, and there is no Sentry account in Settings → Integrations. Merged PRs go unwatched.",
+    ),
+  ];
+}
+
+/**
  * A reviewer exported to another machine (`hostedElsewhere`) never runs here, so the two copies
  * can't double-post. Warn so nobody mistakes the quiet copy for a broken one.
  */
@@ -602,6 +645,30 @@ export function hostedElsewhereChecks(reviewer: SlackReviewer): Check[] {
       "Runs on another machine",
       detail,
       `To run it here again, stop it on ${mark.host}, then run \`locus reviewers import <file>\` on this machine with the file you exported.`,
+    ),
+  ];
+}
+
+/**
+ * Feature-flag context with a rollout provider but no account of that kind: a note, since reviews
+ * still get the flag checks found in the diff, just not their rollout.
+ */
+function flagChecks(reviewer: SlackReviewer, deps: SlackReviewerHealthDeps): Check[] {
+  const settings = reviewer.flagContext;
+  if (!settings.enabled || settings.provider === "none") return [];
+  const kind = settings.provider;
+  if (
+    (deps.config.integrations ?? []).some((row) => row.kind === kind && integrationHasToken(row))
+  ) {
+    return [];
+  }
+  const name = kind === "launchdarkly" ? "LaunchDarkly" : "Unleash";
+  return [
+    check(
+      "flag-context",
+      "ok",
+      "Feature flags",
+      `Reads rollout from ${name}, but there is no ${name} account with a token in Settings → Integrations, so reviews only see the flag checks in the diff. Add one to say how much traffic a flagged change reaches.`,
     ),
   ];
 }
@@ -626,8 +693,15 @@ export async function runSlackReviewerHealth(
     ...policyChecks(reviewer, deps),
     ...(await accuracyWatchChecks(reviewer, deps)),
     ...productionChecks(reviewer, deps),
+    ...outcomeWatchChecks(reviewer, deps),
+    ...flagChecks(reviewer, deps),
     ...slackFixLoopHealth(reviewer, {
       cliModel: Boolean(pickReviewProvider(deps.config, reviewer)?.cli),
+    }).map((row) => check(row.id, row.status, row.title, row.detail, row.fix)),
+    ...(await visualCheckHealth(reviewer, deps)),
+    ...slackMergeGateHealth(reviewer, {
+      forgeKinds: (deps.config.forges ?? []).map((row) => row.kind),
+      ...(deps.gateError ? { lastError: deps.gateError } : {}),
     }).map((row) => check(row.id, row.status, row.title, row.detail, row.fix)),
   ];
   return {

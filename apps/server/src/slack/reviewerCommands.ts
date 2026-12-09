@@ -34,6 +34,7 @@ import { prepareSavedConfig } from "../core/configSave.js";
 import type { SlackReviewerContext } from "./reviewerDeps.js";
 import type { ReviewerState } from "./reviewerState.js";
 import { recordMention } from "./reviewerMentions.js";
+import { handleRuleCommand } from "./reviewerRules.js";
 
 const FIELD_NAME: Record<SlackReviewerCommandField, string> = {
   minSeverity: "the severity floor",
@@ -104,6 +105,8 @@ export async function handleReviewerCommand(
     mentionIds: string[];
   },
 ): Promise<boolean> {
+  // "@Locus add rule r3": rule suggestions, read before settings commands.
+  if (await handleRuleCommand(ctx, reviewer, rs, input)) return true;
   const { message, mentionIds } = input;
   const parsed = parseSlackReviewerCommand(message.text, mentionIds, { now: ctx.now() });
   if (!parsed) return false;

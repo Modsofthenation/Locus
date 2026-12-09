@@ -10,6 +10,9 @@ import {
   slackImpactPulls,
   slackImpactStats,
   slackImpactTopCatch,
+  formatSlackImpactTrends,
+  slackImpactFolder,
+  slackImpactTrends,
 } from "./slackReviewerImpact.js";
 import { newSlackReviewer, parseSlackReviewer } from "./slackReviewer.js";
 import type { SlackReviewRun } from "./slackReviewRequests.js";
@@ -61,7 +64,9 @@ describe("impactReport config", () => {
       enabled: true,
       weekday: 5,
       time: "16:00",
+      trends: true,
     });
+    expect(parseSlackReviewer({ id: "r1", channelId: "C1" })!.impactReport.trends).toBeUndefined();
   });
 });
 
@@ -288,5 +293,98 @@ describe("formatSlackImpactReport", () => {
     expect(text).toContain("• Caught 1 major");
     expect(text).toContain("• Precision 100%");
     expect(text).toContain("a &lt; b &amp; c (major)");
+  });
+});
+
+describe("impact trends", () => {
+  function categoryLedger(): SlackReviewStatsDay[] {
+    let days: SlackReviewStatsDay[] = [];
+    days = addSlackReviewStats(
+      days,
+      {
+        reviews: 4,
+        posted: { major: 8 },
+        byCategory: { bug: { posted: 2 }, security: { posted: 5 }, style: { posted: 1 } },
+      },
+      NOW - 8 * DAY,
+    );
+    days = addSlackReviewStats(
+      days,
+      {
+        reviews: 6,
+        posted: { major: 9 },
+        byCategory: {
+          bug: { posted: 5 },
+          security: { posted: 1 },
+          performance: { posted: 3 },
+          none: { posted: 4 },
+        },
+      },
+      NOW - DAY,
+    );
+    return days;
+  }
+  const bugIn = (path: string) => ({
+    path,
+    line: 1,
+    severity: "major" as const,
+    category: "bug" as const,
+    body: "x",
+  });
+
+  it("lists the busiest categories against last week, where they cluster, and what dropped", () => {
+    const stats = categoryLedger();
+    const week = slackImpactStats(stats, NOW, 0);
+    const prior = slackImpactStats(stats, NOW, 1);
+    const runs = [
+      run({ findings: [bugIn("src/auth/a.ts"), bugIn("src/auth/b.ts"), bugIn("README.md")] }),
+      run({ url: "https://github.com/acme/web/pull/3", findings: [bugIn("lib/x.ts")] }),
+      run({ reviewerId: "other", findings: [bugIn("src/auth/c.ts")] }),
+    ];
+    const trends = slackImpactTrends({
+      week,
+      prior,
+      reviewerId: "r1",
+      since: NOW - 7 * DAY,
+      until: NOW,
+      runs,
+    })!;
+    expect(trends.top.map((row) => [row.category, row.week, row.prior])).toEqual([
+      ["bug", 5, 2],
+      ["performance", 3, 0],
+      ["security", 1, 5],
+    ]);
+    expect(trends.top[0]!.area).toEqual({ repo: "acme/api", folder: "src/auth", count: 2 });
+    expect(trends.improved).toEqual({ category: "security", week: 1, prior: 5 });
+
+    const text = formatSlackImpactTrends(trends);
+    expect(text).toContain("*Trends*");
+    expect(text).toContain("not a scoreboard");
+    expect(text).toContain("• _bug_ 5 (↑3), mostly in acme/api `src/auth` (2)");
+    expect(text).toContain("• _performance_ 3 (new)");
+    expect(text).toContain("• Fewer _security_ findings: 1, down from 5");
+    expect(text).not.toContain("alice");
+  });
+
+  it("is left out of the post when off or empty", () => {
+    expect(formatSlackImpactTrends(undefined)).toBe("");
+    const empty = slackImpactStats([], NOW, 0);
+    expect(
+      slackImpactTrends({ week: empty, reviewerId: "r1", since: 0, until: NOW }),
+    ).toBeUndefined();
+    const week = slackImpactStats(categoryLedger(), NOW, 0);
+    const withTrends = formatSlackImpactReport({
+      week,
+      trends: { top: [{ category: "bug", week: 5, prior: 5 }] },
+    })!;
+    expect(withTrends).toContain("• _bug_ 5 (=)");
+    expect(formatSlackImpactReport({ week })).not.toContain("Trends");
+  });
+
+  it("groups by a container folder's child, else the first folder", () => {
+    expect(slackImpactFolder("src/auth/refresh.ts")).toBe("src/auth");
+    expect(slackImpactFolder("packages/shared/src/x.ts")).toBe("packages/shared");
+    expect(slackImpactFolder("docs/guide.md")).toBe("docs");
+    expect(slackImpactFolder("README.md")).toBe("");
   });
 });

@@ -82,6 +82,15 @@ Eval fixtures and mock media live in `apps/server/fixtures` (sibling of `src/`).
 | `turnUsage.ts` | Usage, context budget, spend caps, streamed text and thinking |
 | `workerGuests.ts` | Guests on a worker: connect, display, reaping, checkpoint resume |
 
+### Worker threads (`core/cpuPool.ts`)
+
+The control plane is one Node event loop, so a long synchronous job stalls every HTTP request, WebSocket stream and agent turn at once. CPU-bound jobs go to a small pool of worker threads instead: building the trigram grep index (`workspace/grepIndexBuild.ts`) and parsing ctags output and extracting symbols for the repo index (`workspace/repoIndexSymbols.ts`). Several jobs run side by side, for example when parallel attempts each index their own worktree.
+
+- Jobs are registered in `core/cpuTasks.ts`. A job belongs there only if it is CPU-heavy and its input and output are small, or its output is typed arrays (those move to the main thread without a copy). Copying a large object to a worker costs about as much as the work, so session saves and model streaming stay on the main thread.
+- The pool starts workers on first use, up to `min(4, CPU cores − 1)`, and stops each one after 30 s without work. `LOCUS_CPU_WORKERS` sets the size; `0` turns the pool off. Tests run inline unless they set it.
+- The desktop bundle ships `cpuWorker.mjs` beside `server/index.mjs` (`apps/desktop/scripts/bundle-server.mjs`). From source, the worker runs through the tsx loader.
+- When no worker can start, or one dies mid-job, the job runs inline on the main thread and yields to the event loop now and then, as it did before the pool.
+
 ## Desktop UI (`apps/desktop`)
 
 ```

@@ -14,6 +14,8 @@ export const INTEGRATION_KINDS = [
   "portainer",
   ...GOOGLE_INTEGRATION_KINDS,
   "kubernetes",
+  "launchdarkly",
+  "unleash",
 ] as const;
 export type IntegrationKind = (typeof INTEGRATION_KINDS)[number];
 
@@ -102,6 +104,13 @@ export const DEFAULT_INTEGRATION_SPECS: Array<Omit<IntegrationAccount, "id" | "t
   },
   { kind: "gdrive", name: "Google Drive", enabled: false, baseUrl: "https://www.googleapis.com" },
   { kind: "kubernetes", name: "Kubernetes", enabled: false, baseUrl: "http://127.0.0.1:8001" },
+  {
+    kind: "launchdarkly",
+    name: "LaunchDarkly",
+    enabled: false,
+    baseUrl: "https://app.launchdarkly.com",
+  },
+  { kind: "unleash", name: "Unleash", enabled: false, baseUrl: "https://unleash.example.com" },
 ];
 
 export function defaultIntegrationUrl(kind: IntegrationKind): string {
@@ -123,6 +132,8 @@ export function integrationLabel(kind: IntegrationKind): string {
   if (kind === "gcal") return "Google Calendar";
   if (kind === "gdrive") return "Google Drive";
   if (kind === "kubernetes") return "Kubernetes";
+  if (kind === "launchdarkly") return "LaunchDarkly";
+  if (kind === "unleash") return "Unleash";
   return "Slack";
 }
 
@@ -141,6 +152,7 @@ export function integrationBlurb(kind: IntegrationKind): string {
   if (kind === "gcal") return "List and create events";
   if (kind === "gdrive") return "List and upload files";
   if (kind === "kubernetes") return "List, logs, apply, and scale";
+  if (kind === "launchdarkly" || kind === "unleash") return "Flag rollout for PR reviews";
   return "Read as you · post as you or Locus";
 }
 

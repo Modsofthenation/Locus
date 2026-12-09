@@ -202,6 +202,8 @@ export interface SlackBenchmarkBugHit {
   sha: string;
   message: string;
   kind: "revert" | "fix";
+  /** When the commit was made, where the forge reports it. */
+  at?: string;
   /** For fixes: PR-added lines (merged head numbering) the fix touched, per path. */
   files?: Array<{ path: string; lines: SlackPatchLine[] }>;
 }

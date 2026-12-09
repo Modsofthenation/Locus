@@ -97,6 +97,7 @@ import { pollAutoReview } from "./reviewerAutoReview.js";
 import { scanMentions, type MentionPoke } from "./reviewerMentions.js";
 import { ReviewerApiLog } from "./reviewerApiLog.js";
 import { SlackReviewBenchmarks } from "./reviewBenchmark.js";
+import { pollOutcomeWatch } from "./reviewerOutcomes.js";
 import { tickAccuracyWatch } from "./reviewAccuracyWatch.js";
 import { SlackReviewShadows } from "./reviewShadows.js";
 import { SlackReviewAutoTuner, SlackTuneError } from "./reviewerAutoTune.js";
@@ -127,8 +128,18 @@ import {
   reviewerRepoNotes,
 } from "./reviewerRepoNotes.js";
 import { scanChannel } from "./reviewerScan.js";
+import {
+  addRuleSuggestion,
+  dismissRuleSuggestion,
+  maybeSuggestRules,
+  reviewerRuleSuggestions,
+} from "./reviewerRules.js";
 import type { ReviewPipelineContext } from "./reviewRun.js";
-import type { SlackReviewerHealthReport } from "@locus/shared";
+import type {
+  SlackReviewerHealthReport,
+  SlackRuleSuggestion,
+  SlackRuleSuggestionsResponse,
+} from "@locus/shared";
 
 export type {
   SlackReviewerComplete,
@@ -370,6 +381,41 @@ export class SlackReviewerService {
     if (job.dryRun || job.pin || run.dryRun) return;
     await this.shadows.afterLive(job.reviewer, run).catch(() => undefined);
     await this.tuner.maybeTune(job.reviewer.id).catch(() => undefined);
+    await maybeSuggestRules(this.ctx, job.reviewer).catch(() => undefined);
+  }
+
+  /** The saved reviewer, or a 404 for the HTTP layer. */
+  private async savedReviewer(reviewerId: string): Promise<SlackReviewer> {
+    const config = await this.store.loadConfig();
+    const reviewer = (config.slackReviewers ?? []).find((row) => row.id === reviewerId);
+    if (!reviewer) throw new SlackTuneError(`No Slack reviewer ${reviewerId}`, 404);
+    return reviewer;
+  }
+
+  /** `GET …/rules`: rule suggestions drafted from recurring confirmed findings. */
+  async ruleSuggestions(reviewerId: string): Promise<SlackRuleSuggestionsResponse> {
+    return reviewerRuleSuggestions(this.ctx, await this.savedReviewer(reviewerId));
+  }
+
+  /** `POST …/rules/run`: cluster now, whatever the daily limit. Returns what it added. */
+  async runRuleSuggestions(reviewerId: string): Promise<{ added: SlackRuleSuggestion[] }> {
+    const reviewer = await this.savedReviewer(reviewerId);
+    if (!reviewer.ruleSuggestions.enabled) {
+      throw new SlackTuneError("Turn on rule suggestions for this reviewer first", 409);
+    }
+    return { added: await maybeSuggestRules(this.ctx, reviewer, { force: true }) };
+  }
+
+  /** `POST …/rules/:rule/add`: open a PR adding a suggested rule. */
+  async addRuleSuggestion(reviewerId: string, ruleId: string): Promise<SlackRuleSuggestion> {
+    const reviewer = await this.savedReviewer(reviewerId);
+    return addRuleSuggestion(this.ctx, reviewer, ruleId, "settings", { announce: true });
+  }
+
+  /** `POST …/rules/:rule/dismiss`: drop a suggested rule. */
+  async dismissRuleSuggestion(reviewerId: string, ruleId: string): Promise<SlackRuleSuggestion> {
+    await this.savedReviewer(reviewerId);
+    return dismissRuleSuggestion(this.ctx, reviewerId, ruleId, "settings");
   }
 
   start(intervalMs = TICK_MS): void {
@@ -862,6 +908,7 @@ export class SlackReviewerService {
         }
       }
       if (!manual) dirty = (await this.pollAccuracyWatch(reviewers, state)) || dirty;
+      if (!limited && !manual) dirty = (await this.pollOutcomes(reviewers, state, config)) || dirty;
       if (!limited && !manual) dirty = (await this.pollDigests(reviewers, state, config)) || dirty;
       if (!limited) this.backoffMs = 0;
     } finally {
@@ -887,6 +934,37 @@ export class SlackReviewerService {
       const rs = reviewerStateFor(state, reviewer);
       if (reviewer.accuracyWatch.cadence === "off" && !rs.accuracyWatch?.pending) continue;
       dirty = (await tickAccuracyWatch(host, reviewer, rs).catch(() => false)) || dirty;
+    }
+    return dirty;
+  }
+
+  /**
+   * Outcome watch: check merged PRs the reviewers reviewed for reverts, fixes and new Sentry
+   * issues, a few per poll (see `reviewerOutcomes.ts`). Forge reads count as thread reads.
+   */
+  private async pollOutcomes(
+    reviewers: SlackReviewer[],
+    state: StateFile,
+    config: LocusConfig,
+  ): Promise<boolean> {
+    let dirty = false;
+    const host = {
+      forge: this.ctx.forge,
+      readPull: (pr: ParsedPullUrl) => this.readPull(pr),
+      forgeAccount: (cfg: LocusConfig, pr: ParsedPullUrl) => this.forgeAccount(cfg, pr),
+      postInThread: (reviewer: SlackReviewer, threadTs: string, text: string) =>
+        this.ctx.postInThread(reviewer, threadTs, text),
+      benchmarks: this.benchmarks,
+      ...(this.deps.fetch ? { fetchFn: this.deps.fetch } : {}),
+      now: () => this.now(),
+    };
+    for (const reviewer of reviewers) {
+      const rs = state.reviewers[reviewer.id];
+      if (!rs?.outcomeWatch?.length) continue;
+      dirty =
+        (await this.apiLog
+          .scope("threads", reviewer.id, () => pollOutcomeWatch(host, reviewer, rs, config))
+          .catch(() => false)) || dirty;
     }
     return dirty;
   }
@@ -990,6 +1068,13 @@ export class SlackReviewerService {
     return result;
   }
 
+  /** The last merge gate status the forge refused, for the health check. */
+  private async gateErrorFor(reviewerId: string) {
+    const state = await this.loadState().catch(() => undefined);
+    const gateError = state?.reviewers[reviewerId]?.gateError;
+    return gateError ? { gateError } : {};
+  }
+
   /** Setup health check for one reviewer (enabled or not). No model call. */
   async health(reviewerId: string): Promise<SlackReviewerHealthReport | undefined> {
     const config = await this.store.loadConfig();
@@ -1007,6 +1092,7 @@ export class SlackReviewerService {
       eventsLive: this.eventsLive(),
       benchmarkCases: async () =>
         (await this.benchmarks.listSets(reviewer.id)).reduce((sum, row) => sum + row.cases, 0),
+      ...(await this.gateErrorFor(reviewer.id)),
       channelPollSec: Math.round((this.deps.channelPollMs ?? polling.channelSec * 1000) / 1000),
       forge: this.forge,
       cliSandboxProblem: (provider) => {

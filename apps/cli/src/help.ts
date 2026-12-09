@@ -83,6 +83,7 @@ Codebase:
   locus repo merge <id> <number> [--approve-risk]
   locus repo agent <id> [--reuse|--new] [--prompt]
   locus repo setup <id>
+  locus repo garden <id> [--pr N] [--host | --runtime docker|host] [--host-dir PATH] [--focus TEXT]
   locus repo fix-session <id> <number>
   locus repo review-session <id> <number>
   locus repo stack <id> <number>
@@ -260,6 +261,8 @@ open, you do not need to start a second server — point the CLI at it with
   locus repo fix-session <id> 12
   locus repo agent <id> --reuse
   locus repo setup <id>
+  locus repo garden <id> --host --focus "error handling"
+  locus repo garden <id> --pr 12
   locus repo agent <id> --prompt "Fix the failing tests"`,
   slack: `Slack section. Reads and default sends use the signed-in user token.
 

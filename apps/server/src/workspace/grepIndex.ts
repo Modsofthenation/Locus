@@ -1,42 +1,36 @@
 import { spawn } from "node:child_process";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { repoMapPathSkipped } from "@locus/shared";
 import { resolveRipgrep } from "./workspaceGrep.js";
 import { workspaceGitSnapshot } from "./gitPorcelain.js";
+import { runCpuTask } from "../core/cpuPool.js";
+import {
+  GREP_INDEX_VERSION,
+  GREP_META_FILE,
+  GREP_NGRAM,
+  INDEX_FILE,
+  MAX_FILE_BYTES,
+  POSTINGS_FILE,
+  trigrams,
+  unpackPostings,
+  type GrepIndexMeta,
+} from "./grepIndexBuild.js";
+
+export { GREP_INDEX_VERSION, GREP_NGRAM, trigrams, type GrepIndexMeta };
 
 const execFileAsync = promisify(execFile);
 
-export const GREP_INDEX_VERSION = 2;
-export const GREP_NGRAM = 3;
 export const AGENT_GREP_BYTE_CAP = 48_000;
 const MAX_CANDIDATE_RATIO = 0.2;
 const MAX_CANDIDATES = 4_000;
-/** `{ files, grams, counts }`; posting ids live in the binary file, in gram order. */
-const INDEX_FILE = "grep-index.json";
-const POSTINGS_FILE = "grep-postings.bin";
-const GREP_META_FILE = "grep-meta.json";
-/** v1 kept every posting list in one JSON file that had to be re-parsed on every grep. */
-const LEGACY_POSTINGS_FILE = "grep-postings.json";
 const BUILD_FILE_CAP = 20_000;
-const MAX_FILE_BYTES = 1_500_000;
-/** Yield to the event loop this often while building so HTTP and agent turns keep moving. */
-const BUILD_YIELD_EVERY = 16;
 /** Indexes kept in memory across greps (least recently used is dropped first). */
 const MEM_INDEX_MAX = 2;
 /** Windows caps a whole command line at 32,767 chars; stay well under it per rg call. */
 const MAX_RG_ARGV_CHARS = process.platform === "win32" ? 24_000 : 512_000;
-
-export type GrepIndexMeta = {
-  version: number;
-  fileCount: number;
-  builtAt: string;
-  /** HEAD the index was built from. Dirty files are searched directly, so edits never stale it. */
-  head?: string;
-  unindexed?: string[];
-};
 
 export type GrepIndex = {
   files: string[];
@@ -63,8 +57,6 @@ export function dropGrepIndex(cacheDir?: string): void {
   if (cacheDir) memIndexes.delete(cacheDir);
   else memIndexes.clear();
 }
-
-const yieldLoop = () => new Promise<void>((done) => setImmediate(done));
 
 export function isOpenGrepPattern(pattern: string, regex = true): boolean {
   const alts = splitTopLevelAlts(pattern, regex);
@@ -167,18 +159,6 @@ export function grepLiterals(pattern: string, regex = true): string[] {
   return out;
 }
 
-export function trigrams(text: string): string[] {
-  const grams = new Set<string>();
-  const tokens = text.toLowerCase().match(/[a-z0-9_]+/g) ?? [];
-  for (const tok of tokens) {
-    if (tok.length < GREP_NGRAM) continue;
-    for (let i = 0; i <= tok.length - GREP_NGRAM; i += 1) {
-      grams.add(tok.slice(i, i + GREP_NGRAM));
-    }
-  }
-  return [...grams];
-}
-
 export function filesForLiteral(index: GrepIndex, literal: string): number[] | undefined {
   const grams = trigrams(literal);
   if (!grams.length) return undefined;
@@ -262,73 +242,20 @@ export async function loadGrepIndex(cacheDir?: string): Promise<GrepIndex | unde
   }
 }
 
-async function writeAtomic(dir: string, name: string, data: string | Uint8Array): Promise<void> {
-  const tmp = join(dir, `.${name}.tmp`);
-  await writeFile(tmp, data);
-  try {
-    await rename(tmp, join(dir, name));
-  } catch {
-    await unlink(join(dir, name)).catch(() => undefined);
-    await rename(tmp, join(dir, name));
-  }
-}
-
+/**
+ * Build the trigram index for `paths` and write it under `cacheDir`. Reading files and collecting
+ * posting lists runs on a worker thread when one is available (`core/cpuPool.ts`), so building the
+ * index for a large checkout does not stall HTTP, WebSocket streams or agent turns.
+ */
 export async function buildGrepIndex(
   root: string,
   cacheDir: string,
   paths: string[],
 ): Promise<GrepIndex> {
-  const headPromise = gitHead(root);
   const files = paths.filter((path) => path && !repoMapPathSkipped(path)).slice(0, BUILD_FILE_CAP);
-  const lists = new Map<string, number[]>();
-  const unindexed: string[] = [];
-  for (let i = 0; i < files.length; i += 1) {
-    if (i % BUILD_YIELD_EVERY === 0) await yieldLoop();
-    const rel = files[i]!;
-    let text = "";
-    try {
-      const buf = await readFile(join(root, rel));
-      if (buf.subarray(0, 800).includes(0)) continue;
-      if (buf.length > MAX_FILE_BYTES) {
-        unindexed.push(rel);
-        continue;
-      }
-      text = buf.toString("utf8");
-    } catch {
-      continue;
-    }
-    for (const gram of trigrams(text)) {
-      const row = lists.get(gram);
-      if (row) row.push(i);
-      else lists.set(gram, [i]);
-    }
-  }
-  await yieldLoop();
-  const grams = [...lists.keys()];
-  const counts = grams.map((gram) => lists.get(gram)!.length);
-  const ids = new Uint32Array(counts.reduce((n, c) => n + c, 0));
-  const postings = new Map<string, Uint32Array>();
-  let at = 0;
-  for (const gram of grams) {
-    const row = lists.get(gram)!;
-    ids.set(row, at);
-    postings.set(gram, ids.subarray(at, at + row.length));
-    at += row.length;
-  }
-  lists.clear();
-  const meta: GrepIndexMeta = {
-    version: GREP_INDEX_VERSION,
-    fileCount: files.length,
-    builtAt: new Date().toISOString(),
-    head: await headPromise,
-    ...(unindexed.length ? { unindexed } : {}),
-  };
-  await mkdir(cacheDir, { recursive: true });
-  await writeAtomic(cacheDir, POSTINGS_FILE, new Uint8Array(ids.buffer));
-  await writeAtomic(cacheDir, INDEX_FILE, JSON.stringify({ files, grams, counts }));
-  await writeAtomic(cacheDir, GREP_META_FILE, `${JSON.stringify(meta)}\n`);
-  await unlink(join(cacheDir, LEGACY_POSTINGS_FILE)).catch(() => undefined);
-  return rememberIndex(cacheDir, { files, postings, meta });
+  const head = await gitHead(root);
+  const out = await runCpuTask("grepPostings", { root, cacheDir, files, head });
+  return rememberIndex(cacheDir, { files, postings: unpackPostings(out), meta: out.meta });
 }
 
 /** Return an index built from the current HEAD, rebuilding (once, deduped) when HEAD moved. */

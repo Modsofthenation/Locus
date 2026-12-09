@@ -43,9 +43,17 @@ describe("AgentSwarm", () => {
     return onOpen;
   }
 
-  it("renders nothing when no run is in flight", () => {
+  it("still shows the resting hive when no run is in flight", () => {
     render([session({ status: "idle", updatedAt: "2020-01-01T00:00:00.000Z" })]);
-    expect(host.querySelector('[data-testid="dash-swarm"]')).toBeNull();
+    expect(host.querySelector('[data-testid="dash-swarm"]')).not.toBeNull();
+    expect(host.querySelector("h3")?.textContent).toBe("Live swarm");
+    expect(host.querySelector("canvas")?.getAttribute("aria-label")).toContain("resting");
+    expect(host.querySelector('[data-testid="swarm-quiet"]')?.textContent).toContain(
+      "Nothing in flight",
+    );
+    expect(host.querySelector(".swarm-roster")).toBeNull();
+    expect(host.querySelector('[data-testid="swarm-record"]')).toBeNull();
+    expect([...host.querySelectorAll("button")].some((b) => b.textContent === "Hide")).toBe(true);
   });
 
   it("shows a dormant hive with the first-run call to action, even when hidden", () => {

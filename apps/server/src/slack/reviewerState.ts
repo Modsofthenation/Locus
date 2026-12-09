@@ -27,6 +27,11 @@ import {
   type SlackReviewTuneEntry,
   type SlackFixLoopState,
   type SlackReviewerSettingsChange,
+  type SlackOutcomeWatchEntry,
+  type SlackReviewOutcomeRecord,
+  type SlackGateState,
+  type SlackRuleSuggestionState,
+  type SlackReviewStackMemo,
 } from "@locus/shared";
 
 export interface ReviewedEntry {
@@ -50,6 +55,10 @@ export interface ReviewedEntry {
   feedback?: SlackFindingFeedback;
   /** Newest PR comment already checked for misses (`learnFromMisses`). */
   missCursor?: string;
+  /** The merge gate status last set on this PR (`mergeGate`), so an unchanged one isn't sent again. */
+  gate?: { sha: string; state: SlackGateState; description: string };
+  /** The stacked layer the last finished review saw (`stackedPrs`), for the retarget check. */
+  stack?: SlackReviewStackMemo;
 }
 
 /** A Slack thread the reviewer replied in, watched for "re-review" replies. */
@@ -135,6 +144,14 @@ export interface ReviewerState {
   accuracyWatch?: SlackAccuracyWatchState;
   /** Settings changed by tagging the reviewer in Slack, newest first (at most 20), for `undo`. */
   slackChanges?: SlackReviewerSettingsChange[];
+  /** Merged PRs watched for reverts, fixes and new Sentry issues (`outcomeWatch`). */
+  outcomeWatch?: SlackOutcomeWatchEntry[];
+  /** What the outcome watch found, newest first (`SLACK_OUTCOMES_MAX`). */
+  outcomes?: SlackReviewOutcomeRecord[];
+  /** The last merge gate status the forge refused (`mergeGate`), for the health check. Cleared by a success. */
+  gateError?: { at: string; pr: string; message: string };
+  /** Rule suggestions (`ruleSuggestions`): confirmed-finding evidence, drafted rules, what was proposed. */
+  ruleSuggestions?: SlackRuleSuggestionState;
 }
 
 /** `autoReview` polling state for one reviewer. */
@@ -275,6 +292,8 @@ export function reviewerStateFor(state: StateFile, reviewer: SlackReviewer): Rev
     ...(current?.shadowRecords ? { shadowRecords: current.shadowRecords } : {}),
     ...(current?.tuneLog ? { tuneLog: current.tuneLog } : {}),
     ...(current?.accuracyWatch ? { accuracyWatch: current.accuracyWatch } : {}),
+    ...(current?.outcomeWatch ? { outcomeWatch: current.outcomeWatch } : {}),
+    ...(current?.outcomes ? { outcomes: current.outcomes } : {}),
   };
   state.reviewers[reviewer.id] = next;
   return next;

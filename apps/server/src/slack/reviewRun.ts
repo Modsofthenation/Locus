@@ -3,8 +3,10 @@
  * `SlackReviewerService`, and the bookkeeping every way out of a review goes through: `finishReview`
  * (reviewed SHA, findings, fixes, feedback slot, thread watch, failure reaction) and `skipReview`.
  */
+import type { OverlapRead } from "./reviewerOverlap.js";
 import type { ModelFreeChecks } from "./reviewDeps.js";
 import type { ReviewProductionRead } from "./reviewerProduction.js";
+import type { ReviewFlagsRead } from "./reviewerFlags.js";
 import {
   mergeSlackRepoFixes,
   noteSlackShadowOutcome,
@@ -26,6 +28,9 @@ import {
   type SlackReviewResult,
   type SlackReviewRun,
   type SlackReviewProveRecord,
+  type SlackReviewVisualRecord,
+  type SlackReviewStack,
+  type SlackReviewStackMemo,
   type SlackReviewVerification,
   type SlackReviewer,
   type TokenUsage,
@@ -50,7 +55,9 @@ import {
   type ReviewedEntry,
   type ReviewerState,
 } from "./reviewerState.js";
+import { noteResolvedRuleEvidence } from "./reviewerRules.js";
 import type { SpecialistRun } from "./reviewSpecialists.js";
+import type { VisualCapture } from "./reviewerVisual.js";
 import type { suggestReviewersFor } from "./reviewerSuggest.js";
 import type { pickReviewProvider } from "./reviewerHelpers.js";
 import { linkedRepoReviewPrompt, type RepoConfigRead } from "./reviewerRepoContext.js";
@@ -84,6 +91,12 @@ export interface ReviewStart {
   reviewer: SlackReviewer;
   /** Request options and why the settings differ, once resolved. */
   resolvedRun: Pick<SlackReviewRun, "options" | "effective">;
+  /** The open PRs under this one (`stackedPrs`), once the PR is read. */
+  stack?: SlackReviewStack;
+  /** `slackStackLayerFingerprint` of a stacked layer, remembered when the review finishes. */
+  stackFingerprint?: string;
+  /** Dismissals made on the lower PRs of the stack, held for this PR too. */
+  stackDismissed?: SlackPriorFinding[];
 }
 
 /** After the gates: the PR, and what earlier reviews of it left. */
@@ -119,6 +132,8 @@ export interface ReviewWithContext extends ReviewConfigured {
   readonly tickets: string;
   /** Sentry issues and incidents for the changed files (`productionContext`); `strict`: strict-on-hot applied. */
   readonly production: ReviewProductionRead & { readonly strict: boolean };
+  /** Flag checks in the diff and their rollout (`flagContext`); `section` is fenced. */
+  readonly flags: ReviewFlagsRead;
   readonly ciLogs: string;
   readonly discussion: string;
   readonly repoNotes: string;
@@ -134,6 +149,8 @@ export interface ReviewWithContext extends ReviewConfigured {
   readonly crossRepo: string;
   /** For the usage line: `checked 3 other repos (6 uses)`. Empty when nothing was searched. */
   readonly crossRepoUsage: string;
+  /** Clashes with the repo's other open PRs (`overlapCheck`): prompt section, reply line, forge section. */
+  readonly overlap: OverlapRead;
 }
 
 /** After planning the diff (incremental, parts, fitted to a CLI's command line). */
@@ -164,6 +181,8 @@ export interface ReviewPrepared extends ReviewAnnounced {
   readonly suggesting: ReturnType<typeof suggestReviewersFor>;
   readonly specialistGate: ReturnType<typeof slackSpecialistGate>;
   readonly specialistNote: string;
+  /** `visualCheck` screenshots, taken while the model runs. Undefined when off or no UI changed. */
+  readonly visual?: Promise<VisualCapture | undefined>;
 }
 
 /** After the model calls (main pass or parts, then specialist passes). */
@@ -187,12 +206,16 @@ export interface ReviewModelRan extends ReviewPrepared {
 export interface ReviewSettled extends ReviewModelRan {
   settled: ReturnType<typeof settleSlackReview>;
   readonly triage: SlackReviewResult["triage"];
+  /** `releaseNotes`: the model's changelog line, when it wrote one. */
+  readonly releaseNote?: string;
   readonly progress: string;
   readonly resolvedPrior: SlackPriorFinding[];
   readonly specialistRecord: SlackReviewRun["specialists"];
   readonly verification: SlackReviewVerification | undefined;
   /** What `proveFindings` did, when it is on. */
   readonly proveRecord?: SlackReviewProveRecord;
+  /** What `visualCheck` did, when it ran. */
+  readonly visualRecord?: SlackReviewVisualRecord;
 }
 
 /**
@@ -244,6 +267,7 @@ export async function finishReview(
       ...kept,
       ...(reviewedSha ? { reviewedSha } : {}),
       ...(before?.dismissed?.length ? { dismissed: before.dismissed } : {}),
+      ...stackMemo(run, before, Boolean(result)),
     };
     const rounds = result ? slackReviewRounds(before) + 1 : before?.rounds;
     if (rounds) rs.reviewed[key]!.rounds = rounds;
@@ -266,6 +290,7 @@ export async function finishReview(
         slackRepoFixesFrom(result.resolved, label, full.at),
       );
     }
+    noteResolvedRuleEvidence(rs, reviewer, pr, result.resolved, full.at, ctx.now());
     dirty = true;
   }
   if (full.resultTs) {
@@ -293,6 +318,23 @@ export async function finishReview(
     await reactToReview(ctx, job, reviewer.reactionMap.failed);
   }
   return full;
+}
+
+/**
+ * What a reviewed entry remembers of the stack: a finished review of a stacked layer records it
+ * (one of an unstacked PR forgets it); a skip keeps what the last finished review saw.
+ */
+function stackMemo(
+  run: ReviewStart,
+  before: ReviewedEntry | undefined,
+  finished: boolean,
+): { stack?: SlackReviewStackMemo } {
+  if (!finished) return before?.stack ? { stack: before.stack } : {};
+  const parent = run.stack?.layers[0];
+  if (!parent || !run.stackFingerprint) return {};
+  return {
+    stack: { base: parent.headRef, parent: parent.number, fingerprint: run.stackFingerprint },
+  };
 }
 
 /** Say why the review is skipped and record it. `overridable`: "@Locus review again" in the thread reviews anyway (`force`). */

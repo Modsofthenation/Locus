@@ -2614,7 +2614,11 @@ export function IntegrationCard({
                                   ? "Access token (optional)"
                                   : account.kind === "kubernetes"
                                     ? "Service account token"
-                                    : "Token"}
+                                    : account.kind === "launchdarkly"
+                                      ? "API access token"
+                                      : account.kind === "unleash"
+                                        ? "Admin API token"
+                                        : "Token"}
             </label>
             <input
               type="password"
@@ -2643,7 +2647,11 @@ export function IntegrationCard({
                                       ? "ya29.… from Sign in with Google"
                                       : account.kind === "kubernetes"
                                         ? "Leave empty for kubectl proxy on loopback"
-                                        : "Token"
+                                        : account.kind === "launchdarkly"
+                                          ? "api-… with the Reader role"
+                                          : account.kind === "unleash"
+                                            ? "Admin or personal access token"
+                                            : "Token"
               }
               value={account.token ?? ""}
               onChange={(e) => {
@@ -2730,6 +2738,21 @@ export function IntegrationCard({
               Create an API key at app.incident.io → Settings → API keys. Base URL is
               https://api.incident.io. Agents get incidentio_search, incidentio_get,
               incidentio_comment, incidentio_create, and incidentio_update. Writes wait for Approve.
+            </p>
+          ) : null}
+          {account.kind === "launchdarkly" ? (
+            <p className="hint">
+              Create an access token with the Reader role at app.launchdarkly.com → Account settings
+              → Authorization. Base URL is https://app.launchdarkly.com (or your federal or EU
+              instance). Used only by Slack reviewers with feature-flag context, to read a
+              flag&apos;s rollout. Read-only.
+            </p>
+          ) : null}
+          {account.kind === "unleash" ? (
+            <p className="hint">
+              Your Unleash server&apos;s origin (https://unleash.acme.dev) and an admin or personal
+              access token. Used only by Slack reviewers with feature-flag context, to read a
+              flag&apos;s strategies in an environment. Read-only.
             </p>
           ) : null}
           {account.kind === "aws" ? (

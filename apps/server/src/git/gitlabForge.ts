@@ -40,6 +40,7 @@ import {
 } from "./forgeAdapter.js";
 import { fetchGitlabCheckLog, listGitlabCheckRuns } from "./forgeCi.js";
 import { gitlabReviewHistory } from "./gitlabReviewHistory.js";
+import { setGitlabCommitStatus } from "./forgeCommitStatus.js";
 
 function gitlabJson<T>(
   fetchFn: ForgeFetcher,
@@ -822,6 +823,8 @@ export function createGitlabForgeAdapter(fetchFn: ForgeFetcher): ForgeAdapter {
       gitlabReviewCommentReactions(fetchFn, account, owner, repo, number, pick),
     resolveReviewThreads: (account, owner, repo, number, pick) =>
       resolveGitlabReviewThreads(fetchFn, account, owner, repo, number, pick),
+    setCommitStatus: (account, owner, repo, input) =>
+      setGitlabCommitStatus(fetchFn, account, owner, repo, input),
     commitFileToNewBranch: (account, owner, repo, input) =>
       commitGitlabFileToNewBranch(fetchFn, account, owner, repo, input),
     reviewHistory: (account, owner, repo, number) =>

@@ -36,6 +36,15 @@ export function SlackReviewerTriageFields(props: {
           onChange={(triageDetail) => onPatch({ triageDetail })}
         />
       ) : null}
+      <SettingsToggleRow
+        label="Draft a release note"
+        hint={
+          'The model also writes one user-facing changelog line, or "none" for changes users won\'t notice. It shows under the risk line of the final reply ({risk}) and in the PR review. A few output tokens, no extra call.'
+        }
+        on={reviewer.releaseNotes}
+        testId={`slack-reviewer-release-notes-${reviewer.id}`}
+        onChange={(releaseNotes) => onPatch({ releaseNotes })}
+      />
     </>
   );
 }

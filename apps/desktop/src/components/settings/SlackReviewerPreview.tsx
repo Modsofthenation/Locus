@@ -5,6 +5,7 @@ import {
   formatSlackReviewerMessage,
   formatSlackReviewUsage,
   formatSlackRiskVar,
+  formatSlackReleaseNoteLine,
   formatSlackSuggestedReviewers,
   formatSlackTestPlanVar,
   formatSlackTriageDetail,
@@ -148,6 +149,8 @@ export function slackPreviewVars(
     suggestReviewers?: SlackSuggestReviewersMode;
     /** Slack ids by login, so `mention` shows who would be tagged. */
     authorSlackIds?: Record<string, string>;
+    /** `releaseNotes`: a sample changelog line under the risk line. */
+    releaseNotes?: boolean;
   } = {},
 ): Record<string, string> {
   const triage = opts.triage === false ? undefined : slackPreviewTriage(outcome);
@@ -181,7 +184,13 @@ export function slackPreviewVars(
     findings: formatSlackReviewFindings(
       SAMPLE_FINDINGS.slice(0, comments).map((row, i) => ({ ...row, id: i + 1 })),
     ),
-    risk: formatSlackRiskVar(triage),
+    risk:
+      formatSlackRiskVar(triage) +
+      (opts.releaseNotes && outcome !== "failed" && outcome !== "skipped"
+        ? formatSlackReleaseNoteLine(
+            "Sessions now refresh on their own instead of logging you out.",
+          )
+        : ""),
     walkthrough: formatSlackWalkthroughVar(triage),
     testPlan: formatSlackTestPlanVar(triage),
     reviewers: formatSlackSuggestedReviewers(suggested, opts.suggestReviewers ?? "names"),
@@ -313,6 +322,7 @@ export function SlackReviewerPreview(props: {
     triage: reviewer.triage,
     suggestReviewers: reviewer.suggestReviewers,
     authorSlackIds: reviewer.authorSlackIds,
+    releaseNotes: reviewer.releaseNotes,
   });
   // `triageDetail`: walkthrough and test plan follow the final reply in their own message.
   const detail =

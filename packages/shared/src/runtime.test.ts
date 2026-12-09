@@ -479,6 +479,7 @@ describe("working state tools", () => {
       "task_list",
       "repo_map",
       "spawn_agent",
+      "create_agent",
     ]);
     expect(isRuntimeToolName("spawn_agent")).toBe(true);
     expect(isRuntimeToolName("host_sessions")).toBe(true);

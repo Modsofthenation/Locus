@@ -105,7 +105,12 @@ export async function findSlackBenchmarkLaterBugs(input: {
   for (const commit of listed.slice(0, SLACK_BENCHMARK_MAX_BASE_COMMITS)) {
     if (own.has(commit.sha)) continue;
     if (isSlackBenchmarkRevertOf(commit, target)) {
-      hits.push({ sha: commit.sha, message: commit.message, kind: "revert" });
+      hits.push({
+        sha: commit.sha,
+        message: commit.message,
+        kind: "revert",
+        ...(commit.createdAt ? { at: commit.createdAt } : {}),
+      });
       continue;
     }
     if (!isSlackBenchmarkBugFixCommit(commit)) continue;
@@ -120,7 +125,13 @@ export async function findSlackBenchmarkLaterBugs(input: {
     if (!files?.length) continue;
     const touched = slackLaterBugHits({ prFiles: pull.files, fixFiles: files });
     if (touched.length) {
-      hits.push({ sha: commit.sha, message: commit.message, kind: "fix", files: touched });
+      hits.push({
+        sha: commit.sha,
+        message: commit.message,
+        kind: "fix",
+        files: touched,
+        ...(commit.createdAt ? { at: commit.createdAt } : {}),
+      });
     }
   }
   return hits;

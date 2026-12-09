@@ -1,0 +1,337 @@
+{
+  "when": "2026-12-08T08:27:37.033Z",
+  "node": "v22.23.5",
+  "runs": 3,
+  "ripgrep": true,
+  "ctags": false,
+  "results": [
+    {
+      "repo": "vscode",
+      "trackedFiles": 22385,
+      "checkoutMb": 358.7,
+      "samples": [
+        {
+          "op": "index: cold build",
+          "medianMs": 1323,
+          "minMs": 1239.2,
+          "maxMs": 1728.3,
+          "maxLoopStallMs": 114.3,
+          "stallsOver25Ms": 6,
+          "heapDeltaMb": 36.9,
+          "note": "19677 files, read 800, truncated=false"
+        },
+        {
+          "op": "index: warm rebuild (force, mtime reuse)",
+          "medianMs": 352.5,
+          "minMs": 351.1,
+          "maxMs": 371.6,
+          "maxLoopStallMs": 74.1,
+          "stallsOver25Ms": 6,
+          "heapDeltaMb": 24.7,
+          "note": "reused 19677, read 0"
+        },
+        {
+          "op": "index: hydrate from disk (new process)",
+          "medianMs": 25.5,
+          "minMs": 19.6,
+          "maxMs": 26.5,
+          "maxLoopStallMs": 26.6,
+          "stallsOver25Ms": 1,
+          "heapDeltaMb": 15.3
+        },
+        {
+          "op": "repo_map: formatRepoMap (no query)",
+          "medianMs": 0.6,
+          "minMs": 0.5,
+          "maxMs": 1.2,
+          "maxLoopStallMs": 5.2,
+          "stallsOver25Ms": 0,
+          "heapDeltaMb": 0.7,
+          "note": "12 KB output"
+        },
+        {
+          "op": "repo_map: per-turn ranked prompt (query+rank)",
+          "medianMs": 15.5,
+          "minMs": 13.1,
+          "maxMs": 16.8,
+          "maxLoopStallMs": 5.2,
+          "stallsOver25Ms": 0,
+          "heapDeltaMb": 5.5,
+          "note": "12 KB output"
+        },
+        {
+          "op": "quick open: searchRepoMap(\"PluginSu\")",
+          "medianMs": 40.7,
+          "minMs": 30,
+          "maxMs": 48.8,
+          "maxLoopStallMs": 5.3,
+          "stallsOver25Ms": 5,
+          "heapDeltaMb": 7.3,
+          "note": "50 hits"
+        },
+        {
+          "op": "quick open: searchRepoMap per keystroke x6",
+          "medianMs": 112.5,
+          "minMs": 105.2,
+          "maxMs": 114.5,
+          "maxLoopStallMs": 5.4,
+          "stallsOver25Ms": 5,
+          "heapDeltaMb": 3
+        },
+        {
+          "op": "grep index: build",
+          "medianMs": 17321,
+          "minMs": 17216.9,
+          "maxMs": 17559.7,
+          "maxLoopStallMs": 47.8,
+          "stallsOver25Ms": 3,
+          "heapDeltaMb": 11.3,
+          "note": "19677 files, 49153 grams"
+        },
+        {
+          "op": "grep index: 3 builds at once (race)",
+          "medianMs": 19365.5,
+          "minMs": 18806.8,
+          "maxMs": 20163.8,
+          "maxLoopStallMs": 90,
+          "stallsOver25Ms": 9,
+          "heapDeltaMb": 23.8
+        },
+        {
+          "op": "grep index: load from disk (once per process)",
+          "medianMs": 119,
+          "minMs": 116.5,
+          "maxMs": 135.8,
+          "maxLoopStallMs": 47.7,
+          "stallsOver25Ms": 3,
+          "heapDeltaMb": 11
+        },
+        {
+          "op": "agent grep (indexed): selective literal",
+          "medianMs": 94.8,
+          "minMs": 89.6,
+          "maxMs": 108,
+          "maxLoopStallMs": 17.5,
+          "stallsOver25Ms": 0,
+          "heapDeltaMb": 5.4,
+          "note": "usedIndex=true candidates=142 9 KB"
+        },
+        {
+          "op": "agent grep (no index): selective literal",
+          "medianMs": 106.7,
+          "minMs": 105.6,
+          "maxMs": 107.2,
+          "maxLoopStallMs": 8.1,
+          "stallsOver25Ms": 0,
+          "heapDeltaMb": 0.2,
+          "note": "9 KB"
+        },
+        {
+          "op": "baseline rg -l: selective literal",
+          "medianMs": 100.3,
+          "minMs": 95.5,
+          "maxMs": 100.6,
+          "maxLoopStallMs": 5.2,
+          "stallsOver25Ms": 3,
+          "heapDeltaMb": 0.2
+        },
+        {
+          "op": "agent grep (indexed): common word",
+          "medianMs": 23.4,
+          "minMs": 21.8,
+          "maxMs": 24,
+          "maxLoopStallMs": 5.4,
+          "stallsOver25Ms": 0,
+          "heapDeltaMb": 6.4,
+          "note": "usedIndex=false candidates=- 47 KB"
+        },
+        {
+          "op": "agent grep (no index): common word",
+          "medianMs": 16.9,
+          "minMs": 13.4,
+          "maxMs": 20,
+          "maxLoopStallMs": 6.3,
+          "stallsOver25Ms": 0,
+          "heapDeltaMb": 1,
+          "note": "47 KB"
+        },
+        {
+          "op": "baseline rg -l: common word",
+          "medianMs": 256.2,
+          "minMs": 250.1,
+          "maxMs": 271.7,
+          "maxLoopStallMs": 5.3,
+          "stallsOver25Ms": 3,
+          "heapDeltaMb": 0.2
+        },
+        {
+          "op": "agent grep (indexed): regex",
+          "medianMs": 54.2,
+          "minMs": 51.3,
+          "maxMs": 55.3,
+          "maxLoopStallMs": 8.6,
+          "stallsOver25Ms": 0,
+          "heapDeltaMb": 13.9,
+          "note": "usedIndex=false candidates=- 47 KB"
+        },
+        {
+          "op": "agent grep (no index): regex",
+          "medianMs": 37.9,
+          "minMs": 33,
+          "maxMs": 43.4,
+          "maxLoopStallMs": 8.3,
+          "stallsOver25Ms": 0,
+          "heapDeltaMb": 0.3,
+          "note": "47 KB"
+        },
+        {
+          "op": "baseline rg -l: regex",
+          "medianMs": 99.6,
+          "minMs": 99.3,
+          "maxMs": 100.6,
+          "maxLoopStallMs": 5.3,
+          "stallsOver25Ms": 3,
+          "heapDeltaMb": 0.2
+        },
+        {
+          "op": "agent grep (indexed): no match",
+          "medianMs": 96.1,
+          "minMs": 93.1,
+          "maxMs": 103.2,
+          "maxLoopStallMs": 15.8,
+          "stallsOver25Ms": 0,
+          "heapDeltaMb": 5.1,
+          "note": "usedIndex=true candidates=1 0 KB"
+        },
+        {
+          "op": "agent grep (no index): no match",
+          "medianMs": 105.9,
+          "minMs": 105.5,
+          "maxMs": 109.3,
+          "maxLoopStallMs": 8.1,
+          "stallsOver25Ms": 0,
+          "heapDeltaMb": 0.2,
+          "note": "0 KB"
+        },
+        {
+          "op": "baseline rg -l: no match",
+          "medianMs": 98,
+          "minMs": 93.6,
+          "maxMs": 99.9,
+          "maxLoopStallMs": 5.2,
+          "stallsOver25Ms": 3,
+          "heapDeltaMb": 0.2
+        },
+        {
+          "op": "files search: selective literal",
+          "medianMs": 163.7,
+          "minMs": 159.3,
+          "maxMs": 170.7,
+          "maxLoopStallMs": 17,
+          "stallsOver25Ms": 0,
+          "heapDeltaMb": 0.6,
+          "note": "13 hits truncated=false"
+        },
+        {
+          "op": "files search: common word",
+          "medianMs": 22.3,
+          "minMs": 17,
+          "maxMs": 26.3,
+          "maxLoopStallMs": 5.9,
+          "stallsOver25Ms": 0,
+          "heapDeltaMb": 0.7,
+          "note": "80 hits truncated=true"
+        },
+        {
+          "op": "files search: common word (walk fallback)",
+          "medianMs": 198.2,
+          "minMs": 198.2,
+          "maxMs": 198.2,
+          "maxLoopStallMs": 56.7,
+          "stallsOver25Ms": 2,
+          "heapDeltaMb": 5.2,
+          "note": "80 hits"
+        },
+        {
+          "op": "list: depth 1",
+          "medianMs": 1.6,
+          "minMs": 1.4,
+          "maxMs": 2.8,
+          "maxLoopStallMs": 5.2,
+          "stallsOver25Ms": 0,
+          "heapDeltaMb": 0.2,
+          "note": "45 entries"
+        },
+        {
+          "op": "list: full tree (no depth)",
+          "medianMs": 397.2,
+          "minMs": 387.3,
+          "maxMs": 477.2,
+          "maxLoopStallMs": 30.1,
+          "stallsOver25Ms": 1,
+          "heapDeltaMb": 8,
+          "note": "16000 entries"
+        },
+        {
+          "op": "git: status (clean)",
+          "medianMs": 78.9,
+          "minMs": 66.4,
+          "maxMs": 82.7,
+          "maxLoopStallMs": 6.5,
+          "stallsOver25Ms": 0,
+          "heapDeltaMb": 0.3,
+          "note": "0 files"
+        },
+        {
+          "op": "git: dirty stats (clean)",
+          "medianMs": 105,
+          "minMs": 96.7,
+          "maxMs": 115.1,
+          "maxLoopStallMs": 12.9,
+          "stallsOver25Ms": 0,
+          "heapDeltaMb": 0.6
+        },
+        {
+          "op": "git: status (50 mod + 200 untracked)",
+          "medianMs": 70.2,
+          "minMs": 60.7,
+          "maxMs": 77.6,
+          "maxLoopStallMs": 12.9,
+          "stallsOver25Ms": 0,
+          "heapDeltaMb": 0.5,
+          "note": "250 files"
+        },
+        {
+          "op": "git: dirty stats (50 mod + 200 untracked)",
+          "medianMs": 106.7,
+          "minMs": 101.1,
+          "maxMs": 114.2,
+          "maxLoopStallMs": 13.2,
+          "stallsOver25Ms": 0,
+          "heapDeltaMb": 0.9,
+          "note": "201 rows"
+        },
+        {
+          "op": "index: incremental rebuild after edits",
+          "medianMs": 435.9,
+          "minMs": 359.3,
+          "maxMs": 494.4,
+          "maxLoopStallMs": 88.9,
+          "stallsOver25Ms": 7,
+          "heapDeltaMb": 23,
+          "note": "read 0"
+        }
+      ],
+      "facts": {
+        "indexFiles": 19677,
+        "indexTruncated": false,
+        "indexSymbols": 3622,
+        "indexSymbolFiles": 755,
+        "indexCacheMb": 2.8,
+        "queryFile": "PluginSu",
+        "grepGrams": 49153,
+        "grepPostingsMb": 39.8
+      }
+    }
+  ]
+}

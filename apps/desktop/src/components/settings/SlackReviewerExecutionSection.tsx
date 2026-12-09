@@ -4,6 +4,7 @@ import { SlackReviewerVerifyFields } from "./SlackReviewerAccuracy";
 import { SlackReviewerAnalyzersField } from "./SlackReviewerAnalyzers";
 import { SlackReviewerSpecialistFields } from "./SlackReviewerTriageFields";
 import { SlackReviewerProveFields } from "./SlackReviewerProveFields";
+import { SlackReviewerVisualFields } from "./SlackReviewerVisualFields";
 import { SettingsToggleRow } from "./SettingsBits";
 import { NumberField } from "./SlackReviewerFields";
 
@@ -99,6 +100,7 @@ export function SlackReviewerExecutionSection(props: {
         />
       ) : null}
       <SlackReviewerProveFields reviewer={reviewer} cli={preview?.cli} onPatch={onPatch} />
+      <SlackReviewerVisualFields reviewer={reviewer} cli={preview?.cli} onPatch={onPatch} />
       <SlackReviewerSpecialistFields reviewer={reviewer} onPatch={onPatch} />
     </details>
   );

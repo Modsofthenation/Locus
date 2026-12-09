@@ -116,7 +116,7 @@ export function SlackReviewerTuning(props: {
           </p>
         );
       })}
-      <div className="field">
+      <div className="field slack-accuracy-autotune">
         <label>Auto-tune</label>
         <Select
           ariaLabel="Auto-tune"

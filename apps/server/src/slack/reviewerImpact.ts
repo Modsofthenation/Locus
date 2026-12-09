@@ -10,6 +10,7 @@ import {
   slackImpactReportDue,
   slackImpactStats,
   slackImpactTopCatch,
+  slackImpactTrends,
   slackIsoWeek,
   SLACK_IMPACT_DAYS,
   slackReviewStatsDay,
@@ -63,9 +64,13 @@ export function collectSlackImpact(
     fixes: Object.values(rs.repoFixes ?? {}).flat(),
     dismissed,
   });
+  const trends = reviewer.impactReport.trends
+    ? slackImpactTrends({ week, prior, reviewerId: reviewer.id, since, until: now, runs })
+    : undefined;
   return {
     week,
     ...(prior.reviews || prior.failed || prior.postedTotal ? { prior } : {}),
+    ...(trends ? { trends } : {}),
     ...(pulls ? { pulls } : {}),
     ...(repos.length ? { repos } : {}),
     ...(topCatch ? { topCatch } : {}),

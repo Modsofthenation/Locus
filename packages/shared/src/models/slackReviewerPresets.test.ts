@@ -148,4 +148,15 @@ describe("presets and newer settings", () => {
       "crossRepoImpact",
     );
   });
+  it("thorough turns open-PR overlap on and budget off, keeping its limits", () => {
+    const base = reviewer({ overlapCheck: { enabled: false, maxPrs: 5, nearLines: 1 } });
+    const thorough = applySlackReviewerPreset(base, "thorough");
+    expect(thorough.overlapCheck).toEqual({ ...base.overlapCheck, enabled: true });
+    expect(slackReviewerPresetDiff(base, "thorough")).toContainEqual({
+      field: "overlapCheck",
+      from: "off",
+      to: "on",
+    });
+    expect(applySlackReviewerPreset(thorough, "budget").overlapCheck.enabled).toBe(false);
+  });
 });

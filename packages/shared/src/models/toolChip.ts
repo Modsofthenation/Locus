@@ -10,6 +10,7 @@ import {
 import { playwrightChipDetail } from "./playwrightCanvas.js";
 import { fileReadPaths } from "./tools.js";
 import { parseSubagentKind } from "./subagentKind.js";
+import { parseCreateAgentKind } from "./createAgent.js";
 import { TEST_GATE_PROMPT_TOOL } from "./testGateChoice.js";
 
 export function parseExitCode(text?: string): number | undefined {
@@ -292,6 +293,11 @@ export function toolChipBits(
     const kind = parseSubagentKind(args.kind);
     bits[0] = kind ? `${kind} sub-agent` : "sub-agent";
     const task = strArg(args, "task");
+    if (task) bits.push(clip(task, 48));
+  } else if (name === "create_agent") {
+    const kind = parseCreateAgentKind(args.kind);
+    bits[0] = kind === "assets" ? "new asset agent" : kind ? `new ${kind} agent` : "new agent";
+    const task = strArg(args, "title") || strArg(args, "task");
     if (task) bits.push(clip(task, 48));
   } else if (name === "read_skill") {
     bits[0] = "skill";
@@ -648,6 +654,19 @@ export function toolActivityLabel(name: string, args: Record<string, unknown> = 
     const task = strArg(args, "task");
     return task ? `Asked a sub-agent to ${clip(task, 40)}` : "Asked a sub-agent";
   }
+  if (name === "create_agent") {
+    const kind = parseCreateAgentKind(args.kind);
+    const label =
+      kind === "assets"
+        ? "an Asset"
+        : kind === "agent" || !kind
+          ? "a coding"
+          : kind === "review"
+            ? "a Review"
+            : `a ${kind[0]!.toUpperCase()}${kind.slice(1)}`;
+    const task = strArg(args, "title") || strArg(args, "task");
+    return task ? `Started ${label} agent: ${clip(task, 40)}` : `Started ${label} agent`;
+  }
   if (name === "read_skill") {
     const skill = strArg(args, "name");
     return skill ? `Loaded skill /${clip(skill, 32)}` : "Loaded a skill";
@@ -733,6 +752,7 @@ export function isFoldableToolActivity(call: ToolActivityCall): boolean {
   const name = canonicalToolName(call.name);
   if (
     name === "spawn_agent" ||
+    name === "create_agent" ||
     name === "ask_user" ||
     name === "git_pr" ||
     name === "slack_post" ||

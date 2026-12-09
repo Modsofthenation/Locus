@@ -34,6 +34,24 @@ export function registerSlackTuneRoutes(app: Hono, reviewers?: SlackReviewerServ
    */
   app.get(`${base}/shadows`, (c) => handle(c, () => reviewers!.shadowSummary(c.req.param("id"))));
 
+  /** `{ enabled, lastRun?, evidence, suggestions }`: rule suggestions from recurring findings. */
+  app.get(`${base}/rules`, (c) => handle(c, () => reviewers!.ruleSuggestions(c.req.param("id"))));
+
+  /** Cluster now, whatever the daily limit. Returns `{ added }`. */
+  app.post(`${base}/rules/run`, (c) =>
+    handle(c, () => reviewers!.runRuleSuggestions(c.req.param("id"))),
+  );
+
+  /** Open a PR adding a suggested rule. Returns the suggestion with its `pull`. */
+  app.post(`${base}/rules/:rule/add`, (c) =>
+    handle(c, () => reviewers!.addRuleSuggestion(c.req.param("id"), c.req.param("rule"))),
+  );
+
+  /** Dismiss a suggested rule. Returns the suggestion. */
+  app.post(`${base}/rules/:rule/dismiss`, (c) =>
+    handle(c, () => reviewers!.dismissRuleSuggestion(c.req.param("id"), c.req.param("rule"))),
+  );
+
   /** `{ kind, value }`: apply one of the reviewer's Accuracy hints. Returns `{ entry, patch }`. */
   app.post(`${base}/tune/apply`, (c) =>
     handle(c, async () => reviewers!.tuner.apply(c.req.param("id"), await body(c))),

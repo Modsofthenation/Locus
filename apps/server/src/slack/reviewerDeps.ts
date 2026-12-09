@@ -27,9 +27,12 @@ import type { ReviewSandboxOptions } from "./reviewSandbox.js";
 import type { ReviewAnalyzerInput, ReviewAnalyzerResult } from "./reviewAnalyzers.js";
 import type { ReviewProveSandboxFactory } from "./reviewProve.js";
 import type { CrossRepoGrep } from "./reviewerCrossRepo.js";
+import type { VisualBrowserLauncher } from "./reviewerVisual.js";
 import type { ReviewJob, AnswerJob, StateFile } from "./reviewerState.js";
 
 export type SlackReviewerSlack = Pick<SlackGateway, "peekHistory" | "replies" | "post" | "react"> &
+  /** `upload` posts `visualCheck` screenshots in the thread; without it they aren't posted. */
+  Partial<Pick<SlackGateway, "upload">> &
   /** `status` and `reviewerProbe` are only for the setup health check. */
   Partial<Pick<SlackGateway, "onChannelMessage" | "onReviewerAction" | "status" | "reviewerProbe">>;
 /**
@@ -51,6 +54,7 @@ export type SlackReviewerForge = Pick<ForgeClient, "getPull" | "postReview"> &
       | "listRepos"
       | "reviewCommentReactions"
       | "reviewHistory"
+      | "setCommitStatus"
     >
   > &
   /** Only for "Propose as REVIEW.md": branch, commit and open a PR. */
@@ -126,6 +130,8 @@ export interface SlackReviewerDeps {
   prove?: ReviewProveSandboxFactory;
   /** Fetch another linked repo and `git grep` it (`crossRepoImpact`). Tests swap this. */
   crossRepoGrep?: CrossRepoGrep;
+  /** The browser `visualCheck` screenshots with. Defaults to Chromium. Tests swap this. */
+  visualBrowser?: VisualBrowserLauncher;
 }
 
 /**

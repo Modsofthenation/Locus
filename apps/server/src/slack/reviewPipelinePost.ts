@@ -5,6 +5,9 @@
  */
 import {
   formatSlackReviewFindings,
+  formatSlackStackLine,
+  formatSlackReleaseNoteForge,
+  formatSlackReleaseNoteLine,
   reviewPlural,
   slackPriorFindings,
   slackResolvedThreadPicker,
@@ -71,6 +74,7 @@ export async function postReviewResult(
     ...(verification ? { verification } : {}),
     ...(resolvedPrior.length ? { resolved: resolvedPrior.length } : {}),
     ...(triage && reviewer.triage ? { triage } : {}),
+    ...(run.releaseNote && reviewer.releaseNotes ? { releaseNote: run.releaseNote } : {}),
     ...(suggested.reviewers.length && reviewer.suggestReviewers !== "off"
       ? { suggestedReviewers: suggested.reviewers }
       : {}),
@@ -78,6 +82,7 @@ export async function postReviewResult(
     ...(run.checks.dependencySummary ? { dependencies: run.checks.dependencySummary } : {}),
     ...(run.checks.secretHits.length ? { secrets: run.checks.secretHits.length } : {}),
     ...(proveRecord ? { prove: proveRecord } : {}),
+    ...(run.visualRecord ? { visual: run.visualRecord } : {}),
   };
   if (job.dryRun) {
     return finishReview(ctx, run, {
@@ -117,7 +122,11 @@ export async function postReviewResult(
         inlineComments: forgePostsInlineComments(account),
         sections: [
           ...reviewTriageForgeSections(reviewer, triage, account),
+          ...(reviewer.releaseNotes && run.releaseNote
+            ? [formatSlackReleaseNoteForge(run.releaseNote)]
+            : []),
           ...dependencyForgeSection(run, account),
+          ...(run.overlap.forge ? [run.overlap.forge] : []),
         ],
       });
       if (reviewer.resolveFixedThreads && resolvedPrior.length && ctx.forge.resolveReviewThreads) {
@@ -173,7 +182,8 @@ export async function postReviewResult(
       title: pull.title,
       author: pull.author,
       sha: pull.headSha.slice(0, 7),
-      ...reviewTriageVars(reviewer, triage, suggested.reviewers),
+      ...finalReplyVars(run, reviewTriageVars(reviewer, triage, suggested.reviewers)),
+      overlaps: run.overlap.line,
     },
     slackReviewAuthorMention(reviewer, pull.author),
     finalReplyBlocks(reviewer, job, pull.headSha, settled.findings),
@@ -205,4 +215,18 @@ export async function postReviewResult(
     run.trace?.note(`Fix loop check failed: ${errorText(err)}`),
   );
   return finished;
+}
+
+/**
+ * The triage variables with the lines that ride under the risk line: the stack line
+ * (`stackedPrs`) and the release note (`releaseNotes`), so `{risk}` in a custom template carries
+ * them too.
+ */
+function finalReplyVars(
+  run: Pick<ReviewSettled, "reviewer" | "stack" | "releaseNote">,
+  vars: ReturnType<typeof reviewTriageVars>,
+): ReturnType<typeof reviewTriageVars> {
+  const stack = run.reviewer.stackedPrs ? formatSlackStackLine(run.stack) : "";
+  const note = run.reviewer.releaseNotes ? formatSlackReleaseNoteLine(run.releaseNote) : "";
+  return stack || note ? { ...vars, risk: `${vars.risk}${stack}${note}` } : vars;
 }

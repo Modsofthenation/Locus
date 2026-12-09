@@ -13,6 +13,7 @@ import {
   formatSlackReviewUsage,
   formatSlackProveNote,
   formatSlackVerifyNote,
+  formatSlackVisualNote,
   isTransientReviewError,
   mergeSlackForcedFindings,
   mergeSlackReviewResults,
@@ -32,10 +33,12 @@ import {
   type CompactDiff,
   type SlackAnalyzerHit,
   type SlackPriorFinding,
+  mergeSlackStackDismissals,
   type SlackReviewProveRecord,
   type SlackReviewResult,
   type SlackReviewRun,
   type SlackReviewVerification,
+  type SlackReviewVisualRecord,
   type TokenUsage,
 } from "@locus/shared";
 import { cliSandboxEnv } from "@locus/shared/cliSandbox";
@@ -50,6 +53,7 @@ import {
   type SpecialistRun,
 } from "./reviewSpecialists.js";
 import { suggestReviewersFor } from "./reviewerSuggest.js";
+import { inspectVisualShots, startVisualCheck, type VisualCapture } from "./reviewerVisual.js";
 import {
   addUsage,
   errorText,
@@ -203,7 +207,31 @@ export async function prepareReviewCheckout(
     trace?.note(`Specialist passes not run: ${specialistGate.reason}`);
   }
   // --- end specialist gate
+  // --- Visual check (visualCheck): screenshots of the preview while the model runs. Not on
+  // benchmark replays, whose head has no preview. Never fails the review.
+  const visual =
+    reviewer.visualCheck.enabled && !job.pin
+      ? startVisualCheck(ctx.deps, {
+          reviewer,
+          account,
+          pr,
+          pull,
+          ...(trace ? { trace } : {}),
+          ...(job.messageTs && !job.dryRun
+            ? { post: { channelId: job.channelId, threadTs: job.messageTs } }
+            : {}),
+        }).catch((err: unknown): VisualCapture => ({
+          record: {
+            shots: [],
+            posted: 0,
+            findings: 0,
+            skipped: `it failed (${errorText(err).slice(0, 80)})`,
+          },
+          images: [],
+        }))
+      : undefined;
   return Object.assign(run, {
+    ...(visual ? { visual } : {}),
     checkout,
     checkoutNote,
     analyzerHits,
@@ -237,7 +265,7 @@ export async function runReviewPasses(
   const minSeverityFor = (path: string) => run.effective.minSeverityFor(path);
   const partSettle = (text: string, shown: CompactDiff) =>
     settleSlackReview(parseSlackReviewResult(text), shown, run.reviewer, {
-      dismissed,
+      dismissed: withStackDismissals(run, dismissed),
       anchorOf,
       minSeverityFor,
     });
@@ -328,11 +356,13 @@ export async function runReviewPasses(
     checkoutNote,
     analyzerNote,
     run.crossRepoUsage,
+    run.overlap.usage,
     checkout?.languageServerNote?.() ?? "",
     capped ? `stopped reading at the $${reviewer.maxCostUsd.toFixed(2)} cost cap` : "",
     job.reviewer.repoConfig && repoFile?.error ? `review config ignored: ${repoFile.error}` : "",
     specialists?.note ?? specialistNote,
     productionUsageBit(run.production, run.production.strict),
+    run.flags.usage,
   ].filter(Boolean);
   // Read after the model call, so it includes this review's spend where the vendor is quick.
   const providerUsage = (await ctx.quota.line(pick.provider, config)) ?? "";
@@ -378,6 +408,7 @@ export async function settleReviewFindings(
   const reviewer = run.reviewer;
   let settled: ReturnType<typeof settleSlackReview>;
   let triage: SlackReviewResult["triage"];
+  let releaseNote: string | undefined;
   let progress = "";
   let resolvedPrior: SlackPriorFinding[] = [];
   let specialistRecord: SlackReviewRun["specialists"];
@@ -390,8 +421,9 @@ export async function settleReviewFindings(
     const parsed = withModelFreeFindings(mergedPasses.result, run);
     specialistRecord = mergedPasses.record;
     triage = parsed.triage;
+    releaseNote = parsed.releaseNote;
     settled = settleSlackReview(parsed, diff, capReviewer, {
-      dismissed,
+      dismissed: withStackDismissals(run, dismissed),
       anchorOf,
       minSeverityFor,
     });
@@ -547,18 +579,70 @@ export async function settleReviewFindings(
     }
     run.usageLine = run.usageLineNow();
   }
+
+  // Visual check: the screenshots taken beside the model, and what a vision model sees in them.
+  let visualRecord: SlackReviewVisualRecord | undefined;
+  const capture = await run.visual;
+  if (capture) {
+    visualRecord = { ...capture.record };
+    const inspected = await inspectVisualShots(
+      { complete: ctx.complete, budgets: ctx.deps.budgets },
+      {
+        reviewer,
+        config,
+        pick,
+        capture,
+        pull: { owner: pr.owner, repo: pr.repo, number: pr.number, title: pull.title },
+        ...(trace ? { trace } : {}),
+        ...(run.usd !== undefined ? { spentUsd: run.usd } : {}),
+      },
+    ).catch((err: unknown) => ({
+      comments: [],
+      usage: { inputTokens: 0, outputTokens: 0 },
+      usd: undefined,
+      note: `inspect failed (${errorText(err).slice(0, 80)})`,
+    }));
+    addUsage(usage, inspected.usage);
+    if (inspected.usd !== undefined) run.usd = (run.usd ?? 0) + inspected.usd;
+    if (inspected.note) visualRecord.inspectNote = inspected.note;
+    if (inspected.comments.length) {
+      visualRecord.findings = inspected.comments.length;
+      const comments = [...settled.findings, ...inspected.comments];
+      settled = settleSlackReview(
+        { verdict: settled.verdict, summary: settled.summary, comments },
+        diff,
+        capReviewer,
+        { anchorOf, minSeverityFor },
+      );
+    }
+    const note = formatSlackVisualNote(visualRecord);
+    if (note) notes.push(note);
+    run.usageLine = run.usageLineNow();
+  }
   await releaseCheckout();
   return {
     run: Object.assign(run, {
       settled,
       triage,
+      releaseNote,
       progress,
       resolvedPrior,
       specialistRecord,
       verification,
       proveRecord,
+      ...(visualRecord ? { visualRecord } : {}),
     }),
   };
+}
+
+/** This PR's dismissals, plus those of the lower PRs of its stack (`stackedPrs`). */
+export function withStackDismissals(
+  run: Pick<ReviewModelRan, "reviewer" | "stackDismissed">,
+  dismissed: SlackPriorFinding[],
+): SlackPriorFinding[] {
+  return run.reviewer.stackedPrs && run.stackDismissed?.length
+    ? mergeSlackStackDismissals(dismissed, [run.stackDismissed])
+    : dismissed;
 }
 
 /**

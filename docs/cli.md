@@ -215,7 +215,7 @@ npx locus repo fix-session <id> 12
 npx locus repo stack <id> 12
 ```
 
-`locus repo agent --reuse` continues the live coding agent for that repo. `--new` (the default) always creates a new chat. `locus repo setup` runs the Setup environment recipe (install, start, verify, write `.locus/environment.json`). `fix-session` implements the reviewer findings on the PR branch.
+`locus repo agent --reuse` continues the live coding agent for that repo. `--new` (the default) always creates a new chat. `locus repo setup` runs the Setup environment recipe (install, start, verify, write `.locus/environment.json`). `locus repo garden` starts the Gardener on the repo or `--pr N` (`--host` / `--host-dir PATH` for this machine, `--focus TEXT`). `fix-session` implements the reviewer findings on the PR branch.
 
 ```bash
 npx locus agent memory <id>

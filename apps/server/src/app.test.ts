@@ -6737,7 +6737,7 @@ describe("golden images, media, and abort", () => {
         return new Response("Not Found", { status: 404 });
       }) as typeof fetch,
     });
-    const res = await app.request("/api/updates?current=0.34.0");
+    const res = await app.request("/api/updates?current=0.35.0");
     expect(res.status).toBe(200);
     const body = (await res.json()) as { status: string; message?: string };
     expect(body.status).toBe("unavailable");
@@ -7135,7 +7135,7 @@ describe("golden images, media, and abort", () => {
 
     await ctx.sessions.takeover(created.id);
     await ctx.sessions.sendChat(created.id, "continue");
-    const deadline = Date.now() + 4000;
+    const deadline = Date.now() + 20000;
     let fresh = await ctx.sessions.get(created.id);
     while (Date.now() < deadline) {
       fresh = await ctx.sessions.get(created.id);

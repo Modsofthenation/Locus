@@ -15,6 +15,7 @@ import {
 } from "@locus/shared";
 import { Select, type SelectOption } from "@/components/layout/Select";
 import { SlackReviewerTriageFields } from "./SlackReviewerTriageFields";
+import { SlackReviewerMergeGateFields } from "./SlackReviewerMergeGateFields";
 import { SettingsToggleRow } from "./SettingsBits";
 import { NumberField } from "./SlackReviewerFields";
 
@@ -153,6 +154,7 @@ export function SlackReviewerPostingSection(props: {
         </p>
       ) : null}
       <SlackReviewerTriageFields reviewer={reviewer} onPatch={onPatch} />
+      <SlackReviewerMergeGateFields reviewer={reviewer} onPatch={onPatch} />
       <SettingsToggleRow
         label="Include Locus version in Slack messages"
         on={reviewer.includeLocusVersion}

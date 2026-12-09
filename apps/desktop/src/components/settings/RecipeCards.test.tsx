@@ -26,11 +26,12 @@ describe("RecipeCards", () => {
 
   it("renders visible recipes and marks the selected one", () => {
     const recipes = visibleRecipes(["windows-11"]);
-    expect(recipes).toHaveLength(6);
+    expect(recipes).toHaveLength(7);
     render(<RecipeCards recipes={recipes} selectedId="pr-reviewer" onSelect={() => undefined} />);
     expect(host.textContent).toContain("PR reviewer");
     expect(host.textContent).toContain("Installer QA");
     expect(host.textContent).toContain("Repo fixer");
+    expect(host.textContent).toContain("Gardener");
     expect(host.textContent).toContain("Setup environment");
     expect(host.textContent).toContain("Web QA");
     expect(host.textContent).toContain("Ops loop");

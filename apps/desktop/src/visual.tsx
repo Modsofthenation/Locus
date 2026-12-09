@@ -51,6 +51,19 @@ import "./styles/ux.css";
 import "./styles/themeStyles.css";
 import "./styles/themeEditor.css";
 
+/** A category or confidence row for the Accuracy fixture. */
+function visualFindingRow(posted: number, fp: number, resolved: number, up = 0, down = 0) {
+  return {
+    posted,
+    dismissed: { "false-positive": fp, "by-design": 0, "wont-fix": 0 },
+    resolved,
+    up,
+    down,
+    precision: 1 - fp / posted,
+    fixRate: resolved / posted,
+  };
+}
+
 const initialState = { ...appInitialState, interfaceMode: "full" as const };
 
 const SCREENS = [
@@ -275,9 +288,18 @@ function stubApi(): void {
         rejected: 2,
         downgraded: 1,
         votes: { up: 21, down: 3 },
-        byCategory: {},
-        byConfidence: {},
-        findingVotes: { up: 0, down: 0, bySeverity: {} },
+        byCategory: {
+          bug: visualFindingRow(12, 1, 7, 3),
+          security: visualFindingRow(3, 0, 2),
+          tests: visualFindingRow(9, 0, 3),
+          style: visualFindingRow(8, 3, 1, 0, 2),
+        },
+        byConfidence: {
+          high: visualFindingRow(14, 0, 9, 3),
+          medium: visualFindingRow(12, 1, 3),
+          low: visualFindingRow(6, 3, 1, 0, 2),
+        },
+        findingVotes: { up: 3, down: 2, bySeverity: {} },
         tokens: { input: 1_240_000, output: 64_000, cached: 410_000 },
         usd: 13.4,
         usdPerWeek: 3.12,
@@ -332,7 +354,7 @@ function stubApi(): void {
   api.checkUpdates = async () =>
     ({
       status: "unavailable",
-      current: "0.34.0",
+      current: "0.35.0",
       message: "No GitHub release found yet.",
     }) as never;
 }

@@ -13,6 +13,7 @@ import { SLACK_REVIEW_LSP_NOTE } from "./slackReviewLsp.js";
 import type { ExtraToolDef } from "./mcp.js";
 import { type AgentSkill, enabledSkills, skillSlashName } from "./skill.js";
 import { SLACK_REVIEW_TRIAGE_NOTE } from "./slackReviewTriage.js";
+import { SLACK_REVIEW_RELEASE_NOTE_NOTE } from "./slackReviewReleaseNote.js";
 import { wrapUntrusted } from "../untrusted.js";
 import type { PullCheck, PullComment, PullFile } from "./repo.js";
 import type { ParsedPullUrl } from "../ci.js";
@@ -196,7 +197,12 @@ export const SLACK_REVIEW_SUGGESTION_NOTE = `- A comment may add "suggestion": t
 
 export function buildSlackReviewSystem(
   reviewer: Pick<SlackReviewer, "prompt" | "maxComments"> &
-    Partial<Pick<SlackReviewer, "suggestions" | "triage" | "historyTools" | "languageServers">>,
+    Partial<
+      Pick<
+        SlackReviewer,
+        "suggestions" | "triage" | "historyTools" | "languageServers" | "releaseNotes"
+      >
+    >,
   skills?: AgentSkill[],
   opts: { checkout?: "tools" | "cli" } = {},
 ): string {
@@ -219,6 +225,7 @@ export function buildSlackReviewSystem(
     `- At most ${reviewer.maxComments} comments; keep the most important.`,
     reviewer.suggestions ? SLACK_REVIEW_SUGGESTION_NOTE : "",
     reviewer.triage ? SLACK_REVIEW_TRIAGE_NOTE : "",
+    reviewer.releaseNotes ? SLACK_REVIEW_RELEASE_NOTE_NOTE : "",
     opts.checkout === "tools"
       ? slackReviewCheckoutToolsNote({
           history: reviewer.historyTools,
@@ -258,6 +265,8 @@ export interface SlackReviewExtraContext {
   tickets?: string;
   /** `buildSlackReviewProduction()`: Sentry issues and incidents for the changed files. */
   production?: string;
+  /** `buildSlackReviewFlags()`: flag checks in the diff and their rollout. */
+  flags?: string;
   /** `buildSlackReviewGuidelines()`. */
   guidelines?: string;
   /** Condensed logs of failing CI jobs (`formatCiFailures`). Fenced here. */
@@ -280,6 +289,10 @@ export interface SlackReviewExtraContext {
   dependencies?: string;
   /** `buildSlackReviewCrossRepo()`: uses of changed contracts in the other linked repos, fenced. */
   crossRepo?: string;
+  /** `buildSlackReviewOverlap()`: clashes with the repo's other open PRs, fenced. */
+  overlap?: string;
+  /** `slackReviewStackNote()`: this PR is one layer of a stack. */
+  stack?: string;
 }
 
 export function buildSlackReviewUserMessage(
@@ -327,11 +340,13 @@ export function buildSlackReviewUserMessage(
   });
   return [
     header,
+    extra.stack ?? "",
     extra.part ?? "",
     body,
     extra.issues ?? "",
     extra.tickets ?? "",
     extra.production ?? "",
+    extra.flags ?? "",
     ci,
     ciLogs,
     extra.guidelines ?? "",
@@ -343,6 +358,7 @@ export function buildSlackReviewUserMessage(
     extra.analyzers ?? "",
     extra.dependencies ?? "",
     extra.crossRepo ?? "",
+    extra.overlap ?? "",
     patch,
   ]
     .filter(Boolean)

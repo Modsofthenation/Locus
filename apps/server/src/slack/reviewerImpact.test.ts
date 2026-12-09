@@ -112,6 +112,25 @@ describe("impact post", () => {
     });
   });
 
+  it("adds trends by category only when they're on", async () => {
+    const state = busyState();
+    const rs = reviewerStateFor(state, reviewer());
+    rs.stats = addSlackReviewStats(rs.stats, { byCategory: { bug: { posted: 3 } } }, FRIDAY - DAY);
+    expect(collectSlackImpact(reviewer(), state, FRIDAY).trends).toBeUndefined();
+    const on = reviewer({
+      impactReport: { enabled: true, weekday: 5, time: "16:00", trends: true },
+    });
+    expect(collectSlackImpact(on, state, FRIDAY).trends?.top[0]).toMatchObject({
+      category: "bug",
+      week: 3,
+      prior: 0,
+    });
+    const f = fake();
+    await postSlackImpactReport(f.ctx, on, state, false);
+    expect(f.posts[0]).toContain("*Trends*");
+    expect(f.posts[0]).toContain("• _bug_ 3 (new)");
+  });
+
   it("posts once per week at the first poll at or after the time, and remembers the post", async () => {
     const f = fake(FRIDAY - HOUR); // 15:30, before the time
     const state = busyState();

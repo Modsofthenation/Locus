@@ -47,6 +47,7 @@ import {
   parseSlackFixRequest,
   type SlackMentionOutcome,
 } from "@locus/shared";
+import { gateNewCommits, refreshReviewGate } from "./reviewerGate.js";
 import type { SlackReviewerContext } from "./reviewerDeps.js";
 import {
   type ReviewedEntry,
@@ -66,6 +67,7 @@ import { handleReviewerCommand } from "./reviewerCommands.js";
 import { requestOptionsFor } from "./reviewerRepoContext.js";
 import { countForgeReactions, fixOnPrCommand, startReviewFix } from "./reviewerActions.js";
 import { learnMissesFromPull } from "./reviewerMisses.js";
+import { watchMergedPull } from "./reviewerOutcomes.js";
 import { checkFixLoop, dropFixLoopFindings, fixLoopPollMs } from "./reviewerFixLoop.js";
 
 /** One forge call per watched thread this often, so a merged PR's thread stops being polled. */
@@ -132,6 +134,12 @@ export async function scanThreads(
         dirty = true;
       }
       if (isFinishedPullState(pull?.state)) {
+        // Merged: keep watching what happens to it after the merge (`outcomeWatch`).
+        watchMergedPull(rs, reviewer, pr, pull, {
+          url: thread.url,
+          threadTs: thread.ts,
+          now: ctx.now(),
+        });
         // Merged or closed: nothing left to re-review, so stop polling the thread.
         delete threads[key];
         dirty = true;
@@ -149,6 +157,7 @@ export async function scanThreads(
           dirty = true;
         if (await fixOnPrCommand(ctx, rs, job, pull.comments, since, self)) dirty = true;
         if (await checkFixLoop(ctx, rs, job, thread, pull)) dirty = true;
+        if (await gateNewCommits(ctx, rs, job, pull.headSha)) dirty = true;
       }
     }
     let rows: SlackMessage[];
@@ -486,6 +495,7 @@ export async function dismiss(
     return false;
   }
   recordDismissals(ctx, rs, job, entry, picked, () => text);
+  await refreshReviewGate(ctx, rs, job);
   await ctx.say(job, "dismissed", {
     dismissed: formatSlackDismissed(picked),
     sha: entry.sha.slice(0, 7),
@@ -573,6 +583,7 @@ export async function dismissFromForge(
   });
   if (!picked.length) return dirty;
   recordDismissals(ctx, rs, job, entry, picked, (id) => found.reasons[id] ?? "");
+  await refreshReviewGate(ctx, rs, job);
   await ctx.say(job, "dismissed", {
     dismissed: `${formatSlackDismissed(picked)} (from the PR)`,
     sha: entry.sha.slice(0, 7),

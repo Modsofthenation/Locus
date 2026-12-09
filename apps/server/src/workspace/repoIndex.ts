@@ -7,7 +7,6 @@ import {
   extractSymbols,
   formatRepoMap,
   normalizeRepoPath,
-  parseCtagsXOutput,
   pickSymbolFiles,
   searchRepoMap,
   isRepoMapSkipDir,
@@ -18,6 +17,7 @@ import { containedPath } from "@locus/guest-agent";
 import { parseIgnore, pathIgnored, type IgnoreRule } from "./repoIgnore.js";
 import { WORKSPACE_FILE_MAX_BYTES } from "./workspaceFiles.js";
 import { workspaceGitSnapshot } from "./gitPorcelain.js";
+import { runCpuTask } from "../core/cpuPool.js";
 
 const execFileAsync = promisify(execFile);
 const FILE_CONCURRENCY = 32;
@@ -387,6 +387,7 @@ async function runWorkspaceIndexBuild(
         seen += n;
       },
       timedOut: () => Date.now() >= deadline,
+      deadline,
       onProgress: pulse,
     };
     const gitPlan = await gitIndexPlan(root, locusIgnore);
@@ -473,6 +474,8 @@ type IndexBudget = {
   noteSymbolFile: () => void;
   addSeen: (n?: number) => void;
   timedOut: () => boolean;
+  /** Epoch ms when the build gives up; `timedOut()` is `Date.now() >= deadline`. */
+  deadline: number;
   onProgress?: () => void;
 };
 
@@ -650,11 +653,11 @@ async function walkIndex(
   await done;
 }
 
-/** Run ctags over just the files that still need symbols (never `-R .` over the whole tree). */
-async function ctagsSymbolMap(
-  root: string,
-  files: string[],
-): Promise<Map<string, string[]> | undefined> {
+/**
+ * Run ctags over just the files that still need symbols (never `-R .` over the whole tree).
+ * Returns the raw output; parsing it is CPU work and happens in `indexSymbols` on the worker pool.
+ */
+async function ctagsStdout(root: string, files: string[]): Promise<string | undefined> {
   if (!files.length) return undefined;
   const bin = process.platform === "win32" ? "ctags.exe" : "ctags";
   const stdout = await new Promise<string | undefined>((done) => {
@@ -687,18 +690,7 @@ async function ctagsSymbolMap(
     child.stdin?.on("error", () => undefined);
     child.stdin?.end(`${files.join("\n")}\n`);
   });
-  if (!stdout) return undefined;
-  const parsed = parseCtagsXOutput(stdout);
-  if (!parsed.size) return undefined;
-  const out = new Map<string, string[]>();
-  for (const [file, rows] of parsed) {
-    const names: string[] = [];
-    for (const row of rows) {
-      if (!names.includes(row.name)) names.push(row.name);
-    }
-    out.set(file, names);
-  }
-  return out;
+  return stdout;
 }
 
 async function fillIndexSymbols(
@@ -726,43 +718,26 @@ async function fillIndexSymbols(
     }
     return;
   }
-  const fromCtags = await ctagsSymbolMap(
+  const paths = missing.map((file) => file.path);
+  const rows = await runCpuTask("indexSymbols", {
     root,
-    missing.map((file) => file.path),
-  );
-  const limitFile = createLimiter(FILE_CONCURRENCY);
-  await Promise.all(
-    targets.map((file) =>
-      limitFile(async () => {
-        if (budget.timedOut()) return;
-        if (file.symbols.length || file.sx) {
-          budget.noteSymbolFile();
-          budget.addSymbols(file.symbols.length);
-          return;
-        }
-        const tagged = fromCtags?.get(file.path);
-        if (tagged?.length) {
-          file.symbols = tagged;
-          file.sx = 1;
-          budget.noteSymbolFile();
-          budget.addSymbols(file.symbols.length);
-          return;
-        }
-        const abs = join(root, file.path);
-        try {
-          const buf = await readFile(abs);
-          if (buf.subarray(0, Math.min(BINARY_PEEK_BYTES, buf.length)).includes(0)) return;
-          file.symbols = extractSymbols(file.path, buf.toString("utf8"));
-          file.sx = 1;
-          stats.read += 1;
-          budget.noteSymbolFile();
-          budget.addSymbols(file.symbols.length);
-        } catch {
-          /* skip */
-        }
-      }),
-    ),
-  );
+    paths,
+    ctagsStdout: await ctagsStdout(root, paths),
+    deadline: budget.deadline,
+  });
+  // The worker stops reading at the deadline; apply whatever it finished.
+  const byPath = new Map(rows.map((row) => [row.path, row]));
+  for (const file of targets) {
+    if (!file.symbols.length && !file.sx) {
+      const row = byPath.get(file.path);
+      if (!row) continue;
+      file.symbols = row.symbols;
+      file.sx = 1;
+      if (row.read) stats.read += 1;
+    }
+    budget.noteSymbolFile();
+    budget.addSymbols(file.symbols.length);
+  }
 }
 
 async function indexOneFile(

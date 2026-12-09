@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { PNG } from "pngjs";
 import serverPackage from "../../package.json" with { type: "json" };
 import {
   parseSlackReviewers,
@@ -1447,6 +1448,67 @@ describe("helpers", () => {
         "Strict on hot code: floor major → minor, double-check every finding",
       );
       expect(h.posts.at(-1)!.text).toContain("prod: 1 issue · 🔥 hot");
+    });
+
+    it("sends flag checks in the diff with their LaunchDarkly rollout", async () => {
+      const urls: string[] = [];
+      const fetchFn: typeof fetch = async (input) => {
+        const url = String(input);
+        urls.push(url);
+        if (url.includes("/api/v2/flags/default/new_refresh")) {
+          return new Response(
+            JSON.stringify({
+              variations: [{ value: true }, { value: false }],
+              environments: { production: { on: true, fallthrough: { variation: 0 } } },
+            }),
+          );
+        }
+        return new Response("not found", { status: 404 });
+      };
+      const h = await harness(
+        { flagContext: { provider: "launchdarkly" } },
+        {
+          integrations: [
+            {
+              id: "ld",
+              kind: "launchdarkly",
+              baseUrl: "https://app.launchdarkly.com",
+              token: "api-1",
+            },
+          ],
+          fetch: fetchFn,
+        },
+      );
+      h.pull.files = [
+        {
+          path: "src/a.ts",
+          status: "modified",
+          patch: [
+            "@@ -1,2 +1,4 @@",
+            ' if (useFlag("new_refresh")) {',
+            "-  b();",
+            "+  B();",
+            "+  C();",
+            " }",
+          ].join("\n"),
+        },
+      ];
+      const run = await h.service.reviewNow("r1", URL7, "101.0");
+      expect(urls).toContain(
+        "https://app.launchdarkly.com/api/v2/flags/default/new_refresh?env=production&summary=0",
+      );
+      const prompt = h.requests[0]!.messages[0]!.content as string;
+      expect(prompt).toContain("Feature flags in this change (rollout in production)");
+      expect(prompt).toContain('source="feature-flags"');
+      expect(prompt).toContain(
+        "Changes lines inside the existing check of `new_refresh` at src/a.ts:2-3 (on for everyone in production), so the gated code is effectively live for everyone.",
+      );
+      const trace = await h.service.trace(run.traceId!);
+      const notes = trace!.steps.flatMap((step) => (step.kind === "note" ? [step.text] : []));
+      expect(notes).toContain(
+        "Feature flags: 1 change inside a check; rollout of 1 (LaunchDarkly)",
+      );
+      expect(h.posts.at(-1)!.text).toContain("flags: new_refresh 100%");
     });
 
     it("makes no production lookup without an account, or in a pinned replay", async () => {
@@ -3840,6 +3902,47 @@ describe("learn from misses", () => {
   });
 });
 
+describe("outcome watch", () => {
+  it("watches a reviewed PR after it merges and reports a revert in the thread", async () => {
+    let t = Date.parse("2099-01-01T00:00:00Z");
+    const h = await harness(
+      { outcomeWatch: { enabled: true, sentry: false } },
+      { pullStatePollMs: 0, now: () => t },
+    );
+    await prime(h);
+    h.history.push(post("101.0", "https://github.com/acme/api/pull/7"));
+    await h.service.tick();
+    await h.service.idle();
+    Object.assign(h.pull, { state: "merged", mergedAt: new Date(t).toISOString() });
+    const listed: unknown[] = [];
+    Object.assign(h.deps.forge!, {
+      listCommits: async (_a: unknown, _o: string, _r: string, input: unknown) => {
+        listed.push(input);
+        return [{ sha: "e".repeat(40), message: 'Revert "Add B"', parents: ["d".repeat(40)] }];
+      },
+    });
+    t += 60_000;
+    await h.service.tick();
+    await h.service.idle();
+    // Merged: the thread watch ends and the outcome watch starts, but waits a check interval.
+    expect(listed).toEqual([]);
+    t += 7 * 60 * 60 * 1000;
+    const before = h.posts.length;
+    await h.service.tick();
+    await h.service.idle();
+    expect(listed).toHaveLength(1);
+    const posted = h.posts.slice(before);
+    expect(posted).toEqual([
+      expect.objectContaining({
+        threadTs: "101.0",
+        text: expect.stringContaining("acme/api#7 was reverted"),
+      }),
+    ]);
+    const stats = await h.service.reviewerStats("r1", 30);
+    expect((stats.escaped?.caught ?? 0) + (stats.escaped?.missed ?? 0)).toBe(1);
+  });
+});
+
 describe("provider usage on the usage line", () => {
   const kiroUsage = {
     providerId: "anthropic",
@@ -5683,5 +5786,254 @@ describe("fix until clean", () => {
         `:ballot_box_with_check: Fix round 1 for ${LINK}: #1 looks fixed but isn't verified: proving is off, so its failing test wasn't run. Nothing left open; check the unverified ones by hand.`,
       );
     });
+  });
+});
+
+describe("visual check", () => {
+  const URL7 = "https://github.com/acme/api/pull/7";
+  const onePixel = () => {
+    const image = new PNG({ width: 2, height: 2 });
+    image.data.fill(255);
+    return PNG.sync.write(image);
+  };
+
+  async function visualHarness(visualCheck: Record<string, unknown>) {
+    const h = await harness({
+      visualCheck: { enabled: true, previewUrl: "https://pr-{number}.acme.dev", ...visualCheck },
+    });
+    h.pull.files = [
+      ...h.pull.files,
+      { path: "src/pages/Settings.tsx", status: "modified", patch: PATCH },
+    ];
+    const shots: string[] = [];
+    const uploads: Array<{ channel: string; threadTs?: string; comment?: string }> = [];
+    const service = new SlackReviewerService(h.store, {
+      ...h.deps,
+      slack: {
+        ...h.deps.slack,
+        upload: async (channel, input) => {
+          uploads.push({ channel, threadTs: input.threadTs, comment: input.comment });
+          return { ts: "1.0", channelId: channel, text: "" };
+        },
+      },
+      visualBrowser: async () => ({
+        shoot: async (url) => {
+          shots.push(url);
+          return onePixel();
+        },
+        close: async () => undefined,
+      }),
+    });
+    return { h, service, shots, uploads };
+  }
+
+  it("posts screenshots, merges what the model sees and notes it on the usage line", async () => {
+    const { h, service, shots, uploads } = await visualHarness({ widths: [1280] });
+    h.rounds = [
+      [{ type: "text", text: h.reply.text }],
+      [
+        {
+          type: "text",
+          text: '{"findings":[{"image":1,"severity":"major","body":"Save button overlaps the footer"}]}',
+        },
+      ],
+    ];
+    const run = await service.reviewNow("r1", URL7, "101.0");
+    expect(shots).toEqual(["https://pr-7.acme.dev/"]);
+    expect(uploads).toEqual([expect.objectContaining({ channel: "C1", threadTs: "101.0" })]);
+    expect(h.requests[1]!.messages[0]!.images).toHaveLength(1);
+    expect(run.visual).toMatchObject({ posted: 1, findings: 1 });
+    const final = h.posts.at(-1)!.text;
+    expect(final).toContain("Save button overlaps the footer");
+    expect(final).toContain("visual check: 1 route, 1 finding");
+  });
+
+  it("posts nothing on a dry run and skips a PR with no UI change", async () => {
+    const { h, service, shots, uploads } = await visualHarness({ inspect: false });
+    await service.reviewNow("r1", URL7, undefined, { dryRun: true });
+    expect(shots).toHaveLength(2);
+    expect(uploads).toEqual([]);
+    h.pull.files = h.pull.files.filter((row) => row.path === "src/a.ts");
+    shots.length = 0;
+    const run = await service.reviewNow("r1", URL7, undefined, { dryRun: true });
+    expect(shots).toEqual([]);
+    expect(run.visual).toBeUndefined();
+  });
+});
+
+describe("SlackReviewerService open-PR overlap", () => {
+  const URL7 = "https://github.com/acme/api/pull/7";
+  const prompt = (h: Harness, i = 0) => h.requests[i]!.messages[0]!.content as string;
+  const RENAMES =
+    "@@ -1,3 +1,3 @@\n import { http } from './http';\n-export async function fetchUser(id: string) {\n+export async function fetchUserById(id: string) {\n   return http.get(id);";
+  const other = (number: number, sha: string) => ({
+    forge: "github",
+    number,
+    title: `Other ${number}`,
+    state: "open",
+    headRef: `other-${number}`,
+    baseRef: "main",
+    headSha: sha,
+    url: "",
+    updatedAt: "2026-12-01T00:00:00Z",
+  });
+
+  it("tells the model and the thread about an open PR that uses a name this PR renames", async () => {
+    const h = await harness({ overlapCheck: { enabled: true } });
+    h.pull.files = [{ path: "src/users.ts", status: "modified", patch: RENAMES }];
+    h.openPulls = [other(493, "ovl-sha-493")];
+    h.compare["main...ovl-sha-493"] = [
+      {
+        path: "src/profile.ts",
+        status: "modified",
+        patch: "@@ -1,1 +1,2 @@\n x\n+const u = await fetchUser(id);",
+      },
+    ];
+    await h.service.reviewNow("r1", URL7, "101.0");
+    const text = prompt(h);
+    expect(text).toContain("Other open PRs:");
+    expect(text).toContain(
+      "#493 adds 1 use of `fetchUser`, which this PR renames to `fetchUserById`",
+    );
+    const final = h.posts.at(-1)!.text;
+    expect(final).toContain(":warning: Overlaps with open PRs: #493 adds 1 use of `fetchUser`");
+    expect(final).toContain("compared with 1 open PR (1 overlap)");
+    expect(h.reviews.at(-1)!.body).toContain("Overlaps with other open PRs");
+  });
+
+  it("reads nothing when off, and says nothing when there is no overlap", async () => {
+    const off = await harness({});
+    off.openPulls = [other(1, "ovl-sha-off")];
+    await off.service.reviewNow("r1", URL7, "101.0");
+    expect(off.compareCalls).toEqual([]);
+    expect(off.posts.at(-1)!.text).not.toContain("{overlaps}");
+    expect(off.posts.at(-1)!.text).not.toContain("Overlaps");
+
+    const quiet = await harness({ overlapCheck: { enabled: true } });
+    quiet.openPulls = [other(2, "ovl-sha-quiet")];
+    quiet.compare["main...ovl-sha-quiet"] = [];
+    await quiet.service.reviewNow("r1", URL7, "101.0");
+    expect(prompt(quiet)).not.toContain("Other open PRs:");
+    expect(quiet.posts.at(-1)!.text).not.toContain("Overlaps");
+    expect(quiet.posts.at(-1)!.text).toContain("compared with 1 open PR (no overlaps)");
+  });
+});
+
+describe("stacked PRs", () => {
+  const URL7 = "https://github.com/acme/api/pull/7";
+  const URL8 = "https://github.com/acme/api/pull/8";
+  const parent = { number: 7, headRef: "feat", baseRef: "main", state: "open", title: "Add B" };
+  const prompt = (h: Harness, i = 0) => h.requests[i]!.messages[0]!.content as string;
+
+  it("says a PR is stacked, scopes the prompt to its layer and carries the lower PR's dismissals", async () => {
+    const h = await harness();
+    await prime(h);
+    h.history.push(post("101.0", URL7));
+    await h.service.tick();
+    await h.service.idle();
+    h.replies.push(post("600.0", "won't fix #1", { threadTs: "101.0" }));
+    await h.service.tick();
+    await h.service.idle();
+    expect(h.posts.at(-1)!.text).toContain("Dismissed #1");
+
+    // #8 sits on #7's branch; the model raises #7's dismissed finding again.
+    h.openPulls = [parent];
+    Object.assign(h.pull, { baseRef: "feat", headRef: "feat-2", headSha: "eee8888bbb" });
+    h.history.push(post("102.0", URL8));
+    await h.service.tick();
+    await h.service.idle();
+    expect(h.requests).toHaveLength(2);
+    expect(prompt(h, 1)).toContain("This PR is stacked");
+    expect(prompt(h, 1)).toContain("#7 (`feat` → `main`)");
+    const started = h.posts.find((row) => row.threadTs === "102.0" && row.text.includes("Looking"));
+    expect(started?.text).toContain(":books: Stacked on #7 (`feat`); reviewing only this layer.");
+    const final = h.posts.at(-1)!.text;
+    expect(final).toContain("Looks good, no issues found");
+    expect(final).toContain(":books: Stacked on #7");
+  });
+
+  it("skips a layer whose base was retargeted after the lower PR merged, unless it changed", async () => {
+    const h = await harness();
+    h.openPulls = [parent];
+    Object.assign(h.pull, { baseRef: "feat", headRef: "feat-2" });
+    await h.service.reviewNow("r1", URL8, "102.0");
+    expect(h.requests).toHaveLength(1);
+
+    // #7 merged: #8 is rebased onto main with the same changes.
+    h.openPulls = [];
+    Object.assign(h.pull, { baseRef: "main", headSha: "rebased999" });
+    await h.service.reviewNow("r1", URL8, "102.0");
+    expect(h.requests).toHaveLength(1);
+    expect(h.posts.at(-1)!.text).toContain(
+      "its base moved from `feat` to `main` after #7, but this layer is unchanged",
+    );
+
+    // A real change to the layer is reviewed.
+    h.pull.files = [
+      {
+        path: "src/a.ts",
+        status: "modified",
+        patch: "@@ -1,2 +1,2 @@\n-const a = 1;\n+const a = 3;",
+      },
+    ];
+    h.pull.headSha = "changed777";
+    await h.service.reviewNow("r1", URL8, "102.0");
+    expect(h.requests).toHaveLength(2);
+    expect(prompt(h, 1)).not.toContain("This PR is stacked");
+  });
+
+  it("does nothing when off, or when the listing fails", async () => {
+    const off = await harness({ stackedPrs: false });
+    off.openPulls = [parent];
+    Object.assign(off.pull, { baseRef: "feat" });
+    await off.service.reviewNow("r1", URL8, undefined, { dryRun: true });
+    expect(prompt(off)).not.toContain("This PR is stacked");
+
+    const broken = await harness();
+    broken.deps.forge!.listPulls = async () => {
+      throw new Error("500");
+    };
+    Object.assign(broken.pull, { baseRef: "feat" });
+    await broken.service.reviewNow("r1", URL8, undefined, { dryRun: true });
+    expect(broken.requests).toHaveLength(1);
+    expect(prompt(broken)).not.toContain("This PR is stacked");
+  });
+});
+
+describe("release notes", () => {
+  const URL7 = "https://github.com/acme/api/pull/7";
+  const withNote = (note: string) =>
+    JSON.stringify({
+      verdict: "comment",
+      summary: "One bug.",
+      comments: [{ path: "src/a.ts", line: 2, severity: "major", body: "B is wrong" }],
+      release_note: note,
+    });
+
+  it("asks for a release note and shows it in Slack and on the PR", async () => {
+    const h = await harness({ releaseNotes: true });
+    h.reply.text = withNote("You can now <b>export</b> reports as CSV.");
+    await h.service.reviewNow("r1", URL7, "101.0");
+    expect(h.requests[0]!.system).toContain('"release_note"');
+    expect(h.posts.at(-1)!.text).toContain(
+      ":mega: *Release note:* You can now &lt;b&gt;export&lt;/b&gt; reports as CSV.",
+    );
+    expect(JSON.stringify(h.reviews[0])).toContain(
+      "**Release note**: You can now &lt;b&gt;export&lt;/b&gt; reports as CSV.",
+    );
+  });
+
+  it('shows nothing for "none", or when off', async () => {
+    const none = await harness({ releaseNotes: true });
+    none.reply.text = withNote("none");
+    await none.service.reviewNow("r1", URL7, "101.0");
+    expect(none.posts.at(-1)!.text).not.toContain("Release note");
+    expect(JSON.stringify(none.reviews[0])).not.toContain("Release note");
+
+    const off = await harness();
+    off.reply.text = withNote("Adds CSV export.");
+    await off.service.reviewNow("r1", URL7, "101.0");
+    expect(off.requests[0]!.system).not.toContain('"release_note"');
+    expect(off.posts.at(-1)!.text).not.toContain("Release note");
   });
 });

@@ -386,6 +386,36 @@ export function registerRepoRoutes(app: Hono, repos: RepoService | undefined): v
     }
   });
 
+  app.post("/api/repos/:id/garden", async (c) => {
+    if (!repos) return c.json({ error: "Repos unavailable" }, 503);
+    const body = (await c.req.json().catch(() => ({}))) as {
+      number?: unknown;
+      focus?: unknown;
+      runtime?: unknown;
+      hostDir?: unknown;
+    };
+    const number =
+      body.number === undefined || body.number === null ? undefined : Number(body.number);
+    if (number !== undefined && (!Number.isInteger(number) || number <= 0))
+      return c.json({ error: "Invalid pull number" }, 400);
+    if (body.runtime !== undefined && body.runtime !== "docker" && body.runtime !== "host")
+      return c.json({ error: "Runtime must be docker or host" }, 400);
+    if (body.hostDir !== undefined && typeof body.hostDir !== "string")
+      return c.json({ error: "hostDir must be a folder path" }, 400);
+    try {
+      const { session } = await repos.startGardenSession(c.req.param("id"), {
+        number,
+        focus: typeof body.focus === "string" ? body.focus.slice(0, 2_000) : undefined,
+        runtime: body.runtime,
+        hostDir: body.hostDir,
+      });
+      return c.json(session, 201);
+    } catch (err) {
+      const { message, status } = repoError(err);
+      return c.json({ error: message }, status);
+    }
+  });
+
   app.get("/api/repos/:id/architecture", async (c) => {
     if (!repos) return c.json({ error: "Repos unavailable" }, 503);
     try {

@@ -3,7 +3,9 @@ import type { SlackReviewer } from "@locus/shared";
 import { GuidelineFilesField } from "./SlackReviewerRepoSettings";
 import { SettingsToggleRow } from "./SettingsBits";
 import { SlackReviewerProductionFields } from "./SlackReviewerProductionFields";
+import { SlackReviewerFlagFields } from "./SlackReviewerFlagFields";
 import { SlackReviewerCrossRepoFields } from "./SlackReviewerCrossRepoFields";
+import { SlackReviewerOverlapFields } from "./SlackReviewerOverlapFields";
 
 type Patch = Partial<SlackReviewer> | ((row: SlackReviewer) => SlackReviewer);
 
@@ -57,7 +59,9 @@ export function SlackReviewerContextSection(props: {
         onChange={(ticketContext) => onPatch({ ticketContext })}
       />
       <SlackReviewerProductionFields reviewer={reviewer} onPatch={onPatch} />
+      <SlackReviewerFlagFields reviewer={reviewer} onPatch={onPatch} />
       <SlackReviewerCrossRepoFields reviewer={reviewer} onPatch={onPatch} />
+      <SlackReviewerOverlapFields reviewer={reviewer} onPatch={onPatch} />
       <SettingsToggleRow
         label="Learn from what reviewers catch that the review missed"
         hint="Human inline comments on a reviewed PR that no finding matched are remembered per repo and sent with later reviews of the same files. They show under the repo's notes and can be proposed as REVIEW.md rules."
@@ -133,6 +137,13 @@ export function SlackReviewerContextSection(props: {
         on={reviewer.incrementalRereview}
         testId={`slack-reviewer-incremental-${reviewer.id}`}
         onChange={(incrementalRereview) => onPatch({ incrementalRereview })}
+      />
+      <SettingsToggleRow
+        label="Handle stacked PRs"
+        hint="When a PR's base branch is another open PR's branch, the reply says it is stacked, the model reviews only this layer, dismissals made on the PRs below hold here too, and a layer that didn't change isn't reviewed again when the PR below merges and the base moves. One open-PR listing per review."
+        on={reviewer.stackedPrs}
+        testId={`slack-reviewer-stacked-${reviewer.id}`}
+        onChange={(stackedPrs) => onPatch({ stackedPrs })}
       />
       <SettingsToggleRow
         label="Resolve fixed findings on the PR"

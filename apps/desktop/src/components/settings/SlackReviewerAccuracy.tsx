@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import {
   SLACK_REVIEW_CATEGORIES,
   SLACK_REVIEW_CONFIDENCES,
@@ -16,6 +17,7 @@ import { Select, type SelectOption } from "@/components/layout/Select";
 import { ModelPicker } from "./ModelPicker";
 import { SettingsToggleRow } from "./SettingsBits";
 import { SlackReviewerTuning } from "./SlackReviewerTuning";
+import { SlackReviewerRuleSuggestions } from "./SlackReviewerRuleSuggestions";
 
 type Patch = Partial<SlackReviewer> | ((row: SlackReviewer) => SlackReviewer);
 
@@ -27,57 +29,149 @@ function usd(value: number): string {
   return `$${value < 0.01 && value > 0 ? value.toFixed(4) : value.toFixed(2)}`;
 }
 
-/**
- * Posted, false positives, precision, fixed (fix rate) and per-finding 👍 / 👎 for each category
- * or confidence with anything to show.
- */
-function FindingBreakdown(props: {
-  label: string;
-  rows: Array<[string, SlackReviewFindingSummary | undefined]>;
-  testId: string;
-}) {
-  const rows = props.rows.filter(
-    (entry): entry is [string, SlackReviewFindingSummary] =>
-      entry[1] !== undefined &&
-      Boolean(
-        entry[1].posted ||
-        entry[1].resolved ||
-        entry[1].up ||
-        entry[1].down ||
-        entry[1].dismissed["false-positive"],
-      ),
-  );
-  if (!rows.length) return null;
+/** Precision band: ok from 90%, warn from 60%, danger below. */
+function precisionTone(value: number | undefined): "ok" | "warn" | "danger" | "none" {
+  if (value === undefined) return "none";
+  return value >= 0.9 ? "ok" : value >= 0.6 ? "warn" : "danger";
+}
+
+/** A percentage with a thin bar under it. */
+function Meter(props: { value: number | undefined; tone: string; children?: ReactNode }) {
   return (
-    <table className="model-cost-table" data-testid={props.testId}>
+    <span className={`slack-accuracy-meter tone-${props.tone}`}>
+      <span className="slack-accuracy-meter-value">{props.children ?? percent(props.value)}</span>
+      {props.value !== undefined ? (
+        <span className="slack-accuracy-meter-track" aria-hidden="true">
+          <span
+            className="slack-accuracy-meter-fill"
+            style={{ width: `${Math.max(0, Math.min(1, props.value)) * 100}%` }}
+          />
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
+/** One row of an accuracy table. Fixed and votes are left out where the source has none. */
+type AccuracyRow = {
+  key: string;
+  posted: number;
+  falsePositives: number;
+  precision: number | undefined;
+  resolved?: number;
+  fixRate?: number;
+  up?: number;
+  down?: number;
+};
+
+/**
+ * Posted, false positives, precision, fixed (fix rate) and 👍 / 👎 per row. Every table shares one
+ * column layout, so severity, category and confidence line up when stacked; the vote column only
+ * shows when someone voted.
+ */
+function AccuracyTable(props: {
+  label: string;
+  rows: AccuracyRow[];
+  votes: boolean;
+  testId?: string;
+}) {
+  if (!props.rows.length) return null;
+  const fixed = props.rows.some((row) => row.resolved !== undefined);
+  return (
+    <table className="slack-accuracy-table" data-testid={props.testId}>
+      <colgroup>
+        <col className="slack-accuracy-col-label" />
+        <col className="slack-accuracy-col-num" />
+        <col className="slack-accuracy-col-num" />
+        <col className="slack-accuracy-col-meter" />
+        <col className="slack-accuracy-col-meter" />
+        {props.votes ? <col className="slack-accuracy-col-num" /> : null}
+      </colgroup>
       <thead>
         <tr>
           <th>{props.label}</th>
           <th className="num">Posted</th>
-          <th className="num">False positives</th>
-          <th className="num">Precision</th>
-          <th className="num">Fixed</th>
-          <th className="num">👍 / 👎</th>
+          <th className="num">False pos.</th>
+          <th>Precision</th>
+          <th>{fixed ? "Fixed" : ""}</th>
+          {props.votes ? <th className="num">👍 / 👎</th> : null}
         </tr>
       </thead>
       <tbody>
-        {rows.map(([key, row]) => (
-          <tr key={key}>
-            <td>{key}</td>
+        {props.rows.map((row) => (
+          <tr key={row.key}>
+            <td className="slack-accuracy-label">{row.key}</td>
             <td className="num">{row.posted}</td>
-            <td className="num">{row.dismissed["false-positive"]}</td>
-            <td className="num">{percent(row.precision)}</td>
-            <td className="num">
-              {row.resolved}
-              {row.fixRate !== undefined ? ` (${percent(row.fixRate)})` : ""}
+            <td
+              className={`num${row.falsePositives ? " slack-accuracy-fp" : " slack-accuracy-zero"}`}
+            >
+              {row.falsePositives}
             </td>
-            <td className="num">
-              {row.up} / {row.down}
+            <td>
+              <Meter value={row.precision} tone={precisionTone(row.precision)} />
             </td>
+            <td>
+              {row.resolved !== undefined ? (
+                <Meter value={row.fixRate} tone="accent">
+                  {row.resolved}
+                  {row.fixRate !== undefined ? (
+                    <span className="slack-accuracy-sub"> ({percent(row.fixRate)})</span>
+                  ) : null}
+                </Meter>
+              ) : null}
+            </td>
+            {props.votes ? (
+              row.up === undefined ? (
+                <td />
+              ) : (
+                <td className={`num${row.up || row.down ? "" : " slack-accuracy-zero"}`}>
+                  {row.up} / {row.down ?? 0}
+                </td>
+              )
+            ) : null}
           </tr>
         ))}
       </tbody>
     </table>
+  );
+}
+
+/** Category or confidence rows with anything to show. */
+function breakdownRows(
+  rows: Array<[string, SlackReviewFindingSummary | undefined]>,
+): AccuracyRow[] {
+  return rows
+    .filter(
+      (entry): entry is [string, SlackReviewFindingSummary] =>
+        entry[1] !== undefined &&
+        Boolean(
+          entry[1].posted ||
+          entry[1].resolved ||
+          entry[1].up ||
+          entry[1].down ||
+          entry[1].dismissed["false-positive"],
+        ),
+    )
+    .map(([key, row]) => ({
+      key,
+      posted: row.posted,
+      falsePositives: row.dismissed["false-positive"],
+      precision: row.precision,
+      resolved: row.resolved,
+      fixRate: row.fixRate,
+      up: row.up,
+      down: row.down,
+    }));
+}
+
+/** A headline number with a label above and an optional line of detail below. */
+function Tile(props: { label: string; value: ReactNode; detail?: ReactNode; tone?: string }) {
+  return (
+    <div className={`slack-accuracy-tile${props.tone ? ` tone-${props.tone}` : ""}`}>
+      <div className="slack-accuracy-tile-label">{props.label}</div>
+      <div className="slack-accuracy-tile-value">{props.value}</div>
+      {props.detail ? <div className="slack-accuracy-tile-detail">{props.detail}</div> : null}
+    </div>
   );
 }
 
@@ -194,13 +288,20 @@ export function SlackReviewerAccuracy(props: {
   const testId = `slack-reviewer-accuracy-${props.reviewerId}`;
   const tuning = (hints: ReturnType<typeof slackReviewAccuracyHintList>) =>
     props.reviewer && props.onPatch && props.onPersist ? (
-      <SlackReviewerTuning
-        reviewer={props.reviewer}
-        hints={hints}
-        testId={testId}
-        onPatch={props.onPatch}
-        onPersist={props.onPersist}
-      />
+      <>
+        <SlackReviewerTuning
+          reviewer={props.reviewer}
+          hints={hints}
+          testId={testId}
+          onPatch={props.onPatch}
+          onPersist={props.onPersist}
+        />
+        <SlackReviewerRuleSuggestions
+          reviewer={props.reviewer}
+          onPatch={props.onPatch}
+          onPersist={props.onPersist}
+        />
+      </>
     ) : null;
   if (!stats || (!stats.reviews && !stats.postedTotal && !stats.answers && !stats.failed)) {
     return (
@@ -221,69 +322,99 @@ export function SlackReviewerAccuracy(props: {
   const byConfidence = stats.byConfidence ?? {};
   const findingVotes = stats.findingVotes ?? { up: 0, down: 0, bySeverity: {} };
   const hints = stats.byCategory && stats.byConfidence ? slackReviewAccuracyHints(stats) : [];
+  const categoryRows = breakdownRows(
+    CATEGORY_KEYS.map((key) => [
+      key === SLACK_REVIEW_NO_CATEGORY ? "no category" : key,
+      byCategory[key],
+    ]),
+  );
+  const confidenceRows = breakdownRows(
+    SLACK_REVIEW_CONFIDENCES.map((key) => [key, byConfidence[key]]),
+  );
+  const severityRows: AccuracyRow[] = severities.map((severity) => ({
+    key: severity,
+    posted: stats.posted[severity] ?? 0,
+    falsePositives: stats.falsePositives[severity] ?? 0,
+    precision: stats.precision[severity],
+  }));
+  const votes = [...categoryRows, ...confidenceRows].some((row) => row.up || row.down);
+  const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
   return (
     <>
-      <h4 className="slack-reviewer-section">Accuracy</h4>
-      <div data-testid={testId}>
-        <p className="hint">
-          Last {stats.days} days: {stats.reviews} {stats.reviews === 1 ? "review" : "reviews"},{" "}
-          {stats.postedTotal} {stats.postedTotal === 1 ? "finding" : "findings"} posted
-          {stats.verified
-            ? `, ${stats.verified} double-checked (${stats.rejected} dropped, ${stats.downgraded} downgraded)`
-            : ""}
-          . Resolve rate {percent(stats.resolveRate)}
-          {stats.missed
-            ? ` · ${stats.missed} ${stats.missed === 1 ? "point" : "points"} people raised that no finding matched`
-            : ""}
-          {stats.usdPerWeek !== undefined ? ` · ${usd(stats.usdPerWeek)} / week` : ""}
-          {stats.votes.up || stats.votes.down
-            ? ` · 👍 ${stats.votes.up} · 👎 ${stats.votes.down}`
-            : ""}
-          .
-        </p>
-        {severities.length ? (
-          <table className="model-cost-table">
-            <thead>
-              <tr>
-                <th>Severity</th>
-                <th className="num">Posted</th>
-                <th className="num">False positives</th>
-                <th className="num">Precision</th>
-              </tr>
-            </thead>
-            <tbody>
-              {severities.map((severity) => (
-                <tr key={severity}>
-                  <td>{severity}</td>
-                  <td className="num">{stats.posted[severity] ?? 0}</td>
-                  <td className="num">{stats.falsePositives[severity] ?? 0}</td>
-                  <td className="num">{percent(stats.precision[severity])}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+      <h4 className="slack-reviewer-section">
+        Accuracy <span className="slack-accuracy-window">last {stats.days} days</span>
+      </h4>
+      <div className="slack-accuracy" data-testid={testId}>
+        <div className="slack-accuracy-tiles">
+          <Tile
+            label="Reviews"
+            value={stats.reviews}
+            detail={stats.failed ? `${stats.failed} failed` : undefined}
+          />
+          <Tile
+            label="Findings posted"
+            value={stats.postedTotal}
+            detail={
+              stats.verified
+                ? `${stats.verified} double-checked (${stats.rejected} dropped, ${stats.downgraded} downgraded)`
+                : undefined
+            }
+          />
+          <Tile
+            label="Resolve rate"
+            value={percent(stats.resolveRate)}
+            detail={
+              stats.missed
+                ? `${plural(stats.missed, "point", "points")} people raised that no finding matched`
+                : "Findings a follow-up found fixed"
+            }
+          />
+          <Tile
+            label="Dismissed"
+            value={dismissedTotal}
+            tone={stats.dismissed["false-positive"] ? "danger" : undefined}
+            detail={
+              dismissedTotal
+                ? `${stats.dismissed["false-positive"]} false positive, ${stats.dismissed["by-design"]} by design, ${stats.dismissed["wont-fix"]} won't fix`
+                : "none"
+            }
+          />
+          {stats.escaped ? (
+            <Tile
+              label="After merge"
+              value={`${stats.escaped.caught} caught · ${stats.escaped.missed} missed`}
+              tone={stats.escaped.missed ? "danger" : undefined}
+              detail="Reverts, bug fixes and new Sentry issues on reviewed PRs"
+            />
+          ) : null}
+          {stats.usdPerWeek !== undefined ? (
+            <Tile label="Spend" value={usd(stats.usdPerWeek)} detail="per week" />
+          ) : null}
+          {stats.votes.up || stats.votes.down ? (
+            <Tile
+              label="Votes"
+              value={`👍 ${stats.votes.up} · 👎 ${stats.votes.down}`}
+              detail="On the review"
+            />
+          ) : null}
+        </div>
+        {severityRows.length || categoryRows.length || confidenceRows.length ? (
+          <div className="slack-accuracy-tables">
+            <AccuracyTable label="Severity" rows={severityRows} votes={votes} />
+            <AccuracyTable
+              label="Category"
+              testId={`${testId}-category`}
+              rows={categoryRows}
+              votes={votes}
+            />
+            <AccuracyTable
+              label="Confidence"
+              testId={`${testId}-confidence`}
+              rows={confidenceRows}
+              votes={votes}
+            />
+          </div>
         ) : null}
-        <p className="hint">
-          Dismissed:{" "}
-          {dismissedTotal
-            ? `${stats.dismissed["false-positive"]} false positive, ${stats.dismissed["by-design"]} by design, ${stats.dismissed["wont-fix"]} won't fix`
-            : "none"}
-          . Precision is 1 − false-positive dismissals ÷ findings posted, so a wrong finding nobody
-          dismissed still counts as right.
-        </p>
-        <FindingBreakdown
-          label="Category"
-          testId={`${testId}-category`}
-          rows={CATEGORY_KEYS.map((key) => [
-            key === SLACK_REVIEW_NO_CATEGORY ? "no category" : key,
-            byCategory[key],
-          ])}
-        />
-        <FindingBreakdown
-          label="Confidence"
-          testId={`${testId}-confidence`}
-          rows={SLACK_REVIEW_CONFIDENCES.map((key) => [key, byConfidence[key]])}
-        />
         {findingVotes.up || findingVotes.down ? (
           <p className="hint">
             Per-finding votes in threads (&quot;#2 👍&quot;): 👍 {findingVotes.up} · 👎{" "}
@@ -297,13 +428,17 @@ export function SlackReviewerAccuracy(props: {
             .
           </p>
         ) : null}
-        {Object.keys(byCategory).length || Object.keys(byConfidence).length ? (
+        <details className="slack-accuracy-notes">
+          <summary>How these are counted</summary>
           <p className="hint">
-            Precision per category and confidence is the same upper bound. Fixed is earlier findings
-            a follow-up found resolved, as a share of those posted. Counts by category and
-            confidence start with this version.
+            Precision is 1 − false-positive dismissals ÷ findings posted, so a wrong finding nobody
+            dismissed still counts as right: treat it as an upper bound.
+            {Object.keys(byCategory).length || Object.keys(byConfidence).length
+              ? " Fixed is earlier findings a follow-up found resolved, as a share of those posted. Counts by category and confidence start with this version."
+              : ""}{" "}
+            Precision bars are green from 90%, amber from 60% and red below.
           </p>
-        ) : null}
+        </details>
         {props.reviewer && props.onPatch && props.onPersist
           ? tuning(
               stats.byCategory && stats.byConfidence
