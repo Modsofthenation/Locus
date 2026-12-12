@@ -39,6 +39,41 @@ describe("PatchCard", () => {
     });
   }
 
+  it("keeps the path button out of the toggle button, and still toggles from the row", () => {
+    const patch = [
+      "diff --git a/src/app.ts b/src/app.ts",
+      "--- a/src/app.ts",
+      "+++ b/src/app.ts",
+      "@@ -1 +1 @@",
+      "-old",
+      "+new",
+    ].join("\n");
+    const opened: Array<[string, number | undefined]> = [];
+    render(
+      <ToolPatch
+        name="apply_patch"
+        args={{ patch }}
+        onOpenPath={(path, line) => opened.push([path, line])}
+      />,
+    );
+    expect(host.querySelector("button button")).toBeNull();
+    const toggle = host.querySelector(".patch-file-toggle") as HTMLButtonElement;
+    const pathButton = host.querySelector("button.patch-path-open") as HTMLButtonElement;
+    expect(pathButton).toBeTruthy();
+    expect(toggle.contains(pathButton)).toBe(false);
+
+    // The path opens the file without toggling the diff.
+    act(() => pathButton.click());
+    expect(opened).toEqual([["src/app.ts", 1]]);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+
+    // The rest of the row, such as the +/- stats, still toggles.
+    act(() => (host.querySelector(".patch-stats") as HTMLElement).click());
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    act(() => toggle.click());
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  });
+
   it("starts chat file cards collapsed", () => {
     const patch = [
       "diff --git a/src/app.ts b/src/app.ts",

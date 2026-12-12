@@ -73,6 +73,7 @@ import {
   validateSkill,
   workspaceRelFromToolPath,
   BUILTIN_SLASH_NAMES,
+  type AgentSession,
   type AgentSkill,
   type AssetMentionItem,
   type ChatMessage,
@@ -87,6 +88,7 @@ import { showErrorNotice, showNotice } from "@/lib/notice";
 import { askPrompt } from "@/lib/dialog";
 import { configForSave } from "@/lib/configPersist";
 import {
+  attachmentFiles,
   filesToAttachments,
   filesFromDataTransfer,
   composerFilesFromClipboard,
@@ -94,8 +96,11 @@ import {
 import { applyComposerChipKey, applyComposerPaste, splitComposerFiles } from "@/lib/composerPaste";
 import {
   chatPostBody,
+  editablePromptText,
   DROPPED_CHAT_ERROR,
   echoUserMessage,
+  awaitingApproval,
+  turnAnnouncement,
   outboundPromptLanded,
   recoverDroppedChat,
   resolveComposerIntent,
@@ -105,11 +110,20 @@ import { turnDiffByAssistantId } from "@/lib/artifacts";
 import { latestTurnOutcome, splitUsageText, worktreeMergeParent } from "@/lib/turnOutcome";
 import { saveLastAgent } from "@/lib/lastAgent";
 import { chatFindHits, stepChatFindIndex } from "@/lib/chatFind";
-import { isStuckToBottom, pinThreadToLatest, schedulePinThreadToLatest } from "@/lib/threadScroll";
+import {
+  followAfterScroll,
+  jumpToLatestLabel,
+  observeScrollUpIntent,
+  pinThreadToLatest,
+  schedulePinThreadToLatest,
+  type ScrollSample,
+} from "@/lib/threadScroll";
 import { visitMarkerId } from "@/lib/chatNewMarker";
 import { openSettings, useStore } from "@/state/store";
+import type { SettingsTab } from "@/lib/settingsNav";
 import { SampleRetryCard } from "./SampleRetryCard";
 import { CompareBanner } from "./CompareBanner";
+import { BoundReposBar } from "./BoundReposBar";
 import { FeatureNudge } from "@/components/layout/FeatureNudge";
 import { ConfirmModal } from "@/components/layout/ConfirmModal";
 import { Tooltip } from "@/components/layout/Tooltip";
@@ -151,6 +165,11 @@ import {
 } from "@/lib/teammateMention";
 import { ChatThread, hasOpenTool, isBlankAssistant } from "./ChatThread";
 
+const NO_MESSAGES: ChatMessage[] = [];
+const NO_SESSIONS: AgentSession[] = [];
+const NO_HITS: string[] = [];
+const NO_TURN_DIFFS: ReturnType<typeof turnDiffByAssistantId> = new Map();
+
 function forgetDraft(id: string | undefined) {
   writeDraft(id, { text: "", files: [] }, "clear");
 }
@@ -186,8 +205,16 @@ export function ChatPane() {
   const [files, setFiles] = useState<File[]>(() => readDraft(sessionId).files);
   const [sendError, setSendError] = useState<string | null>(null);
   const [confirmAction, setConfirmAction] = useState<
-    null | { kind: "undo"; checkpointId?: string } | { kind: "clear" }
+    | null
+    | { kind: "undo"; checkpointId?: string }
+    | { kind: "clear" }
+    | { kind: "retry" }
+    | { kind: "edit"; content: string; plan: boolean; files: File[] }
   >(null);
+  /** Composer holds the last user message for editing; sending replaces that turn. */
+  const [editing, setEditing] = useState<{ messageId: string } | null>(null);
+  const editingRef = useRef(editing);
+  editingRef.current = editing;
   const [outbound, setOutbound] = useState<ChatMessage | null>(null);
   const [openSubagent, setOpenSubagent] = useState<SubagentLive | null>(null);
   const [findOpen, setFindOpen] = useState(false);
@@ -202,6 +229,7 @@ export function ChatPane() {
     editLast: () => {},
     retryLast: () => {},
     copyText: (_value: string) => {},
+    mergeWorktree: async () => {},
   });
   const onEditLast = useCallback(() => {
     actionRefs.current.editLast();
@@ -212,38 +240,85 @@ export function ChatPane() {
   const onCopyText = useCallback((value: string) => {
     actionRefs.current.copyText(value);
   }, []);
-  const onThreadScroll = useCallback((event: UIEvent<HTMLDivElement>) => {
-    const stuck = isStuckToBottom(event.currentTarget);
-    stickToBottom.current = stuck;
-    setShowJump(!stuck);
+  const onMergeWorktree = useCallback(() => actionRefs.current.mergeWorktree(), []);
+  /** Rows painted when the reader scrolled away, for "Jump to latest · N new". */
+  const [unpinnedAt, setUnpinnedAt] = useState<number | null>(null);
+  const clusterCount = useRef(0);
+  const lastScroll = useRef<ScrollSample | null>(null);
+  const unpinThread = useCallback(() => {
+    if (!stickToBottom.current) return;
+    stickToBottom.current = false;
+    setShowJump(true);
+    setUnpinnedAt(clusterCount.current);
   }, []);
+  const onThreadScroll = useCallback(
+    (event: UIEvent<HTMLDivElement>) => {
+      const el = event.currentTarget;
+      const sample = {
+        scrollTop: el.scrollTop,
+        scrollHeight: el.scrollHeight,
+        clientHeight: el.clientHeight,
+      };
+      const follow = followAfterScroll(stickToBottom.current, lastScroll.current, sample);
+      lastScroll.current = sample;
+      if (follow === stickToBottom.current) return;
+      if (!follow) {
+        unpinThread();
+        return;
+      }
+      stickToBottom.current = true;
+      setShowJump(false);
+      setUnpinnedAt(null);
+    },
+    [unpinThread],
+  );
+  // Latest session for stable callbacks: ChatThread is memoised, so its handlers must not
+  // change identity on every streamed token.
+  const sessionRef = useRef(session);
+  sessionRef.current = session;
   const onOpenPath = useCallback(
     (path: string, line?: number) => {
-      const id = state.selectedId;
-      if (!id) return;
-      const current = state.sessions.find((row) => row.id === id);
-      const clean = workspaceRelFromToolPath(path, current?.hostDir);
+      const current = sessionRef.current;
+      if (!current) return;
+      const clean = workspaceRelFromToolPath(path, current.hostDir);
       if (!clean) return;
       dispatch({
         type: "openWorkspace",
-        open: { sessionId: id, path: clean, line, follow: true, at: Date.now() },
+        open: { sessionId: current.id, path: clean, line, follow: true, at: Date.now() },
       });
     },
-    [dispatch, state.selectedId, state.sessions],
+    [dispatch],
+  );
+  const onContinue = useCallback(() => box.current?.focus(), []);
+  const onSwitchModel = useCallback(() => {
+    const toggle = document.querySelector<HTMLElement>(
+      "#chat-pane .composer .model-picker-combined-toggle",
+    );
+    toggle?.focus();
+    toggle?.click();
+  }, []);
+  const onOpenSettings = useCallback((tab: SettingsTab) => openSettings(dispatch, tab), [dispatch]);
+  const onUndoTurn = useCallback(
+    (checkpointId: string) => setConfirmAction({ kind: "undo", checkpointId }),
+    [],
   );
 
-  const storedMessages = session?.messages ?? [];
+  const storedMessages = session?.messages ?? NO_MESSAGES;
   const liveSubagent = openSubagent
     ? findLiveSubagent(session?.subagents, openSubagent)
     : undefined;
   const viewing = liveSubagent ?? openSubagent ?? null;
   const outboundVisible =
     viewing || !(outbound && session && !outboundPromptLanded(session, outbound)) ? null : outbound;
-  const messages = viewing
-    ? subagentViewMessages(viewing)
-    : outboundVisible
-      ? [...storedMessages, outboundVisible]
-      : storedMessages;
+  const messages = useMemo(
+    () =>
+      viewing
+        ? subagentViewMessages(viewing)
+        : outboundVisible
+          ? [...storedMessages, outboundVisible]
+          : storedMessages,
+    [viewing, outboundVisible, storedMessages],
+  );
   const cloneStartId = viewing ? undefined : latestCloneStartMessageId(messages);
   const cloneProgress = session ? state.cloneProgress[session.id] : undefined;
   const waitingClone = !viewing && isCloneWaiting(cloneProgress);
@@ -271,39 +346,97 @@ export function ChatPane() {
   });
   const waitingStartNote = Boolean(!viewing && session && isWaitingOnGuestStart(messages));
   draftRef.current = { text, files };
+  const [stopping, setStopping] = useState(false);
+  const [escArmed, setEscArmed] = useState(false);
+  useEffect(() => {
+    if (!turning) {
+      setStopping(false);
+      setEscArmed(false);
+    }
+  }, [turning, sessionId]);
+  useEffect(() => {
+    if (!escArmed) return;
+    const timer = window.setTimeout(() => setEscArmed(false), 2000);
+    return () => window.clearTimeout(timer);
+  }, [escArmed]);
+  const approvalPending = useMemo(() => awaitingApproval(messages), [messages]);
+  /** Stop was pressed for the running turn ("Stopped" rather than "Done" when it ends). */
+  const stopRequested = useRef(false);
+  const turnLive = useRef({ sessionId, turning: false });
+  const [turnStatus, setTurnStatus] = useState("");
+  useEffect(() => {
+    const prev = turnLive.current;
+    const sameChat = prev.sessionId === sessionId;
+    setTurnStatus((previous) =>
+      turnAnnouncement({
+        turning,
+        wasTurning: sameChat && prev.turning,
+        approval: approvalPending,
+        stopped: stopRequested.current,
+        previous: sameChat ? previous : "",
+      }),
+    );
+    if (!turning) stopRequested.current = false;
+    turnLive.current = { sessionId, turning };
+  }, [sessionId, turning, approvalPending]);
+  const sessionStatus = session?.status;
+  const sessionCheckpoint = session?.checkpoint;
+  const sessionCheckpoints = session?.checkpoints;
   const turnDiffs = useMemo(
-    () => (session && !viewing ? turnDiffByAssistantId(session) : new Map()),
-    [session, viewing],
+    () =>
+      sessionId && !viewing
+        ? turnDiffByAssistantId({
+            messages: storedMessages,
+            checkpoint: sessionCheckpoint,
+            checkpoints: sessionCheckpoints,
+          })
+        : NO_TURN_DIFFS,
+    [sessionId, viewing, storedMessages, sessionCheckpoint, sessionCheckpoints],
   );
   const turnOutcome = useMemo(
-    () => (session && !viewing ? latestTurnOutcome(session) : undefined),
-    [session, viewing],
+    () =>
+      sessionId && sessionStatus && !viewing
+        ? latestTurnOutcome({
+            messages: storedMessages,
+            status: sessionStatus,
+            checkpoint: sessionCheckpoint,
+            checkpoints: sessionCheckpoints,
+          })
+        : undefined,
+    [sessionId, sessionStatus, viewing, storedMessages, sessionCheckpoint, sessionCheckpoints],
   );
 
   function pinToLatest() {
     stickToBottom.current = true;
     setShowJump(false);
+    setUnpinnedAt(null);
     pinThreadToLatest(thread.current);
     schedulePinThreadToLatest(thread.current);
   }
 
-  const findHits = useMemo(() => chatFindHits(messages, findQuery), [messages, findQuery]);
+  const findHits = useMemo(
+    () => (findQuery.trim() ? chatFindHits(messages, findQuery) : NO_HITS),
+    [messages, findQuery],
+  );
   const threadClusters = useMemo(
     () => clusterChatThread(messages.filter((row) => !isHiddenChatMessage(row))),
     [messages],
   );
+  clusterCount.current = threadClusters.length;
+  const jumpNewCount = unpinnedAt == null ? 0 : Math.max(0, threadClusters.length - unpinnedAt);
+  const projectId = session?.projectId;
   const teamMembers = useMemo(() => {
-    if (!session?.projectId) return [];
-    const project = state.projects.find((row) => row.id === session.projectId);
+    if (!projectId || !sessionId) return NO_SESSIONS;
+    const project = state.projects.find((row) => row.id === projectId);
     const ids = new Set(
       [
         ...(project?.memberIds ?? []),
-        ...state.sessions.filter((row) => row.projectId === session.projectId).map((row) => row.id),
+        ...state.sessions.filter((row) => row.projectId === projectId).map((row) => row.id),
       ].filter((id): id is string => typeof id === "string" && id.length > 0),
     );
-    ids.delete(session.id);
+    ids.delete(sessionId);
     return state.sessions.filter((row) => ids.has(row.id));
-  }, [session, state.projects, state.sessions]);
+  }, [projectId, sessionId, state.projects, state.sessions]);
   const teamName = useMemo(() => {
     if (!session?.projectId) return undefined;
     const project = state.projects.find((row) => row.id === session.projectId);
@@ -311,14 +444,14 @@ export function ChatPane() {
   }, [session?.projectId, state.projects]);
   const onRemoveSubscription = useCallback(
     (id: string) => {
-      const current = state.sessions.find((row) => row.id === state.selectedId);
+      const current = sessionRef.current;
       if (!current) return;
       const next = (current.subscriptions ?? []).filter((row) => row.id !== id);
       void api
         .patchSession(current.id, { subscriptions: next.length ? next : null })
         .then((updated) => dispatch({ type: "session", session: updated }));
     },
-    [dispatch, state.selectedId, state.sessions],
+    [dispatch],
   );
   const hideLifecycleIds = useMemo(
     () => new Set([...supersededGuestLifecycleIds(messages), ...supersededPlainErrorIds(messages)]),
@@ -374,6 +507,7 @@ export function ChatPane() {
     setSendError(null);
     setOutbound(null);
     setOpenSubagent(null);
+    setEditing(null);
     prevSessionId.current = sessionId;
     allowEmptyDraftWrite.current = false;
     return () => {
@@ -399,9 +533,14 @@ export function ChatPane() {
 
   useLayoutEffect(() => {
     stickToBottom.current = true;
+    lastScroll.current = null;
     setShowJump(false);
+    setUnpinnedAt(null);
     return schedulePinThreadToLatest(thread.current);
   }, [sessionId]);
+
+  // Scrolling up on purpose stops following before the next pin can pull the thread down.
+  useEffect(() => observeScrollUpIntent(thread.current, unpinThread), [sessionId, unpinThread]);
 
   const prevClearCount = useRef({ id: undefined as string | undefined, n: 0 });
   useEffect(() => {
@@ -569,6 +708,16 @@ export function ChatPane() {
       skills: mergeSkills(state.config?.skills, repoSkills),
     });
     if (intent.kind === "noop") return;
+    if (editing && intent.kind === "chat") {
+      // Replacing the last turn rewinds the guest disk too: confirm before touching anything.
+      if (canRewind(session)) {
+        setConfirmAction({ kind: "edit", content: intent.content, plan: intent.plan, files });
+        return;
+      }
+      setEditing(null);
+    } else if (editing) {
+      setEditing(null);
+    }
     pinToLatest();
     const pending = files;
     setText("");
@@ -806,7 +955,11 @@ export function ChatPane() {
 
   async function stop() {
     if (!session) return;
+    stopRequested.current = true;
+    setStopping(true);
     await api.abortChat(session.id).catch((err: unknown) => {
+      stopRequested.current = false;
+      setStopping(false);
       showErrorNotice(err, "Could not stop");
     });
     setBusy(false);
@@ -913,28 +1066,91 @@ export function ChatPane() {
     }
   }
 
+  function reloadAttachments(sessionId: string, attachments: ChatMessage["attachments"]) {
+    return attachmentFiles(attachments ?? [], (path) => api.workspaceRaw(sessionId, path));
+  }
+
+  /** Put the last user message (text and files) in the composer; nothing rewinds until Send. */
   async function editLast() {
     const last = lastUserMessage(session?.messages ?? []);
     if (!last || !session || turnAction.current) return;
+    pinToLatest();
+    setEditing({ messageId: last.id });
+    setPlanning(false);
+    setText(editablePromptText(last.content, last.attachments));
+    setFiles([]);
+    box.current?.focus();
+    if (!last.attachments?.length) return;
+    const { files: reloaded, missing } = await reloadAttachments(session.id, last.attachments);
+    if (editingRef.current?.messageId !== last.id) return;
+    setFiles((rows) => mergeComposerFiles(rows, reloaded));
+    if (missing.length) {
+      showNotice(`Couldn't reload ${missing.join(", ")}. Attach it again if you need it.`);
+    }
+  }
+
+  function cancelEdit() {
+    setEditing(null);
+    setText("");
+    setFiles([]);
+    forgetDraft(session?.id);
+    box.current?.focus();
+  }
+
+  /** Send the edited last message: rewind to before it, then send the new text. */
+  async function sendEdit(content: string, plan: boolean, pending: File[]) {
+    if (!session || turnAction.current) return;
     turnAction.current = true;
     pinToLatest();
+    setEditing(null);
+    setText("");
+    setFiles([]);
+    setPlanning(false);
+    forgetDraft(session.id);
     try {
-      if (canRewind(session)) await undo();
-      setText(last.content);
-      box.current?.focus();
+      await undo();
+      await sendChat(content, plan, undefined, pending);
     } finally {
       turnAction.current = false;
     }
   }
 
-  async function retryLast() {
+  function retryLast() {
+    const last = lastUserMessage(session?.messages ?? []);
+    if (!last || !session || turnAction.current) return;
+    if (canRewind(session)) {
+      setConfirmAction({ kind: "retry" });
+      return;
+    }
+    void runRetry(false);
+  }
+
+  /** Send the last user message again with its attachments, optionally rewinding first. */
+  async function runRetry(rewind: boolean) {
     const last = lastUserMessage(session?.messages ?? []);
     if (!last || !session || turnAction.current) return;
     turnAction.current = true;
     pinToLatest();
     try {
-      if (canRewind(session)) await undo();
-      await sendChat(last.content);
+      const content = editablePromptText(last.content, last.attachments);
+      let pending: File[] = [];
+      if (last.attachments?.length) {
+        // Read the files before the rewind can remove them from the guest.
+        const reloaded = await reloadAttachments(session.id, last.attachments);
+        if (reloaded.missing.length) {
+          showNotice(
+            `Couldn't reload ${reloaded.missing.join(", ")}. Check the message and attach it again.`,
+          );
+          setEditing({ messageId: last.id });
+          setText(content);
+          setFiles(reloaded.files);
+          box.current?.focus();
+          return;
+        }
+        pending = reloaded.files;
+      }
+      if (rewind) await undo();
+      await sendChat(content, false, undefined, pending);
     } finally {
       turnAction.current = false;
     }
@@ -952,7 +1168,7 @@ export function ChatPane() {
     void editLast();
   };
   actionRefs.current.retryLast = () => {
-    void retryLast();
+    retryLast();
   };
   actionRefs.current.copyText = (value) => {
     void copyText(value);
@@ -989,6 +1205,7 @@ export function ChatPane() {
           dispatch({ type: "session", session: parent });
         }
       : undefined;
+  if (mergeWorktree) actionRefs.current.mergeWorktree = mergeWorktree;
   const lastUser = lastUserMessage(messages);
   const last = messages[messages.length - 1];
   const lastAssistant = [...messages].reverse().find((m) => m.role === "assistant");
@@ -1021,21 +1238,24 @@ export function ChatPane() {
     !liveThought
       ? localModelWaitLabel(provider)
       : undefined;
+  const serverTurnStatus = !viewing && session ? state.turnStatus[session.id] : undefined;
   const workingLabel = viewing
     ? "Working…"
-    : waitingBuild
-      ? IMAGE_BUILD_WAIT_STATUS
-      : waitingGuest || waitingStartNote
-        ? "Waiting for the guest…"
-        : waitingClone
-          ? CLONE_WAIT_STATUS
-          : liveThought && thoughtTraces
-            ? "Thinking…"
-            : localWaitLabel
-              ? localWaitLabel
-              : isCanvasSession(session)
-                ? "Working on the canvas…"
-                : "Working…";
+    : serverTurnStatus
+      ? serverTurnStatus
+      : waitingBuild
+        ? IMAGE_BUILD_WAIT_STATUS
+        : waitingGuest || waitingStartNote
+          ? "Waiting for the guest…"
+          : waitingClone
+            ? CLONE_WAIT_STATUS
+            : liveThought && thoughtTraces
+              ? "Thinking…"
+              : localWaitLabel
+                ? localWaitLabel
+                : isCanvasSession(session)
+                  ? "Working on the canvas…"
+                  : "Working…";
   const thinkingSnippet = thoughtTraces
     ? liveThought || (localWaitLabel ? (localModelWaitHint(provider) ?? "") : "")
     : "";
@@ -1066,6 +1286,9 @@ export function ChatPane() {
 
   return (
     <section className="chat" id="chat-pane" tabIndex={-1}>
+      <div className="sr-only" role="status" aria-live="polite" data-testid="turn-status-live">
+        {viewing ? "" : turnStatus}
+      </div>
       {session?.playbook?.includes("LOCUS_UNITY_WORKFLOW") && state.section !== "games" ? (
         <UnityProjectPanel sessionId={session.id} />
       ) : null}
@@ -1105,7 +1328,7 @@ export function ChatPane() {
                 data-testid="retry-send"
                 onClick={() => {
                   if (text.trim() || files.length) void send();
-                  else void retryLast();
+                  else retryLast();
                 }}
               >
                 Retry send
@@ -1115,6 +1338,7 @@ export function ChatPane() {
         </div>
       )}
       {viewing ? null : <CompareBanner session={session} />}
+      {viewing ? null : <BoundReposBar session={session} />}
       {viewing ? null : <FeatureNudge session={session} />}
       {viewing ? (
         <div className="subagent-banner" data-testid="subagent-banner">
@@ -1240,10 +1464,12 @@ export function ChatPane() {
           onRetryLast={onRetryLast}
           onCopyText={onCopyText}
           onRemoveSubscription={onRemoveSubscription}
-          onContinue={() => box.current?.focus()}
-          onUndoTurn={(checkpointId) => setConfirmAction({ kind: "undo", checkpointId })}
+          onContinue={onContinue}
+          onUndoTurn={onUndoTurn}
           turnUsageText={turnUsageText}
-          onMergeWorktree={mergeWorktree}
+          onMergeWorktree={mergeWorktree ? onMergeWorktree : undefined}
+          onSwitchModel={onSwitchModel}
+          onOpenSettings={onOpenSettings}
         />
         {showJump ? (
           <button
@@ -1252,7 +1478,7 @@ export function ChatPane() {
             data-testid="jump-latest"
             onClick={() => pinToLatest()}
           >
-            Jump to latest
+            {jumpToLatestLabel(jumpNewCount)}
           </button>
         ) : null}
       </div>
@@ -1269,6 +1495,19 @@ export function ChatPane() {
       ) : (
         <div className="composer-wrap">
           {session.plan ? <PlanCard session={session} /> : null}
+          {editing ? (
+            <p className="plan-arm composer-editing" data-testid="composer-editing" role="status">
+              <span>
+                Editing your last message.
+                {canRewind(session)
+                  ? " Sending rewinds the chat and the guest disk to before it."
+                  : " Sending posts it as a new message."}
+              </span>
+              <button type="button" className="btn small ghost" onClick={cancelEdit}>
+                Cancel edit
+              </button>
+            </p>
+          ) : null}
           {planning ? (
             <p className="plan-arm" data-testid="plan-arm">
               Plan mode — describe the task. The agent will outline steps; you hit Run.
@@ -1630,6 +1869,28 @@ export function ChatPane() {
                       return;
                     }
                   }
+                  if (e.key === "Escape") {
+                    if (editing) {
+                      e.preventDefault();
+                      cancelEdit();
+                      return;
+                    }
+                    if (!turning || findOpen || stopping) return;
+                    // Stopping loses the turn's progress: ask for a second, deliberate Esc.
+                    e.preventDefault();
+                    if (escArmed) {
+                      setEscArmed(false);
+                      void stop();
+                    } else {
+                      setEscArmed(true);
+                    }
+                    return;
+                  }
+                  if (e.key === "Enter" && e.altKey && turning) {
+                    e.preventDefault();
+                    void queueFollowup();
+                    return;
+                  }
                   if (e.key === "Enter" && !e.shiftKey) {
                     e.preventDefault();
                     void send();
@@ -1808,13 +2069,20 @@ export function ChatPane() {
                     }}
                   />
                   {turning ? (
-                    <button className="btn small danger" onClick={() => void stop()}>
-                      <IconStop /> Stop
+                    <button
+                      type="button"
+                      className="btn small danger"
+                      disabled={stopping}
+                      aria-keyshortcuts="Escape Escape"
+                      title="Stop this turn (Esc twice)"
+                      onClick={() => void stop()}
+                    >
+                      <IconStop /> {stopping ? "Stopping…" : "Stop"}
                     </button>
                   ) : null}
                   {turning ? (
                     <Tooltip
-                      label="Run after this turn finishes"
+                      label="Run after this turn finishes (Alt+Enter)"
                       disabledReason={
                         !text.trim() && !files.length ? "Write a message first" : undefined
                       }
@@ -1852,27 +2120,53 @@ export function ChatPane() {
             </div>
           </div>
           {turning ? (
-            <p className="composer-steer-hint">
-              Send steers this turn. Queue waits until it finishes.
+            <p className="composer-steer-hint" role={escArmed ? "status" : undefined}>
+              {escArmed ? (
+                <strong data-testid="esc-stop-hint">Press Esc again to stop.</strong>
+              ) : (
+                "Send steers this turn. Alt+Enter queues it for after. Esc twice stops."
+              )}
             </p>
           ) : null}
         </div>
       )}
       {confirmAction ? (
         <ConfirmModal
-          title={confirmAction.kind === "clear" ? "Clear chat?" : "Rewind this turn?"}
+          title={
+            confirmAction.kind === "clear"
+              ? "Clear chat?"
+              : confirmAction.kind === "retry"
+                ? "Rewind and retry?"
+                : confirmAction.kind === "edit"
+                  ? "Rewind and send your edit?"
+                  : "Rewind this turn?"
+          }
           body={
             confirmAction.kind === "clear"
               ? CLEAR_CHAT_CONFIRM
-              : "This restores the chat and the guest disk to that checkpoint."
+              : confirmAction.kind === "retry"
+                ? "This restores the chat and the guest disk to before your last message, then sends it again."
+                : confirmAction.kind === "edit"
+                  ? "This restores the chat and the guest disk to before your last message, then sends the edited one."
+                  : "This restores the chat and the guest disk to that checkpoint."
           }
-          confirmLabel={confirmAction.kind === "clear" ? "Clear chat" : "Rewind"}
+          confirmLabel={
+            confirmAction.kind === "clear"
+              ? "Clear chat"
+              : confirmAction.kind === "retry"
+                ? "Rewind and retry"
+                : confirmAction.kind === "edit"
+                  ? "Rewind and send"
+                  : "Rewind"
+          }
           danger
           onCancel={() => setConfirmAction(null)}
           onConfirm={() => {
             const next = confirmAction;
             setConfirmAction(null);
             if (next.kind === "clear") void clearChat();
+            else if (next.kind === "retry") void runRetry(true);
+            else if (next.kind === "edit") void sendEdit(next.content, next.plan, next.files);
             else void undo(next.checkpointId);
           }}
         />

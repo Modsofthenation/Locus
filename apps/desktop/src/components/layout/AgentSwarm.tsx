@@ -1,10 +1,24 @@
-import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
-import type { AgentSession, Automation, AutomationRun, SlackReviewActive } from "@locus/shared";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
+import {
+  resolveUsageRates,
+  type AgentSession,
+  type Automation,
+  type AutomationRun,
+  type LocusConfig,
+  type SlackReviewActive,
+} from "@locus/shared";
 import {
   LANE_LABEL,
   buildSwarm,
   filterSwarm,
-  formatElapsed,
   isLive,
   readSwarmHidden,
   rosterOrder,
@@ -20,17 +34,37 @@ import {
 } from "@/lib/agentSwarm";
 import {
   FORAGER_S,
+  MARK_S,
+  RIPPLE_S,
+  SCAR_S,
   createSwarm,
   foragerPoint,
   hitFlock,
   hiveRadius,
+  linkSwarm,
   rangeOrbit,
   resizeSwarm,
   stepSwarm,
   syncSwarm,
   type SwarmFlock,
+  type SwarmRippleKind,
   type SwarmSim,
 } from "@/lib/swarmSim";
+import { collisionLinks, swarmHistory, swarmLinks, type SwarmLink } from "@/lib/swarmMetrics";
+import {
+  isStalled,
+  readAlertSettings,
+  runAlerts,
+  swarmBudget,
+  writeAlertSettings,
+  type SwarmAlert,
+  type SwarmAlertSettings,
+} from "@/lib/swarmAlerts";
+import { useClock } from "@/lib/useClock";
+import { SwarmStats, SwarmRunChips } from "./SwarmStats";
+import { Elapsed, SwarmDetailCard, SwarmQuickActions } from "./SwarmDetail";
+import { SwarmTimeline } from "./SwarmTimeline";
+import { SwarmAlertsMenu, playWaitingChime } from "./SwarmAlertsMenu";
 import { showErrorNotice, showNotice } from "@/lib/notice";
 import {
   SWARM_CLIP_MS,
@@ -341,6 +375,261 @@ function drawHiveLabel(
   ctx.restore();
 }
 
+/** A curve from the hive out to a point, bowed to one side like a forager's flight. */
+function flightPath(ctx: CanvasRenderingContext2D, x: number, y: number, side: number) {
+  const bend = 0.28 * side;
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.quadraticCurveTo(x / 2 - y * bend, y / 2 + x * bend, x, y);
+}
+
+/** Heat trails: where foragers flew lately, fading, so the busiest paths glow brightest. */
+function drawScars(ctx: CanvasRenderingContext2D, sim: SwarmSim, palette: Palette) {
+  if (!sim.scars.length) return;
+  ctx.save();
+  ctx.lineCap = "round";
+  for (const scar of sim.scars) {
+    const life = 1 - (sim.time - scar.t0) / SCAR_S;
+    if (life <= 0) continue;
+    ctx.strokeStyle = alpha(palette.lane[scar.lane], 0.16 * life * life);
+    ctx.lineWidth = 3;
+    flightPath(ctx, scar.x, scar.y, scar.side);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+/** Work passing between teammates: a bright arc with a spark travelling along it. */
+function drawLinks(
+  ctx: CanvasRenderingContext2D,
+  sim: SwarmSim,
+  palette: Palette,
+  links: SwarmLink[],
+) {
+  ctx.save();
+  ctx.font = `500 10px Outfit, system-ui, sans-serif`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  for (const link of links.slice(0, 8)) {
+    const a = sim.flocks.get(link.from);
+    const b = sim.flocks.get(link.to);
+    if (!a || !b || a.leaving || b.leaving) continue;
+    const mx = (a.cx + b.cx) / 2;
+    const my = (a.cy + b.cy) / 2;
+    // Bow away from the hive so arcs do not cross it.
+    const md = Math.hypot(mx, my) || 1;
+    const lift = Math.hypot(b.cx - a.cx, b.cy - a.cy) * 0.25;
+    const qx = mx + (mx / md) * lift;
+    const qy = my + (my / md) * lift;
+    ctx.setLineDash([4, 4]);
+    ctx.lineDashOffset = -sim.time * 18;
+    ctx.strokeStyle = alpha(palette.accent, 0.55);
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(a.cx, a.cy);
+    ctx.quadraticCurveTo(qx, qy, b.cx, b.cy);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    const s = (sim.time * 0.6) % 1;
+    const px = (1 - s) * (1 - s) * a.cx + 2 * (1 - s) * s * qx + s * s * b.cx;
+    const py = (1 - s) * (1 - s) * a.cy + 2 * (1 - s) * s * qy + s * s * b.cy;
+    glow(ctx, px, py, 7, palette.accent, 0.5);
+    ctx.fillStyle = palette.accent;
+    ctx.beginPath();
+    ctx.arc(px, py, 2.2, 0, Math.PI * 2);
+    ctx.fill();
+    // Midpoint of the curve, for the label.
+    const lx = 0.25 * a.cx + 0.5 * qx + 0.25 * b.cx;
+    const ly = 0.25 * a.cy + 0.5 * qy + 0.25 * b.cy;
+    ctx.fillStyle = alpha(palette.text, 0.7);
+    ctx.shadowColor = alpha(palette.bg, 0.9);
+    ctx.shadowBlur = 4;
+    ctx.fillText(link.kind, lx, ly - 7);
+    ctx.shadowBlur = 0;
+  }
+  ctx.restore();
+}
+
+/** Long runs grow a faint ring per ten minutes, so a runaway is visible at a glance. */
+export function ageRings(since: string, now = Date.now()): number {
+  const minutes = (now - (Date.parse(since) || now)) / 60_000;
+  return Math.max(0, Math.min(5, Math.floor(minutes / 10)));
+}
+
+function drawAgeRings(
+  ctx: CanvasRenderingContext2D,
+  flocks: SwarmFlock[],
+  palette: Palette,
+  now: number,
+) {
+  ctx.save();
+  ctx.setLineDash([1, 4]);
+  ctx.lineWidth = 1;
+  for (const flock of flocks) {
+    if (flock.leaving || !isLive(flock.run) || !flock.particles.length) continue;
+    const rings = ageRings(flock.run.since, now);
+    for (let i = 0; i < rings; i++) {
+      ctx.strokeStyle = alpha(flockColor(flock, palette), 0.32 - i * 0.04);
+      ctx.beginPath();
+      ctx.arc(flock.cx, flock.cy, flock.radius + 12 + i * 5, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
+function rippleColor(kind: SwarmRippleKind, palette: Palette): string {
+  if (kind === "test-ok" || kind === "pull") return palette.ok;
+  if (kind === "test-fail" || kind === "fail") return palette.danger;
+  if (kind === "compact") return palette.warn;
+  return palette.accent;
+}
+
+/** Test results ripple, failures flash, finished tasks and new pull requests burst. */
+function drawRipples(ctx: CanvasRenderingContext2D, sim: SwarmSim, palette: Palette) {
+  ctx.save();
+  for (const r of sim.ripples) {
+    const t = (sim.time - r.t0) / RIPPLE_S[r.kind];
+    if (t < 0 || t > 1) continue;
+    const color = rippleColor(r.kind, palette);
+    const ease = 1 - (1 - t) * (1 - t);
+    const big = r.kind === "pull" ? 2.2 : r.kind.startsWith("test") ? 1.5 : 1;
+    const reach = (18 + 42 * ease) * big;
+    ctx.strokeStyle = alpha(color, (1 - t) * 0.85);
+    ctx.lineWidth = 2 * (1 - t) + 0.5;
+    ctx.beginPath();
+    ctx.arc(r.x, r.y, reach, 0, Math.PI * 2);
+    ctx.stroke();
+    if (r.kind === "test-ok" || r.kind === "test-fail" || r.kind === "pull") {
+      ctx.beginPath();
+      ctx.arc(r.x, r.y, reach * 0.6, 0, Math.PI * 2);
+      ctx.strokeStyle = alpha(color, (1 - t) * 0.45);
+      ctx.stroke();
+    }
+    if (r.kind === "task" || r.kind === "pull") {
+      // Sparks flying out.
+      const sparks = r.kind === "pull" ? 14 : 8;
+      ctx.fillStyle = alpha(color, 1 - t);
+      for (let i = 0; i < sparks; i++) {
+        const a = (Math.PI * 2 * i) / sparks + r.t0;
+        const d = reach * (0.7 + 0.25 * Math.sin(i * 2.3));
+        ctx.beginPath();
+        ctx.arc(r.x + Math.cos(a) * d, r.y + Math.sin(a) * d, 1.8 * (1 - t) + 0.6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    if (t < 0.35) glow(ctx, r.x, r.y, reach * 0.8, color, (0.35 - t) * 0.6);
+  }
+  ctx.restore();
+}
+
+/** 0–1: how hard a run is burning tokens, for the size of its aura. */
+type DrawExtra = {
+  /** The flock whose detail card is open. */
+  pinned?: string | null;
+  /** Flocks with a budget or stall warning, by key. */
+  alerts?: Map<string, "warn" | "danger">;
+};
+const NO_EXTRA: DrawExtra = {};
+
+/** Finished runs leave a faint hex where they worked, fading over the hour. */
+function drawMarks(ctx: CanvasRenderingContext2D, sim: SwarmSim, palette: Palette) {
+  if (!sim.marks.length) return;
+  ctx.save();
+  ctx.lineWidth = 1;
+  for (const mark of sim.marks) {
+    const age = (sim.time - mark.t0) / MARK_S;
+    if (age >= 1) continue;
+    // Bright for the first minutes, then a slow fade.
+    const a =
+      (palette.dark ? 0.34 : 0.28) * (1 - age) * Math.min(1, 0.4 + (sim.time - mark.t0) / 3);
+    const color = mark.ok ? palette.ok : palette.danger;
+    hexPath(ctx, mark.x, mark.y, 7);
+    ctx.strokeStyle = alpha(color, a);
+    ctx.stroke();
+    ctx.fillStyle = alpha(color, a * 0.25);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+/** Two flocks editing the same file in the same folder: a red, jittering arc with the file. */
+function drawCollisions(ctx: CanvasRenderingContext2D, sim: SwarmSim, palette: Palette) {
+  if (!sim.collisions.length) return;
+  ctx.save();
+  ctx.font = `600 10px Outfit, system-ui, sans-serif`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  for (const hit of sim.collisions.slice(0, 6)) {
+    const a = sim.flocks.get(hit.from);
+    const b = sim.flocks.get(hit.to);
+    if (!a || !b || a.leaving || b.leaving) continue;
+    const mx = (a.cx + b.cx) / 2;
+    const my = (a.cy + b.cy) / 2;
+    const dx = b.cx - a.cx;
+    const dy = b.cy - a.cy;
+    const d = Math.hypot(dx, dy) || 1;
+    // Bow away from the hive, with a nervous wobble.
+    const md = Math.hypot(mx, my) || 1;
+    const lift = d * 0.18 + 3 * Math.sin(sim.time * 9);
+    const qx = mx + (mx / md) * lift;
+    const qy = my + (my / md) * lift;
+    const throb = 0.55 + 0.3 * Math.sin(sim.time * 5);
+    glow(ctx, mx + (mx / md) * lift * 0.5, my + (my / md) * lift * 0.5, 16, palette.danger, 0.18);
+    ctx.strokeStyle = alpha(palette.danger, throb);
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(a.cx, a.cy);
+    ctx.quadraticCurveTo(qx, qy, b.cx, b.cy);
+    ctx.stroke();
+    const lx = 0.25 * a.cx + 0.5 * qx + 0.25 * b.cx;
+    const ly = 0.25 * a.cy + 0.5 * qy + 0.25 * b.cy;
+    const name = clip(hit.path.split("/").pop() ?? hit.path, 22);
+    const label = `⚠ ${name}`;
+    const tw = ctx.measureText(label).width + 12;
+    pillPath(ctx, lx - tw / 2, ly - 8, tw, 16);
+    ctx.fillStyle = alpha(palette.panel, 0.92);
+    ctx.fill();
+    ctx.strokeStyle = alpha(palette.danger, 0.8);
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.fillStyle = palette.danger;
+    ctx.fillText(label, lx, ly + 0.5);
+  }
+  ctx.restore();
+}
+
+/** A flock over budget or gone quiet wears a pulsing ring in the warning's colour. */
+function drawAlertRings(
+  ctx: CanvasRenderingContext2D,
+  sim: SwarmSim,
+  flocks: SwarmFlock[],
+  palette: Palette,
+  alerts: Map<string, "warn" | "danger"> | undefined,
+) {
+  if (!alerts?.size) return;
+  ctx.save();
+  for (const flock of flocks) {
+    const level = alerts.get(flock.key);
+    if (!level || flock.leaving || !flock.particles.length) continue;
+    const color = level === "danger" ? palette.danger : palette.warn;
+    const beat = (sim.time * 0.8 + flock.slot) % 1;
+    ctx.strokeStyle = alpha(color, 0.7 * (1 - beat));
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(flock.cx, flock.cy, flock.radius + 6 + beat * 14, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function burnHeat(flock: SwarmFlock): number {
+  const perMin = flock.run.stats?.burnTokensPerMin ?? 0;
+  if (!isLive(flock.run) || perMin <= 0) return 0;
+  // 50k tokens a minute is a hot run.
+  return Math.min(1, perMin / 50_000);
+}
+
 function drawSwarm(
   ctx: CanvasRenderingContext2D,
   sim: SwarmSim,
@@ -350,7 +639,10 @@ function drawSwarm(
   trails: boolean,
   /** Recording: paint the page colour (video has no transparency) and a caption. */
   filming = false,
+  links: SwarmLink[] = [],
+  extra: DrawExtra = NO_EXTRA,
 ) {
+  const now = Date.now();
   const { width: w, height: h } = sim;
   ctx.save();
   ctx.clearRect(0, 0, w, h);
@@ -364,6 +656,8 @@ function drawSwarm(
   const wantsYou = flocks.some((f) => !f.leaving && f.run.phase === "needs-you");
 
   drawBackdrop(ctx, sim, palette, hive);
+  drawMarks(ctx, sim, palette);
+  drawScars(ctx, sim, palette);
 
   // Tethers: a faint thread from the hive to each flock, flowing inward.
   ctx.lineWidth = 1;
@@ -399,12 +693,25 @@ function drawSwarm(
   ctx.setLineDash([]);
   ctx.lineDashOffset = 0;
 
-  // Auras: each flock sits in a soft glow of its colour.
+  drawLinks(ctx, sim, palette, links);
+  drawCollisions(ctx, sim, palette);
+
+  // Auras: each flock sits in a soft glow of its colour, bigger and brighter as it burns tokens.
   for (const flock of flocks) {
     if (!flock.particles.length) continue;
     const isHot = flock.key === hot;
-    const strength = (palette.dark ? 0.1 : 0.06) * (isHot ? 1.8 : 1) * (flock.leaving ? 0.5 : 1);
-    glow(ctx, flock.cx, flock.cy, flock.radius * 1.7 + 8, flockColor(flock, palette), strength);
+    const heat = burnHeat(flock);
+    const strength =
+      (palette.dark ? 0.1 : 0.06) * (isHot ? 1.8 : 1) * (flock.leaving ? 0.5 : 1) * (1 + heat);
+    const throb = heat ? 1 + 0.06 * heat * Math.sin(sim.time * (3 + heat * 4)) : 1;
+    glow(
+      ctx,
+      flock.cx,
+      flock.cy,
+      (flock.radius * 1.7 + 8) * (1 + heat * 0.7) * throb,
+      flockColor(flock, palette),
+      strength,
+    );
   }
 
   drawHive(ctx, sim, palette, hive, live, wantsYou);
@@ -446,7 +753,9 @@ function drawSwarm(
   // blending keeps each flock its own colour over its aura (additive blending washes to white).
   for (const flock of flocks) {
     const body = flockColor(flock, palette);
-    const lane = flock.run.lane ? palette.lane[flock.run.lane] : body;
+    // Tinted particles keep the latest tool's colour between calls instead of flicking back to
+    // the body colour on every step.
+    const lane = flock.lane ? palette.lane[flock.lane] : body;
     const width = flock.key === hot ? 2.4 : 1.9;
     for (const p of flock.particles) {
       const color = p.homing ? palette.ok : p.tint && isLive(flock.run) ? lane : body;
@@ -482,6 +791,9 @@ function drawSwarm(
   }
   ctx.globalAlpha = 1;
 
+  drawAgeRings(ctx, flocks, palette, now);
+  drawAlertRings(ctx, sim, flocks, palette, extra.alerts);
+  drawRipples(ctx, sim, palette);
   drawHiveLabel(ctx, palette, hive, live);
 
   // Name tags: a pill above each flock with its colour, and the hover ring.
@@ -490,8 +802,15 @@ function drawSwarm(
   ctx.textAlign = "left";
   for (const flock of flocks) {
     if (flock.leaving || !flock.particles.length || flock.run.phase === "needs-you") continue;
-    const isHot = flock.key === hot;
+    const isHot = flock.key === hot || flock.key === extra.pinned;
     const color = flockColor(flock, palette);
+    if (flock.key === extra.pinned) {
+      ctx.strokeStyle = alpha(color, 0.95);
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(flock.cx, flock.cy, flock.radius + 11, 0, Math.PI * 2);
+      ctx.stroke();
+    }
     if (isHot) {
       ctx.setLineDash([3, 4]);
       ctx.lineDashOffset = -sim.time * 12;
@@ -542,9 +861,13 @@ function drawSwarm(
 function RosterRow(props: {
   row: SwarmRun;
   hot: boolean;
-  now: number;
+  pinned: boolean;
+  session?: AgentSession;
+  alerts: SwarmAlert[];
   onHover: (key: string | null) => void;
   onOpen?: (target: SwarmTarget) => void;
+  onPin: (key: string) => void;
+  onSession?: (session: AgentSession) => void;
 }) {
   const { row } = props;
   const live = isLive(row);
@@ -557,7 +880,10 @@ function RosterRow(props: {
         {row.trail.length || row.progress ? (
           <span className="swarm-roster-extras" aria-hidden="true">
             {row.trail.map((bead) => (
-              <i key={bead.id} className={`swarm-bead lane-${bead.lane}`} />
+              <i
+                key={bead.id}
+                className={`swarm-bead lane-${bead.lane}${bead.status === "failed" ? " is-failed" : ""}${bead.status === "open" ? " is-open" : ""}`}
+              />
             ))}
             {row.progress ? (
               <span className="swarm-roster-progress">
@@ -570,28 +896,38 @@ function RosterRow(props: {
             ) : null}
           </span>
         ) : null}
+        <RowChips row={row} alerts={props.alerts} />
       </span>
-      <span className="swarm-roster-time">
-        {live || row.phase === "needs-you"
-          ? formatElapsed(row.since, props.now)
-          : RANGE_NAME[row.range]}
+      <span
+        className="swarm-roster-time"
+        title={row.phase === "needs-you" ? "Time waiting on you" : undefined}
+      >
+        {row.phase === "needs-you" ? (
+          <Elapsed since={row.stats?.waitingSince ?? row.since} prefix="waiting " />
+        ) : live ? (
+          <Elapsed since={row.since} />
+        ) : (
+          RANGE_NAME[row.range]
+        )}
       </span>
     </>
   );
   const shared = {
-    className: `swarm-roster-row${props.hot ? " is-hot" : ""}`,
+    className: `swarm-roster-row${props.hot ? " is-hot" : ""}${props.pinned ? " is-pinned" : ""}${
+      props.alerts.some((a) => a.level === "danger") ? " has-alert" : ""
+    }`,
     onMouseEnter: () => props.onHover(row.key),
     onMouseLeave: () => props.onHover(null),
     onFocus: () => props.onHover(row.key),
     onBlur: () => props.onHover(null),
   };
   return (
-    <li>
+    <li className="swarm-roster-item">
       {row.target && props.onOpen ? (
         <button
           type="button"
           {...shared}
-          aria-label={swarmLabel(row, props.now)}
+          aria-label={swarmLabel(row)}
           onClick={() => props.onOpen!(row.target!)}
         >
           {content}
@@ -599,8 +935,41 @@ function RosterRow(props: {
       ) : (
         <div {...shared}>{content}</div>
       )}
+      <div className="swarm-roster-side">
+        <button
+          type="button"
+          className="swarm-roster-pin"
+          aria-pressed={props.pinned}
+          aria-label={`Details: ${row.title}`}
+          title="Show details"
+          onClick={() => props.onPin(row.key)}
+        >
+          ⓘ
+        </button>
+      </div>
+      <SwarmQuickActions
+        row={row}
+        session={props.session}
+        compact
+        alerting={props.alerts.length > 0}
+        onSession={props.onSession}
+        onOpen={props.onOpen}
+        onPin={props.onPin}
+      />
     </li>
   );
+}
+
+/** Chips that tick with a five-second clock, so the row only re-renders when its run changes. */
+function RowChips(props: { row: SwarmRun; alerts: SwarmAlert[] }) {
+  const now = useClock(5000);
+  return <SwarmRunChips row={props.row} now={now} alerts={props.alerts} />;
+}
+
+/** Recording countdown, ticking on its own. */
+function Countdown(props: { until: number }) {
+  const now = useClock(1000);
+  return <>{Math.max(0, Math.ceil((props.until - now) / 1000))}s</>;
 }
 
 function prefersReducedMotion(): boolean {
@@ -609,13 +978,21 @@ function prefersReducedMotion(): boolean {
     : false;
 }
 
+/** How long the wall display holds each run's card. */
+export const WALL_CYCLE_MS = 8000;
+
 /**
  * Home's live swarm. Locus is the hive; every run in flight is a flock around it. Agents forage
  * close, reviews further out, jobs at the edge. A flock's behaviour is its state: tight and fast
  * while it uses tools, loose while it thinks, sweeping while it reviews, swarming the hive when it
  * needs you, scattered and still when it stalls, and flying home when it is done. Each tool call
  * sends a forager to the hive and back in the colour of the work. Subagents splinter off as small
- * satellite flocks. The roster beside it says the same in words and is the keyboard path.
+ * satellite flocks. Runs sharing a folder fly side by side, and a red arc joins two editing the
+ * same file. Finished runs leave a fading mark, and the timeline below keeps the last hour.
+ *
+ * Click a flock (or Tab to the sky, arrow keys, Enter) to pin its detail card; waiting runs can
+ * be approved, answered or replied to there or in the roster, and live ones steered or stopped.
+ * The roster beside it says the same in words and is the keyboard path to each run.
  */
 export function AgentSwarm(props: {
   sessions: AgentSession[];
@@ -624,20 +1001,42 @@ export function AgentSwarm(props: {
   runs?: AutomationRun[];
   automations?: Automation[];
   onOpen?: (target: SwarmTarget) => void;
+  /** A chat changed by an action taken from the swarm (an approval or an answer). */
+  onSessionUpdate?: (session: AgentSession) => void;
   agentWord?: string;
+  /** Settings, for token prices. Without it the swarm shows tokens but no spend. */
+  config?: LocusConfig | null;
   /**
    * Shown beside a dormant hive when nothing has run yet: the first-run call to action. Without
    * it a quiet swarm still shows the resting hive, with a note in place of the roster.
    */
   idle?: ReactNode;
 }) {
-  const [now, setNow] = useState(() => Date.now());
+  // Rows are rebuilt from data on every change, and on a five-second clock for anything timed
+  // (slow calls, stalls, settling runs). Per-second labels tick on their own.
+  const now = useClock(5000);
   const [hidden, setHidden] = useState(() => readSwarmHidden());
   const [filter, setFilter] = useState<SwarmFilter>("all");
   const [hot, setHot] = useState<string | null>(null);
+  const [pinned, setPinned] = useState<string | null>(null);
   const [recording, setRecording] = useState<{ stop: () => void; until: number } | null>(null);
   /** "native": the browser's full screen; "overlay": the window, where that is refused. */
   const [full, setFull] = useState<"native" | "overlay" | null>(null);
+  /** Wall display: full screen, no controls, the detail card cycling through live runs. */
+  const [wall, setWall] = useState(false);
+  const [alertSettings, setAlertSettings] = useState(() => readAlertSettings());
+  const providers = props.config?.providers;
+  const rates = useMemo(
+    () =>
+      providers
+        ? (session: AgentSession) =>
+            resolveUsageRates(
+              providers.find((provider) => provider.id === session.providerId),
+              session.model,
+            )
+        : undefined,
+    [providers],
+  );
   const all = useMemo(
     () =>
       buildSwarm({
@@ -647,8 +1046,46 @@ export function AgentSwarm(props: {
         runs: props.runs,
         automations: props.automations,
         now,
+        rates,
       }),
-    [props.sessions, props.waitingIds, props.slackActive, props.runs, props.automations, now],
+    [
+      props.sessions,
+      props.waitingIds,
+      props.slackActive,
+      props.runs,
+      props.automations,
+      now,
+      rates,
+    ],
+  );
+  const links = useMemo(() => swarmLinks(props.sessions, all, now), [props.sessions, all, now]);
+  const sessionsById = useMemo(
+    () => new Map(props.sessions.map((session) => [session.id, session])),
+    [props.sessions],
+  );
+  const sessionOf = (row: SwarmRun) =>
+    row.target?.type === "session" ? sessionsById.get(row.target.id) : undefined;
+  const alertsByKey = useMemo(() => {
+    const out = new Map<string, SwarmAlert[]>();
+    for (const row of all) {
+      const list = runAlerts(row, alertSettings, now);
+      if (list.length) out.set(row.key, list);
+    }
+    return out;
+  }, [all, alertSettings, now]);
+  const budget = swarmBudget(all, alertSettings);
+  const stalled = all.filter((row) => isStalled(row, alertSettings, now)).length;
+  const activeAlerts = alertsByKey.size + (budget?.near ? 1 : 0);
+  const history = useMemo(
+    () =>
+      swarmHistory({
+        sessions: props.sessions,
+        runs: props.runs,
+        automations: props.automations,
+        now,
+        rates,
+      }),
+    [props.sessions, props.runs, props.automations, now, rates],
   );
   const hasRows = all.length > 0;
   // Nothing in flight: the hive rests with a few idle bees, but the swarm stays on Home.
@@ -656,11 +1093,6 @@ export function AgentSwarm(props: {
   const firstRun = dormant && Boolean(props.idle);
   // The first-run call to action never hides with the swarm.
   const collapsed = hidden && !firstRun;
-  useEffect(() => {
-    if (!hasRows) return;
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [hasRows]);
 
   const ranges = new Set(all.map((row) => row.range));
   const shownFilter =
@@ -668,9 +1100,36 @@ export function AgentSwarm(props: {
       ? "all"
       : filter;
   const rows = filterSwarm(all, shownFilter);
+  const ordered = useMemo(() => rosterOrder(rows), [rows]);
+  const collisions = useMemo(() => collisionLinks(rows), [rows]);
   const simRows = dormant ? DORMANT_ROWS : rows;
   const needsYou = all.filter((row) => row.phase === "needs-you").length;
   const live = all.filter(isLive).length - needsYou;
+  const alertLevels = useMemo(() => {
+    const out = new Map<string, "warn" | "danger">();
+    for (const [key, list] of alertsByKey) out.set(key, list[0]!.level);
+    return out;
+  }, [alertsByKey]);
+
+  // The wall display cycles its card through what is in flight, waiting runs first.
+  const wallTick = useClock(WALL_CYCLE_MS, wall);
+  const wallRows = ordered.filter((row) => isLive(row) || row.phase === "needs-you");
+  const wallRow =
+    wall && wallRows.length
+      ? wallRows[Math.floor(wallTick / WALL_CYCLE_MS) % wallRows.length]
+      : undefined;
+  const pinnedRow = wall ? wallRow : rows.find((row) => row.key === pinned);
+  // A pinned run that left the swarm closes its card.
+  useEffect(() => {
+    if (pinned && !all.some((row) => row.key === pinned)) setPinned(null);
+  }, [all, pinned]);
+
+  // Chime when another run starts waiting on you.
+  const waitedRef = useRef(needsYou);
+  useEffect(() => {
+    if (needsYou > waitedRef.current && alertSettings.sound) playWaitingChime();
+    waitedRef.current = needsYou;
+  }, [needsYou, alertSettings.sound]);
 
   const sectionRef = useRef<HTMLElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -679,14 +1138,25 @@ export function AgentSwarm(props: {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const probeRef = useRef<HTMLSpanElement>(null);
   const simRef = useRef<SwarmSim | null>(null);
-  const drawRef = useRef({ hot, live, rows: simRows, clip: false });
-  drawRef.current = { hot, live, rows: simRows, clip: Boolean(recording) };
+  const extra: DrawExtra = { pinned: pinnedRow?.key ?? null, alerts: alertLevels };
+  const drawRef = useRef({ hot, live, rows: simRows, clip: false, links, collisions, extra });
+  drawRef.current = {
+    hot,
+    live,
+    rows: simRows,
+    clip: Boolean(recording),
+    links,
+    collisions,
+    extra,
+  };
 
   // Keep the flocks in step with the runs.
   useEffect(() => {
     const sim = simRef.current;
-    if (sim) syncSwarm(sim, simRows);
-  }, [simRows]);
+    if (!sim) return;
+    syncSwarm(sim, simRows);
+    linkSwarm(sim, links, collisions);
+  }, [simRows, links, collisions]);
 
   // Canvas lifecycle: size, palette, and the animation loop.
   useEffect(() => {
@@ -715,6 +1185,7 @@ export function AgentSwarm(props: {
       if (!simRef.current) {
         simRef.current = createSwarm(w, h);
         syncSwarm(simRef.current, drawRef.current.rows, true);
+        linkSwarm(simRef.current, drawRef.current.links, drawRef.current.collisions);
         // Let the flocks settle into shape before the first frame.
         for (let i = 0; i < 90; i++) stepSwarm(simRef.current, 1 / 30);
       } else resizeSwarm(simRef.current, w, h);
@@ -730,9 +1201,11 @@ export function AgentSwarm(props: {
         drawRef.current.live,
         trails,
         drawRef.current.clip,
+        simRef.current.links,
+        drawRef.current.extra,
       );
-    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(() => fit()) : null;
-    observer?.observe(wrap);
+    const resizer = typeof ResizeObserver === "function" ? new ResizeObserver(() => fit()) : null;
+    resizer?.observe(wrap);
 
     if (reduced) {
       // Still frames: settle, draw, and redraw now and then as runs change.
@@ -743,13 +1216,16 @@ export function AgentSwarm(props: {
         paint(false);
       }, 1000);
       return () => {
-        observer?.disconnect();
+        resizer?.disconnect();
         window.clearInterval(timer);
         simRef.current = null;
       };
     }
 
+    // Animate only while the sky is on screen: scrolled away (or a hidden tab), the loop stops
+    // and the flocks hold still until it is back.
     let frame = 0;
+    let running = false;
     let last = performance.now();
     let sincePalette = 0;
     const tick = (at: number) => {
@@ -765,10 +1241,33 @@ export function AgentSwarm(props: {
       paint(true);
       frame = requestAnimationFrame(tick);
     };
-    frame = requestAnimationFrame(tick);
-    return () => {
+    const start = () => {
+      if (running) return;
+      running = true;
+      last = performance.now();
+      frame = requestAnimationFrame(tick);
+    };
+    const stop = () => {
+      running = false;
       cancelAnimationFrame(frame);
-      observer?.disconnect();
+    };
+    let onScreen = true;
+    const sync = () => (onScreen && !document.hidden ? start() : stop());
+    const viewer =
+      typeof IntersectionObserver === "function"
+        ? new IntersectionObserver((entries) => {
+            onScreen = entries.some((entry) => entry.isIntersecting);
+            sync();
+          })
+        : null;
+    viewer?.observe(wrap);
+    document.addEventListener("visibilitychange", sync);
+    start();
+    return () => {
+      stop();
+      resizer?.disconnect();
+      viewer?.disconnect();
+      document.removeEventListener("visibilitychange", sync);
       // A re-show starts a fresh sky.
       simRef.current = null;
     };
@@ -787,9 +1286,7 @@ export function AgentSwarm(props: {
       showErrorNotice(err, "Could not record the swarm");
       return;
     }
-    const started = Date.now();
-    setNow(started);
-    setRecording({ stop: clip.stop, until: started + SWARM_CLIP_MS });
+    setRecording({ stop: clip.stop, until: Date.now() + SWARM_CLIP_MS });
     void clip.done
       .then((blob) => {
         if (!blob.size) throw new Error("The clip came out empty");
@@ -810,18 +1307,63 @@ export function AgentSwarm(props: {
       event.clientY - rect.top - sim.height / 2,
     );
   };
+  const togglePin = (key: string) => setPinned((value) => (value === key ? null : key));
+
+  /** Arrow keys walk the flocks in roster order, Enter pins one, Esc lets go. */
+  const onSkyKey = (event: KeyboardEvent<HTMLCanvasElement>) => {
+    if (dormant || !ordered.length) return;
+    const index = ordered.findIndex((row) => row.key === hot);
+    const go = (next: number) => {
+      event.preventDefault();
+      setHot(ordered[(next + ordered.length) % ordered.length]!.key);
+    };
+    switch (event.key) {
+      case "ArrowRight":
+      case "ArrowDown":
+        return go(index < 0 ? 0 : index + 1);
+      case "ArrowLeft":
+      case "ArrowUp":
+        return go(index < 0 ? ordered.length - 1 : index - 1);
+      case "Home":
+        return go(0);
+      case "End":
+        return go(ordered.length - 1);
+      case "Enter":
+      case " ":
+        if (hot) {
+          event.preventDefault();
+          togglePin(hot);
+        }
+        return;
+      case "Escape":
+        if (pinned || hot) {
+          event.preventDefault();
+          event.stopPropagation();
+          if (pinned) setPinned(null);
+          else setHot(null);
+        }
+        return;
+    }
+  };
+
   // Leaving full screen by Esc or the browser's own controls.
   useEffect(() => {
     if (!full) return;
     if (full === "native") {
       const sync = () => {
-        if (document.fullscreenElement !== sectionRef.current) setFull(null);
+        if (document.fullscreenElement !== sectionRef.current) {
+          setFull(null);
+          setWall(false);
+        }
       };
       document.addEventListener("fullscreenchange", sync);
       return () => document.removeEventListener("fullscreenchange", sync);
     }
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setFull(null);
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape" && !event.defaultPrevented) {
+        setFull(null);
+        setWall(false);
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -836,17 +1378,26 @@ export function AgentSwarm(props: {
     [],
   );
 
-  const toggleFull = () => {
+  const enterFull = () => {
     const section = sectionRef.current;
-    if (full) {
-      if (document.fullscreenElement) void document.exitFullscreen?.().catch(() => undefined);
-      setFull(null);
-      return;
-    }
     if (section && typeof section.requestFullscreen === "function") {
       setFull("native");
       section.requestFullscreen().catch(() => setFull("overlay"));
     } else setFull("overlay");
+  };
+  const exitFull = () => {
+    if (document.fullscreenElement) void document.exitFullscreen?.().catch(() => undefined);
+    setFull(null);
+    setWall(false);
+  };
+  const toggleFull = () => (full ? exitFull() : enterFull());
+  const toggleWall = () => {
+    if (wall) {
+      exitFull();
+      return;
+    }
+    setWall(true);
+    if (!full) enterFull();
   };
 
   const toggleHidden = () => {
@@ -855,6 +1406,10 @@ export function AgentSwarm(props: {
       return !value;
     });
   };
+  const changeAlerts = (next: SwarmAlertSettings) => {
+    setAlertSettings(next);
+    writeAlertSettings(next);
+  };
   const count = [
     live ? `${live} live` : "",
     needsYou ? `${needsYou} need${needsYou === 1 ? "s" : ""} you` : "",
@@ -862,11 +1417,12 @@ export function AgentSwarm(props: {
     .filter(Boolean)
     .join(" · ");
   const hotRow = rows.find((row) => row.key === hot);
+  const showWall = wall && fullRef.current;
 
   return (
     <section
       ref={sectionRef}
-      className={`dash-panel agent-swarm${collapsed ? " is-collapsed" : ""}${dormant ? " is-dormant" : ""}${needsYou ? " has-waiting" : ""}${fullRef.current ? " is-full" : ""}`}
+      className={`dash-panel agent-swarm${collapsed ? " is-collapsed" : ""}${dormant ? " is-dormant" : ""}${needsYou ? " has-waiting" : ""}${fullRef.current ? " is-full" : ""}${showWall ? " is-wall" : ""}`}
       data-testid="dash-swarm"
       id="dash-swarm"
       aria-labelledby="dash-swarm-title"
@@ -877,7 +1433,7 @@ export function AgentSwarm(props: {
           {count ? <span className="dash-panel-count">{count}</span> : null}
         </h3>
         <div className="swarm-head-actions">
-          {!collapsed && ranges.size > 1 ? (
+          {!collapsed && !showWall && ranges.size > 1 ? (
             <div className="swarm-filters" role="group" aria-label="Show in the swarm">
               {FILTERS.filter((f) => f.id === "all" || ranges.has(f.range!)).map((f) => (
                 <button
@@ -892,7 +1448,14 @@ export function AgentSwarm(props: {
               ))}
             </div>
           ) : null}
-          {!dormant && !collapsed && canRecordCanvas(canvasRef.current) ? (
+          {!collapsed && !showWall && !firstRun ? (
+            <SwarmAlertsMenu
+              settings={alertSettings}
+              onChange={changeAlerts}
+              active={activeAlerts}
+            />
+          ) : null}
+          {!dormant && !collapsed && !showWall && canRecordCanvas(canvasRef.current) ? (
             <button
               type="button"
               className={`btn small${recording ? " primary" : " ghost"}`}
@@ -900,12 +1463,32 @@ export function AgentSwarm(props: {
               title="Save a 15 second clip of the swarm to share"
               onClick={() => (recording ? recording.stop() : record())}
             >
-              {recording
-                ? `Stop · ${Math.max(0, Math.ceil((recording.until - now) / 1000))}s`
-                : "Record 15s"}
+              {recording ? (
+                <>
+                  Stop · <Countdown until={recording.until} />
+                </>
+              ) : (
+                "Record 15s"
+              )}
             </button>
           ) : null}
-          {collapsed ? null : (
+          {collapsed || dormant ? null : (
+            <button
+              type="button"
+              className="btn small ghost"
+              data-testid="swarm-wall"
+              aria-pressed={showWall}
+              title={
+                showWall
+                  ? "Leave the wall display (Esc)"
+                  : "Full screen with large type and no controls, cycling through the runs in flight. For a second screen."
+              }
+              onClick={toggleWall}
+            >
+              {showWall ? "Exit wall display" : "Wall display"}
+            </button>
+          )}
+          {collapsed || showWall ? null : (
             <button
               type="button"
               className="btn small ghost"
@@ -930,14 +1513,32 @@ export function AgentSwarm(props: {
           )}
         </div>
       </header>
+      {fullRef.current && needsYou ? (
+        <p className="swarm-banner" role="status" data-testid="swarm-banner">
+          {needsYou === 1 ? "1 run needs you" : `${needsYou} runs need you`}
+        </p>
+      ) : null}
+      {collapsed ? null : (
+        <SwarmStats
+          rows={all}
+          sessions={props.sessions}
+          runs={props.runs}
+          now={now}
+          dormant={dormant}
+          budget={budget}
+          stalled={stalled}
+        />
+      )}
       {collapsed ? null : (
         <div className="swarm-layout" id="dash-swarm-body">
           <div className="swarm-stage">
             <div className="swarm-sky" ref={wrapRef}>
               <canvas
                 ref={canvasRef}
-                className={hotRow?.target ? "is-pointing" : undefined}
-                role="img"
+                className={hotRow ? "is-pointing" : undefined}
+                role="application"
+                aria-roledescription="swarm"
+                tabIndex={dormant ? -1 : 0}
                 aria-label={
                   firstRun
                     ? "The Locus hive, waiting for its first run."
@@ -945,11 +1546,18 @@ export function AgentSwarm(props: {
                       ? "The Locus hive, resting. Nothing is running right now."
                       : `Live swarm: ${live} ${props.agentWord ?? "agents"} and runs working around the Locus hive${
                           needsYou ? `, ${needsYou} waiting for you` : ""
-                        }. The list beside it describes each one.`
+                        }. Arrow keys move between them, Enter shows details. The list beside it describes each one.`
                 }
+                onKeyDown={onSkyKey}
+                onBlur={() => setHot(null)}
                 onPointerMove={(event) => setHot(pointAt(event)?.key ?? null)}
                 onPointerLeave={() => setHot(null)}
                 onClick={(event) => {
+                  const flock = pointAt(event);
+                  if (flock && flock.run.title) togglePin(flock.key);
+                  else setPinned(null);
+                }}
+                onDoubleClick={(event) => {
                   const target = pointAt(event)?.run.target;
                   if (target) props.onOpen?.(target);
                 }}
@@ -958,9 +1566,20 @@ export function AgentSwarm(props: {
               {hotRow ? (
                 <p className="swarm-tip" role="status">
                   <strong>{hotRow.title}</strong> · {swarmStatusLine(hotRow)}
+                  {alertsByKey.get(hotRow.key)?.[0]
+                    ? ` · ${alertsByKey.get(hotRow.key)![0]!.text}`
+                    : ""}
                 </p>
               ) : null}
             </div>
+            {showWall ? null : (
+              <SwarmTimeline
+                entries={history}
+                sessions={props.sessions}
+                now={now}
+                onOpen={props.onOpen}
+              />
+            )}
             <ul className="swarm-legend" aria-label="Forager colours">
               {LANES.map((lane) => (
                 <li key={lane}>
@@ -979,18 +1598,38 @@ export function AgentSwarm(props: {
               <p>Nothing in flight. Agents, reviews and jobs show up here as soon as they start.</p>
             </div>
           ) : (
-            <ol className="swarm-roster" aria-label="Runs in the swarm">
-              {rosterOrder(rows).map((row) => (
-                <RosterRow
-                  key={row.key}
-                  row={row}
-                  hot={hot === row.key}
-                  now={now}
-                  onHover={setHot}
+            <div className="swarm-side">
+              {pinnedRow ? (
+                <SwarmDetailCard
+                  key={pinnedRow.key}
+                  row={pinnedRow}
+                  session={sessionOf(pinnedRow)}
+                  alerts={alertsByKey.get(pinnedRow.key) ?? []}
+                  passive={showWall}
+                  onClose={() => setPinned(null)}
                   onOpen={props.onOpen}
+                  onSession={props.onSessionUpdate}
                 />
-              ))}
-            </ol>
+              ) : null}
+              {showWall ? null : (
+                <ol className="swarm-roster" aria-label="Runs in the swarm">
+                  {ordered.map((row) => (
+                    <RosterRow
+                      key={row.key}
+                      row={row}
+                      hot={hot === row.key}
+                      pinned={pinned === row.key}
+                      session={sessionOf(row)}
+                      alerts={alertsByKey.get(row.key) ?? []}
+                      onHover={setHot}
+                      onOpen={props.onOpen}
+                      onPin={togglePin}
+                      onSession={props.onSessionUpdate}
+                    />
+                  ))}
+                </ol>
+              )}
+            </div>
           )}
         </div>
       )}

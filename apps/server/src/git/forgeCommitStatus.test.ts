@@ -113,14 +113,12 @@ describe("setCommitStatus", () => {
     });
   });
 
-  it("throws on a refusal and on forges without statuses", async () => {
+  it("throws on a refusal", async () => {
     const { forge } = client(403, '{"message":"Resource not accessible by integration"}');
     await expect(
       forge.setCommitStatus(account("github", "https://api.github.com"), "acme", "api", input),
     ).rejects.toThrow();
     const azure = account("azuredevops", "https://dev.azure.com/acme");
-    await expect(forge.setCommitStatus(azure, "acme", "api", input)).rejects.toThrow(
-      /not supported/,
-    );
+    await expect(forge.setCommitStatus(azure, "acme/web", "api", input)).rejects.toThrow();
   });
 });

@@ -329,7 +329,7 @@ export async function fetchGithubCheckLog(
 // ---------------------------------------------------------------------------------------------
 // GitLab
 
-function gitlabJobStatus(status?: string): PullCheck["status"] {
+export function gitlabJobStatus(status?: string): PullCheck["status"] {
   switch (status) {
     case "success":
       return "success";

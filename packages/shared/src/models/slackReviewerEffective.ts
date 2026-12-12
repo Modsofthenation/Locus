@@ -25,6 +25,11 @@ import {
   type SlackReviewerPathPrompt,
 } from "./slackReviewer.js";
 import { normalizeRepoReviewPrompt } from "./reviewPrompt.js";
+import {
+  narrowSlackLicensePolicy,
+  parseSlackRepoLicensePolicy,
+  type SlackRepoLicensePolicy,
+} from "./slackReviewLicenses.js";
 
 const RANK: Record<SlackReviewSeverity, number> = { blocker: 0, major: 1, minor: 2, nit: 3 };
 
@@ -141,6 +146,7 @@ const REPO_CONFIG_KEYS = new Set([
   "skipCategories",
   "guidelineFiles",
   "prompt",
+  "dependencyLicenses",
 ]);
 
 /** The parts of `.locus/review.yml` a review uses. Everything in it came from the repo: untrusted. */
@@ -154,6 +160,8 @@ export interface SlackRepoReviewConfig {
   skipCategories: SlackReviewCategory[];
   guidelineFiles: string[];
   prompt?: string;
+  /** `dependencyLicenses: { deny, allow }`: narrows the licence policy. */
+  dependencyLicenses?: SlackRepoLicensePolicy;
   /** Keys present that the file may not set (`model`, `forgeMode`, …) or that don't exist. */
   ignoredKeys: string[];
 }
@@ -199,6 +207,7 @@ export function parseSlackRepoReviewConfig(
   const severity =
     typeof value.minSeverity === "string" ? value.minSeverity.trim().toLowerCase() : "";
   const prompt = typeof value.prompt === "string" ? value.prompt.trim() : "";
+  const licenses = parseSlackRepoLicensePolicy(value.dependencyLicenses);
   return {
     config: {
       path,
@@ -210,7 +219,13 @@ export function parseSlackRepoReviewConfig(
       skipCategories: parseSlackReviewCategories(list("skipCategories")),
       guidelineFiles: parseSlackGuidelineFiles(list("guidelineFiles")),
       ...(prompt ? { prompt: prompt.slice(0, SLACK_REPO_REVIEW_PROMPT_MAX) } : {}),
-      ignoredKeys: Object.keys(value).filter((key) => !REPO_CONFIG_KEYS.has(key)),
+      ...(licenses && (licenses.deny.length || licenses.allow.length)
+        ? { dependencyLicenses: licenses }
+        : {}),
+      ignoredKeys: [
+        ...Object.keys(value).filter((key) => !REPO_CONFIG_KEYS.has(key)),
+        ...(licenses?.ignoredKeys ?? []),
+      ],
     },
   };
 }
@@ -626,6 +641,14 @@ export function resolveEffectiveSlackReviewer(
         ...new Set([...config.guidelineFiles, ...reviewer.guidelineFiles]),
       ];
       changed.push(`guidelines ${config.guidelineFiles.join(", ")}`);
+    }
+    if (config.dependencyLicenses && reviewer.dependencyLicenses) {
+      const narrowed = narrowSlackLicensePolicy(
+        reviewer.dependencyLicenses,
+        config.dependencyLicenses,
+      );
+      reviewer.dependencyLicenses = narrowed.policy;
+      changed.push(...narrowed.changed);
     }
     const paths = (input.files ?? []).map((row) => row.path);
     const matchedRepoRows = slackReviewPathPrompts(

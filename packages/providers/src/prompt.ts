@@ -83,6 +83,11 @@ export interface SystemPromptInput {
   autonomy?: AutonomyTier;
   defaultSubagent?: SubagentKind;
   linkedAssets?: string;
+  /**
+   * The request carries native tool schemas (with descriptions), so the system text only names
+   * the tools instead of repeating every description.
+   */
+  nativeToolSchemas?: boolean;
 }
 
 export interface SystemPromptParts {
@@ -106,7 +111,9 @@ export function buildSystemPromptParts(input: SystemPromptInput): SystemPromptPa
   const os = guestLabel(input.os);
   const catalog = input.tools.filter((tool) => !tool.name.startsWith("mcp_"));
   const mcpTools = input.tools.filter((tool) => tool.name.startsWith("mcp_"));
-  const catalogText = catalog.map((t) => `- ${t.name}: ${t.description}`).join("\n");
+  const catalogText = input.nativeToolSchemas
+    ? catalog.map((t) => t.name).join(", ")
+    : catalog.map((t) => `- ${t.name}: ${t.description}`).join("\n");
   const mcpText = mcpTools.map((t) => `- ${t.name}: ${t.description}`).join("\n");
   const guestReady = isGuestReady(input.vmStatus);
   const machine = machineLabel(runtime, { agentRuntime: input.runtime });

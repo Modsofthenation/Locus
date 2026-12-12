@@ -72,6 +72,7 @@ export const CODEX_REVIEW_MCP_TOOLS = [
   "git_pr_comment",
   "git_pr_review",
   "git_pr_checks",
+  "git_pr_comments",
   "git_ci_logs",
 ] as const;
 

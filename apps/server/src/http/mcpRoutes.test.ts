@@ -141,6 +141,85 @@ describe("session MCP manage_skill", () => {
   });
 });
 
+describe("session MCP forge PR tools", () => {
+  function prApp() {
+    const store = {
+      loadConfig: async () => ({ integrations: [] }),
+    } as unknown as JsonStore;
+    const forgeCalls: string[] = [];
+    const sessions = {
+      // A coding session (no review kind), as when a CLI agent works on PR feedback.
+      get: async (id: string) => ({ id, runtime: "host", messages: [] }),
+      cliGitTools: () => [
+        { name: "git_push", description: "push", inputSchema: { type: "object" } },
+        { name: "git_ci_logs", description: "ci", inputSchema: { type: "object" } },
+      ],
+      cliSkillTools: () => [],
+      executeCliGitTool: async () => ({ ok: true, output: "git" }),
+      executeTool: async (_id: string, req: { name: string }) => {
+        forgeCalls.push(req.name);
+        return { ok: true, output: `ran ${req.name}` };
+      },
+    } as unknown as SessionService;
+    const app = new Hono();
+    registerMcpRoutes(app, { store, sessions, brain: undefined as never });
+    const post = async (body: unknown) =>
+      (await (
+        await app.request("/mcp/sessions/s1", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body),
+        })
+      ).json()) as {
+        result: { tools?: Array<{ name: string }>; content?: Array<{ text: string }> };
+      };
+    return { post, forgeCalls };
+  }
+
+  it("lists the PR tools for a coding session without duplicate names", async () => {
+    const { post } = prApp();
+    const list = await post({ jsonrpc: "2.0", id: 1, method: "tools/list" });
+    const names = list.result.tools!.map((tool) => tool.name);
+    expect(names).toEqual(
+      expect.arrayContaining([
+        "git_pr_get",
+        "git_pr_comments",
+        "git_pr_comment",
+        "git_pr_checks",
+        "git_issue_get",
+      ]),
+    );
+    expect(names).not.toContain("git_pr_review");
+    expect(new Set(names).size).toBe(names.length);
+  });
+
+  it("refuses git_pr_review outside review sessions", async () => {
+    const { post, forgeCalls } = prApp();
+    const call = await post({
+      jsonrpc: "2.0",
+      id: 3,
+      method: "tools/call",
+      params: { name: "git_pr_review", arguments: { event: "APPROVE" } },
+    });
+    expect(call.result.content![0]!.text).toMatch(/only available on review sessions/);
+    expect(forgeCalls).toEqual([]);
+  });
+
+  it("runs PR comment tools for a coding session instead of refusing them", async () => {
+    const { post, forgeCalls } = prApp();
+    for (const name of ["git_pr_comments", "git_pr_comment"]) {
+      const call = await post({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: { name, arguments: { pull_number: 11239 } },
+      });
+      expect(call.result.content![0]!.text).toContain(`ran ${name}`);
+    }
+    expect(forgeCalls).toEqual(["git_pr_comments", "git_pr_comment"]);
+  });
+});
+
 describe("worker CLI MCP relay", () => {
   function deps() {
     const store = {

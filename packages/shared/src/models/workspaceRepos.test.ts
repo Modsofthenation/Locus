@@ -18,6 +18,8 @@ import {
   sanitizeCloneDirName,
   sessionRepoCheckouts,
   isGitPathToolName,
+  isRepoBoundNote,
+  repoBoundNote,
 } from "./workspaceRepos.js";
 
 const repos: LinkedRepo[] = [
@@ -264,5 +266,22 @@ describe("gitWorkspaceDests", () => {
     expect(matchGitDest("lib/src/a.ts", gitWorkspaceDests(session))?.dest).toBe("lib");
     expect(relInGitDest("lib/src/a.ts", "lib")).toBe("src/a.ts");
     expect(relInGitDest("src/a.ts", "lib")).toBe("src/a.ts");
+  });
+});
+
+describe("repoBoundNote", () => {
+  it("names the repo, its role, where it landed, and how it was bound", () => {
+    const extra = repoBoundNote(
+      { url: "https://github.com/acme/lib.git", dest: "/workspace/lib" },
+      { primary: false, source: "clone" },
+    );
+    expect(extra).toBe(
+      "Repo bound: acme/lib as an extra repo at /workspace/lib (the agent cloned it).",
+    );
+    expect(isRepoBoundNote(extra)).toBe(true);
+    expect(
+      repoBoundNote({ url: "https://github.com/acme/app" }, { primary: true, source: "thread" }),
+    ).toBe("Repo bound: acme/app as the session's repo (the thread named it).");
+    expect(isRepoBoundNote("Cloned acme/app")).toBe(false);
   });
 });

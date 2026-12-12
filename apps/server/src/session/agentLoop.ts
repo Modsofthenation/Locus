@@ -2,8 +2,17 @@
  * The model-driven agent turn loop: prompt assembly, streaming, tool rounds, and the post-turn follow-ups that close a turn.
  */
 import { randomUUID } from "node:crypto";
-import type { ComputerUseToolName, TaskItem, ToolCall } from "@locus/shared";
+import type {
+  AgentSession,
+  AiProvider,
+  ComputerUseToolName,
+  LocusConfig,
+  TraceEvent,
+  TaskItem,
+  ToolCall,
+} from "@locus/shared";
 import {
+  usageSince,
   isCanvasSession,
   isCodingLoopSession,
   isDesignSession,
@@ -15,6 +24,7 @@ import {
   isGuestReady,
   isMutatingBrowserTool,
   turnUserPrompt,
+  spawnAgentRunsInParallel,
   isCursorProvider,
   isCursorCliProvider,
   isClaudeCodeProvider,
@@ -49,6 +59,11 @@ import {
   isMcpToolName,
   isMcpMetaToolName,
   isAskUserToolName,
+  isRequestIntegrationToolName,
+  parseIntegrationSetupArgs,
+  integrationKindConnected,
+  integrationSetupOutcome,
+  INTEGRATION_KINDS,
   planFromAssistant,
   planFromTurnTasks,
   planFromCursorToolCalls,
@@ -144,7 +159,7 @@ import {
   sessionOffersRemember,
   sessionOffersBrain,
   taskListFromPlan,
-  toolCallsRunInParallel,
+  isParallelSafeToolCall,
   sessionAutonomy,
   resolveSpendCapUsd,
   isPublishTool,
@@ -177,6 +192,7 @@ import {
   offlineProviderFetch,
 } from "../projects/offlineProject.js";
 import { now, type SessionInternals } from "./sessionInternals.js";
+import { providerRetryNote, showTurnStatus } from "./turnUsage.js";
 
 export async function runAgentLoop(
   svc: SessionInternals,
@@ -211,6 +227,56 @@ export async function runAgentLoop(
   try {
     const bootConfig = await svc.store.loadConfig();
     const session0 = await svc.require(sessionId);
+    // The spend cap is per turn, but session.usage and compute time run for the whole session.
+    const usageAtStart = session0.usage;
+    const computeUsdAtStart = workerComputeUsd(
+      session0,
+      (bootConfig.workers ?? []).find((row) => row.id === session0.backendId),
+    );
+    /** This turn's spend, time and rounds against its caps (model and CLI rounds alike). */
+    const turnBudgetVerdict = (
+      session: AgentSession,
+      config: LocusConfig,
+      provider: AiProvider | undefined,
+      round: number,
+    ) =>
+      checkBudget(
+        taskSpendNow({
+          startedAtMs,
+          round: round + 1,
+          usage: usageSince(session.usage, usageAtStart),
+          rates: resolveUsageRates(provider, session.model),
+          subagents: svc.turnSubagents.get(sessionId) ?? 0,
+          computeUsd: Math.max(
+            0,
+            workerComputeUsd(
+              session,
+              (config.workers ?? []).find((row) => row.id === session.backendId),
+            ) - computeUsdAtStart,
+          ),
+        }),
+        {
+          maxUsd: resolveSpendCapUsd(
+            sessionAutonomy(session.autonomy, config.advanced.autonomy),
+            session.maxUsd,
+            config.advanced.maxUsdPerTurn,
+          ),
+          maxMs: session.maxMs ?? config.advanced.maxMsPerTurn,
+          maxRounds: agentRoundLimit(config.advanced.maxAgentRounds),
+        },
+      );
+    /** Stop a CLI agent's nudge rounds on the same caps the model loop uses. */
+    const cliBudgetStop = async (round: number): Promise<boolean> => {
+      const session = await svc.require(sessionId);
+      const config = await svc.store.loadConfig();
+      const provider = config.providers.find((p) => p.id === session.providerId);
+      const verdict = turnBudgetVerdict(session, config, provider, round);
+      if (!verdict.ok) {
+        await svc.reportBudgetStop(sessionId, turnId, round, session, verdict.message);
+        return true;
+      }
+      return svc.stopForDailyBudget(sessionId, turnId, round);
+    };
     let verifyOptsPromise: Promise<{ verifyCommands: string[] }> | undefined;
     const verifyOpts = () => (verifyOptsPromise ??= svc.codingVerifyOptions(session0));
     const taskListAtPlanStart = (session0.taskList ?? []).map((row) => ({ ...row }));
@@ -289,6 +355,7 @@ export async function runAgentLoop(
               : genericCli
                 ? "generic"
                 : "codex",
+        budgetStop: cliBudgetStop,
       });
       if (!stop()) {
         await svc.finishPlanTurnIfNeeded(sessionId, lastReplyId, planTurn, taskListAtPlanStart);
@@ -329,6 +396,8 @@ export async function runAgentLoop(
     const MAX_ROUNDS = agentRoundLimit(opened.advanced.maxAgentRounds);
     const mentionFocus = fileMentions(userText)[0];
     const repoFocus = mentionFocus || focusPath;
+    let turnMemories: ReturnType<typeof svc.sessionMemoryPrompt> | undefined;
+    let turnRepoMap: ReturnType<typeof svc.repoMapPrefix> | undefined;
     let advertisedPromptTools: Array<{ name: string; description: string }> | undefined;
     let advertisedExtraTools: ExtraToolDef[] | undefined;
     for (let round = 0; MAX_ROUNDS == null || round < MAX_ROUNDS; round++) {
@@ -377,27 +446,23 @@ export async function runAgentLoop(
         config,
         svc.policyFor(session, config),
       );
-      const tier = sessionAutonomy(session.autonomy, config.advanced.autonomy);
-      const cap = resolveSpendCapUsd(tier, session.maxUsd, config.advanced.maxUsdPerTurn);
       const timeCap = session.maxMs ?? config.advanced.maxMsPerTurn;
-      const spend = taskSpendNow({
-        startedAtMs,
-        round: round + 1,
-        usage: session.usage,
-        rates: resolveUsageRates(provider, session.model),
-        subagents: svc.turnSubagents.get(sessionId) ?? 0,
-        computeUsd: workerComputeUsd(
-          session,
-          (config.workers ?? []).find((row) => row.id === session.backendId),
-        ),
-      });
-      const verdict = checkBudget(spend, { maxUsd: cap, maxMs: timeCap, maxRounds: MAX_ROUNDS });
+      const verdict = turnBudgetVerdict(session, config, provider, round);
       if (!verdict.ok) {
         await svc.reportBudgetStop(sessionId, turnId, round, session, verdict.message);
         break;
       }
       if (round > 0 && (await svc.stopForDailyBudget(sessionId, turnId, round))) break;
-      const skills = mergeSkills(config.skills, await svc.repoSkills(session));
+      // Loaded once per round: the design-kit lookup below reuses it.
+      const repoSkillRows = await svc.repoSkills(session);
+      const skills = mergeSkills(config.skills, repoSkillRows);
+      // The canvas does not change between prompt assembly and the model call; read it once.
+      let roundCanvas: Promise<string | null> | undefined;
+      const readRoundCanvas = () =>
+        (roundCanvas ??= svc.design
+          .readCanvas(sessionId)
+          .then((row) => row.html)
+          .catch(() => null));
       const allowAskUser = !session.automationId && !svc.inSubagent.has(sessionId);
       const mcpPromptTools = svc.mcp.promptTools(sessionId).filter((t) => {
         if (session.automationId) {
@@ -439,7 +504,10 @@ export async function runAgentLoop(
             offlineProjectTool(tool.name, isProjectSession(session)),
           )
         : extraFrozen.tools;
-      const memories = await svc.sessionMemoryPrompt(session);
+      // Memories and the repo map sit in the cached prompt prefix. Reloading them each round
+      // re-wrote the whole cache after every `remember` or file write; the model already knows
+      // what it saved or changed this turn, so keep the turn-start copies.
+      const memories = await (turnMemories ??= svc.sessionMemoryPrompt(session));
       const rules = await loadWorkspaceRules(svc.repoContextRoot(session));
       const pins = (session.designPins ?? [])
         .map((pin) => `- ${pin.selector}${pin.text ? `: ${pin.text}` : ""} (${pin.viewport})`)
@@ -458,9 +526,7 @@ export async function runAgentLoop(
         : undefined;
       let kitSkill = "";
       if (designSystem?.kit?.skillName) {
-        const hit = (await svc.repoSkills(session)).find(
-          (row) => row.name === designSystem.kit?.skillName,
-        );
+        const hit = repoSkillRows.find((row) => row.name === designSystem.kit?.skillName);
         if (hit) kitSkill = formatSkillPrompt(hit).slice(0, 12_000);
       }
       const promptToolsRaw = [
@@ -471,6 +537,8 @@ export async function runAgentLoop(
       const frozen = freezePromptTools(advertisedPromptTools, promptToolsRaw);
       advertisedPromptTools = frozen.advertised;
       const promptParts = buildSystemPromptParts({
+        // This loop always sends native tool schemas (Anthropic / OpenAI-compatible engines).
+        nativeToolSchemas: true,
         os: session.os,
         runtime,
         kind: sessionKind(session),
@@ -513,6 +581,7 @@ export async function runAgentLoop(
 
       const replyId = randomUUID();
       lastReplyId = replyId;
+      let thoughtThisRound = false;
       if (stop()) break;
       await svc.appendMessage(sessionId, {
         id: replyId,
@@ -552,7 +621,7 @@ export async function runAgentLoop(
         .join("\n\n");
       const repoMap = isProjectSession(session)
         ? undefined
-        : await svc.repoMapPrefix(session, userText, repoFocus);
+        : await (turnRepoMap ??= svc.repoMapPrefix(session, userText, repoFocus));
       const charsPerToken = session.charsPerToken ?? DEFAULT_CHARS_PER_TOKEN;
       const { window, reserved, budget } = svc.contextBudgetFor(session, provider);
       const prefixTokens = estimateTokensFromChars(
@@ -574,7 +643,18 @@ export async function runAgentLoop(
       }
       let compactBody = folded.note;
       let compactSource: "llm" | "heuristic" | undefined;
-      if (folded.note) {
+      const throughMessageId = folded.dropped?.at(-1)?.id;
+      const reuse =
+        folded.note &&
+        throughMessageId &&
+        session.compactSummary?.throughMessageId === throughMessageId
+          ? session.compactSummary
+          : undefined;
+      if (reuse) {
+        // Same messages dropped as last time: keep that summary, no model call or new notice.
+        if (reuse.source === "llm") compactBody = reuse.body;
+        compactSource = reuse.source;
+      } else if (folded.note) {
         compactSource = "heuristic";
         if (
           !session.offline &&
@@ -618,7 +698,12 @@ export async function runAgentLoop(
           afterTokens: folded.afterTokens,
           source: compactSource,
         };
-        await svc.patch(sessionId, { lastCompact: notice });
+        await svc.patch(sessionId, {
+          lastCompact: notice,
+          ...(throughMessageId && compactBody
+            ? { compactSummary: { throughMessageId, body: compactBody, source: compactSource } }
+            : {}),
+        });
         await svc.appendMessage(sessionId, {
           id: randomUUID(),
           role: "system",
@@ -642,9 +727,7 @@ export async function runAgentLoop(
           designQualityNudges: nudges.designQualityNudges,
           hostFallback:
             !planTurn && isCanvasSession(session)
-              ? looksHostFallbackCanvas(
-                  (await svc.design.readCanvas(sessionId).catch(() => ({ html: null }))).html,
-                )
+              ? looksHostFallbackCanvas(await readRoundCanvas())
               : false,
           unusedLinkedAssetNudges: nudges.unusedLinkedAssetNudges,
           unusedAssetSlugs: (session.assetRefs ?? []).map((row) => row.slug),
@@ -676,6 +759,7 @@ export async function runAgentLoop(
         messages: folded.messages,
       });
       const promptContext = await svc.recordPromptContext(sessionId, assembled, {
+        nativeToolSchemas: true,
         window,
         reserved,
         charsPerToken,
@@ -704,10 +788,7 @@ export async function runAgentLoop(
         name: session.model,
         detail: assembled.system.slice(0, 200),
       });
-      const canvasHtml =
-        isCanvasSession(session) && guestReady
-          ? (await svc.design.readCanvas(sessionId).catch(() => ({ html: null }))).html
-          : null;
+      const canvasHtml = isCanvasSession(session) && guestReady ? await readRoundCanvas() : null;
       const canvasEmpty = isCanvasSession(session) && guestReady && !canvasHtml?.trim();
       const canvasIncomplete =
         isCanvasSession(session) && guestReady && canvasHtmlIncomplete(canvasHtml);
@@ -801,7 +882,7 @@ export async function runAgentLoop(
                 promptTokens: promptContext.used,
                 contextWindow: promptContext.window,
                 hasImages: assembled.messages.some((message) => Boolean(message.screenshotBase64)),
-                onRetry: ({ attempt, delayMs, error }) => {
+                onRetry: ({ attempt, delayMs, error, reason }) => {
                   void svc.traces.write({
                     t: now(),
                     kind: "llm.retry",
@@ -810,6 +891,16 @@ export async function runAgentLoop(
                     round,
                     detail: `${attempt} ${delayMs}ms ${error instanceof Error ? error.message : "retry"}`,
                   });
+                  showTurnStatus(svc, sessionId, providerRetryNote({ attempt, delayMs, reason }));
+                  // Reasoning from the failed attempt already streamed; mark where the retry starts.
+                  if (thoughtThisRound) {
+                    thoughtThisRound = false;
+                    void svc.appendThinking(
+                      sessionId,
+                      replyId,
+                      "\n\n— Retried after a provider error —\n\n",
+                    );
+                  }
                 },
               },
             )
@@ -820,6 +911,7 @@ export async function runAgentLoop(
         for await (const ev of stream) {
           if (stop()) break;
           if (ev.type === "reasoning" && ev.text) {
+            thoughtThisRound = true;
             await svc.appendThinking(sessionId, replyId, ev.text);
           }
           if (ev.type === "text" && ev.text) {
@@ -1029,6 +1121,9 @@ export async function runAgentLoop(
       }
 
       if (!stop() && !planTurn && (await svc.hasSteerAfter(sessionId, replyId))) {
+        // Keep the calls the model asked for and tell it they did not run, so it does not assume
+        // their results or silently lose the plan when it reads the operator's message.
+        if (toolCalls.length) await recordSkippedForSteer(svc, sessionId, replyId, toolCalls);
         continue;
       }
 
@@ -1038,12 +1133,20 @@ export async function runAgentLoop(
       });
       svc.hub.broadcast({ type: "session.updated", session: await svc.require(sessionId) });
 
+      const roundPrompt = turnUserPrompt(session.messages);
       await runParentToolCalls(toolCalls, {
         stop,
         stale,
-        parallel:
-          toolCallsRunInParallel(toolCalls) &&
-          toolCalls.every((call) => !toolNeedsApproval(call.name, policy, call.arguments)),
+        // Reads run side by side; a write or a call that waits on approval runs on its own.
+        // Read-only spawn_agent helpers (explore, review) count as reads, so several run at once;
+        // an implement helper runs alone (and the slot gate in toolExecution enforces that too).
+        parallel: (call) =>
+          (isParallelSafeToolCall(call) ||
+            spawnAgentRunsInParallel(call, {
+              prompt: roundPrompt,
+              sessionDefault: session.defaultSubagent,
+            })) &&
+          !toolNeedsApproval(call.name, policy, call.arguments),
         now,
         priorResult: async (callId) =>
           toolResultForCall((await svc.require(sessionId)).messages, callId),
@@ -1056,7 +1159,9 @@ export async function runAgentLoop(
             const kind = parentToolKind(name, {
               planTurn,
               needsApproval:
-                isAskUserToolName(name) || toolNeedsApproval(name, policy, call.arguments),
+                isAskUserToolName(name) ||
+                isRequestIntegrationToolName(name) ||
+                toolNeedsApproval(name, policy, call.arguments),
               args: call.arguments,
             });
             if (kind === "planRefuse") {
@@ -1071,7 +1176,23 @@ export async function runAgentLoop(
                 call.arguments = prepared.args;
               }
               approvals += 1;
-              if (!isAskUserToolName(call.name)) {
+              const setup = isRequestIntegrationToolName(name)
+                ? parseIntegrationSetupArgs(call.arguments)
+                : undefined;
+              if (isRequestIntegrationToolName(name) && !setup) {
+                return {
+                  ok: false,
+                  output: `request_integration needs kind: one of ${INTEGRATION_KINDS.join(", ")}`,
+                };
+              }
+              if (setup && integrationKindConnected(setup.kind, config.integrations)) {
+                return integrationSetupOutcome({
+                  kind: setup.kind,
+                  decision: "approved",
+                  rows: config.integrations,
+                });
+              }
+              if (!isAskUserToolName(call.name) && !setup) {
                 try {
                   if (isMutatingBrowserTool(name, call.arguments) || name === "desktop_action") {
                     call.result = `Computer action awaiting approval: ${JSON.stringify({ tool: name, effect: call.arguments.effect ?? "unspecified", ref: call.arguments.ref, action: call.arguments.action })}`;
@@ -1101,6 +1222,17 @@ export async function runAgentLoop(
               });
               const { decision, answer } = await pending;
               if (stale()) return undefined;
+              if (setup) {
+                const rows = (await svc.store.loadConfig()).integrations;
+                const result = integrationSetupOutcome({ kind: setup.kind, decision, rows });
+                call.approval = decision === "approved" ? "approved" : "denied";
+                if (result.ok) {
+                  // Re-advertise the catalog so the new integration's tools reach the prompt.
+                  advertisedPromptTools = undefined;
+                  advertisedExtraTools = undefined;
+                }
+                return result;
+              }
               const outcome = approvalToolOutcome({
                 askUser: isAskUserToolName(call.name),
                 decision,
@@ -1194,27 +1326,7 @@ export async function runAgentLoop(
       const afterTools = await svc.require(sessionId);
       const afterConfig = await svc.store.loadConfig();
       const afterProvider = afterConfig.providers.find((p) => p.id === afterTools.providerId);
-      const afterTier = sessionAutonomy(afterTools.autonomy, afterConfig.advanced.autonomy);
-      const afterSpend = taskSpendNow({
-        startedAtMs,
-        round: round + 1,
-        usage: afterTools.usage,
-        rates: resolveUsageRates(afterProvider, afterTools.model),
-        subagents: svc.turnSubagents.get(sessionId) ?? 0,
-        computeUsd: workerComputeUsd(
-          afterTools,
-          (afterConfig.workers ?? []).find((row) => row.id === afterTools.backendId),
-        ),
-      });
-      const afterVerdict = checkBudget(afterSpend, {
-        maxUsd: resolveSpendCapUsd(
-          afterTier,
-          afterTools.maxUsd,
-          afterConfig.advanced.maxUsdPerTurn,
-        ),
-        maxMs: afterTools.maxMs ?? afterConfig.advanced.maxMsPerTurn,
-        maxRounds: MAX_ROUNDS,
-      });
+      const afterVerdict = turnBudgetVerdict(afterTools, afterConfig, afterProvider, round);
       const failed = toolCalls.find(
         (call) => call.error && looksLikeFixableFailure(call.error, false),
       );
@@ -1427,43 +1539,35 @@ export async function runAgentLoop(
       svc.turnStartedAt.delete(sessionId);
     }
     let turnSelfCorrects = nudges.selfCorrects;
+    // One read of this turn's events serves the self-correct count and the failed-eval fixture.
+    const turnEvents = await svc.traces.readTurn(sessionId, turnId).catch(() => []);
+    const counted = turnEvents.filter((event) => event.kind === "selfCorrect").length;
+    if (counted > turnSelfCorrects) turnSelfCorrects = counted;
+    const turnEnd: TraceEvent = {
+      t: now(),
+      kind: "turn.end",
+      sessionId,
+      turnId,
+      ms: Date.now() - startedAtMs,
+      args: {
+        selfCorrects: turnSelfCorrects,
+        canvasNudges:
+          nudges.canvasNudges +
+          nudges.canvasIncompleteNudges +
+          nudges.gameWipeNudges +
+          nudges.gamePlaywrightNudges +
+          nudges.gameUnplayableNudges +
+          nudges.designMutateNudges +
+          nudges.unusedLinkedAssetNudges,
+        approvals,
+        nudges: firedNudgeCounts(nudges),
+        ...(nudgesOffFromEnv().size ? { nudgesOff: nudgesOffList(nudgesOffFromEnv()) } : {}),
+        ...reviewTurnEndArgs(await svc.get(sessionId)),
+      },
+    };
+    await svc.traces.write(turnEnd).catch(() => undefined);
     try {
-      const events = await svc.traces.read(sessionId);
-      const counted = events.filter(
-        (event) => event.turnId === turnId && event.kind === "selfCorrect",
-      ).length;
-      if (counted > turnSelfCorrects) turnSelfCorrects = counted;
-    } catch {
-      /* traces optional */
-    }
-    await svc.traces
-      .write({
-        t: now(),
-        kind: "turn.end",
-        sessionId,
-        turnId,
-        ms: Date.now() - startedAtMs,
-        args: {
-          selfCorrects: turnSelfCorrects,
-          canvasNudges:
-            nudges.canvasNudges +
-            nudges.canvasIncompleteNudges +
-            nudges.gameWipeNudges +
-            nudges.gamePlaywrightNudges +
-            nudges.gameUnplayableNudges +
-            nudges.designMutateNudges +
-            nudges.unusedLinkedAssetNudges,
-          approvals,
-          nudges: firedNudgeCounts(nudges),
-          ...(nudgesOffFromEnv().size ? { nudgesOff: nudgesOffList(nudgesOffFromEnv()) } : {}),
-          ...reviewTurnEndArgs(await svc.get(sessionId)),
-        },
-      })
-      .catch(() => undefined);
-    try {
-      const events = await svc.traces.read(sessionId);
-      const turnEvents = events.filter((event) => event.turnId === turnId);
-      await saveFailedEval(svc.store.dataDir, sessionId, turnEvents);
+      await saveFailedEval(svc.store.dataDir, sessionId, [...turnEvents, turnEnd]);
     } catch {
       /* eval flywheel is optional */
     }
@@ -1520,6 +1624,38 @@ export async function runAgentLoop(
 }
 
 /** Merge this /plan turn's prose, Cursor createPlan todos, and new task_list rows. */
+export const STEER_SKIPPED_TOOL_NOTE =
+  "Not run: the operator sent a message before this call started. Read it, then call the tool again if it is still needed.";
+
+/** Save a round's tool calls as not run because the operator steered before they started. */
+export async function recordSkippedForSteer(
+  svc: Pick<SessionInternals, "store" | "appendMessage">,
+  sessionId: string,
+  replyId: string,
+  toolCalls: ToolCall[],
+): Promise<void> {
+  const finishedAt = now();
+  const skipped = toolCalls.map((call) => ({
+    ...call,
+    error: STEER_SKIPPED_TOOL_NOTE,
+    finishedAt,
+  }));
+  await svc.store.mutateSession(sessionId, (current) => {
+    const msg = current.messages.find((m) => m.id === replyId);
+    if (msg) msg.toolCalls = skipped;
+  });
+  for (const call of skipped) {
+    await svc.appendMessage(sessionId, {
+      id: randomUUID(),
+      role: "tool",
+      toolCallId: call.id,
+      content: STEER_SKIPPED_TOOL_NOTE,
+      toolCalls: [{ ...call, arguments: redactedTraceArgs(call.arguments ?? {}) }],
+      createdAt: finishedAt,
+    });
+  }
+}
+
 export async function finishPlanTurn(
   svc: SessionInternals,
   sessionId: string,

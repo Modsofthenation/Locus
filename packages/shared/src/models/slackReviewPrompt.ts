@@ -271,6 +271,8 @@ export interface SlackReviewExtraContext {
   guidelines?: string;
   /** Condensed logs of failing CI jobs (`formatCiFailures`). Fenced here. */
   ciLogs?: string;
+  /** `buildSlackReviewCiFailures()`: trimmed logs of failing checks with the instruction, fenced. */
+  ciFailures?: string;
   /** `buildSlackReviewDiscussion()`. */
   discussion?: string;
   /** `buildSlackReviewRepoNotes()`. */
@@ -293,6 +295,10 @@ export interface SlackReviewExtraContext {
   overlap?: string;
   /** `slackReviewStackNote()`: this PR is one layer of a stack. */
   stack?: string;
+  /** `buildSlackReviewDocsDrift()`: doc lines that still name what the PR removes or renames. */
+  docsDrift?: string;
+  /** `buildSlackReviewCoverage()`: changed lines the CI coverage report says no test runs, fenced. */
+  coverage?: string;
 }
 
 export function buildSlackReviewUserMessage(
@@ -349,6 +355,7 @@ export function buildSlackReviewUserMessage(
     extra.flags ?? "",
     ci,
     ciLogs,
+    extra.ciFailures ?? "",
     extra.guidelines ?? "",
     extra.repoNotes ?? "",
     extra.repoFixes ?? "",
@@ -359,6 +366,8 @@ export function buildSlackReviewUserMessage(
     extra.dependencies ?? "",
     extra.crossRepo ?? "",
     extra.overlap ?? "",
+    extra.docsDrift ?? "",
+    extra.coverage ?? "",
     patch,
   ]
     .filter(Boolean)

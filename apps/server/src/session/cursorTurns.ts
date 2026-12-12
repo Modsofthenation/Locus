@@ -4,7 +4,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import type { ComputerUseToolName, ToolCall } from "@locus/shared";
+import type { ComputerUseToolName, ToolCall, ToolCallImage } from "@locus/shared";
 import {
   lastUserMessage,
   cursorGithubRepoUrl,
@@ -26,6 +26,7 @@ import {
   cursorCloudReposFromSession,
   canvasHtmlFromToolCall,
   chatMessageImages,
+  extractToolResultImages,
 } from "@locus/shared";
 import { parseWorkerCliMcpLine, WorkerClient } from "@locus/worker";
 import { annotateCanvasChangedOnDisk, cursorCliToolCallOk } from "./cursorCliToolStatus.js";
@@ -44,6 +45,7 @@ import {
 } from "@locus/providers";
 import { dispatchWorkerCliMcp } from "../http/mcpRoutes.js";
 import { storedImageBase64 } from "../media/attachments.js";
+import { writeScreenshot } from "../media/screenshots.js";
 import {
   taskListFromPlan,
   formatCursorOpsRoutingCard,
@@ -390,8 +392,14 @@ export async function upsertCursorToolCall(
     ev.status === "completed"
       ? stubLargeWriteArgs(canonical.arguments, { keepKeys: ["patch"] })
       : canonical.arguments;
+  const { text: resultText, images } = await storeToolResultImages(
+    svc.store.dataDir,
+    sessionId,
+    ev.id,
+    ev.result,
+  );
   const persistedResult =
-    ev.result != null ? slimToolContent(annotateCanvasChangedOnDisk(ev.result)) : undefined;
+    resultText != null ? slimToolContent(annotateCanvasChangedOnDisk(resultText)) : undefined;
   const failed =
     ev.status === "completed" && cursorCliToolCallOk(ev.status, persistedResult) === false;
   const call: ToolCall = {
@@ -402,6 +410,7 @@ export async function upsertCursorToolCall(
     error: failed ? persistedResult : undefined,
     startedAt,
     finishedAt: ev.status === "completed" ? now() : undefined,
+    ...(images.length ? { images } : {}),
   };
   let inserted = false;
   await svc.store.mutateSession(sessionId, (current) => {
@@ -414,6 +423,7 @@ export async function upsertCursorToolCall(
       }
       existing.arguments = { ...existing.arguments, ...persistedArgs };
       if (persistedResult != null) existing.result = persistedResult;
+      if (images.length) existing.images = images;
       if (ev.status === "completed") {
         existing.finishedAt = now();
         existing.error = failed ? persistedResult : undefined;
@@ -437,7 +447,7 @@ export async function upsertCursorToolCall(
       turnId,
       round,
       name: live?.name ?? canonical.name,
-      detail: ev.status === "completed" && ev.result ? clipTraceDetail(ev.result) : ev.status,
+      detail: ev.status === "completed" && resultText ? clipTraceDetail(resultText) : ev.status,
       args: redactedTraceArgs(live?.arguments ?? canonical.arguments ?? {}),
       ok: cursorCliToolCallOk(ev.status, ev.result),
     });
@@ -445,6 +455,34 @@ export async function upsertCursorToolCall(
   if (ev.status === "completed" && isCursorCreatePlanTool(canonical.name)) {
     await svc.applyCursorCreatePlan(sessionId, replyId, canonical.arguments);
   }
+}
+
+/**
+ * Pull images (base64 content blocks) out of a CLI tool result into session screenshots, so the
+ * chat shows the picture instead of base64 text. The returned text names each image instead.
+ */
+export async function storeToolResultImages(
+  dataDir: string,
+  sessionId: string,
+  callId: string,
+  result: string | undefined,
+): Promise<{ text: string | undefined; images: ToolCallImage[] }> {
+  if (result == null) return { text: result, images: [] };
+  const found = extractToolResultImages(result);
+  if (!found.images.length) return { text: result, images: [] };
+  const stem = `tool-${callId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 80) || randomUUID()}`;
+  const images: ToolCallImage[] = [];
+  for (let i = 0; i < found.images.length; i += 1) {
+    const img = found.images[i]!;
+    const name = `${stem}-${i}.png`;
+    try {
+      await writeScreenshot(dataDir, sessionId, name, img.base64);
+      images.push({ name, mime: img.mime });
+    } catch {
+      /* the note stays in the text; the image is just not shown */
+    }
+  }
+  return { text: found.text, images };
 }
 
 export async function applyCursorCreatePlan(

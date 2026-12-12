@@ -96,6 +96,7 @@ export async function setReviewGate(
       description: status.description,
       ...(targetUrl ? { targetUrl } : {}),
       fallbackUrl: job.url,
+      number: job.pr.number,
     });
     input.trace?.note(
       `Merge gate: ${gate.context} ${status.state} on ${sha.slice(0, 7)} (${status.description})`,

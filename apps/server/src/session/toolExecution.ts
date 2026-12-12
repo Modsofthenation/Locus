@@ -57,6 +57,8 @@ import {
   CODE_INTEL_NO_WORKSPACE,
   fileReadPaths,
   resolveSubagentKind,
+  parallelSubagentLimit,
+  subagentKindIsReadOnly,
   resolveModelRoute,
 } from "@locus/shared";
 import { hasUsableKey } from "@locus/providers";
@@ -216,14 +218,10 @@ export async function executeRuntimeTool(
     );
   }
   if (req.name === "spawn_agent") {
-    if (svc.inSubagent.has(sessionId)) {
-      return { ok: false, output: "Nested sub-agents are not allowed." };
-    }
     const session = await svc.require(sessionId);
     const config = await svc.store.loadConfig();
     const max = config.advanced.maxSubagentsPerTurn ?? 2;
-    const used = svc.turnSubagents.get(sessionId) ?? 0;
-    if (used >= max) {
+    if ((svc.turnSubagents.get(sessionId) ?? 0) >= max) {
       return { ok: false, output: `Sub-agent cap ${max} reached.` };
     }
     const task = typeof req.args.task === "string" ? req.args.task.trim() : "";
@@ -234,8 +232,12 @@ export async function executeRuntimeTool(
       prompt: turnUserPrompt(session.messages),
       sessionDefault: session.defaultSubagent,
     });
-    const remaining = svc.remainingTurnMs(sessionId, session.maxMs ?? config.advanced.maxMsPerTurn);
-    if (remaining != null && remaining <= 0) {
+    const turnMaxMs = session.maxMs ?? config.advanced.maxMsPerTurn;
+    const noTimeLeft = () => {
+      const left = svc.remainingTurnMs(sessionId, turnMaxMs);
+      return left != null && left <= 0;
+    };
+    if (noTimeLeft()) {
       return { ok: false, output: "spawn_agent refused: no time remaining in this turn." };
     }
     const sessionProvider = config.providers.find((row) => row.id === session.providerId);
@@ -256,25 +258,74 @@ export async function executeRuntimeTool(
     if (!route.ok) return { ok: false, output: `spawn_agent refused: ${route.error}` };
     const { provider, model } = route;
     const routeLabel = route.overridden ? `${provider.name} · ${model}` : undefined;
-    svc.inSubagent.add(sessionId);
+    // Reserve this helper's place under the per-turn cap with no await between the check and the
+    // write, so sibling calls running in the same batch cannot both take the last place.
+    const used = svc.turnSubagents.get(sessionId) ?? 0;
+    if (used >= max) {
+      return { ok: false, output: `Sub-agent cap ${max} reached.` };
+    }
+    svc.turnSubagents.set(sessionId, used + 1);
+    // Only completed helpers count toward the cap, as before: give the place back on failure.
+    let placeReleased = false;
+    const releaseTurnPlace = () => {
+      if (placeReleased) return;
+      placeReleased = true;
+      const n = svc.turnSubagents.get(sessionId);
+      if (n != null) svc.turnSubagents.set(sessionId, Math.max(0, n - 1));
+    };
+    const signal = svc.aborts.get(sessionId)?.signal;
+    const slot = {
+      limit: parallelSubagentLimit(config.advanced.maxParallelSubagents),
+      // An implement helper writes the workspace, so it runs alone.
+      exclusive: !subagentKindIsReadOnly(kind),
+      signal,
+    };
     const liveId = randomUUID();
-    await svc.patchSubagent(sessionId, {
-      id: liveId,
-      task,
-      status: "running",
-      lastLine: task,
-      kind,
-      model: routeLabel,
-      toolCallId: opts?.toolCallId,
-    });
-    await svc.traces.write({
-      t: now(),
-      kind: "subagent.start",
-      sessionId,
-      name: "spawn_agent",
-      detail: routeLabel ? `${task} [${routeLabel}]` : task,
-    });
+    const waits = svc.inSubagent.wouldWait(sessionId, slot);
+    let releaseSlot: (() => void) | undefined;
     try {
+      await svc.patchSubagent(sessionId, {
+        id: liveId,
+        task,
+        status: "running",
+        lastLine: waits ? "Waiting for another sub-agent to finish" : task,
+        kind,
+        model: routeLabel,
+        toolCallId: opts?.toolCallId,
+      });
+      releaseSlot = await svc.inSubagent.acquire(sessionId, slot);
+      if (!releaseSlot) {
+        releaseTurnPlace();
+        await svc.patchSubagent(sessionId, {
+          id: liveId,
+          task,
+          status: "error",
+          lastLine: "Subagent was cancelled.",
+        });
+        return { ok: false, output: "Subagent was cancelled." };
+      }
+      // Waiting for a slot can use up the turn's time; measure what is left once it starts.
+      const remaining = svc.remainingTurnMs(sessionId, turnMaxMs);
+      if (remaining != null && remaining <= 0) {
+        releaseTurnPlace();
+        await svc.patchSubagent(sessionId, {
+          id: liveId,
+          task,
+          status: "error",
+          lastLine: "No time remaining in this turn.",
+        });
+        return { ok: false, output: "spawn_agent refused: no time remaining in this turn." };
+      }
+      if (waits) {
+        await svc.patchSubagent(sessionId, { id: liveId, task, status: "running", lastLine: task });
+      }
+      await svc.traces.write({
+        t: now(),
+        kind: "subagent.start",
+        sessionId,
+        name: "spawn_agent",
+        detail: routeLabel ? `${task} [${routeLabel}]` : task,
+      });
       const summary = await runIsolatedSubagent(task, focus, {
         kind,
         chatEngine: (complete) => svc.chatEngine(complete),
@@ -286,12 +337,18 @@ export async function executeRuntimeTool(
           guestOs: session.os,
           runtime: sessionRuntime(session),
           allowedTools: session.allowedTools,
-          signal: svc.aborts.get(sessionId)?.signal,
+          signal,
         },
-        executeTool: (name, args) =>
-          svc.executeTool(sessionId, { name: name as ComputerUseToolName, args }),
+        executeTool: async (name, args) => {
+          // Helpers run under the parent's session, so the session-level state cannot tell a
+          // helper's call from the parent's: refuse agent spawning here, whatever the tool set.
+          if (name === "spawn_agent" || name === "create_agent") {
+            return { ok: false, output: "Nested sub-agents are not allowed." };
+          }
+          return svc.executeTool(sessionId, { name: name as ComputerUseToolName, args });
+        },
         webSearch: sessionWebSearch(session),
-        signal: svc.aborts.get(sessionId)?.signal,
+        signal,
         timeoutMs: subagentTimeoutMs(kind, remaining ?? undefined),
         onUsage: (ev) => {
           void svc.patchSubagent(sessionId, {
@@ -325,7 +382,6 @@ export async function executeRuntimeTool(
             toolCallId: opts?.toolCallId,
           }),
       });
-      svc.turnSubagents.set(sessionId, used + 1);
       await svc.patchSubagent(sessionId, {
         id: liveId,
         task,
@@ -335,6 +391,7 @@ export async function executeRuntimeTool(
       await svc.traces.write({ t: now(), kind: "subagent.end", sessionId, detail: summary });
       return { ok: true, output: summary };
     } catch (err) {
+      releaseTurnPlace();
       const message = err instanceof Error ? err.message : "sub-agent failed";
       await svc.patchSubagent(sessionId, {
         id: liveId,
@@ -351,7 +408,7 @@ export async function executeRuntimeTool(
       });
       return { ok: false, output: message };
     } finally {
-      svc.inSubagent.delete(sessionId);
+      releaseSlot?.();
     }
   }
   return { ok: false, output: `Unknown runtime tool: ${req.name}` };

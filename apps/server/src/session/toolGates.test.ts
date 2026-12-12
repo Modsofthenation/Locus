@@ -1,10 +1,19 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_APPROVAL_POLICY, SENSITIVE_PATH_REFUSAL } from "@locus/shared";
+import { TRUNCATED_TOOL_ARGS_KEY, truncatedToolCallNote } from "@locus/providers";
 import { gateToolRequest } from "./toolGates.js";
 
 const ctx = { policy: DEFAULT_APPROVAL_POLICY };
 
 describe("gateToolRequest", () => {
+  it("refuses a tool call the output limit cut off, with the reason for the model", () => {
+    const note = truncatedToolCallNote("file_write", 16_384);
+    expect(gateToolRequest("file_write", { [TRUNCATED_TOOL_ARGS_KEY]: note }, ctx)).toEqual({
+      kind: "fail",
+      output: note,
+    });
+  });
+
   it("lets a session bypass force-push and rm -rf refusals but keeps protected branches and secrets", () => {
     const bypass = { ...ctx, bypassGates: ["force-push", "recursive-delete"] };
     expect(gateToolRequest("git_push", { path: "/workspace", force: true }, ctx).kind).toBe(

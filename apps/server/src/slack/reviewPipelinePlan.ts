@@ -59,6 +59,7 @@ import {
 import { readCrossRepoImpact } from "./reviewerCrossRepo.js";
 import { NO_FLAGS, readFlagContext } from "./reviewerFlags.js";
 import { NO_OVERLAP, readOpenPrOverlap } from "./reviewerOverlap.js";
+import { NO_CI_FAILURES, readCiFailures } from "./reviewCiFailures.js";
 import { withFreshForgeToken } from "../git/forgeOauth.js";
 
 /** Context the diff alone doesn't carry: CI, the issues the PR closes, and the repo's rules. */
@@ -71,6 +72,7 @@ export async function gatherReviewContext(
   // Model-free checks over every PR file, lockfiles included; the OSV lookup runs meanwhile.
   const checking = runModelFreeChecks(reviewer, pull.files, {
     ...(ctx.deps.osv ? { osv: ctx.deps.osv } : {}),
+    ...(ctx.deps.licenses ? { licenses: ctx.deps.licenses } : {}),
   });
   // Sentry / incident.io lookups (10 s at most) run while the rest is read; never throws.
   const producing = gatherProduction(ctx, run);
@@ -133,8 +135,16 @@ export async function gatherReviewContext(
   const production = await producing;
   const flags = await flagging;
   if (flags.note) run.trace?.note(flags.note);
+  // Why CI failed (`ciFailures`): trimmed logs, flaky marks; replaces `ciLogs` when it has any.
+  const ciFailures =
+    ci?.failing.length && reviewer.ciFailures.enabled
+      ? await readCiFailures({ forge: ctx.forge, account, pr, pull, settings: reviewer.ciFailures })
+      : NO_CI_FAILURES;
+  if (ciFailures.note) run.trace?.note(ciFailures.note);
   const ciLogs =
-    ci?.failing.length && reviewer.ciLogs ? await readCiLogs(ctx.forge, account, pr, pull) : "";
+    ci?.failing.length && reviewer.ciLogs && !ciFailures.section
+      ? await readCiLogs(ctx.forge, account, pr, pull)
+      : "";
   const discussion = reviewer.prDiscussion ? buildSlackReviewDiscussion(pull.comments) : "";
   const repoNotes = reviewer.learnFromDismissals
     ? buildSlackReviewRepoNotes(
@@ -187,6 +197,7 @@ export async function gatherReviewContext(
     production,
     flags,
     ciLogs,
+    ciFailures,
     discussion,
     repoNotes,
     guidelineOpts,
@@ -309,6 +320,7 @@ export function buildReviewUser(run: ReviewPlanned, partIndex?: number): string 
     ...(incremental ? { incrementalSince: incremental.since } : {}),
     ...(ci?.line ? { ci: ci.line } : {}),
     ...(ciLogs ? { ciLogs } : {}),
+    ...(run.ciFailures.section ? { ciFailures: run.ciFailures.section } : {}),
     ...(issues ? { issues } : {}),
     ...(tickets ? { tickets } : {}),
     ...(run.production.section ? { production: run.production.section } : {}),
@@ -327,13 +339,16 @@ export function buildReviewUser(run: ReviewPlanned, partIndex?: number): string 
     ...(run.crossRepo ? { crossRepo: run.crossRepo } : {}),
     ...(run.overlap.section ? { overlap: run.overlap.section } : {}),
     ...(run.stack && run.reviewer.stackedPrs ? { stack: slackReviewStackNote(run.stack) } : {}),
+    ...(run.docsDrift?.section && !run.pick.cli ? { docsDrift: run.docsDrift.section } : {}),
+    ...(run.coverage?.section ? { coverage: run.coverage.section } : {}),
   });
   const followUp =
     priorFindings.length || dismissed.length
       ? buildSlackReviewFollowUp(
           {
-            sha: prior!.findingsSha ?? prior!.sha,
-            summary: prior!.summary,
+            // Dismissals carried from local reviews of the branch can come with no prior review.
+            sha: prior?.findingsSha ?? prior?.sha ?? pull.headSha,
+            summary: prior?.summary,
             findings: priorFindings,
           },
           { incremental: Boolean(incremental), dismissed },
@@ -371,6 +386,7 @@ export async function planReviewDiff(
     run.production.section.length +
     run.flags.section.length +
     Math.min(ciLogs.length, SLACK_REVIEW_CI_LOGS_MAX + 400) +
+    run.ciFailures.section.length +
     discussion.length +
     repoNotes.length +
     repoFixes.length +

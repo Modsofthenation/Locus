@@ -6,6 +6,9 @@ import {
   outboundPromptLanded,
   recoverDroppedChat,
   resolveComposerIntent,
+  editablePromptText,
+  awaitingApproval,
+  turnAnnouncement,
 } from "./chatTurn";
 
 const skill = {
@@ -281,5 +284,82 @@ describe("recoverDroppedChat", () => {
   it("restores the composer when the control plane never saw the prompt", () => {
     expect(recoverDroppedChat(null, "hello")).toBe("restore");
     expect(recoverDroppedChat({ status: "idle", messages: [] }, "hello")).toBe("restore");
+  });
+});
+
+describe("editablePromptText", () => {
+  const shot = { name: "shot.png", storedName: "abc-shot.png" };
+  const log = { name: "Clipboard.txt", storedName: "def-Clipboard.txt" };
+
+  it("drops the trailing Attached files list", () => {
+    const stored =
+      "fix this\n\nAttached files:\n- shot.png (image/png, 10 bytes) at /workspace/.locus-attachments/abc-shot.png";
+    expect(editablePromptText(stored, [shot])).toBe("fix this");
+  });
+
+  it("turns inline notes back into chips", () => {
+    const stored = "see Clipboard.txt at /workspace/.locus-attachments/def-Clipboard.txt please";
+    expect(editablePromptText(stored, [log])).toBe("see [[paste:Clipboard.txt]] please");
+  });
+
+  it("removes the newline padding the server added around a note", () => {
+    const stored = "see:\nClipboard.txt at /workspace/.locus-attachments/def-Clipboard.txt\nthen";
+    expect(editablePromptText(stored, [log])).toBe("see:[[paste:Clipboard.txt]]then");
+  });
+
+  it("leaves text alone without attachments or with an unrelated list", () => {
+    expect(editablePromptText("Attached files:\n- other", [])).toBe("Attached files:\n- other");
+    const stored = "hi\n\nAttached files:\n- other.txt (text/plain, 1 bytes) at x";
+    expect(editablePromptText(stored, [shot])).toBe(stored);
+  });
+});
+
+describe("awaitingApproval", () => {
+  const at = "2020-01-01T00:00:00.000Z";
+  it("is true only for an open approval after the last user message", () => {
+    const call = {
+      id: "c",
+      name: "exec",
+      arguments: {},
+      startedAt: at,
+      approval: "needed" as const,
+    };
+    expect(
+      awaitingApproval([
+        { id: "u", role: "user", content: "go", createdAt: at },
+        { id: "a", role: "assistant", content: "", createdAt: at, toolCalls: [call] },
+      ]),
+    ).toBe(true);
+    expect(
+      awaitingApproval([
+        { id: "a", role: "assistant", content: "", createdAt: at, toolCalls: [call] },
+        { id: "u", role: "user", content: "go", createdAt: at },
+      ]),
+    ).toBe(false);
+    expect(
+      awaitingApproval([
+        { id: "u", role: "user", content: "go", createdAt: at },
+        {
+          id: "a",
+          role: "assistant",
+          content: "",
+          createdAt: at,
+          toolCalls: [{ ...call, finishedAt: at }],
+        },
+      ]),
+    ).toBe(false);
+  });
+});
+
+describe("turnAnnouncement", () => {
+  const base = { turning: false, wasTurning: false, approval: false, stopped: false, previous: "" };
+  it("announces state changes only", () => {
+    expect(turnAnnouncement({ ...base, turning: true })).toBe("Working");
+    expect(turnAnnouncement({ ...base, turning: true, approval: true })).toBe(
+      "Waiting for approval",
+    );
+    expect(turnAnnouncement({ ...base, wasTurning: true })).toBe("Done");
+    expect(turnAnnouncement({ ...base, wasTurning: true, stopped: true })).toBe("Stopped");
+    expect(turnAnnouncement({ ...base, previous: "Done" })).toBe("Done");
   });
 });

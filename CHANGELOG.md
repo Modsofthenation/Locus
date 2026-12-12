@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+## 0.37.0 — 2026-12-12
+
+Parallel read-only sub-agents, a smoother streaming chat, connect an integration from the conversation, a richer live swarm, and Slack reviewers with coverage, licences, CI, Azure DevOps and more. Settings → About is **0.37.0**.
+
+**Chat.** Streamed replies stay put when you scroll up, and Edit and Retry confirm before they rewind the guest disk. Failed turns show a card with Retry, Switch model, and the relevant settings. Tool calls show kind icons, timings, service logos, and pictures when a CLI agent reads an image. Press Esc twice to stop, Alt+Enter to queue, and A/D/N on approval cards. When an agent needs an integration, it asks in the chat with a Connect card. Several read-only helper agents can run at the same time. A strip above the chat lists bound repos.
+
+**Live swarm.** Act on waiting runs from the roster, pin a run's detail card, set spend and stall alerts, and put the swarm on a wall display. A strip above the hive shows spend, tool-call mix, and time waiting on you. Runs in the same folder sit together; a red arc marks two runs editing the same file.
+
+**Slack reviewers.** Reviews Azure DevOps pull requests. Optional coverage of changed lines, Datadog and PagerDuty production context, docs drift, licence checks, CI failure explanations, an accessibility scan, and iac, privacy and performance specialist passes. `locus review` checks the current branch before a PR exists. A built-in eval scores the reviewer in CI.
+
+**Also.** The per-turn spend cap counts only this turn. Provider overloads retry in one place and say so in the chat. Long writes are no longer cut off at 4096 tokens. CLI agents follow the same turn caps as native turns.
+
 ## 0.36.0 — 2026-12-09
 
 Quick chat from the tray, a livelier live swarm, and full-screen swarm. Settings → About is **0.36.0**.

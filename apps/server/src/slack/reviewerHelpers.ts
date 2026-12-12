@@ -151,13 +151,12 @@ export function pickVerifyProvider(
 }
 
 /**
- * Only the GitHub-style adapter (GitHub, Gitea, Forgejo) posts line comments. The GitLab,
- * Bitbucket and Azure DevOps adapters post the body alone and drop `comments` without an error.
+ * The GitHub-style adapter (GitHub, Gitea, Forgejo) and Azure DevOps (one PR thread per comment)
+ * post line comments. The GitLab and Bitbucket adapters post the body alone and drop `comments`
+ * without an error.
  */
 export function forgePostsInlineComments(account: GitForgeAccount): boolean {
-  return (
-    account.kind !== "gitlab" && account.kind !== "bitbucket" && account.kind !== "azuredevops"
-  );
+  return account.kind !== "gitlab" && account.kind !== "bitbucket";
 }
 
 export function suggestionStyle(account: GitForgeAccount): "github" | "gitlab" | "plain" {

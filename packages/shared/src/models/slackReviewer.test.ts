@@ -129,6 +129,18 @@ describe("extractPullUrls", () => {
     );
     expect(extractPullUrls(many)).toHaveLength(3);
   });
+
+  it("finds Azure DevOps PR links, one key for the dev.azure.com and visualstudio.com forms", () => {
+    const found = extractPullUrls(
+      "<https://dev.azure.com/acme/Web/_git/api/pullrequest/12|PR 12> dup " +
+        "https://acme.visualstudio.com/Web/_git/api/pullrequest/12 and " +
+        "https://dev.azure.com/acme/Web/_git/api/pullrequest/13.",
+    );
+    expect(found.map((row) => `${row.host} ${row.owner}/${row.repo}#${row.number}`)).toEqual([
+      "dev.azure.com acme/Web/api#12",
+      "dev.azure.com acme/Web/api#13",
+    ]);
+  });
 });
 
 describe("globs and repo filter", () => {

@@ -23,7 +23,7 @@ import {
 } from "@locus/shared";
 import { applyAwsSigV4Headers } from "@locus/shared/awsSign";
 import {
-  assembleToolArguments,
+  finalToolArguments,
   mergeTokenUsage,
   readTokenUsage,
   shouldEmitFileWriteDelta,
@@ -40,7 +40,8 @@ export const LOCAL_FETCH_POLL_MS = 2_000;
 
 /** Reasoning models (OpenCode Ox Alpha / x-preview-f-free) spend this on thinking before tools. */
 export const DEFAULT_OPENAI_MAX_TOKENS = 32_768;
-export const DEFAULT_ANTHROPIC_MAX_TOKENS = 4096;
+/** Current Claude models allow far more; a file_write over 4096 tokens used to be cut off. */
+export const DEFAULT_ANTHROPIC_MAX_TOKENS = 16_384;
 
 /** Provider completion cap when the turn does not set maxTokens. Local OpenAI-compatible servers stay uncapped. */
 export function defaultCompletionBudget(
@@ -229,12 +230,18 @@ export async function* streamOpenAiCompatible(
   }
   const url = `${trimSlash(req.provider.baseUrl)}/chat/completions`;
   const body = JSON.stringify(openAiRequestBody(req, true));
-  const pendingFetch = fetchProvider(fetchFn, url, {
-    method: "POST",
-    headers: openAiSignedHeaders(req.provider, url, { method: "POST", body }),
-    body,
-    signal: req.signal,
-  });
+  const pendingFetch = fetchProvider(
+    fetchFn,
+    url,
+    {
+      method: "POST",
+      headers: openAiSignedHeaders(req.provider, url, { method: "POST", body }),
+      body,
+      signal: req.signal,
+    },
+    undefined,
+    { onRetry: req.onFetchRetry },
+  );
   const localWait = isLocalOpenAiBase(req.provider.baseUrl)
     ? ({ type: "status", phase: "loading" } as const)
     : undefined;
@@ -314,12 +321,18 @@ async function* completeOpenAiJson(
 ): AsyncGenerator<ChatEvent> {
   const url = `${trimSlash(req.provider.baseUrl)}/chat/completions`;
   const body = JSON.stringify(openAiRequestBody(req, false));
-  const pendingFetch = fetchProvider(fetchFn, url, {
-    method: "POST",
-    headers: openAiSignedHeaders(req.provider, url, { method: "POST", body }),
-    body,
-    signal: req.signal,
-  });
+  const pendingFetch = fetchProvider(
+    fetchFn,
+    url,
+    {
+      method: "POST",
+      headers: openAiSignedHeaders(req.provider, url, { method: "POST", body }),
+      body,
+      signal: req.signal,
+    },
+    undefined,
+    { onRetry: req.onFetchRetry },
+  );
   const localWait = isLocalOpenAiBase(req.provider.baseUrl)
     ? ({ type: "status", phase: "loading" } as const)
     : undefined;
@@ -372,7 +385,7 @@ function* finishOpenAiTools(
       type: "tool_call",
       id: acc.id || acc.name,
       name: acc.name,
-      arguments: assembleToolArguments(acc.name, acc.args),
+      arguments: finalToolArguments(acc.name, acc.args, finishReason === "length"),
     };
   }
   if (usage) yield { type: "usage", ...usage };

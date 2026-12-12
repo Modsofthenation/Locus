@@ -48,6 +48,7 @@ import {
   parseTelemetrySettings,
   telemetryEndpointError,
   keepSlackReviewerHostedMarks,
+  MAX_PARALLEL_SUBAGENTS_LIMIT,
   type LocusConfig,
 } from "@locus/shared";
 import { validateTemplate as validateVmTemplate } from "@locus/hypervisor";
@@ -206,6 +207,11 @@ export function normalizeSavedConfig(
   if (typeof merged.advanced.maxSubagentsPerTurn === "number") {
     const n = Math.round(merged.advanced.maxSubagentsPerTurn);
     merged.advanced.maxSubagentsPerTurn = n > 0 ? Math.min(8, n) : undefined;
+  }
+  if (typeof merged.advanced.maxParallelSubagents === "number") {
+    const n = Math.round(merged.advanced.maxParallelSubagents);
+    merged.advanced.maxParallelSubagents =
+      n > 0 ? Math.min(MAX_PARALLEL_SUBAGENTS_LIMIT, n) : undefined;
   }
   merged.advanced.guestBootTimeoutMs = guestBootTimeoutMs(merged.advanced.guestBootTimeoutMs);
   merged.advanced.approvalTimeoutMs = approvalTimeoutMs(merged.advanced.approvalTimeoutMs);

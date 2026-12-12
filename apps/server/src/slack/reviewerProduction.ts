@@ -1,6 +1,7 @@
 /**
  * Production context (`productionContext`): the unresolved Sentry issues with a stack frame in the
- * changed files and the recent incident.io incidents that name them, read with the accounts in
+ * changed files, the recent incident.io incidents that name them, and Datadog and PagerDuty for the
+ * services they map to (`reviewerProductionServices.ts`), read with the accounts in
  * Settings → Integrations, sent to the model as a fenced section. Never fails or holds up a
  * review: the calls run side by side under one overall timeout, and a missing account, an error
  * or a timeout leaves that part out with a trace note. With `strictOnHot`, a review of hot code
@@ -19,13 +20,26 @@ import {
   slackProductionStrictSettings,
   slackReviewProductionFiles,
   slackSentrySearches,
+  formatSlackProductionServicesNote,
+  slackProductionServiceCounts,
+  slackProductionTroubledServices,
   type IntegrationAccount,
+  type SlackProductionDatadogService,
+  type SlackProductionPagerDutyService,
   type SlackProductionIncident,
   type SlackProductionIssue,
   type SlackReviewer,
   type SlackReviewSeverity,
 } from "@locus/shared";
 import { IntegrationsClient } from "../integrations/integrations.js";
+import {
+  datadogAccount,
+  datadogWanted,
+  pagerDutyAccount,
+  pagerDutyWanted,
+  readDatadogServices,
+  readPagerDutyServices,
+} from "./reviewerProductionServices.js";
 
 /** All lookups of one review together. */
 export const REVIEW_PRODUCTION_TIMEOUT_MS = 10_000;
@@ -49,6 +63,12 @@ export interface ReviewProductionRead {
   incidentFiles: string[];
   issues: SlackProductionIssue[];
   incidents: SlackProductionIncident[];
+  /** Datadog services the change touches (`datadog`). */
+  datadog: SlackProductionDatadogService[];
+  /** PagerDuty services the change touches (`pagerduty`). */
+  pagerduty: SlackProductionPagerDutyService[];
+  /** Changed files of a service with an alerting monitor or an open PagerDuty incident. */
+  alertFiles: string[];
   /** For the trace; empty when there was nothing to look up. */
   note: string;
   /** For the usage line: "prod: 3 issues, 1 incident", empty with nothing found. */
@@ -61,6 +81,9 @@ export const NO_PRODUCTION: ReviewProductionRead = {
   incidentFiles: [],
   issues: [],
   incidents: [],
+  datadog: [],
+  pagerduty: [],
+  alertFiles: [],
   note: "",
   usage: "",
 };
@@ -99,18 +122,27 @@ export async function readProductionContext(input: {
     rows.some((row) => row.kind === kind && integrationHasToken(row));
   const useSentry = settings.sentry && has("sentry");
   const useIncidents = settings.incidents && has("incidentio");
+  const useDatadog = datadogWanted(settings, rows);
+  const usePagerDuty = pagerDutyWanted(settings, rows);
   // Nothing happens without an account.
-  if (!useSentry && !useIncidents) return NO_PRODUCTION;
+  if (!useSentry && !useIncidents && !useDatadog && !usePagerDuty) return NO_PRODUCTION;
   const files = slackReviewProductionFiles(input.files, {
     ignorePaths: input.reviewer.ignorePaths,
   });
-  if (!files.length) return NO_PRODUCTION;
+  // Services are mapped from every changed file still in the PR (a new file is still the service's).
+  const paths = input.files.filter((row) => row.status !== "removed").map((row) => row.path);
+  const sentrySearched = useSentry && files.length > 0;
+  const incidentsSearched = useIncidents && files.length > 0;
+  const datadogRead = useDatadog && paths.length > 0;
+  const pagerDutyRead = usePagerDuty && paths.length > 0;
+  if (!sentrySearched && !incidentsSearched && !datadogRead && !pagerDutyRead) {
+    return NO_PRODUCTION;
+  }
   const now = input.now ?? Date.now();
   const timeoutMs = input.timeoutMs ?? REVIEW_PRODUCTION_TIMEOUT_MS;
   const stop = new AbortController();
-  const client =
-    input.client ??
-    new IntegrationsClient(fetchWithTimeout(input.fetchFn ?? fetch, timeoutMs, stop.signal));
+  const timedFetch = fetchWithTimeout(input.fetchFn ?? fetch, timeoutMs, stop.signal);
+  const client = input.client ?? new IntegrationsClient(timedFetch);
   const problems: string[] = [];
 
   const sentry = async (): Promise<SlackProductionIssue[]> => {
@@ -149,9 +181,22 @@ export async function readProductionContext(input: {
   const timedOut = new Promise<"timeout">((resolve) => {
     timer = setTimeout(() => resolve("timeout"), timeoutMs);
   });
+  const services = { pr: input.pr, paths, fetchFn: timedFetch, now, settings };
+  const datadog = async (): Promise<SlackProductionDatadogService[]> => {
+    const got = await readDatadogServices({ ...services, account: datadogAccount(rows)! });
+    problems.push(...got.problems);
+    return got.services;
+  };
+  const pagerduty = async (): Promise<SlackProductionPagerDutyService[]> => {
+    const got = await readPagerDutyServices({ ...services, account: pagerDutyAccount(rows)! });
+    problems.push(...got.problems);
+    return got.services;
+  };
   const work = Promise.all([
-    useSentry ? sentry() : Promise.resolve([]),
-    useIncidents ? incidents() : Promise.resolve([]),
+    sentrySearched ? sentry() : Promise.resolve([]),
+    incidentsSearched ? incidents() : Promise.resolve([]),
+    datadogRead ? datadog() : Promise.resolve([]),
+    pagerDutyRead ? pagerduty() : Promise.resolve([]),
   ]);
   const raced = await Promise.race([work, timedOut]).catch(() => "failed" as const);
   clearTimeout(timer);
@@ -162,7 +207,7 @@ export async function readProductionContext(input: {
       note: `Production context: ${raced === "timeout" ? `gave up after ${Math.round(timeoutMs / 1000)}s` : "lookup failed"}`,
     };
   }
-  const [allIssues, foundIncidents] = raced;
+  const [allIssues, foundIncidents, foundDatadog, foundPagerDuty] = raced;
   const ranked = rankSlackProductionIssues(allIssues);
   const { hot } = slackProductionHotFiles(ranked, settings.hotEvents);
   const issues = ranked.slice(0, settings.maxItems);
@@ -175,12 +220,24 @@ export async function readProductionContext(input: {
     hotFiles: hot,
     lookbackDays: settings.lookbackDays,
     now,
+    datadog: foundDatadog,
+    pagerduty: foundPagerDuty,
+    maxItems: settings.maxItems,
   });
+  const troubled = slackProductionTroubledServices({
+    datadog: foundDatadog,
+    pagerduty: foundPagerDuty,
+  });
+  const alertFiles = [...new Set(troubled.flatMap((row) => row.files))];
   const note = [
     formatSlackProductionNote({
-      ...(useSentry ? { issues: issues.length } : {}),
+      ...(sentrySearched ? { issues: issues.length } : {}),
       hotFiles: hot.length,
-      ...(useIncidents ? { incidents: foundIncidents.length } : {}),
+      ...(incidentsSearched ? { incidents: foundIncidents.length } : {}),
+      extra: formatSlackProductionServicesNote({
+        ...(datadogRead ? { datadog: foundDatadog } : {}),
+        ...(pagerDutyRead ? { pagerduty: foundPagerDuty } : {}),
+      }),
     }),
     ...problems.map((row) => `couldn't read ${row}`),
   ].join("; ");
@@ -190,10 +247,21 @@ export async function readProductionContext(input: {
     incidentFiles,
     issues,
     incidents: foundIncidents,
+    datadog: foundDatadog,
+    pagerduty: foundPagerDuty,
+    alertFiles,
     note,
-    usage: formatSlackProductionUsage({ issues: issues.length, incidents: foundIncidents.length }),
+    usage: formatSlackProductionUsage({
+      issues: issues.length,
+      incidents: foundIncidents.length,
+      ...slackProductionServiceCounts({ datadog: foundDatadog, pagerduty: foundPagerDuty }),
+    }),
   };
 }
+
+/** What strict-on-hot looks at in a read. */
+type StrictRead = Pick<ReviewProductionRead, "hotFiles" | "incidentFiles"> &
+  Partial<Pick<ReviewProductionRead, "alertFiles">>;
 
 /** What the run carries for strict-on-hot: the reviewer and its floor function. */
 interface StrictRun {
@@ -209,7 +277,7 @@ interface StrictRun {
  */
 export function applyProductionStrictness(
   run: StrictRun,
-  read: Pick<ReviewProductionRead, "hotFiles" | "incidentFiles">,
+  read: StrictRead,
   opts: { requestFloor?: boolean } = {},
 ): string[] {
   if (!productionStrict(run.reviewer, read)) return [];
@@ -225,14 +293,17 @@ export function applyProductionStrictness(
   return raised;
 }
 
-/** Whether strict-on-hot applies: it is on and a changed file is hot or named by an incident. */
+/**
+ * Whether strict-on-hot applies: it is on and a changed file is hot, named by an incident, or in a
+ * service with an alerting Datadog monitor or an open PagerDuty incident.
+ */
 export function productionStrict(
   reviewer: Pick<SlackReviewer, "productionContext">,
-  read: Pick<ReviewProductionRead, "hotFiles" | "incidentFiles">,
+  read: StrictRead,
 ): boolean {
   return (
     reviewer.productionContext.strictOnHot &&
-    Boolean(read.hotFiles.length || read.incidentFiles.length)
+    Boolean(read.hotFiles.length || read.incidentFiles.length || read.alertFiles?.length)
   );
 }
 
@@ -241,6 +312,7 @@ export function productionUsageBit(read: ReviewProductionRead, strict: boolean):
   return formatSlackProductionUsage({
     issues: read.issues.length,
     incidents: read.incidents.length,
+    ...slackProductionServiceCounts({ datadog: read.datadog, pagerduty: read.pagerduty }),
     strict,
   });
 }

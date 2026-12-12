@@ -253,6 +253,7 @@ export function auditConfigChanges(
   adv("maxUsdPerTurn");
   adv("maxMsPerTurn");
   adv("maxSubagentsPerTurn");
+  adv("maxParallelSubagents");
   adv("maxAgentRounds");
   adv("extraAllowHosts");
   adv("approvalTimeoutMs");

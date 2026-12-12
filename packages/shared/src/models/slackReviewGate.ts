@@ -180,18 +180,7 @@ export function slackMergeGateHealth(
         status: "warn",
         title,
         detail: `The forge refused the last ${contexts} status (${opts.lastError.pr}, ${opts.lastError.at.slice(0, 16).replace("T", " ")}): ${opts.lastError.message}`,
-        fix: 'Give the forge token permission to set commit statuses: GitHub classic `repo:status` (or `repo`), fine-grained or GitHub App "Commit statuses: write"; GitLab a token with `api` and the Developer role; Bitbucket `repository:write`.',
-      },
-    ];
-  }
-  if (opts.forgeKinds.includes("azuredevops")) {
-    return [
-      {
-        id: "merge-gate",
-        status: "warn",
-        title,
-        detail:
-          "Azure DevOps PRs don't get a merge gate status: only GitHub, Gitea / Forgejo, GitLab and Bitbucket are supported.",
+        fix: 'Give the forge token permission to set commit statuses: GitHub classic `repo:status` (or `repo`), fine-grained or GitHub App "Commit statuses: write"; GitLab a token with `api` and the Developer role; Bitbucket `repository:write`; Azure DevOps a PAT with Code (status).',
       },
     ];
   }
@@ -201,7 +190,7 @@ export function slackMergeGateHealth(
       status: "ok",
       title,
       detail: `Sets ${contexts} on each reviewed PR head. It only blocks merges once branch protection requires it.`,
-      fix: "GitHub: Settings → Branches (or Rules) → require status checks → add the name after its first review. GitLab: require pipelines to succeed. Bitbucket: require passing builds.",
+      fix: "GitHub: Settings → Branches (or Rules) → require status checks → add the name after its first review. GitLab: require pipelines to succeed. Bitbucket: require passing builds. Azure DevOps: branch policy → Status checks → add the status (genre/name).",
     },
   ];
 }

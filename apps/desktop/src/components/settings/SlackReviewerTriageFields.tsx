@@ -3,6 +3,7 @@ import {
   parseSlackSpecialistWhen,
   SLACK_SPECIALIST_FOCUS,
   SLACK_SPECIALIST_PASSES,
+  SLACK_SPECIALIST_RELEVANT_PATHS,
   type SlackReviewer,
   type SlackSpecialistWhen,
   type SlackSuggestReviewersMode,
@@ -100,10 +101,9 @@ export function SlackReviewerSpecialistFields(props: {
   const [draft, setDraft] = useState(() => whenText(reviewer.specialistWhen));
   useEffect(() => setDraft(whenText(reviewer.specialistWhen)), [reviewer.specialistWhen]);
   const commitWhen = () => {
+    const { minDiffLines: _min, paths: _paths, ...kept } = reviewer.specialistWhen;
     const next = parseSlackSpecialistWhen({
-      ...(reviewer.specialistWhen.maxDiffLines !== undefined
-        ? { maxDiffLines: reviewer.specialistWhen.maxDiffLines }
-        : {}),
+      ...kept,
       ...(draft.min.trim() ? { minDiffLines: draft.min.trim() } : {}),
       paths: draft.paths.split(/[\n,]/),
     });
@@ -134,7 +134,11 @@ export function SlackReviewerSpecialistFields(props: {
                     type="button"
                     className={`btn small ghost${on ? " on" : ""}`}
                     aria-pressed={on}
-                    title={SLACK_SPECIALIST_FOCUS[pass]}
+                    title={`${SLACK_SPECIALIST_FOCUS[pass]}${
+                      SLACK_SPECIALIST_RELEVANT_PATHS[pass]
+                        ? " Runs only when a matching file changed (see below)."
+                        : ""
+                    }`}
                     data-testid={`slack-reviewer-specialist-${pass}-${reviewer.id}`}
                     onClick={() =>
                       onPatch({
@@ -149,7 +153,21 @@ export function SlackReviewerSpecialistFields(props: {
                 );
               })}
             </div>
+            <span className="hint">
+              iac, privacy and performance are off unless you pick them. Hover a pass for what it
+              looks for.
+            </span>
           </div>
+          <SettingsToggleRow
+            label="Only run a pass when relevant files changed"
+            hint="iac runs only when Terraform, Kubernetes, Helm, CloudFormation/CDK, Dockerfile or GitHub Actions files changed. Off: every chosen pass runs on every picked PR."
+            on={reviewer.specialistWhen.relevantOnly !== false}
+            testId={`slack-reviewer-specialist-relevant-${reviewer.id}`}
+            onChange={(on) => {
+              const { relevantOnly: _relevant, ...rest } = reviewer.specialistWhen;
+              onPatch({ specialistWhen: on ? rest : { ...rest, relevantOnly: false } });
+            }}
+          />
           <div className="grid-2">
             <div className="field">
               <label htmlFor={`specialist-min-${reviewer.id}`}>

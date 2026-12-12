@@ -6,10 +6,12 @@ import {
   parsePlanCommand,
   parseSkillCommand,
   pasteChipPromptMatches,
+  pasteChipToken,
   promptMatchesQueue,
   slashCommandFromInput,
   type AgentRuntime,
   type AgentSkill,
+  type ChatAttachment,
   type ChatMessage,
   type PromptQueueItem,
   type SlashCommand,
@@ -138,4 +140,66 @@ export function recoverDroppedChat(
 ): "landed" | "restore" {
   if (fresh && chatPromptLanded(fresh, content)) return "landed";
   return "restore";
+}
+
+/**
+ * The prompt the operator typed, from a stored user message: the server rewrites clipboard
+ * chips to "name at /workspace/.locus-attachments/stored" and appends an "Attached files:"
+ * list. Undo both so Edit/Retry resend the original text with the files re-attached.
+ */
+export function editablePromptText(
+  content: string,
+  attachments: Pick<ChatAttachment, "name" | "storedName">[] = [],
+): string {
+  if (!attachments.length) return content;
+  let text = content;
+  const listAt = text.search(/(?:^|\n\n)Attached files:\n- /);
+  if (listAt >= 0) {
+    const list = text.slice(listAt).replace(/^\n\n/, "");
+    const lines = list.split("\n").slice(1);
+    const onlyFiles = lines.every((line) =>
+      attachments.some((item) => line.startsWith(`- ${item.name} (`)),
+    );
+    if (onlyFiles) text = text.slice(0, listAt);
+  }
+  for (const item of attachments) {
+    const note = `${item.name} at /workspace/.locus-attachments/${item.storedName}`;
+    const at = text.indexOf(note);
+    if (at < 0) continue;
+    let start = at;
+    let end = at + note.length;
+    // The server pads a note with a newline when it touched non-space text.
+    if (text[start - 1] === "\n" && start > 0 && !/\s/.test(text[start - 2] ?? " ")) start -= 1;
+    if (text[end] === "\n" && end < text.length && !/\s/.test(text[end + 1] ?? " ")) end += 1;
+    text = `${text.slice(0, start)}${pasteChipToken(item.name)}${text.slice(end)}`;
+  }
+  return text;
+}
+
+/** A tool call in the latest turn is waiting for the operator to approve it. */
+export function awaitingApproval(messages: ChatMessage[]): boolean {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i]!;
+    if (message.role === "user") return false;
+    if (message.toolCalls?.some((call) => call.approval === "needed" && !call.finishedAt)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Screen-reader status for a turn: announced only when it changes state, never per token.
+ * `wasTurning` is the previous `turning`; `stopped` says the operator pressed Stop.
+ */
+export function turnAnnouncement(args: {
+  turning: boolean;
+  wasTurning: boolean;
+  approval: boolean;
+  stopped: boolean;
+  previous: string;
+}): string {
+  if (args.turning) return args.approval ? "Waiting for approval" : "Working";
+  if (args.wasTurning) return args.stopped ? "Stopped" : "Done";
+  return args.previous;
 }

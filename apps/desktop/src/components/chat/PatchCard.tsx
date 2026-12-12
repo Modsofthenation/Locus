@@ -225,14 +225,19 @@ const PatchFileBlock = memo(function PatchFileBlock({
   return (
     <div className={`patch-file ${hidden ? "collapsed" : ""}`} data-patch-path={file.path}>
       <div className="patch-file-head">
-        <button
-          type="button"
-          className="patch-file-toggle"
-          aria-expanded={!hidden}
-          onClick={onToggle}
-        >
-          <IconChevron expanded={!hidden} />
-          <span className={`patch-kind ${file.kind}`}>{file.kind}</span>
+        {/* The whole row toggles on click, but only the toggle is a button: the path can be
+            its own button (open / reveal), and buttons must not nest. Clicks on the toggle
+            bubble here, so it needs no handler of its own. */}
+        <div className="patch-file-row" onClick={onToggle}>
+          <button
+            type="button"
+            className="patch-file-toggle"
+            aria-expanded={!hidden}
+            aria-label={`${file.kind} ${file.path}`}
+          >
+            <IconChevron expanded={!hidden} />
+            <span className={`patch-kind ${file.kind}`}>{file.kind}</span>
+          </button>
           <PatchPath
             path={file.path}
             line={file.hunks[0]?.newStart}
@@ -240,7 +245,7 @@ const PatchFileBlock = memo(function PatchFileBlock({
             onRevealFolder={onRevealFolder}
           />
           <Stats additions={stats.additions} deletions={stats.deletions} />
-        </button>
+        </div>
         <button
           type="button"
           className="btn icon ghost small"

@@ -525,6 +525,33 @@ export const TOOL_SCHEMAS: Record<ComputerUseToolName, JsonSchema> = {
     },
     required: ["body"],
   },
+  git_pr_comments: {
+    type: "object",
+    properties: {
+      pull_url: {
+        type: "string",
+        description:
+          "Pull request link (GitHub, GitLab, or Bitbucket). Use it when no repository is attached to this session; it also sets pull_number.",
+      },
+      pull_number: {
+        type: "number",
+        description: "Pull request number. Omit to use the open PR for this branch.",
+      },
+      path: {
+        type: "string",
+        description: "Only inline comments on this file path.",
+      },
+      author: { type: "string", description: "Only comments by this login." },
+      since: {
+        type: "string",
+        description: "Only comments created at or after this ISO 8601 time.",
+      },
+      limit: {
+        type: "number",
+        description: "Most comments to return (default 50, max 200).",
+      },
+    },
+  },
   git_pr_checks: {
     type: "object",
     properties: {

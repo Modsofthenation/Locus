@@ -6,6 +6,7 @@
  * are safe to open, and the inspect prompt and its reply. `apps/server/src/slack/reviewerVisual.ts`
  * runs the browser and the model.
  */
+import type { SlackReviewA11yRecord } from "./slackReviewAccessibility.js";
 import type { SlackReviewer } from "./slackReviewer.js";
 import type { SlackReviewVisualCheck } from "./slackReviewerConfig.js";
 import type { SlackReviewComment } from "./slackReviewResult.js";
@@ -306,7 +307,8 @@ export interface SlackReviewVisualRecord {
   /** Why the check didn't run, or what stopped it. */
   skipped?: string;
   /** Why the inspect call didn't run or failed. */
-  inspectNote?: string;
+  inspectNote?: string; /** `accessibility`: what axe found on the pages, when on. */
+  accessibility?: SlackReviewA11yRecord;
 }
 
 /** For the usage line: `visual check: 2 routes, 1 finding`, or why it was skipped. Empty when off. */
@@ -445,7 +447,7 @@ export function slackVisualCheckHealth(
       id: "visual-check",
       status: "ok",
       title,
-      detail: `Screenshots up to ${check.maxRoutes} route${check.maxRoutes === 1 ? "" : "s"} at ${check.widths.join(" and ")}px on the preview${check.baseUrl ? " and the base" : ""}${check.inspect ? ", inspected by the model" : ""}.`,
+      detail: `Screenshots up to ${check.maxRoutes} route${check.maxRoutes === 1 ? "" : "s"} at ${check.widths.join(" and ")}px on the preview${check.baseUrl ? " and the base" : ""}${check.inspect ? ", inspected by the model" : ""}${check.accessibility.enabled ? ", with an accessibility scan" : ""}.`,
     },
   ];
 }

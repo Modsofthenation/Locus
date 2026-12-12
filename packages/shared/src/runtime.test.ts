@@ -56,12 +56,18 @@ import {
   taskListDoneCount,
   taskListFromPlan,
 } from "./models/workingState.js";
-import { toolCallsRunInParallel, toolsRunInParallel } from "./models/tools.js";
+import {
+  isParallelSafeToolCall,
+  parallelToolBatches,
+  toolCallsRunInParallel,
+  toolsRunInParallel,
+} from "./models/tools.js";
 import {
   backgroundKillCommand,
   parseBackgroundPoll,
   parseStartProcessPid,
   type ChatMessage,
+  usageSince,
 } from "./models/session.js";
 
 function msg(partial: Partial<ChatMessage> & Pick<ChatMessage, "id" | "role">): ChatMessage {
@@ -451,6 +457,22 @@ describe("summarize-and-prune compaction", () => {
     expect(folded.note).toMatch(/omitted/);
     expect(folded.messages[0]?.id).toBe("u2");
   });
+
+  it("keeps folding when last round's measured prompt was already folded", () => {
+    const big = "x".repeat(4_000);
+    const messages = [
+      msg({ id: "u1", role: "user", content: big }),
+      msg({ id: "a1", role: "assistant", content: big }),
+      msg({ id: "u2", role: "user", content: "second" }),
+      msg({ id: "a2", role: "assistant", content: "done" }),
+    ];
+    const first = foldOldTurns(messages, 1_000);
+    expect(first.note).toMatch(/omitted/);
+    // The next round measures the folded prompt (small) but the full history is still too big.
+    const next = foldOldTurns(messages, 1_000, { measuredInputTokens: first.afterTokens });
+    expect(next.note).toMatch(/omitted/);
+    expect(next.dropped?.at(-1)?.id).toBe(first.dropped?.at(-1)?.id);
+  });
 });
 
 describe("working state tools", () => {
@@ -735,6 +757,22 @@ describe("governors", () => {
       }),
     ).toContain("Progress so far");
   });
+
+  it("caps a turn on what that turn spent, not the session's running total", () => {
+    const rates = { inputUsdPerMillion: 1_000_000, outputUsdPerMillion: 1_000_000 };
+    const atStart = { inputTokens: 30, outputTokens: 0 };
+    const now = { inputTokens: 32, outputTokens: 1, cachedInputTokens: 0 };
+    const turn = usageSince(now, atStart);
+    expect(turn).toEqual({ inputTokens: 2, outputTokens: 1 });
+    const spend = taskSpendNow({ startedAtMs: 0, round: 1, usage: turn, rates });
+    expect(spend.usd).toBe(3);
+    expect(checkBudget(spend, { maxUsd: 20 }, 0).ok).toBe(true);
+    const whole = taskSpendNow({ startedAtMs: 0, round: 1, usage: now, rates });
+    expect(checkBudget(whole, { maxUsd: 20 }, 0).ok).toBe(false);
+    expect(usageSince(atStart, now)).toEqual({ inputTokens: 0, outputTokens: 0 });
+    expect(usageSince(now, undefined)).toBe(now);
+    expect(usageSince(undefined, atStart)).toBeUndefined();
+  });
 });
 
 describe("traces", () => {
@@ -854,5 +892,33 @@ describe("parallel tool calls", () => {
     expect(
       toolCallsRunInParallel([{ name: "spawn_agent", arguments: { task: "look around" } }]),
     ).toBe(false);
+  });
+
+  it("lets read-only exec run beside reads, but not tests, writes or shell expansion", () => {
+    const exec = (command: string) => ({ name: "exec", arguments: { command } });
+    expect(isParallelSafeToolCall(exec("git diff --stat"))).toBe(true);
+    expect(isParallelSafeToolCall(exec("rg -n foo src | head -20"))).toBe(true);
+    expect(isParallelSafeToolCall(exec("npm test"))).toBe(false);
+    expect(isParallelSafeToolCall(exec("cat a > b"))).toBe(false);
+    expect(isParallelSafeToolCall(exec("ls $(pwd)"))).toBe(false);
+    expect(isParallelSafeToolCall(exec("find . -delete"))).toBe(false);
+    expect(isParallelSafeToolCall({ name: "exec", arguments: {} })).toBe(false);
+  });
+
+  it("batches each run of reads and keeps writes on their own, in order", () => {
+    const read = (id: string) => ({ id, read: true });
+    const write = (id: string) => ({ id, read: false });
+    const batches = parallelToolBatches(
+      [read("a"), read("b"), write("w"), read("c"), write("x"), write("y")],
+      (call) => call.read,
+    );
+    expect(batches.map((batch) => batch.map((call) => call.id))).toEqual([
+      ["a", "b"],
+      ["w"],
+      ["c"],
+      ["x"],
+      ["y"],
+    ]);
+    expect(parallelToolBatches([], () => true)).toEqual([]);
   });
 });

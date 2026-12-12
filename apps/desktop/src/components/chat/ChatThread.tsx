@@ -5,6 +5,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type MouseEvent as ReactMouseEvent,
   type RefObject,
   type UIEvent,
 } from "react";
@@ -15,6 +16,7 @@ import {
   isGuestStartNote,
   isHiddenChatMessage,
   isProjectSession,
+  isRepoBoundNote,
   operatorVisibleText,
   sessionAvatarAccessory,
   sessionAvatarId,
@@ -32,9 +34,10 @@ import {
   type SubagentLive,
   type TeamEventKind,
   type TeamSpeaker,
+  type ToolCall,
 } from "@locus/shared";
 import { leftoverAttachChips } from "@/lib/composerPaste";
-import { formatMarkdown } from "@/lib/markdown";
+import { formatMarkdown, splitStreamingMarkdown } from "@/lib/markdown";
 import { isStuckToBottom, pinThreadToLatest } from "@/lib/threadScroll";
 import {
   listPreserveScrollTop,
@@ -57,6 +60,9 @@ import { PersonaAvatar } from "@/components/layout/PersonaAvatar";
 import { CloneProgressCard, ImageBuildCard } from "./CloneProgressCard";
 import { BootStepsCard } from "./BootStepsCard";
 import { ThinkingTrace } from "./ThinkingTrace";
+import { TurnErrorCard } from "./TurnErrorCard";
+import { classifyTurnError } from "@/lib/turnError";
+import type { SettingsTab } from "@/lib/settingsNav";
 import { ChatScrollIndicator } from "./ChatScrollIndicator";
 import { chatTurnMarks } from "@/lib/chatScrollIndicator";
 import { NewMessagesDivider } from "./NewMessagesDivider";
@@ -73,6 +79,8 @@ const TEAM_EVENT_LABELS: Record<TeamEventKind, string> = {
   address: "Addressed",
 };
 
+const EMPTY_MESSAGES: ChatMessage[] = [];
+
 type ChatWho = {
   name: string;
   speaker?: Pick<
@@ -80,6 +88,10 @@ type ChatWho = {
     "avatarId" | "avatarPose" | "avatarAccessory" | "avatarAccent" | "sessionId"
   >;
 };
+
+const WHO_YOU: ChatWho = { name: "You" };
+const WHO_LOCUS: ChatWho = { name: "Locus" };
+const WHO_AGENT: ChatWho = { name: "Agent" };
 
 /** Prefer a running teammate, then the live team name, then the session identity. */
 function swarmChatWho(input: {
@@ -164,20 +176,33 @@ export function hasOpenTool(messages: ChatMessage[]): boolean {
     .some((message) => message.toolCalls?.some((call) => !call.finishedAt));
 }
 
-function useTurnElapsed(active: boolean, resetKey: string): number {
-  const [elapsed, setElapsed] = useState(0);
+const TURN_START_MAX_AGE_MS = 12 * 60 * 60 * 1000;
+
+/**
+ * Turn start in ms: the ISO stamp when it is sane (not in the future, not hours stale from a
+ * restored session), else now.
+ */
+export function turnStartMs(startedAt: string | undefined, now = Date.now()): number {
+  const at = startedAt ? Date.parse(startedAt) : NaN;
+  return Number.isFinite(at) && at <= now && now - at < TURN_START_MAX_AGE_MS ? at : now;
+}
+
+/** Seconds since the turn started; survives remounts because it counts from `startedAt`. */
+function useTurnElapsed(active: boolean, resetKey: string, startedAt?: string): number {
+  const [elapsed, setElapsed] = useState(() =>
+    active ? Math.floor((Date.now() - turnStartMs(startedAt)) / 1000) : 0,
+  );
   useEffect(() => {
     if (!active) {
       setElapsed(0);
       return;
     }
-    const started = Date.now();
-    setElapsed(0);
-    const id = setInterval(() => {
-      setElapsed(Math.floor((Date.now() - started) / 1000));
-    }, 1000);
+    const started = turnStartMs(startedAt);
+    const tick = () => setElapsed(Math.floor((Date.now() - started) / 1000));
+    tick();
+    const id = setInterval(tick, 1000);
     return () => clearInterval(id);
-  }, [active, resetKey]);
+  }, [active, resetKey, startedAt]);
   return elapsed;
 }
 
@@ -186,16 +211,21 @@ function WorkingIndicator({
   thought,
   ticking = false,
   resetKey = "",
+  startedAt,
 }: {
   label: string;
   thought?: string;
   ticking?: boolean;
   resetKey?: string;
+  /** ISO time the turn started (latest user message), so remounts keep counting. */
+  startedAt?: string;
 }) {
-  const elapsedSec = useTurnElapsed(ticking, resetKey);
+  const elapsedSec = useTurnElapsed(ticking, resetKey, startedAt);
   const elapsed = elapsedSec >= 3 ? formatWaitElapsed(elapsedSec) : "";
+  // Not a live region: the timer and thought text change constantly. ChatPane announces
+  // state changes (working, waiting for approval, done) in its own status region.
   return (
-    <div className="bubble working" data-testid="agent-working" role="status" aria-live="polite">
+    <div className="bubble working" data-testid="agent-working">
       <Mascot pose="think" size={28} />
       <div className="working-copy">
         <span className="working-line">
@@ -206,14 +236,14 @@ function WorkingIndicator({
           </span>
           {label}
           {elapsed ? (
-            <span className="working-elapsed" data-testid="agent-wait-elapsed">
+            <span className="working-elapsed" data-testid="agent-wait-elapsed" aria-hidden="true">
               {" "}
               · {elapsed}
             </span>
           ) : null}
         </span>
         {thought ? (
-          <span className="working-thought" data-testid="agent-thinking">
+          <span className="working-thought" data-testid="agent-thinking" aria-hidden="true">
             {thought}
           </span>
         ) : null}
@@ -222,9 +252,38 @@ function WorkingIndicator({
   );
 }
 
-function SystemOrMarkdown(props: { role: string; content: string; liveWait?: boolean }) {
+function SystemOrMarkdown(props: {
+  role: string;
+  content: string;
+  liveWait?: boolean;
+  streaming?: boolean;
+  /** Offer Retry / Switch model / Settings on a recognised provider error. */
+  errorActions?: TurnErrorActions;
+}) {
+  const turnError = useMemo(
+    () => (props.role === "system" && !props.liveWait ? classifyTurnError(props.content) : null),
+    [props.role, props.liveWait, props.content],
+  );
+  if (turnError) {
+    return (
+      <TurnErrorCard
+        info={turnError}
+        raw={props.content}
+        onRetry={props.errorActions?.onRetry}
+        onSwitchModel={props.errorActions?.onSwitchModel}
+        onOpenSettings={props.errorActions?.onOpenSettings}
+      />
+    );
+  }
   if (props.role === "system" && summarizeLogBlob(props.content).detail) {
     return <ExpandableLog text={props.content} />;
+  }
+  if (props.role === "system" && isRepoBoundNote(props.content)) {
+    return (
+      <div className="bubble repo-bound-notice" data-testid="repo-bound-notice" role="status">
+        {props.content}
+      </div>
+    );
   }
   if (props.liveWait) {
     return (
@@ -238,25 +297,61 @@ function SystemOrMarkdown(props: { role: string; content: string; liveWait?: boo
       </div>
     );
   }
-  return <MarkdownBubble content={props.content} />;
+  return <MarkdownBubble content={props.content} streaming={props.streaming} />;
 }
 
-const MarkdownBubble = memo(function MarkdownBubble({ content }: { content: string }) {
+function copyCodeBlock(event: ReactMouseEvent<HTMLDivElement>) {
+  const btn = (event.target as HTMLElement | null)?.closest(".md-copy");
+  if (!btn) return;
+  const pre = btn.parentElement?.querySelector("pre");
+  const text = pre?.textContent ?? "";
+  if (!text) return;
+  void navigator.clipboard.writeText(text).catch(() => undefined);
+}
+
+/** One finished block of a streaming reply: rendered once, its DOM (and selection) kept. */
+const MarkdownSegment = memo(function MarkdownSegment({ text }: { text: string }) {
+  return (
+    <div
+      className="md-seg"
+      dangerouslySetInnerHTML={{ __html: formatMarkdown(text, { cache: false }) }}
+    />
+  );
+});
+
+const MarkdownBubble = memo(function MarkdownBubble({
+  content,
+  streaming = false,
+}: {
+  content: string;
+  streaming?: boolean;
+}) {
+  if (streaming) {
+    // Only the block still being written re-renders on each frame.
+    const { blocks, tail } = splitStreamingMarkdown(content);
+    return (
+      <div className="bubble md-bubble" data-streaming="true" onClick={copyCodeBlock}>
+        {blocks.map((block, index) => (
+          <MarkdownSegment key={index} text={block} />
+        ))}
+        {tail ? <MarkdownSegment text={tail} /> : null}
+      </div>
+    );
+  }
   return (
     <div
       className="bubble md-bubble"
       dangerouslySetInnerHTML={{ __html: formatMarkdown(content) }}
-      onClick={(event) => {
-        const btn = (event.target as HTMLElement | null)?.closest(".md-copy");
-        if (!btn) return;
-        const pre = btn.parentElement?.querySelector("pre");
-        const text = pre?.textContent ?? "";
-        if (!text) return;
-        void navigator.clipboard.writeText(text).catch(() => undefined);
-      }}
+      onClick={copyCodeBlock}
     />
   );
 });
+
+type TurnErrorActions = {
+  onRetry?: () => void;
+  onSwitchModel?: () => void;
+  onOpenSettings?: (tab: SettingsTab) => void;
+};
 
 type TurnDiff = { checkpointId: string; fileCount: number; path?: string; line?: number };
 
@@ -275,6 +370,328 @@ export function continuesSpeakerRun(prev: ChatMessage | undefined, message: Chat
   if (message.teamEvent || message.steer) return false;
   return speakerKey(prev) === speakerKey(message);
 }
+
+type ThreadRowProps = {
+  message: ChatMessage;
+  tools: ChatMessage[];
+  sessionId: string;
+  subagents?: SubagentLive[];
+  viewing: boolean;
+  swarmMode: boolean;
+  thoughtTraces: boolean;
+  /** Speaker label for this row (precomputed; swarm rows resolve teammates). */
+  who: ChatWho;
+  showNew: boolean;
+  continued: boolean;
+  findHit: boolean;
+  findActive: boolean;
+  pending: boolean;
+  /** This blank assistant row hosts the live working indicator. */
+  working: boolean;
+  workingLabel?: string;
+  thinkingSnippet?: string;
+  turnStartedAt?: string;
+  streaming: boolean;
+  liveWait: boolean;
+  canEditRetry: boolean;
+  /** Last reply of a finished turn: offer Regenerate (same as Retry). */
+  canRegenerate: boolean;
+  /** Latest failure of the finished turn: its error card gets actions. */
+  errorActions?: TurnErrorActions;
+  cloneProgress?: CloneProgress;
+  imageProgress?: ImageBuildProgress;
+  turnDiff?: TurnDiff;
+  turnOutcome?: TurnOutcome;
+  turnUsageText?: string;
+  onOpenPath: (path: string, line?: number) => void;
+  onOpenSubagent: (agent: SubagentLive) => void;
+  onEditLast: () => void;
+  onRetryLast: () => void;
+  onCopyText: (value: string) => void;
+  onContinue?: () => void;
+  onUndoTurn?: (checkpointId: string) => void;
+  onMergeWorktree?: () => Promise<void>;
+};
+
+const EMPTY_CALLS: ToolCall[] = [];
+/** Tool calls per (message, tools) pair, so memo(ToolActivity) sees the same array. */
+const callsCache = new WeakMap<ChatMessage, { tools: ChatMessage[]; calls: ToolCall[] }>();
+
+export function rowToolCalls(message: ChatMessage, tools: ChatMessage[]): ToolCall[] {
+  if (message.role !== "assistant" && message.role !== "tool") return EMPTY_CALLS;
+  const hit = callsCache.get(message);
+  if (hit && hit.tools === tools) return hit.calls;
+  const calls = turnToolCalls(message, tools);
+  const stable = calls.length ? calls : EMPTY_CALLS;
+  callsCache.set(message, { tools, calls: stable });
+  return stable;
+}
+
+function sameShallow(a: object | undefined, b: object | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  const ak = Object.keys(a) as (keyof typeof a)[];
+  const bk = Object.keys(b);
+  if (ak.length !== bk.length) return false;
+  return ak.every((key) => a[key] === b[key]);
+}
+
+function sameWho(a: ChatWho, b: ChatWho): boolean {
+  return a.name === b.name && sameShallow(a.speaker, b.speaker);
+}
+
+function sameRowProps(prev: ThreadRowProps, next: ThreadRowProps): boolean {
+  for (const key of Object.keys(next) as (keyof ThreadRowProps)[]) {
+    if (prev[key] === next[key]) continue;
+    if (key === "who") {
+      if (sameWho(prev.who, next.who)) continue;
+      return false;
+    }
+    if (key === "turnDiff") {
+      if (sameShallow(prev.turnDiff, next.turnDiff)) continue;
+      return false;
+    }
+    return false;
+  }
+  return Object.keys(prev).length === Object.keys(next).length;
+}
+
+/** One painted chat row. Memoised so streaming tokens only re-render the row they hit. */
+const ThreadRow = memo(function ThreadRow({
+  message: m,
+  tools,
+  sessionId,
+  subagents,
+  viewing,
+  swarmMode,
+  thoughtTraces,
+  who: whoInfo,
+  showNew,
+  continued,
+  findHit,
+  findActive,
+  pending,
+  working,
+  workingLabel,
+  thinkingSnippet,
+  turnStartedAt,
+  streaming,
+  liveWait,
+  canEditRetry,
+  canRegenerate,
+  errorActions,
+  cloneProgress: cloneCard,
+  imageProgress: buildCard,
+  turnDiff,
+  turnOutcome,
+  turnUsageText,
+  onOpenPath,
+  onOpenSubagent,
+  onEditLast,
+  onRetryLast,
+  onCopyText,
+  onContinue,
+  onUndoTurn,
+  onMergeWorktree,
+}: ThreadRowProps) {
+  const calls = rowToolCalls(m, tools);
+  const visible = operatorVisibleText(m.role, m.content);
+  const leftoverAttaches =
+    m.role !== "tool" && m.attachments?.length
+      ? leftoverAttachChips(visible || m.content, m.attachments)
+      : [];
+  const who = whoInfo.name;
+  const teamEventLabel = m.teamEvent ? TEAM_EVENT_LABELS[m.teamEvent] : undefined;
+  const msgActions =
+    m.role === "user" && visible.trim() ? (
+      <span className="msg-actions">
+        {canEditRetry ? (
+          <>
+            <button type="button" className="btn small ghost" onClick={onEditLast}>
+              Edit
+            </button>
+            <button type="button" className="btn small ghost" onClick={onRetryLast}>
+              Retry
+            </button>
+          </>
+        ) : null}
+        <button
+          type="button"
+          className="btn small ghost"
+          title="Copy"
+          onClick={() => onCopyText(visible)}
+        >
+          <IconCopy /> Copy
+        </button>
+      </span>
+    ) : m.role === "assistant" && visible.trim() ? (
+      <span className="msg-actions">
+        {canRegenerate ? (
+          <button
+            type="button"
+            className="btn small ghost"
+            title="Send your last message again for a new reply"
+            onClick={onRetryLast}
+          >
+            Regenerate
+          </button>
+        ) : null}
+        <button
+          type="button"
+          className="btn small ghost"
+          title="Copy"
+          onClick={() => onCopyText(visible)}
+        >
+          <IconCopy /> Copy
+        </button>
+      </span>
+    ) : null;
+  return (
+    <div className="thread-row" data-thread-row={m.id}>
+      {showNew ? <NewMessagesDivider /> : null}
+      <div
+        className={`msg ${m.role === "tool" ? "assistant" : m.role}${m.compact ? " compact" : ""}${m.speaker ? " has-speaker" : ""}${m.teamEvent ? " team-event" : ""}${continued ? " continued" : ""}`}
+        data-msg-id={m.id}
+        data-team-event={m.teamEvent}
+        data-find-hit={findHit ? "true" : undefined}
+        data-find-active={findActive ? "true" : undefined}
+        data-pending={pending ? "true" : undefined}
+      >
+        {continued && !swarmMode && !m.compact && msgActions ? (
+          // Same speaker as the row above: no repeated label, but keep Copy/Edit on hover.
+          <div className="who who-continued">{msgActions}</div>
+        ) : null}
+        {m.compact || continued ? null : (
+          <div className={`who ${working ? "working-who" : ""}`}>
+            {whoInfo.speaker ? (
+              <PersonaAvatar
+                avatarId={whoInfo.speaker.avatarId}
+                pose={whoInfo.speaker.avatarPose}
+                accessory={whoInfo.speaker.avatarAccessory}
+                accent={whoInfo.speaker.avatarAccent}
+                size={18}
+              />
+            ) : m.speaker ? (
+              <PersonaAvatar
+                avatarId={m.speaker.avatarId}
+                pose={m.speaker.avatarPose}
+                accessory={m.speaker.avatarAccessory}
+                accent={m.speaker.avatarAccent}
+                size={18}
+              />
+            ) : null}
+            {who}
+            {teamEventLabel ? <span className="team-event-chip">{teamEventLabel}</span> : null}
+            {m.steer ? <span className="steer-chip">Steer</span> : null}
+            {msgActions}
+          </div>
+        )}
+        {working ? (
+          <>
+            <WorkingIndicator
+              label={workingLabel ?? "Working…"}
+              thought={thoughtTraces && !thinkingTraceText(m) ? thinkingSnippet : undefined}
+              ticking
+              resetKey={sessionId}
+              startedAt={turnStartedAt}
+            />
+            {thoughtTraces ? <ThinkingTrace text={m.thinking ?? ""} live /> : null}
+            {viewing ? null : (
+              <SubagentFold
+                agents={subagents?.filter((row) => row.status === "running")}
+                onOpen={onOpenSubagent}
+              />
+            )}
+          </>
+        ) : m.role === "tool" ? null : buildCard ? (
+          <ImageBuildCard progress={buildCard} title={m.content} />
+        ) : cloneCard ? (
+          <CloneProgressCard progress={cloneCard} title={m.content} />
+        ) : m.compact ? (
+          <div className="compact-notice" data-testid="compact-notice">
+            {formatCompactNotice(m.compact)}
+          </div>
+        ) : (
+          <>
+            {thoughtTraces ? <ThinkingTrace text={m.thinking ?? ""} /> : null}
+            {visible ? (
+              <SystemOrMarkdown
+                role={m.role}
+                content={visible}
+                liveWait={liveWait}
+                streaming={streaming}
+                errorActions={errorActions}
+              />
+            ) : null}
+          </>
+        )}
+        {calls.length ? (
+          <ToolActivity
+            sessionId={sessionId}
+            calls={calls}
+            tools={tools.length ? tools : m.role === "tool" ? [m] : EMPTY_MESSAGES}
+            subagents={viewing ? undefined : subagents}
+            onOpenPath={onOpenPath}
+            onOpenSubagent={viewing ? undefined : onOpenSubagent}
+          />
+        ) : null}
+        {m.role !== "tool" && screenshotSrc(sessionId, m) ? (
+          <ShotCard sessionId={sessionId} message={m} />
+        ) : null}
+        {leftoverAttaches.length ? (
+          <div className="attach-chips">
+            {leftoverAttaches.map((item) => (
+              <span className="attach-chip" key={item.storedName || item.name}>
+                {item.name}
+              </span>
+            ))}
+          </div>
+        ) : null}
+        {m.role !== "tool" && m.artifactName ? (
+          <a
+            className="bubble-artifact"
+            href={`/api/sessions/${sessionId}/artifacts/${encodeURIComponent(m.artifactName)}${m.artifactKind ? `?kind=${m.artifactKind}` : ""}`}
+            target="_blank"
+            rel="noreferrer"
+          >
+            {m.artifactName}
+          </a>
+        ) : null}
+        {m.role !== "tool" && m.recordingName ? (
+          <video
+            className="bubble-recording"
+            controls
+            playsInline
+            src={`/api/sessions/${sessionId}/recordings/${encodeURIComponent(m.recordingName)}`}
+          >
+            Guest recording
+          </video>
+        ) : null}
+        {turnDiff ? (
+          <TurnDiffChip
+            sessionId={sessionId}
+            checkpointId={turnDiff.checkpointId}
+            fileCount={turnDiff.fileCount}
+            path={turnDiff.path}
+            line={turnDiff.line}
+            onOpenPath={onOpenPath}
+          />
+        ) : null}
+        {turnOutcome ? (
+          <TurnOutcomeCard
+            sessionId={sessionId}
+            outcome={turnOutcome}
+            onOpenPath={onOpenPath}
+            onContinue={() => onContinue?.()}
+            onUndo={onUndoTurn}
+            usageText={turnUsageText}
+            onMerge={onMergeWorktree}
+          />
+        ) : null}
+      </div>
+    </div>
+  );
+}, sameRowProps);
 
 const CHAT_THREAD_ROW_PX = 140;
 
@@ -323,6 +740,8 @@ export const ChatThread = memo(function ChatThread({
   onUndoTurn,
   turnUsageText,
   onMergeWorktree,
+  onSwitchModel,
+  onOpenSettings,
 }: {
   threadRef: RefObject<HTMLDivElement | null>;
   onScroll: (event: UIEvent<HTMLDivElement>) => void;
@@ -370,12 +789,25 @@ export const ChatThread = memo(function ChatThread({
   onUndoTurn?: (checkpointId: string) => void;
   turnUsageText?: string;
   onMergeWorktree?: () => Promise<void>;
+  /** Open the composer model picker (from a failed-turn card). */
+  onSwitchModel?: () => void;
+  onOpenSettings?: (tab: SettingsTab) => void;
 }) {
   const swarmWhoBase = { session, teamName, members: teamMembers };
   const workingWho = swarmMode
     ? swarmChatWho({ ...swarmWhoBase, preferRunning: true })
     : { name: "Agent" as string };
   const findHitSet = useMemo(() => new Set(findHits), [findHits]);
+  /** clusterChatThread builds new tool arrays each pass; keep the old one when rows match. */
+  const toolsRef = useRef(new Map<string, ChatMessage[]>());
+  function stableTools(id: string, tools: ChatMessage[]): ChatMessage[] {
+    const prev = toolsRef.current.get(id);
+    if (prev && prev.length === tools.length && prev.every((row, i) => row === tools[i])) {
+      return prev;
+    }
+    toolsRef.current.set(id, tools);
+    return tools;
+  }
   const heightsRef = useRef(new Map<string, number>());
   const offsetsRef = useRef<number[]>([0]);
   const [sizeTick, setSizeTick] = useState(0);
@@ -427,6 +859,7 @@ export const ChatThread = memo(function ChatThread({
   }
 
   useLayoutEffect(() => {
+    toolsRef.current.clear();
     heightsRef.current.clear();
     offsetsRef.current = [0];
     setSizeTick((n) => n + 1);
@@ -486,6 +919,40 @@ export const ChatThread = memo(function ChatThread({
   }, [session.id, threadRef]);
 
   const painted = clusters.slice(chatWin.start, chatWin.end);
+  const tailMessage = messages[messages.length - 1];
+  /** The reply still receiving tokens: rendered block by block, never cached. */
+  const lastReplyId = useMemo(() => {
+    if (!lastUserId) return undefined;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const row = messages[i]!;
+      if (row.id === lastUserId) return undefined;
+      if (row.role === "assistant" && operatorVisibleText(row.role, row.content).trim()) {
+        return row.id;
+      }
+    }
+    return undefined;
+  }, [messages, lastUserId]);
+  /** The system note that ended the latest turn, when it is the newest row after your message. */
+  const failedTurnId = useMemo(() => {
+    const tail = messages[messages.length - 1];
+    if (!lastUserId || tail?.role !== "system") return undefined;
+    return messages.some((row) => row.id === lastUserId) ? tail.id : undefined;
+  }, [messages, lastUserId]);
+  const errorActions = useMemo<TurnErrorActions>(
+    () => ({ onRetry: onRetryLast, onSwitchModel, onOpenSettings }),
+    [onRetryLast, onSwitchModel, onOpenSettings],
+  );
+  /** When the running turn began: your latest message, else the reply being streamed. */
+  const turnStartedAt = useMemo(() => {
+    if (!turning) return undefined;
+    const user = lastUserId ? messages.find((row) => row.id === lastUserId) : undefined;
+    if (user) return user.createdAt;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i]!.role === "assistant") return messages[i]!.createdAt;
+    }
+    return undefined;
+  }, [turning, lastUserId, messages]);
+  const streamingId = turning && tailMessage?.role === "assistant" ? tailMessage.id : undefined;
   /** Rows the map below renders as nothing (or only a divider): they do not break a speaker run. */
   function paintsNothing(block: ChatCluster): boolean {
     const m = block.message;
@@ -520,6 +987,10 @@ export const ChatThread = memo(function ChatThread({
       <div
         className="thread"
         ref={threadRef}
+        role="log"
+        aria-label="Chat messages"
+        aria-live="off"
+        tabIndex={0}
         onScroll={(event) => {
           const node = event.currentTarget;
           syncChatWindow(node, isStuckToBottom(node) || node.clientHeight <= 0);
@@ -540,56 +1011,18 @@ export const ChatThread = memo(function ChatThread({
         <div className="list-window-spacer" style={{ height: chatWin.padTop }} />
         {painted.map((block, paintedIndex) => {
           const index = chatWin.start + paintedIndex;
-          const blocks = clusters;
           const m = block.message;
           const showNew = !viewing && m.id === newMarkerId;
-          if (hideLifecycleIds.has(m.id)) {
+          if (paintsNothing(block)) {
             return showNew ? (
               <div key={m.id} className="thread-row" data-thread-row={m.id}>
                 <NewMessagesDivider />
               </div>
             ) : null;
           }
-          const tools = block.kind === "turn" ? block.tools : [];
-          if (
-            m.role === "assistant" &&
-            isBlankAssistant(m) &&
-            !(thoughtTraces && thinkingTraceText(m)) &&
-            !tools.length &&
-            m.id !== workingOnBlank
-          )
-            return showNew ? (
-              <div key={m.id} className="thread-row" data-thread-row={m.id}>
-                <NewMessagesDivider />
-              </div>
-            ) : null;
-          const calls = m.role === "assistant" || m.role === "tool" ? turnToolCalls(m, tools) : [];
-          const turnDiff =
-            m.role === "assistant" && m.id !== workingOnBlank && !viewing
-              ? turnDiffs.get(m.id)
-              : undefined;
-          const visible = operatorVisibleText(m.role, m.content);
-          const leftoverAttaches =
-            m.role !== "tool" && m.attachments?.length
-              ? leftoverAttachChips(visible || m.content, m.attachments)
-              : [];
-          const whoInfo =
-            m.role === "user"
-              ? { name: "You" }
-              : m.role === "system"
-                ? { name: "Locus" }
-                : swarmMode
-                  ? swarmChatWho({
-                      ...swarmWhoBase,
-                      speaker: m.speaker,
-                      preferRunning: m.id === workingOnBlank,
-                    })
-                  : { name: "Agent" };
-          const who = whoInfo.name;
-          const teamEventLabel = m.teamEvent ? TEAM_EVENT_LABELS[m.teamEvent] : undefined;
-          const cloneCard = m.id === cloneStartId && cloneProgress ? cloneProgress : undefined;
-          const buildCard = m.id === buildStartId && imageProgress ? imageProgress : undefined;
-          const prev = index > 0 ? blocks[index - 1]?.message : undefined;
+          const tools = stableTools(m.id, block.kind === "turn" ? block.tools : EMPTY_MESSAGES);
+          const working = m.id === workingOnBlank;
+          const prev = index > 0 ? clusters[index - 1]?.message : undefined;
           const continued = swarmMode
             ? Boolean(
                 prev &&
@@ -600,187 +1033,69 @@ export const ChatThread = memo(function ChatThread({
                 (prev.speaker?.displayName ?? "") === (m.speaker?.displayName ?? ""),
               )
             : continuesSpeakerRun(previousPainted(index), m);
-          const msgActions =
-            m.role === "user" && visible.trim() ? (
-              <span className="msg-actions">
-                {m.id === lastUserId && !turning && !viewing ? (
-                  <>
-                    <button type="button" className="btn small ghost" onClick={onEditLast}>
-                      Edit
-                    </button>
-                    <button type="button" className="btn small ghost" onClick={onRetryLast}>
-                      Retry
-                    </button>
-                  </>
-                ) : null}
-                <button
-                  type="button"
-                  className="btn small ghost"
-                  title="Copy"
-                  onClick={() => onCopyText(visible)}
-                >
-                  <IconCopy /> Copy
-                </button>
-              </span>
-            ) : m.role === "assistant" && visible.trim() ? (
-              <span className="msg-actions">
-                <button
-                  type="button"
-                  className="btn small ghost"
-                  title="Copy"
-                  onClick={() => onCopyText(visible)}
-                >
-                  <IconCopy /> Copy
-                </button>
-              </span>
-            ) : null;
+          const who: ChatWho =
+            m.role === "user"
+              ? WHO_YOU
+              : m.role === "system"
+                ? WHO_LOCUS
+                : swarmMode
+                  ? swarmChatWho({
+                      ...swarmWhoBase,
+                      speaker: m.speaker,
+                      preferRunning: working,
+                    })
+                  : WHO_AGENT;
           return (
-            <div key={m.id} className="thread-row" data-thread-row={m.id}>
-              {showNew ? <NewMessagesDivider /> : null}
-              <div
-                className={`msg ${m.role === "tool" ? "assistant" : m.role}${m.compact ? " compact" : ""}${m.speaker ? " has-speaker" : ""}${m.teamEvent ? " team-event" : ""}${continued ? " continued" : ""}`}
-                data-msg-id={m.id}
-                data-team-event={m.teamEvent}
-                data-find-hit={findHitSet.has(m.id) ? "true" : undefined}
-                data-find-active={findActiveId === m.id ? "true" : undefined}
-                data-pending={m.id === outboundId ? "true" : undefined}
-              >
-                {continued && !swarmMode && !m.compact && msgActions ? (
-                  // Same speaker as the row above: no repeated label, but keep Copy/Edit on hover.
-                  <div className="who who-continued">{msgActions}</div>
-                ) : null}
-                {m.compact || continued ? null : (
-                  <div className={`who ${m.id === workingOnBlank ? "working-who" : ""}`}>
-                    {whoInfo.speaker ? (
-                      <PersonaAvatar
-                        avatarId={whoInfo.speaker.avatarId}
-                        pose={whoInfo.speaker.avatarPose}
-                        accessory={whoInfo.speaker.avatarAccessory}
-                        accent={whoInfo.speaker.avatarAccent}
-                        size={18}
-                      />
-                    ) : m.speaker ? (
-                      <PersonaAvatar
-                        avatarId={m.speaker.avatarId}
-                        pose={m.speaker.avatarPose}
-                        accessory={m.speaker.avatarAccessory}
-                        accent={m.speaker.avatarAccent}
-                        size={18}
-                      />
-                    ) : null}
-                    {who}
-                    {teamEventLabel ? (
-                      <span className="team-event-chip">{teamEventLabel}</span>
-                    ) : null}
-                    {m.steer ? <span className="steer-chip">Steer</span> : null}
-                    {msgActions}
-                  </div>
-                )}
-                {m.id === workingOnBlank ? (
-                  <>
-                    <WorkingIndicator
-                      label={workingLabel}
-                      thought={thoughtTraces && !thinkingTraceText(m) ? thinkingSnippet : undefined}
-                      ticking
-                      resetKey={session.id}
-                    />
-                    {thoughtTraces ? <ThinkingTrace text={m.thinking ?? ""} live /> : null}
-                    {viewing ? null : (
-                      <SubagentFold
-                        agents={session.subagents?.filter((row) => row.status === "running")}
-                        onOpen={onOpenSubagent}
-                      />
-                    )}
-                  </>
-                ) : m.role === "tool" ? null : buildCard ? (
-                  <ImageBuildCard progress={buildCard} title={m.content} />
-                ) : cloneCard ? (
-                  <CloneProgressCard progress={cloneCard} title={m.content} />
-                ) : m.compact ? (
-                  <div className="compact-notice" data-testid="compact-notice">
-                    {formatCompactNotice(m.compact)}
-                  </div>
-                ) : (
-                  <>
-                    {thoughtTraces ? <ThinkingTrace text={m.thinking ?? ""} /> : null}
-                    {visible ? (
-                      <SystemOrMarkdown
-                        role={m.role}
-                        content={visible}
-                        liveWait={
-                          m.role === "system" &&
-                          isGuestStartNote(m.content) &&
-                          (waitingGuest || waitingStartNote)
-                        }
-                      />
-                    ) : null}
-                  </>
-                )}
-                {calls.length ? (
-                  <ToolActivity
-                    sessionId={session.id}
-                    calls={calls}
-                    tools={tools.length ? tools : m.role === "tool" ? [m] : []}
-                    subagents={viewing ? undefined : session.subagents}
-                    onOpenPath={onOpenPath}
-                    onOpenSubagent={viewing ? undefined : onOpenSubagent}
-                  />
-                ) : null}
-                {m.role !== "tool" && screenshotSrc(session.id, m) ? (
-                  <ShotCard sessionId={session.id} message={m} />
-                ) : null}
-                {leftoverAttaches.length ? (
-                  <div className="attach-chips">
-                    {leftoverAttaches.map((item) => (
-                      <span className="attach-chip" key={item.storedName || item.name}>
-                        {item.name}
-                      </span>
-                    ))}
-                  </div>
-                ) : null}
-                {m.role !== "tool" && m.artifactName ? (
-                  <a
-                    className="bubble-artifact"
-                    href={`/api/sessions/${session.id}/artifacts/${encodeURIComponent(m.artifactName)}${m.artifactKind ? `?kind=${m.artifactKind}` : ""}`}
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    {m.artifactName}
-                  </a>
-                ) : null}
-                {m.role !== "tool" && m.recordingName ? (
-                  <video
-                    className="bubble-recording"
-                    controls
-                    playsInline
-                    src={`/api/sessions/${session.id}/recordings/${encodeURIComponent(m.recordingName)}`}
-                  >
-                    Guest recording
-                  </video>
-                ) : null}
-                {turnDiff ? (
-                  <TurnDiffChip
-                    sessionId={session.id}
-                    checkpointId={turnDiff.checkpointId}
-                    fileCount={turnDiff.fileCount}
-                    path={turnDiff.path}
-                    line={turnDiff.line}
-                    onOpenPath={onOpenPath}
-                  />
-                ) : null}
-                {turnOutcome && m.id === turnOutcome.assistantId && !viewing && !turning ? (
-                  <TurnOutcomeCard
-                    sessionId={session.id}
-                    outcome={turnOutcome}
-                    onOpenPath={onOpenPath}
-                    onContinue={() => onContinue?.()}
-                    onUndo={onUndoTurn}
-                    usageText={turnUsageText}
-                    onMerge={onMergeWorktree}
-                  />
-                ) : null}
-              </div>
-            </div>
+            <ThreadRow
+              key={m.id}
+              message={m}
+              tools={tools}
+              sessionId={session.id}
+              subagents={session.subagents}
+              viewing={Boolean(viewing)}
+              swarmMode={swarmMode}
+              thoughtTraces={thoughtTraces}
+              who={who}
+              showNew={showNew}
+              continued={continued}
+              findHit={findHitSet.has(m.id)}
+              findActive={findActiveId === m.id}
+              pending={m.id === outboundId}
+              working={working}
+              workingLabel={working ? workingLabel : undefined}
+              thinkingSnippet={working ? thinkingSnippet : undefined}
+              turnStartedAt={working ? turnStartedAt : undefined}
+              streaming={m.id === streamingId}
+              liveWait={
+                m.role === "system" &&
+                isGuestStartNote(m.content) &&
+                (waitingGuest || waitingStartNote)
+              }
+              canEditRetry={m.id === lastUserId && !turning && !viewing}
+              canRegenerate={m.id === lastReplyId && !turning && !viewing}
+              errorActions={
+                m.id === failedTurnId && !turning && !viewing ? errorActions : undefined
+              }
+              cloneProgress={m.id === cloneStartId ? cloneProgress : undefined}
+              imageProgress={m.id === buildStartId ? imageProgress : undefined}
+              turnDiff={
+                m.role === "assistant" && !working && !viewing ? turnDiffs.get(m.id) : undefined
+              }
+              turnOutcome={
+                turnOutcome && m.id === turnOutcome.assistantId && !viewing && !turning
+                  ? turnOutcome
+                  : undefined
+              }
+              turnUsageText={turnUsageText}
+              onOpenPath={onOpenPath}
+              onOpenSubagent={onOpenSubagent}
+              onEditLast={onEditLast}
+              onRetryLast={onRetryLast}
+              onCopyText={onCopyText}
+              onContinue={onContinue}
+              onUndoTurn={onUndoTurn}
+              onMergeWorktree={onMergeWorktree}
+            />
           );
         })}
         <div className="list-window-spacer" style={{ height: chatWin.padBottom }} />
@@ -819,6 +1134,7 @@ export const ChatThread = memo(function ChatThread({
                 thought={thoughtTraces ? thinkingSnippet : undefined}
                 ticking
                 resetKey={session.id}
+                startedAt={turnStartedAt}
               />
             )}
             {viewing ? null : (

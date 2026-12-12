@@ -181,13 +181,6 @@ describe("commitFileToNewBranch", () => {
     ).rejects.toThrow("exists on main");
     expect(calls.some((row) => row.url.endsWith("/src"))).toBe(false);
   });
-
-  it("is not offered on Azure DevOps", async () => {
-    const { forge } = client(() => json({}));
-    await expect(
-      forge.commitFileToNewBranch({ ...gh, kind: "azuredevops" }, "acme", "api", input),
-    ).rejects.toThrow("not supported on azuredevops");
-  });
 });
 
 describe("pull labels", () => {

@@ -3754,6 +3754,62 @@ describe("runParentToolCalls", () => {
     expect(parallel.sort()).toEqual(["a", "b"]);
   });
 
+  it("runs reads side by side and waits for a write in between", async () => {
+    const log: string[] = [];
+    let running = 0;
+    let peak = 0;
+    await runParentToolCalls([call("a"), call("b"), call("w", "file_write"), call("c")], {
+      stop: () => false,
+      stale: () => false,
+      parallel: (row) => row.name === "grep",
+      now: () => "t",
+      priorResult: async () => undefined,
+      execute: async (row) => {
+        running += 1;
+        peak = Math.max(peak, running);
+        log.push(`start ${row.id}`);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        log.push(`end ${row.id}`);
+        running -= 1;
+        return { ok: true, output: row.id };
+      },
+      hooks: { start: async () => undefined, finish: async () => undefined },
+    });
+    expect(peak).toBe(2);
+    expect(log.slice(0, 2).sort()).toEqual(["start a", "start b"]);
+    expect(log.indexOf("start w")).toBeGreaterThan(
+      Math.max(log.indexOf("end a"), log.indexOf("end b")),
+    );
+    expect(log.indexOf("start c")).toBeGreaterThan(log.indexOf("end w"));
+  });
+
+  it("records a failing hook as that call's error and lets its siblings finish", async () => {
+    const results = new Map<string, string>();
+    let finishedB = false;
+    await runParentToolCalls([call("a"), call("b")], {
+      stop: () => false,
+      stale: () => false,
+      parallel: true,
+      now: () => "t",
+      priorResult: async () => undefined,
+      execute: async (row) => {
+        if (row.id === "b") await new Promise((resolve) => setTimeout(resolve, 5));
+        return { ok: true, output: row.id };
+      },
+      hooks: {
+        start: async () => undefined,
+        finish: async (row, result) => {
+          if (row.id === "a" && result.ok) throw new Error("disk full");
+          if (row.id === "b") finishedB = true;
+          results.set(row.id, result.output);
+        },
+      },
+    });
+    expect(results.get("a")).toBe("Tool failed: disk full");
+    expect(results.get("b")).toBe("b");
+    expect(finishedB).toBe(true);
+  });
+
   it("records a failure when a tool returns no result", async () => {
     const finished: string[] = [];
     await runParentToolCalls([call("a")], {
@@ -3868,6 +3924,15 @@ describe("parent tool policy", () => {
       approval: "denied",
       result: { ok: false, output: "The operator declined to answer." },
     });
+    expect(
+      approvalToolOutcome({ askUser: false, decision: "denied", answer: " use the staging db " }),
+    ).toMatchObject({
+      kind: "refused",
+      result: { ok: false, output: "Denied by user. Operator's note: use the staging db" },
+    });
+    expect(approvalToolOutcome({ askUser: false, decision: "denied" })).toMatchObject({
+      result: { output: "Denied by user" },
+    });
     expect(approvalToolOutcome({ askUser: false, decision: "cancelled" })).toMatchObject({
       kind: "refused",
       result: { output: "Cancelled" },
@@ -3973,6 +4038,7 @@ describe("parentExtraTools", () => {
       "correct_graph",
       READ_SKILL_TOOL.name,
       ASK_USER_TOOL.name,
+      "request_integration",
       MCP_LIST_TOOLS_NAME,
       MCP_GET_TOOL_INFO_NAME,
     ]);

@@ -9,6 +9,7 @@ import {
   beginBootProgress,
   SELF_CORRECT_NUDGE,
   type AgentSession,
+  type ChatMessage,
   type LocusConfig,
   type VmInstance,
 } from "@locus/shared";
@@ -37,6 +38,7 @@ vi.mock("@/lib/api", () => ({
     session: vi.fn(),
     checkpointDiff: vi.fn(),
     revealWorkspace: vi.fn(async () => ({ path: "/tmp" })),
+    workspaceRaw: vi.fn(async () => new Response("bytes", { status: 200 })),
   },
   retryEvents: vi.fn(),
 }));
@@ -228,6 +230,75 @@ describe("ChatPane", () => {
       await Promise.resolve();
     });
     expect(api.chat).toHaveBeenCalledWith("s1", "follow up after this turn", undefined);
+  });
+
+  it("queues with Alt+Enter while a turn is running", async () => {
+    vi.mocked(api.chat).mockClear();
+    vi.mocked(api.chat).mockResolvedValue({ ok: true });
+    render({ ...initialState, selectedId: session.id, sessions: [session], vms: [vm] });
+    expect(host.textContent).toMatch(/Alt\+Enter queues/);
+    const textarea = host.querySelector("textarea") as HTMLTextAreaElement;
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(
+        window.HTMLTextAreaElement.prototype,
+        "value",
+      )?.set;
+      setter?.call(textarea, "after this");
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      textarea.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", altKey: true, bubbles: true }),
+      );
+      await Promise.resolve();
+    });
+    expect(api.chat).toHaveBeenCalledWith("s1", "after this", undefined);
+  });
+
+  it("stops the turn on a second Esc in the composer and shows Stopping…", async () => {
+    vi.mocked(api.abortChat).mockClear();
+    render({ ...initialState, selectedId: session.id, sessions: [session], vms: [vm] });
+    const textarea = host.querySelector("textarea") as HTMLTextAreaElement;
+    const esc = () =>
+      act(async () => {
+        textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        await Promise.resolve();
+      });
+    await esc();
+    expect(api.abortChat).not.toHaveBeenCalled();
+    expect(host.querySelector("[data-testid='esc-stop-hint']")?.textContent).toMatch(
+      /Press Esc again to stop/,
+    );
+    await esc();
+    expect(api.abortChat).toHaveBeenCalledWith("s1");
+    const stopBtn = [...host.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("Stopping"),
+    ) as HTMLButtonElement;
+    expect(stopBtn).toBeTruthy();
+    expect(stopBtn.disabled).toBe(true);
+    expect(stopBtn.type).toBe("button");
+  });
+
+  it("forgets a single Esc after two seconds", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.mocked(api.abortChat).mockClear();
+      render({ ...initialState, selectedId: session.id, sessions: [session], vms: [vm] });
+      const textarea = host.querySelector("textarea") as HTMLTextAreaElement;
+      const esc = () =>
+        act(() => {
+          textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        });
+      esc();
+      act(() => {
+        vi.advanceTimersByTime(2100);
+      });
+      expect(host.querySelector("[data-testid='esc-stop-hint']")).toBeNull();
+      esc();
+      expect(api.abortChat).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("shows a needs-you banner when the session is gated", () => {
@@ -956,6 +1027,105 @@ describe("ChatPane", () => {
       });
     });
     expect(top).toBe(1800);
+  });
+
+  it("counts new rows on Jump to latest and stops following on a wheel up", () => {
+    const base = {
+      ...session,
+      status: "idle" as const,
+      messages: [
+        {
+          id: "u1",
+          role: "user" as const,
+          content: "hello",
+          createdAt: "2020-01-01T00:00:00.000Z",
+        },
+      ],
+    };
+    const ui = {
+      ...initialState,
+      selectedId: session.id,
+      sessions: [base],
+      vms: [{ ...vm, status: "ready" as const }],
+    };
+    render(ui);
+    const pane = host.querySelector(".thread") as HTMLDivElement;
+    Object.defineProperty(pane, "scrollHeight", { configurable: true, value: 1000 });
+    Object.defineProperty(pane, "clientHeight", { configurable: true, value: 80 });
+    Object.defineProperty(pane, "scrollTop", { configurable: true, writable: true, value: 920 });
+    act(() => {
+      pane.dispatchEvent(new WheelEvent("wheel", { deltaY: -10 }));
+    });
+    const jump = () => host.querySelector("[data-testid='jump-latest']");
+    expect(jump()?.textContent).toBe("Jump to latest");
+    rerender({
+      ...ui,
+      sessions: [
+        {
+          ...base,
+          messages: [
+            ...base.messages,
+            {
+              id: "a1",
+              role: "assistant" as const,
+              content: "reply",
+              createdAt: "2020-01-01T00:00:01.000Z",
+            },
+          ],
+        },
+      ],
+    });
+    expect(jump()?.textContent).toBe("Jump to latest · 1 new");
+    // Still unpinned: new output does not pull the thread down.
+    expect(pane.scrollTop).toBe(920);
+  });
+
+  it("announces turn state changes in one status region", () => {
+    const at = "2020-01-01T00:00:00.000Z";
+    const base = {
+      ...session,
+      messages: [{ id: "u1", role: "user" as const, content: "go", createdAt: at }],
+    };
+    const ui = (status: "running" | "idle", approval = false) => ({
+      ...initialState,
+      selectedId: session.id,
+      sessions: [
+        {
+          ...base,
+          status,
+          messages: approval
+            ? [
+                ...base.messages,
+                {
+                  id: "a1",
+                  role: "assistant" as const,
+                  content: "",
+                  createdAt: at,
+                  toolCalls: [
+                    {
+                      id: "c1",
+                      name: "exec",
+                      arguments: {},
+                      startedAt: at,
+                      approval: "needed" as const,
+                    },
+                  ],
+                },
+              ]
+            : base.messages,
+        },
+      ],
+      vms: [{ ...vm, status: "ready" as const }],
+    });
+    render(ui("idle"));
+    const live = () => host.querySelector("[data-testid='turn-status-live']")?.textContent;
+    expect(live()).toBe("");
+    rerender(ui("running"));
+    expect(live()).toBe("Working");
+    rerender(ui("running", true));
+    expect(live()).toBe("Waiting for approval");
+    rerender(ui("idle"));
+    expect(live()).toBe("Done");
   });
 
   it("keeps a mid-thread scroll position after unpinning", () => {
@@ -3070,6 +3240,17 @@ describe("ChatPane", () => {
     expect(css).toMatch(/\.empty-composer \{[\s\S]*?container-type:\s*inline-size/);
     expect(css).toMatch(/\.composer-bar \{[\s\S]*?flex-wrap:\s*wrap/);
     expect(css).toMatch(/\.composer-actions \{[\s\S]*?flex:\s*1 1 12\.5rem/);
+    // Too wide for the row: wrap the whole group instead of painting the usage meter over Stop.
+    expect(css).toMatch(/\.composer-actions \{[^}]*min-width:\s*min-content/);
+    expect(css).toMatch(
+      /\.composer-actions \.model-picker\.compact > \.model-picker-combined,[^{]*\{[^}]*width:\s*5\.5rem[^}]*max-width:\s*max-content/,
+    );
+    expect(css).toMatch(
+      /\.composer-actions \.model-picker\.compact \.usage-meter \{[^}]*flex:\s*0 1 auto[^}]*min-width:\s*0/,
+    );
+    expect(css).toMatch(
+      /@container composer \(max-width: 560px\) \{[\s\S]*?\.composer-actions \.usage-meter-label \{[\s\S]*?display:\s*none/,
+    );
     expect(css).toMatch(
       /@container composer \(max-width: 560px\) \{[\s\S]*?\.composer-actions,[\s\S]*?flex:\s*1 1 100%/,
     );
@@ -3348,7 +3529,7 @@ describe("ChatPane", () => {
     expect(host.querySelector(".patch-line.add")?.textContent).toContain("new");
   });
 
-  it("collapses exec output into a one-line chip", () => {
+  it("collapses exec output into a one-line chip", async () => {
     render({
       ...initialState,
       selectedId: session.id,
@@ -3383,15 +3564,25 @@ describe("ChatPane", () => {
       /Ran npm test/,
     );
     expect(host.querySelector("[data-testid='tool-activity']")?.hasAttribute("open")).toBe(false);
-    expect(host.querySelector(".tool-chip summary")?.textContent).toMatch(
-      /exec · npm test · exit 1/,
-    );
+    expect(host.querySelector(".tool-chip .tool-chip-label")?.textContent).toBe("exec · npm test");
+    expect(host.querySelector(".tool-chip [data-testid='tool-exit']")?.textContent).toBe("exit 1");
     expect(host.querySelector(".tool-chip")?.hasAttribute("open")).toBe(false);
-    expect(host.querySelector(".tool-chip pre")?.textContent).toContain("(exit 1)");
+    // Output only mounts once the chip is opened.
+    expect(host.querySelector(".tool-chip pre")).toBeNull();
+    await act(async () => {
+      (host.querySelector(".tool-chip summary") as HTMLElement).click();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    // The trailing "(exit 1)" moves to the terminal header's exit badge.
+    expect(host.querySelector(".tool-chip pre")?.textContent).toBe("fail");
+    expect(host.querySelector(".tool-terminal-cmd")?.textContent).toBe("$ npm test");
+    expect(host.querySelector(".tool-terminal [data-testid='tool-exit']")?.textContent).toBe(
+      "exit 1",
+    );
     expect(host.textContent).not.toMatch(/Tool · exec/);
   });
 
-  it("folds a finished exec under the agent step instead of a Tool header", () => {
+  it("folds a finished exec under the agent step instead of a Tool header", async () => {
     render({
       ...initialState,
       selectedId: session.id,
@@ -3445,6 +3636,10 @@ describe("ChatPane", () => {
     );
     expect(host.querySelector("[data-testid='tool-activity']")?.hasAttribute("open")).toBe(false);
     expect(host.querySelector(".tool-chip summary")?.textContent).toMatch(/exec · git show/);
+    await act(async () => {
+      (host.querySelector(".tool-chip summary") as HTMLElement).click();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
     expect(host.querySelector(".tool-chip pre")?.textContent).toContain("ok");
   });
 
@@ -4902,58 +5097,170 @@ describe("ChatPane", () => {
     expect(api.chat).not.toHaveBeenCalled();
   });
 
-  it("edits the last user prompt by rewinding into the composer", async () => {
-    vi.mocked(api.rewind).mockResolvedValue({ ...session, status: "idle", messages: [] });
-    render({
+  function rewindableSession(messages: ChatMessage[]) {
+    return {
       ...initialState,
       selectedId: session.id,
       sessions: [
         {
           ...session,
-          status: "idle",
+          status: "idle" as const,
           checkpoints: [{ id: "cp", messageCount: 0, createdAt: "2020-01-01T00:00:00.000Z" }],
-          messages: [
-            { id: "u1", role: "user", content: "fix login", createdAt: "2020-01-01T00:00:00.000Z" },
-            { id: "a1", role: "assistant", content: "done", createdAt: "2020-01-01T00:00:01.000Z" },
-          ],
+          messages,
         },
       ],
-      vms: [{ ...vm, status: "ready" }],
-    });
+      vms: [{ ...vm, status: "ready" as const }],
+    };
+  }
+
+  function confirmButton(label: string) {
+    return [...host.querySelectorAll("[data-testid='confirm-modal'] button")].find(
+      (btn) => btn.textContent === label,
+    ) as HTMLButtonElement | undefined;
+  }
+
+  it("edits the last user prompt in the composer without rewinding until you send", async () => {
+    vi.mocked(api.rewind).mockClear();
+    vi.mocked(api.chat).mockClear();
+    vi.mocked(api.rewind).mockResolvedValue({ ...session, status: "idle", messages: [] });
+    vi.mocked(api.chat).mockResolvedValue({ ok: true });
+    render(
+      rewindableSession([
+        { id: "u1", role: "user", content: "fix login", createdAt: "2020-01-01T00:00:00.000Z" },
+        { id: "a1", role: "assistant", content: "done", createdAt: "2020-01-01T00:00:01.000Z" },
+      ]),
+    );
     const edit = [...host.querySelectorAll("button")].find((btn) => btn.textContent === "Edit");
     await act(async () => {
       edit!.click();
       await Promise.resolve();
     });
+    expect(api.rewind).not.toHaveBeenCalled();
+    const textarea = host.querySelector("textarea") as HTMLTextAreaElement;
+    expect(textarea.value).toBe("fix login");
+    expect(host.querySelector("[data-testid='composer-editing']")?.textContent).toMatch(
+      /guest disk/,
+    );
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(
+        window.HTMLTextAreaElement.prototype,
+        "value",
+      )?.set;
+      setter?.call(textarea, "fix signup");
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const send = host.querySelector(".composer-send") as HTMLButtonElement;
+    await act(async () => {
+      send.click();
+      await Promise.resolve();
+    });
+    // Rewinding the disk needs a confirm first.
+    expect(api.rewind).not.toHaveBeenCalled();
+    expect(api.chat).not.toHaveBeenCalled();
+    await act(async () => {
+      confirmButton("Rewind and send")!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
     expect(api.rewind).toHaveBeenCalledWith("s1", undefined);
-    expect((host.querySelector("textarea") as HTMLTextAreaElement).value).toBe("fix login");
+    expect(api.chat).toHaveBeenCalledWith("s1", "fix signup", undefined);
+    expect(host.querySelector("[data-testid='composer-editing']")).toBeNull();
   });
 
-  it("retries the last turn after rewind", async () => {
+  it("cancels an edit without rewinding", async () => {
+    vi.mocked(api.rewind).mockClear();
+    render(
+      rewindableSession([
+        { id: "u1", role: "user", content: "fix login", createdAt: "2020-01-01T00:00:00.000Z" },
+      ]),
+    );
+    const edit = [...host.querySelectorAll("button")].find((btn) => btn.textContent === "Edit");
+    await act(async () => {
+      edit!.click();
+      await Promise.resolve();
+    });
+    const cancel = [...host.querySelectorAll("button")].find(
+      (btn) => btn.textContent === "Cancel edit",
+    );
+    act(() => cancel!.click());
+    expect(host.querySelector("[data-testid='composer-editing']")).toBeNull();
+    expect((host.querySelector("textarea") as HTMLTextAreaElement).value).toBe("");
+    expect(api.rewind).not.toHaveBeenCalled();
+  });
+
+  it("retries the last turn after confirming the rewind", async () => {
+    vi.mocked(api.rewind).mockClear();
+    vi.mocked(api.chat).mockClear();
     vi.mocked(api.rewind).mockResolvedValue({ ...session, status: "idle", messages: [] });
     vi.mocked(api.chat).mockResolvedValue({ ok: true });
-    render({
-      ...initialState,
-      selectedId: session.id,
-      sessions: [
-        {
-          ...session,
-          status: "idle",
-          checkpoints: [{ id: "cp", messageCount: 0, createdAt: "2020-01-01T00:00:00.000Z" }],
-          messages: [
-            { id: "u1", role: "user", content: "fix login", createdAt: "2020-01-01T00:00:00.000Z" },
-          ],
-        },
-      ],
-      vms: [{ ...vm, status: "ready" }],
-    });
+    render(
+      rewindableSession([
+        { id: "u1", role: "user", content: "fix login", createdAt: "2020-01-01T00:00:00.000Z" },
+      ]),
+    );
     const retry = [...host.querySelectorAll("button")].find((btn) => btn.textContent === "Retry");
     await act(async () => {
       retry!.click();
       await Promise.resolve();
     });
+    expect(api.rewind).not.toHaveBeenCalled();
+    expect(host.querySelector("[data-testid='confirm-modal']")?.textContent).toMatch(
+      /restores the chat and the guest disk/,
+    );
+    await act(async () => {
+      confirmButton("Rewind and retry")!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
     expect(api.rewind).toHaveBeenCalledWith("s1", undefined);
     expect(api.chat).toHaveBeenCalledWith("s1", "fix login", undefined);
+  });
+
+  it("retries with the original attachments", async () => {
+    vi.mocked(api.rewind).mockClear();
+    vi.mocked(api.chat).mockClear();
+    vi.mocked(api.rewind).mockResolvedValue({ ...session, status: "idle", messages: [] });
+    vi.mocked(api.chat).mockResolvedValue({ ok: true });
+    render(
+      rewindableSession([
+        {
+          id: "u1",
+          role: "user",
+          content:
+            "look\n\nAttached files:\n- notes.txt (text/plain, 5 bytes) at /workspace/.locus-attachments/1-notes.txt",
+          attachments: [
+            { name: "notes.txt", mime: "text/plain", bytes: 5, storedName: "1-notes.txt" },
+          ],
+          createdAt: "2020-01-01T00:00:00.000Z",
+        },
+      ]),
+    );
+    const retry = [...host.querySelectorAll("button")].find((btn) => btn.textContent === "Retry");
+    act(() => retry!.click());
+    await act(async () => {
+      confirmButton("Rewind and retry")!.click();
+      for (let i = 0; i < 10; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(api.workspaceRaw).toHaveBeenCalledWith("s1", ".locus-attachments/1-notes.txt");
+    expect(api.rewind).toHaveBeenCalledWith("s1", undefined);
+    const call = vi.mocked(api.chat).mock.calls[0]!;
+    expect(call[1]).toBe("look");
+    expect(call[2]?.attachments?.map((row) => row.name)).toEqual(["notes.txt"]);
+  });
+
+  it("offers Regenerate on the last reply of a finished turn", () => {
+    render(
+      rewindableSession([
+        { id: "u1", role: "user", content: "fix login", createdAt: "2020-01-01T00:00:00.000Z" },
+        { id: "a1", role: "assistant", content: "done", createdAt: "2020-01-01T00:00:01.000Z" },
+      ]),
+    );
+    const regen = [...host.querySelectorAll("[data-msg-id='a1'] button")].find(
+      (btn) => btn.textContent === "Regenerate",
+    );
+    expect(regen).toBeTruthy();
+    act(() => (regen as HTMLButtonElement).click());
+    expect(confirmButton("Rewind and retry")).toBeTruthy();
   });
 
   it("keeps Replay and Compare in the topbar, not under the last turn", () => {

@@ -1202,6 +1202,7 @@ describe("prompt", () => {
     expect(text).toContain("/workspace");
     expect(text).toContain("security exception");
     expect(text).toContain("Available host tools");
+    expect(text).toContain("- exec: Run a shell command.");
     expect(text).toContain("start a Docker or VM agent");
     expect(text).toContain("host-chrome");
     expect(text).not.toContain("Guest OS");
@@ -1242,6 +1243,24 @@ describe("prompt", () => {
     expect(withCanvas).toContain("durable HTML document");
     expect(text).not.toContain("durable HTML document");
     expect(withPeers).toMatch(/Games, Assets, Design/);
+  });
+
+  it("names tools only once when the request carries native tool schemas", () => {
+    const tools = [
+      { name: "file_write", description: "Write a file." },
+      { name: "exec", description: "Run a shell command." },
+    ];
+    const native = buildSystemPrompt({
+      os: "ubuntu",
+      runtime: "host",
+      tools,
+      nativeToolSchemas: true,
+    });
+    expect(native).toContain("file_write, exec");
+    expect(native).not.toContain("Run a shell command.");
+    expect(buildSystemPrompt({ os: "ubuntu", runtime: "host", tools })).toContain(
+      "- exec: Run a shell command.",
+    );
   });
 
   it("tells design sessions to write a live canvas file", () => {

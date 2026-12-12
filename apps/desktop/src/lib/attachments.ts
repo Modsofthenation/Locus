@@ -1,4 +1,4 @@
-import { uniquePasteChipName } from "@locus/shared";
+import { uniquePasteChipName, type ChatAttachment } from "@locus/shared";
 
 const PASTE_IMAGE_TYPE = /^image\/(png|jpe?g|gif|webp)$/i;
 const PASTE_IMAGE_NAME = /\.(png|jpe?g|gif|webp)$/i;
@@ -159,4 +159,29 @@ export async function filesToAttachments(
         }),
     ),
   );
+}
+
+/**
+ * Read a sent message's attachments back as Files (from the workspace copy under
+ * .locus-attachments) so Edit/Retry can send them again. Fetch before any rewind: rewinding the
+ * guest disk can remove them. Returns the files it could read and the names it could not.
+ */
+export async function attachmentFiles(
+  attachments: ChatAttachment[],
+  fetchRaw: (relPath: string) => Promise<Response>,
+): Promise<{ files: File[]; missing: string[] }> {
+  const files: File[] = [];
+  const missing: string[] = [];
+  for (const item of attachments) {
+    try {
+      const res = await fetchRaw(`.locus-attachments/${item.storedName}`);
+      if (!res.ok) throw new Error(String(res.status));
+      const bytes = await res.arrayBuffer();
+      const type = item.mime || res.headers.get("content-type") || "";
+      files.push(new File([bytes], item.name, { type }));
+    } catch {
+      missing.push(item.name);
+    }
+  }
+  return { files, missing };
 }

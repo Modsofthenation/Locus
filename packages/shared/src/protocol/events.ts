@@ -30,6 +30,8 @@ export type ClientEvent =
   | { type: "vm.status"; id: string; status: VmLifecycle; error?: string }
   | { type: "chat.delta"; sessionId: string; messageId: string; delta: string }
   | { type: "chat.thinking"; sessionId: string; snippet: string }
+  /** Short turn status such as a provider retry wait; an empty status clears it. */
+  | { type: "chat.status"; sessionId: string; status: string }
   | { type: "chat.thinkingDelta"; sessionId: string; messageId: string; delta: string }
   | {
       type: "clone.progress";

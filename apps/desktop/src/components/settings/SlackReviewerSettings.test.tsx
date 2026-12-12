@@ -614,6 +614,17 @@ describe("SlackReviewerSettings", () => {
     act(() => setValue(min, "50"));
     act(() => min.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
     expect(seen.rows[0]!.specialistWhen).toEqual({ minDiffLines: 50 });
+    // The opt-in passes are offered too, and the relevance switch keeps the size condition.
+    act(() => q<HTMLButtonElement>('[data-testid="slack-reviewer-specialist-iac-r1"]').click());
+    expect(seen.rows[0]!.specialistPassesList).toEqual(["security", "contracts", "tests", "iac"]);
+    const relevant = q<HTMLButtonElement>('[data-testid="slack-reviewer-specialist-relevant-r1"]');
+    act(() => relevant.click());
+    expect(seen.rows[0]!.specialistWhen).toEqual({ minDiffLines: 50, relevantOnly: false });
+    act(() => setValue(min, "60"));
+    act(() => min.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+    expect(seen.rows[0]!.specialistWhen).toEqual({ minDiffLines: 60, relevantOnly: false });
+    act(() => relevant.click());
+    expect(seen.rows[0]!.specialistWhen).toEqual({ minDiffLines: 60 });
   });
 
   it("previews skips without a started reply, and verdict outcomes in verdict mode", async () => {
@@ -1418,7 +1429,7 @@ describe("opt-outs, scoping, path prompts and REVIEW.md proposals", () => {
     expect(seen.rows[0]!.excludedUsers).toEqual(["U0789IJKL"]);
   });
 
-  it("proposes remembered dismissals as REVIEW.md, and disables it on other forges", async () => {
+  it("proposes remembered dismissals as REVIEW.md on every forge, Azure DevOps included", async () => {
     apiMock.slackReviewerNotes.mockResolvedValue({
       "github.com/acme/api": [
         {
@@ -1440,7 +1451,7 @@ describe("opt-outs, scoping, path prompts and REVIEW.md proposals", () => {
           at: "2026-11-21T10:00:00.000Z",
         },
       ],
-      "dev.azure.com/acme/web": [
+      "dev.azure.com/acme/web/api": [
         {
           path: "src/c.ts",
           severity: "nit",
@@ -1493,9 +1504,9 @@ describe("opt-outs, scoping, path prompts and REVIEW.md proposals", () => {
     );
     expect(bb.disabled).toBe(false);
     const ado = q<HTMLButtonElement>(
-      '[data-testid="slack-reviewer-notes-propose-dev.azure.com/acme/web"]',
+      '[data-testid="slack-reviewer-notes-propose-dev.azure.com/acme/web/api"]',
     );
-    expect(ado.disabled).toBe(true);
+    expect(ado.disabled).toBe(false);
     const gh = q<HTMLButtonElement>(
       '[data-testid="slack-reviewer-notes-propose-github.com/acme/api"]',
     );

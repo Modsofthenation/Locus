@@ -364,7 +364,7 @@ describe("locus MCP rpc", () => {
     hypervisor.shutdown();
   });
 
-  it("does not expose git_pr_* on a coding session MCP", async () => {
+  it("exposes PR read and comment tools, but not git_pr_review, on a coding session MCP", async () => {
     const dir = await mkdtemp(join(tmpdir(), "locus-mcp-coding-"));
     cleanup.push(dir);
     const store = new JsonStore(dir);
@@ -394,7 +394,15 @@ describe("locus MCP rpc", () => {
       expect.arrayContaining(["canvas_write", "canvas_read"]),
     );
     expect(catalog.result.tools.map((t) => t.name)).toEqual(
-      expect.arrayContaining(["git_issue_list", "git_issue_get", "git_issue_comment"]),
+      expect.arrayContaining([
+        "git_issue_list",
+        "git_issue_get",
+        "git_issue_comment",
+        "git_pr_get",
+        "git_pr_comments",
+        "git_pr_comment",
+        "git_pr_checks",
+      ]),
     );
     const called = await app.request(`/mcp/sessions/${created.id}`, {
       method: "POST",

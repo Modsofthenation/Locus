@@ -4,6 +4,7 @@ import {
   automationAllowsPlugin,
   isAgentCanvasToolName,
   isAskUserToolName,
+  isRequestIntegrationToolName,
   isBoardToolName,
   isIntegrationToolName,
   isManageIntegrationPluginName,
@@ -142,6 +143,9 @@ export async function executeLateControlPlaneTool(
   }
   if (isAskUserToolName(req.name)) {
     return { ok: false, output: "ask_user can only run inside the agent loop" };
+  }
+  if (isRequestIntegrationToolName(req.name)) {
+    return { ok: false, output: "request_integration can only run inside the agent loop" };
   }
   if (isManageIntegrationPluginName(req.name)) {
     if (!automationAllowsPlugin(session, req.name)) {

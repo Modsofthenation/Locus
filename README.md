@@ -21,7 +21,7 @@ Give the same task to several agents, compare their diffs and test results, and 
 
 ## Install
 
-Download the installer for your OS from [GitHub Releases](https://github.com/Modsofthenation/Locus/releases). The latest tagged version is **v0.36.0**. This README also covers changes on `main` that are listed under [Unreleased](CHANGELOG.md#unreleased).
+Download the installer for your OS from [GitHub Releases](https://github.com/Modsofthenation/Locus/releases). The latest tagged version is **v0.37.0**. This README also covers changes on `main` that are listed under [Unreleased](CHANGELOG.md#unreleased).
 
 - **Linux** offers AppImage, deb, and rpm. Check the download with `sha256sum -c SHA256SUMS-linux --ignore-missing` from the directory containing the installer and checksum file.
 - **macOS** uses a dmg. For an unsigned build, right-click the app and choose **Open** on first launch. Compare its hash against `SHA256SUMS-macos`.
@@ -32,11 +32,11 @@ The releases page keeps the three most recent published releases. Docker, QEMU, 
 ## Getting started
 
 1. In **Set up Locus**, pick a model provider and save its key if it needs one. A local model server or signed-in CLI agent can use its existing setup. The [Ollama guide](docs/quickstart-ollama.md) walks through the local option.
-2. Select **Race three agents** to fix a café receipt that leaves its last item out of the total. Each agent gets its own Git worktree. The receipt opens in **Files → Browser**, and the sample runs on Host with just Git and Node. If you only have one provider, Locus tries its other models and can repeat a model to fill the race. **Run one agent instead** is available in the same wizard.
-3. Open **Home** to follow the attempts. **Record 15s** saves a WebM of the swarm to your downloads. Select it again to stop recording early.
+2. Select **Race three agents** to fix a café receipt that leaves its last item out of the total. Each agent gets its own Git worktree. The receipt opens in **Files → Browser**, and the sample runs on Host with just Git and Node. If you only have one provider, Locus tries its other models and can repeat a model to fill the race. The Agents empty state also offers **Run one agent instead**.
+3. Open **Home** to follow the attempts in the live swarm. **Record 15s** saves a WebM of the swarm to your downloads. Select it again to stop recording early.
 4. **Compare** opens after the last sample attempt stops. Look through the diffs and test results, then select **Pick this one** to merge the fix. Locus asks whether to discard the other attempts. If the tests never pass, the sample chat offers **Try** with another model or **Race three attempts**.
 
-Before your first run, you can find the sample under **Start your first swarm** on Home. The command palette also offers the sample and **Finish setup**. On `main`, Compare shows how long it took from first launch to the merged sample fix. Locus tracks that locally against a three-minute target. [First-run timing](docs/product-focus.md#targets-measured-not-felt).
+Before your first run, you can find the sample under **Start your first swarm** on Home. The command palette also offers the sample and **Finish setup**. After a sample pick, Compare shows how long it took from first launch to the merged fix. Locus tracks that locally against a three-minute target. [First-run timing](docs/product-focus.md#targets-measured-not-felt).
 
 ## How it works
 
@@ -54,23 +54,31 @@ The runtime is set when you create the agent. **New agent → Where** chooses th
 
 **Lite UI** starts with Home, Agents, Codebase, and Reviews. **Full UI** adds **More**, where you can find and pin other sections. Drag a pin to reorder it, or use **Move up** and **Move down**. Press `Alt+1` through `Alt+9` to open Home or a pinned section. Locus remembers the layout on this device.
 
-![Home](docs/screenshots/home.png)
+### Home
+
+![Home with three agents racing in the live swarm](docs/screenshots/home.png)
+
+Home collects approvals, questions, and failing jobs, and keeps the **Live swarm** in view. Each running agent flies as a flock around the hive, with a roster of runs beside it. **Full screen** gives the hive the whole screen.
+
+A strip above the swarm shows spend in flight, tool calls per minute, the mix of work, time spent waiting on you, and today's finished runs. Each roster row shows the run's spend, context use, tool calls, and edited files, and a waiting run has **Approve** and **Deny** in its row. Select a flock or **ⓘ** to pin a run's detail card, where you can steer or stop it. **Alerts** sets spend and stall limits, and **Wall display** cycles through live runs full screen. A timeline under the swarm shows the last hour.
+
+On desktop, the tray menu has **Start quick chat**, and `Ctrl+Alt+Space` (`⌘⌥Space` on macOS) opens it from anywhere. A quick chat is a Host agent in its own private folder, with no repo or worktree.
 
 ### Setup
 
-The wizard defaults to Developer mode. **Scan to pair a phone** is optional and shows the pairing QR code in the wizard. The phone remote starts listening on your LAN over HTTPS after Locus restarts. Docker and QEMU setup are under **Set up later**. [Phone setup](docs/phone.md).
+The wizard defaults to Developer mode. **Scan to pair a phone** is optional and shows the pairing QR code in the wizard. The phone remote starts listening on your LAN over HTTPS after Locus restarts. Docker and QEMU setup are under **Optional runtime setup**. [Phone setup](docs/phone.md).
 
 ### Agents
 
-Start with a prompt, a model, and optionally a repository or attachments. **More options** has the runtime and workspace folder in Lite UI. Named environments, images, network settings, and spending limits are under **Advanced**. Linked repositories can be cloned side by side under `/workspace/<name>`. Recipes include PR reviewer, Repo fixer, Installer QA, and Web QA.
+Start with a prompt, a model, and optionally a repository or attachments. **More options** has the runtime and workspace folder in Lite UI. Named environments, images, network settings, and spending limits are under **Advanced**. Linked repositories can be cloned side by side under `/workspace/<name>`. A strip above the chat lists the repos bound to the agent. Recipes include PR reviewer, Repo fixer, Gardener, Installer QA, and Web QA. An agent can also start another kind of agent, such as a design, review, or coding agent, as a linked chat with its own brief.
 
 On Host, **Work in a new git worktree** gives an agent its own branch under `~/.locus/worktrees`. **Run in parallel** starts two to eight Host attempts on the same task, one worktree per attempt. Mix API models and CLI agents in the same run. Docker can run up to four attempts in separate containers.
 
 **Board → Compare** shows each attempt’s model, status, changed files, diff, test result, and cost. Use **Verify all attempts** to run the checkout’s verification plan in each local Host worktree. **Pick this one** merges into the base checkout and offers to discard the other branches and worktrees. The Board also has separate **Diff**, **Merge**, **Open PR**, and **Discard** actions. [Verification and recovery](docs/operator-tools.md).
 
-On `main`, Compare also shows elapsed time and ranks attempts automatically once they’ve all stopped. It uses evidence from tests, lint, typechecking, and the scope of the change. A configured API model can break ties and explain the order. Compare shows a model’s win record once it has raced on that checkout, and **Run in parallel → Race these** brings back previous winners. After a pick, **Open pull request** asks the parent agent to publish the merged result with the comparison table in the PR description. Normal push and PR approvals still apply.
+Compare shows each attempt's elapsed time and ranks the attempts once they've all stopped. It uses evidence from tests, lint, typechecking, and the scope of the change. A configured API model can break ties and explain the order. Compare shows a model’s win record once it has raced on that checkout, and **Run in parallel → Race these** brings back previous winners. After a pick, **Open pull request** asks the parent agent to publish the merged result with the comparison table in the PR description. Normal push and PR approvals still apply.
 
-On `main`, Locus writes each pick to `worker-picks.json` in its data directory. First-run milestones are stored beside it in `first-run.json` and available at `GET /api/first-run`.
+Locus writes each pick to `worker-picks.json` in its data directory. First-run milestones are stored beside it in `first-run.json` and available at `GET /api/first-run`.
 
 New worktrees copy ignored `.env*`, `.envrc`, and `.npmrc` files. To copy other local files or run a setup command in each worktree, add a `.locus/worktree.json` such as `{"copy": ["config/local.json"], "setup": "npm ci"}`. [Worktree options](docs/agent-backends.md#git-worktrees-host).
 
@@ -88,7 +96,7 @@ A project gives a coordinator and its members shared context and a view of who i
 
 ### Codebase
 
-Browse linked repositories, pull requests, issues, and files. A PR’s **Stack** opens on failing checks, comments, and conflicts before walking through the changes. **Review with agent** opens a review chat, and **Fix with agent** can address findings or failed checks on the PR branch. **Architecture** inspects a Host or Docker checkout and suggests improvements you can hand to an agent. [Codebase guide](docs/codebase.md).
+Browse linked repositories, pull requests, issues, and files. A PR’s **Stack** opens on failing checks, comments, and conflicts before walking through the changes. **Review with agent** opens a review chat, and **Fix with agent** can address findings or failed checks on the PR branch. **Architecture** inspects a Host or Docker checkout and suggests improvements you can hand to an agent. **Garden** starts Gardener, which fixes up to five recurring problems in one PR and adds a rule for each, such as a lint setting, a test, or a line in `.locus/rules.md`, so they don't come back. On a PR, **Garden with agent** comments on the problems and opens a separate rules PR. [Codebase guide](docs/codebase.md).
 
 ![Codebase](docs/screenshots/codebase_empty.png)
 
@@ -102,7 +110,9 @@ Connect an account under **Settings → Integrations** to read Slack, open threa
 
 In **Reviews → Reviewers**, point a PR reviewer at a channel. It can review GitHub, GitLab, or Bitbucket links and post findings to the Slack thread and the PR. It reads the repo’s review instructions, checks callers and tests, and can use CI logs, dependency advisories, and secret scanning. With the relevant options enabled, it can also check Sentry and incident.io, find affected callers in other linked repos, or re-check fixes until they pass. **Reviews → Activity** shows active reviews, watched threads, and traces. [Reviewer reference](docs/slack-pr-reviewer.md).
 
-On `main`, new reviewers start with the **low-noise** preset. Use **Preview on recent PRs** to see what the reviewer would have flagged on merged work before enabling posting. In Slack, `@Locus help` lists the commands available to your team, including re-review and finding actions. Authorised users can tune severity, pause, skip paths, undo a change, or toggle the weekly impact report with `@Locus impact on` and `@Locus impact off`. New reviewers start with the report enabled. It summarises review volume, findings fixed before merge, feedback, and spend. Teams can use the headless Docker deployment from `main` to keep the reviewer running on a server. Use `locus reviewers export` and `locus reviewers import` to move a reviewer from a desktop build that includes those commands. [Reviewer quick start](docs/slack-reviewer-quickstart.md) · [Hosting guide](docs/slack-reviewer-hosting.md).
+New reviewers start with the **low-noise** preset. Use **Preview on recent PRs** to see what the reviewer would have flagged on merged work before enabling posting. In Slack, `@Locus help` lists the commands available to your team, including re-review and finding actions. Authorised users can tune severity, pause, skip paths, undo a change, or toggle the weekly impact report with `@Locus impact on` and `@Locus impact off`. New reviewers start with the report enabled. It summarises review volume, findings fixed before merge, feedback, and spend. Teams can run the reviewer headless on a server with the Docker deployment in `deploy/`. Use `locus reviewers export` and `locus reviewers import` to move a reviewer from the desktop to the server. Released reviewers can also check a PR's preview deployment, hold a merge gate status, review stacked PRs as single layers, flag clashes with other open PRs, read feature-flag rollout, and watch what happens after merge.
+
+The reviewer also works on Azure DevOps pull requests, and can opt in to coverage of changed lines, Datadog and PagerDuty context, docs drift, licence checks for new packages, explanations of failed CI, an accessibility scan, and iac, privacy, and performance passes. `locus review` runs a reviewer on the current branch before its PR exists and posts nothing. [Reviewer quick start](docs/slack-reviewer-quickstart.md) · [Hosting guide](docs/slack-reviewer-hosting.md).
 
 ### Command palette
 
@@ -112,17 +122,19 @@ Use `Ctrl/Cmd+K` to open the command palette. Type `?` there for shortcuts. In t
 
 - **Models** has Providers, MCP, Skills, and Benchmark. The model picker shows plan usage for supported CLI agents. Benchmark runs the same small coding tasks across the models you select and compares pass rate, cost, and time. [Benchmarks](docs/benchmarks.md)
 - **Workspace** has Machines, Workers, Environments, Git, Integrations, and Reviewers. Save an environment to reuse its runtime and setup when starting an agent or Job.
-- **System** has Appearance, Notifications, Labs on `main`, Phone, Chrome, Advanced, and About. **About** checks GitHub Releases and verifies installer downloads. **Advanced → Back up and restore** exports a passphrase-encrypted `.locusbak` and restores it on the next start. The CLI also has `locus backup` and `locus restore`. [CLI guide](docs/cli.md)
+- **System** has Appearance, Notifications, Labs, Phone, Chrome, Advanced, and About. **About** checks GitHub Releases and verifies installer downloads. **Advanced → Back up and restore** exports a passphrase-encrypted `.locusbak` and restores it on the next start. The CLI also has `locus backup` and `locus restore`. [CLI guide](docs/cli.md)
 
 Version 0.33.0 adds 16 remixable themes to **Settings → Appearance → Crafted**, bringing the Crafted collection to 32 and the built-in total to 254. Build a theme from a seed colour or a prompt in **Generated**, check it for contrast and colour-blind readability, or share it as a theme pack. Appearance also lets you set workspace accents and day and night themes. [Themes guide](docs/themes.md).
 
 ### Labs
 
-On `main`, **Settings → Labs → Show Labs areas in More** brings Design, Games, Assets, Android, IDE, Board, Grafana, and Docker into **More** and adds **Swarm** to **Appearance → Product mode**. New installs start with the switch off. Locus enables it automatically for existing installs that already use Labs unless they’ve saved a preference. Pinned sections and existing chats still work with the switch off. Docker agents and phone pairing are available either way. [Labs guide](docs/labs.md).
+**Settings → Labs → Show Labs areas in More** brings Design, Games, Assets, Android, IDE, Board, Grafana, and Docker into **More** and adds **Swarm** to **Appearance → Product mode**. New installs start with the switch off. Locus enables it automatically for existing installs that already use Labs unless they’ve saved a preference. Pinned sections and existing chats still work with the switch off. Docker agents and phone pairing are available either way. [Labs guide](docs/labs.md).
 
 ## While you work
 
 Queue a follow-up while an agent runs, use **Send now** to interrupt, or use **Steer** to give the next model round a new instruction. Type `/` in chat for commands such as `/plan`, `/roles`, and `/clear`. Chat groups routine tool calls, and leaves edits, questions, and approvals visible on their own. If an agent tries to finish after its last test, lint, or typecheck failed, the agent loop can send it back to fix the failure or establish that it was already present. [Agent harness](docs/harness.md).
+
+Press Esc twice to stop a turn and Alt+Enter to queue instead of steering. Approval cards take **A** to approve, **D** to deny, and **N** to deny with a note the agent receives. **Edit** puts your last message back in the composer and rewinds only when you send it. The last reply has **Regenerate**. A failed turn shows what went wrong with **Retry**, **Switch model**, and a link to the relevant settings. When an agent needs an integration that isn't connected, it asks in the chat with a **Connect** card. Several read-only helper agents can run at the same time.
 
 Use **Review changes** or Change Stack to walk through edits. **Replay** opens the screenshot timeline, and **Compare models** replays a prompt against a second model from a fork. The artifacts drawer holds screenshots, recordings, patches, and PR links. For web work you can capture a baseline and compare later previews at desktop and phone sizes. [Operator tools](docs/operator-tools.md).
 
@@ -203,7 +215,7 @@ Select the guest network in **New agent** or change it in agent settings for the
 
 ## Architecture
 
-The Electron app and CLI share a Hono API and WebSocket server. The server coordinates session state, approvals, providers, and the Host, Docker, and QEMU runtimes. On `main`, `SessionService` still owns the session lifecycle, with the turn loop, tool execution, provisioning, and other method bodies split into modules under [apps/server/src/session](apps/server/src/session). [Source map](docs/architecture.md) · [Domain terms](CONTEXT.md).
+The Electron app and CLI share a Hono API and WebSocket server. The server coordinates session state, approvals, providers, and the Host, Docker, and QEMU runtimes. `SessionService` owns the session lifecycle, with the turn loop, tool execution, provisioning, and other method bodies split into modules under [apps/server/src/session](apps/server/src/session). [Source map](docs/architecture.md) · [Domain terms](CONTEXT.md).
 
 ## Docs
 

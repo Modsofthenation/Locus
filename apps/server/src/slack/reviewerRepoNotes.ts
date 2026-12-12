@@ -137,7 +137,7 @@ export async function forgetReviewerRepoNotes(
  * Open a PR that adds a repo's remembered dismissals to its `REVIEW.md` as conventions, and its
  * remembered misses as rules: read the file on the default branch, add the sections, commit it on
  * a new branch, open the PR. The notes and misses are kept; once the PR merges, the reviewer reads
- * them from REVIEW.md anyway. GitHub, GitLab, Bitbucket, Gitea and Forgejo.
+ * them from REVIEW.md anyway. GitHub, GitLab, Bitbucket, Gitea, Forgejo and Azure DevOps.
  */
 export async function proposeReviewerRepoNotes(
   ctx: SlackReviewerContext,
@@ -184,7 +184,7 @@ export async function proposeReviewerRepoNotes(
  * forge account for that repo: read the file on the default branch, let `build` write the new
  * content from it, refuse when nothing changes, then commit and open the PR. Shared by the
  * REVIEW.md proposal above and rule suggestions (`reviewerRules.ts`). GitHub, GitLab, Bitbucket,
- * Gitea and Forgejo.
+ * Gitea, Forgejo and Azure DevOps.
  */
 export async function openRepoFilePull(
   ctx: SlackReviewerContext,
@@ -213,7 +213,7 @@ export async function openRepoFilePull(
     !readFile
   ) {
     throw new Error(
-      `Proposing changes is not supported on this forge (${account.kind}). GitHub, GitLab, Bitbucket, Gitea and Forgejo only.`,
+      `Proposing changes is not supported on this forge (${account.kind}). GitHub, GitLab, Bitbucket, Gitea, Forgejo and Azure DevOps only.`,
     );
   }
   const forge = ctx.forge as Required<SlackReviewerForge>;

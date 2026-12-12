@@ -120,6 +120,55 @@ describe("mapCliSpawnControl", () => {
 });
 
 describe("runHostCliTurn", () => {
+  it("checks the turn's caps before every nudge round", async () => {
+    const spawnOverSsh = vi.fn(() => ({
+      lines: (async function* () {
+        yield JSON.stringify({
+          type: "assistant",
+          message: { content: [{ type: "text", text: "working" }] },
+        });
+        yield JSON.stringify({ type: "result", subtype: "success", result: "working" });
+      })(),
+      wait: async () => ({ code: 0, stderr: "" }),
+      kill: () => undefined,
+    }));
+    const budgetRounds: number[] = [];
+    await runHostCliTurn(
+      ports({
+        require: async () => session({ runtime: "vm", providerId: "claude" }),
+        loadConfig: async () =>
+          ({
+            providers: [{ id: "claude", kind: "claude-code", enabled: true }],
+            integrations: [],
+            advanced: { bindPort: 7420 },
+          }) as unknown as LocusConfig,
+        guestSsh: async () => ({ host: "127.0.0.1", port: 2222, username: "locus" }),
+        spawnOverSsh,
+        writeWorkspace: async () => undefined,
+        // Every round asks for another nudge; only the budget can end the turn early.
+        continueAfterCliRound: async () =>
+          ({ stop: false, prompt: "keep going" }) as unknown as Awaited<
+            ReturnType<HostCliTurnPorts["continueAfterCliRound"]>
+          >,
+      }),
+      {
+        sessionId: "s1",
+        userText: "hi",
+        abort: new AbortController(),
+        turnId: "t1",
+        planTurn: false,
+        stop: () => false,
+        kind: "claude",
+        budgetStop: async (round) => {
+          budgetRounds.push(round);
+          return round >= 2;
+        },
+      },
+    );
+    expect(budgetRounds).toEqual([1, 2]);
+    expect(spawnOverSsh).toHaveBeenCalledTimes(2);
+  });
+
   it("appends a missing-provider note and stops", async () => {
     const append = vi.fn();
     const result = await runHostCliTurn(

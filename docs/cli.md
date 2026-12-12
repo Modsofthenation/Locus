@@ -261,6 +261,24 @@ npx locus reviewers import reviewers.json
 
 `export` writes every reviewer (or the ones named) with no secrets, and prints the variables to set on the other machine. It also stops those reviewers on this machine, so two machines never post the same review. `--keep-running` skips that, for a backup. `import` adds or replaces reviewers by id, and the imported ones run on the machine you import on.
 
+### Review before the PR
+
+Review the current branch with a reviewer before you open its PR ([Review before the PR](slack-pr-reviewer.md#review-before-the-pr)). Nothing is posted to Slack or the forge.
+
+```bash
+npx locus review                          # committed branch vs merge-base with origin's default branch
+npx locus review --uncommitted            # work tree (tracked files) vs that base
+npx locus review --staged --fail-on blocker --reviewer "API reviewer"
+npx locus review --base origin/release --json
+npx locus review dismiss 2 by design      # its PR won't raise #2 again
+```
+
+- The remote (the branch's, else `origin`) is mapped to `host/owner/repo` (https, `git@host:owner/repo` and `ssh://` URLs), so that repo's settings, `REVIEW.md`, rules and dismissals apply.
+- The base is the merge-base of `HEAD` and the default branch's remote ref (`origin/HEAD`, else `origin/main` or `origin/master`), or `--base <ref>`. A pushed head is sent as a SHA; an unpushed head, `--staged` or `--uncommitted` is sent as a diff, and the reviewer skips its clone-based tools for it.
+- Findings print as `#n severity · category  file:line` with the body under it. Exit codes: 0 clean, 1 a finding at `--fail-on` or worse (`blocker`, `major` (default), `minor`, `nit`, or `none`), 2 the review failed or was skipped.
+- `--reviewer <name|id>` picks the reviewer; without it, the only reviewer, or the only enabled one whose repos allow this repo.
+- `locus review dismiss <n…|all> [reason]` dismisses findings of this branch's last local review. They are kept 90 days per repo and branch, and the branch's PR treats them as dismissed.
+
 ## Grafana
 
 Uses the vaulted Settings → Integrations token. `get` queries live panels.

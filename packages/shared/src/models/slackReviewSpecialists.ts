@@ -1,6 +1,8 @@
 /**
  * Specialist passes (`specialistPasses`, off by default): besides the main review, a large or
- * risky PR gets a few extra focused reviews (security, concurrency, contracts, tests). Each is a
+ * risky PR gets a few extra focused reviews (security, concurrency, contracts, tests by default;
+ * iac, privacy and performance when listed). A pass with relevance globs (`iac`) only runs when a
+ * changed file matches them. Each is a
  * full review call with the same clone and tools; only the user message differs, so the cached
  * system prompt is shared. Their findings are merged with the main pass here: findings on the
  * same file and nearby lines that say much the same are kept once, at the highest severity and
@@ -20,8 +22,56 @@ import {
   type SlackReviewSeverity,
 } from "./slackReviewer.js";
 
-export const SLACK_SPECIALIST_PASSES = ["security", "concurrency", "contracts", "tests"] as const;
+export const SLACK_SPECIALIST_PASSES = [
+  "security",
+  "concurrency",
+  "contracts",
+  "tests",
+  "iac",
+  "privacy",
+  "performance",
+] as const;
 export type SlackSpecialistPass = (typeof SLACK_SPECIALIST_PASSES)[number];
+/** Default `specialistPassesList`: the original four. `iac`, `privacy` and `performance` are opt-in. */
+export const DEFAULT_SLACK_SPECIALIST_PASSES: readonly SlackSpecialistPass[] = [
+  "security",
+  "concurrency",
+  "contracts",
+  "tests",
+];
+
+/**
+ * Changed files that make a pass relevant. A pass listed here runs only when a changed, not
+ * ignored, file matches one of its globs (unless `specialistWhen.relevantOnly` is false, or
+ * `specialistWhen.passPaths` replaces the globs). A pass not listed is relevant to every PR.
+ */
+export const SLACK_SPECIALIST_RELEVANT_PATHS: Partial<Record<SlackSpecialistPass, string[]>> = {
+  iac: [
+    "**/*.tf",
+    "**/*.tfvars",
+    "**/*.hcl",
+    "**/k8s/**",
+    "**/kubernetes/**",
+    "**/helm/**",
+    "**/charts/**",
+    "**/Chart.yaml",
+    "**/values*.yaml",
+    "**/templates/**/*.yaml",
+    "**/kustomization.yaml",
+    "**/cloudformation/**",
+    "**/*.template.json",
+    "**/*.template.yaml",
+    "**/cdk.json",
+    "**/cdk*/**",
+    "**/Dockerfile*",
+    "**/*.dockerfile",
+    "**/docker-compose*.yml",
+    "**/docker-compose*.yaml",
+    "**/compose.yaml",
+    ".github/workflows/**",
+    ".github/actions/**",
+  ],
+};
 /** The main review, as it is named in a finding's `passes`. */
 export const SLACK_MAIN_PASS = "main";
 
@@ -36,6 +86,13 @@ export interface SlackSpecialistWhen {
   maxDiffLines?: number;
   /** A changed, not ignored, file matches one of these globs. */
   paths?: string[];
+  /**
+   * Skip a pass with relevance globs (`SLACK_SPECIALIST_RELEVANT_PATHS`, or `passPaths`) when no
+   * changed file matches them. Default true; false runs every listed pass.
+   */
+  relevantOnly?: boolean;
+  /** Per pass, globs that replace its default relevance globs; `[]` makes it relevant to every PR. */
+  passPaths?: Partial<Record<SlackSpecialistPass, string[]>>;
 }
 
 /** Default `specialistWhen`: PRs of 200 changed lines or more. */
@@ -51,11 +108,16 @@ export const SLACK_SPECIALIST_FOCUS: Record<SlackSpecialistPass, string> = {
     "contracts and compatibility: every caller of a changed or removed function, type, export, route, event, schema, migration or config key still matches; API, wire and storage formats stay compatible; defaults and error shapes didn't change silently.",
   tests:
     "tests: changed behaviour with no test, tests that no longer test what they claim, assertions that can't fail, missing edge and error cases, and fixtures or mocks that hide the bug.",
+  iac: "infrastructure as code (Terraform/OpenTofu, Kubernetes manifests and Helm charts, CloudFormation/CDK, Dockerfiles, GitHub Actions workflows): over-broad IAM or RBAC, public exposure (0.0.0.0/0, public buckets, open ports), changes that force resource replacement or data loss (renamed resources, changed immutable fields, force_destroy, deletion protection off), missing resource limits and requests, unpinned images and actions, secrets in plain env or variables, and state and backend changes.",
+  privacy:
+    "privacy and personal data: emails, names, addresses, phone numbers, IP addresses, tokens, health or payment data written to logs, analytics or telemetry events, error reports, caches or new storage; retention and deletion paths for that data; data sent to third parties; and missing consent checks or redaction.",
+  performance:
+    "performance: N+1 queries, unbounded loops, queries and pagination, extra work in hot paths and render loops, new queries with no index to serve them, synchronous I/O on request paths, large allocations and copies, and missing caching or cache invalidation bugs.",
 };
 
-/** Known pass names (any case), once each, in the order given. Empty input: every pass. */
+/** Known pass names (any case), once each, in the order given. Not a list: the default four. */
 export function parseSlackSpecialistPasses(raw: unknown): SlackSpecialistPass[] {
-  if (!Array.isArray(raw)) return [...SLACK_SPECIALIST_PASSES];
+  if (!Array.isArray(raw)) return [...DEFAULT_SLACK_SPECIALIST_PASSES];
   const out: SlackSpecialistPass[] = [];
   for (const row of raw) {
     const name = typeof row === "string" ? row.trim().toLowerCase() : "";
@@ -73,7 +135,15 @@ function lines(value: unknown): number | undefined {
   return Number.isFinite(n) && n >= 0 ? Math.min(1_000_000, Math.round(n)) : undefined;
 }
 
-/** `{ minDiffLines?, maxDiffLines?, paths? }`; not an object: the default. */
+function globs(raw: unknown): string[] {
+  return (Array.isArray(raw) ? raw : [])
+    .filter((row): row is string => typeof row === "string")
+    .map((row) => row.trim().slice(0, 200))
+    .filter(Boolean)
+    .slice(0, 40);
+}
+
+/** `{ minDiffLines?, maxDiffLines?, paths?, relevantOnly?, passPaths? }`; not an object: the default. */
 export function parseSlackSpecialistWhen(raw: unknown): SlackSpecialistWhen {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     return { ...DEFAULT_SLACK_SPECIALIST_WHEN };
@@ -81,15 +151,22 @@ export function parseSlackSpecialistWhen(raw: unknown): SlackSpecialistWhen {
   const value = raw as Record<string, unknown>;
   const minDiffLines = lines(value.minDiffLines);
   const maxDiffLines = lines(value.maxDiffLines);
-  const paths = (Array.isArray(value.paths) ? value.paths : [])
-    .filter((row): row is string => typeof row === "string")
-    .map((row) => row.trim().slice(0, 200))
-    .filter(Boolean)
-    .slice(0, 20);
+  const paths = globs(value.paths).slice(0, 20);
+  const passPaths: Partial<Record<SlackSpecialistPass, string[]>> = {};
+  if (value.passPaths && typeof value.passPaths === "object" && !Array.isArray(value.passPaths)) {
+    for (const [key, rows] of Object.entries(value.passPaths as Record<string, unknown>)) {
+      const name = key.trim().toLowerCase();
+      if ((SLACK_SPECIALIST_PASSES as readonly string[]).includes(name) && Array.isArray(rows)) {
+        passPaths[name as SlackSpecialistPass] = globs(rows);
+      }
+    }
+  }
   return {
     ...(minDiffLines !== undefined ? { minDiffLines } : {}),
     ...(maxDiffLines !== undefined ? { maxDiffLines } : {}),
     ...(paths.length ? { paths } : {}),
+    ...(value.relevantOnly === false ? { relevantOnly: false } : {}),
+    ...(Object.keys(passPaths).length ? { passPaths } : {}),
   };
 }
 
@@ -107,10 +184,21 @@ function changedLines(patch: string | undefined): number {
   return n;
 }
 
+/** The globs that make `pass` relevant, or undefined when it is relevant to every PR. */
+export function slackSpecialistRelevantPaths(
+  pass: SlackSpecialistPass,
+  when: SlackSpecialistWhen | undefined,
+): string[] | undefined {
+  const paths = when?.passPaths?.[pass] ?? SLACK_SPECIALIST_RELEVANT_PATHS[pass];
+  return paths?.length ? paths : undefined;
+}
+
 /**
  * Whether specialist passes run on this PR, and which. They need `specialistPasses`, at least one
  * pass in `specialistPassesList`, and `specialistWhen` to hold for the reviewable files (the
- * built-in ignore list and `ignorePaths` don't count). `reason` says why not, for the trace.
+ * built-in ignore list and `ignorePaths` don't count). A pass with relevance globs is left out
+ * (`irrelevant`) when no reviewable file matches them, unless `relevantOnly` is false. `reason`
+ * says why not, for the trace.
  */
 export function slackSpecialistGate(
   reviewer: {
@@ -120,14 +208,33 @@ export function slackSpecialistGate(
     ignorePaths?: string[];
   },
   files: Array<Pick<PullFile, "path" | "patch">>,
-): { run: boolean; passes: SlackSpecialistPass[]; diffLines: number; reason?: string } {
-  const passes = reviewer.specialistPassesList ?? [...SLACK_SPECIALIST_PASSES];
+): {
+  run: boolean;
+  passes: SlackSpecialistPass[];
+  diffLines: number;
+  reason?: string;
+  /** Listed passes left out because no changed file is relevant to them. */
+  irrelevant?: SlackSpecialistPass[];
+} {
+  const listed = reviewer.specialistPassesList ?? [...DEFAULT_SLACK_SPECIALIST_PASSES];
   const ignore = [...DEFAULT_REVIEW_IGNORE_GLOBS, ...(reviewer.ignorePaths ?? [])];
   const kept = files.filter((row) => !ignore.some((glob) => reviewPathMatchesGlob(row.path, glob)));
   const diffLines = kept.reduce((sum, row) => sum + changedLines(row.patch), 0);
-  if (!reviewer.specialistPasses) return { run: false, passes, diffLines, reason: "off" };
-  if (!passes.length) return { run: false, passes, diffLines, reason: "no passes chosen" };
   const when = reviewer.specialistWhen ?? DEFAULT_SLACK_SPECIALIST_WHEN;
+  const irrelevant =
+    when.relevantOnly === false
+      ? []
+      : listed.filter((pass) => {
+          const paths = slackSpecialistRelevantPaths(pass, when);
+          return (
+            paths !== undefined &&
+            !kept.some((file) => paths.some((glob) => reviewPathMatchesGlob(file.path, glob)))
+          );
+        });
+  const passes = listed.filter((pass) => !irrelevant.includes(pass));
+  const extra = irrelevant.length ? { irrelevant } : {};
+  if (!reviewer.specialistPasses) return { run: false, passes, diffLines, reason: "off", ...extra };
+  if (!listed.length) return { run: false, passes, diffLines, reason: "no passes chosen" };
   if (when.minDiffLines !== undefined && diffLines < when.minDiffLines) {
     return {
       run: false,
@@ -150,7 +257,16 @@ export function slackSpecialistGate(
   ) {
     return { run: false, passes, diffLines, reason: "no changed file matches its paths" };
   }
-  return { run: true, passes, diffLines };
+  if (!passes.length) {
+    return {
+      run: false,
+      passes,
+      diffLines,
+      reason: `no changed file is relevant to ${irrelevant.join(", ")}`,
+      ...extra,
+    };
+  }
+  return { run: true, passes, diffLines, ...extra };
 }
 
 /**

@@ -113,6 +113,7 @@ export const SLACK_REVIEW_PROPOSE_FORGES: readonly string[] = [
   "bitbucket",
   "gitea",
   "forgejo",
+  "azuredevops",
 ];
 const CONVENTION_TEXT_MAX = 200;
 
@@ -133,6 +134,15 @@ export function parseSlackRepoNotesKey(
   const host = parts[0]!;
   const repo = parts.at(-1)!;
   const owner = parts.slice(1, -1).join("/");
+  if (host.toLowerCase() === "dev.azure.com" && parts.length === 4) {
+    // Azure DevOps keys are `dev.azure.com/<org>/<project>/<repo>`; the repo URL has `_git`.
+    return {
+      host,
+      owner,
+      repo,
+      repoUrl: `https://${host}/${parts[1]}/${parts[2]}/_git/${repo}`,
+    };
+  }
   return { host, owner, repo, repoUrl: `https://${host}/${owner}/${repo}` };
 }
 

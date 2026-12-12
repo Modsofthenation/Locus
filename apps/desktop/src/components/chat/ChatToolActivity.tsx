@@ -1,4 +1,13 @@
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import type { ReactNode } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import {
   isTaskListToolName,
   isHiddenCursorPlanTool,
@@ -11,9 +20,20 @@ import {
   toolActivityOpen,
   toolActivityStatus,
   toolActivitySummary,
+  toolChipBits,
   toolChipLabel,
   toolChipStatus,
+  toolChipMeta,
+  toolCallState,
+  toolActivityState,
+  toolActivityBadges,
+  tokenizeJson,
+  stripExitTrailer,
+  SLOW_TOOL_CALL_MS,
+  type ToolChipMeta,
+  toolBrand,
   isAskUserToolName,
+  isRequestIntegrationToolName,
   askUserQuestion,
   askUserChoices,
   askUserAllowsFreeText,
@@ -37,10 +57,15 @@ import { prUrlFromToolOutput } from "@/lib/markdown";
 import { screenshotSrc } from "./GuestTimeline";
 import { useDialogFocus } from "@/lib/useDialogFocus";
 import { showNotice } from "@/lib/notice";
+import { askPrompt } from "@/lib/dialog";
 import { IconClose } from "@/components/layout/Icons";
 import { BusyButton, InlineError } from "@/components/layout/Skeleton";
 import { ToolPatch } from "./PatchCard";
 import { SubagentCard } from "./SubagentCard";
+import { IntegrationSetupCard } from "./IntegrationSetupCard";
+import { ToolBrandIcon } from "./ToolBrandIcon";
+import { ToolKindBadge, ToolKindIcon, ToolStateMark } from "./ToolKindIcon";
+import { clockNow, subscribeClock, toolCallTiming } from "@/lib/toolTiming";
 
 export const ToolActivity = memo(function ToolActivity({
   sessionId,
@@ -73,8 +98,11 @@ export const ToolActivity = memo(function ToolActivity({
           : visible;
         const status = toolActivityStatus(rest.length ? rest : visible);
         const needsOpen = toolActivityOpen(rest.length ? rest : visible);
+        const groupState = toolActivityState(rest.length ? rest : visible);
+        const badges = toolActivityBadges(rest);
         return (
-          <div key={visible.map((call) => call.id).join("-")}>
+          // Key on the first call: a call joining the group must not remount (and collapse) it.
+          <div key={group[0]!.id}>
             {spawnCalls.map((call) => {
               const tool =
                 byId.get(call.id) ??
@@ -97,64 +125,35 @@ export const ToolActivity = memo(function ToolActivity({
               <details
                 className="tool-activity"
                 data-testid="tool-activity"
+                data-state={groupState}
                 {...(needsOpen ? { open: true } : {})}
               >
                 <summary>
+                  <ToolStateMark state={groupState} />
+                  {badges.length ? (
+                    <span className="tool-activity-badges">
+                      {badges.length === 1 && badges[0]!.count === 1 ? (
+                        <ToolKindIcon kind={badges[0]!.kind} />
+                      ) : (
+                        badges.map((badge) => (
+                          <ToolKindBadge key={badge.kind} kind={badge.kind} count={badge.count} />
+                        ))
+                      )}
+                    </span>
+                  ) : null}
                   <span className="tool-activity-label">{toolActivitySummary(rest)}</span>
                   {status ? <span className="tool-activity-status">{status}</span> : null}
                 </summary>
                 <div className="tool-activity-body">
-                  {rest.map((call) => {
-                    const result = toolCallResult(call, byId, tools);
-                    const error = call.error;
-                    const chipOpen = call.approval === "needed" && !call.finishedAt;
-                    const askPending =
-                      isAskUserToolName(call.name) &&
-                      call.approval === "needed" &&
-                      !call.finishedAt;
-                    return (
-                      <div className="tool-call" key={call.id}>
-                        <details
-                          className={`tool-chip${askPending ? " ask-user-chip" : ""}`}
-                          {...(chipOpen ? { open: true } : {})}
-                        >
-                          <summary>
-                            {toolChipLabel(call.name, call.arguments, result, error)}
-                            {" · "}
-                            {toolChipStatus({ ...call, result, error })}
-                          </summary>
-                          {askPending ? (
-                            <AskUserPrompt sessionId={sessionId} call={call} />
-                          ) : call.approval === "needed" && !call.finishedAt ? (
-                            <details className="tool-args">
-                              <summary>Details</summary>
-                              <pre>
-                                {JSON.stringify(
-                                  toolArgsPreview(call.name, call.arguments, result),
-                                  null,
-                                  2,
-                                )}
-                              </pre>
-                            </details>
-                          ) : null}
-                          {result &&
-                          !patchFilesFromTool(call.name, call.arguments, result).length ? (
-                            <pre>{result}</pre>
-                          ) : error ? (
-                            <pre>{error}</pre>
-                          ) : !call.finishedAt && call.approval !== "needed" ? (
-                            <pre>
-                              {JSON.stringify(
-                                toolArgsPreview(call.name, call.arguments, result),
-                                null,
-                                2,
-                              )}
-                            </pre>
-                          ) : null}
-                        </details>
-                      </div>
-                    );
-                  })}
+                  {rest.map((call) => (
+                    <ToolChip
+                      key={call.id}
+                      sessionId={sessionId}
+                      call={call}
+                      result={toolCallResult(call, byId, tools)}
+                      onOpenPath={onOpenPath}
+                    />
+                  ))}
                 </div>
               </details>
             ) : null}
@@ -176,6 +175,269 @@ export const ToolActivity = memo(function ToolActivity({
     </>
   );
 });
+
+/** Show this much of a tool's output until the reader asks for all of it. */
+export const TOOL_OUTPUT_PREVIEW_CHARS = 20_000;
+
+function ToolOutput({ text }: { text: string }) {
+  const [all, setAll] = useState(false);
+  if (all || text.length <= TOOL_OUTPUT_PREVIEW_CHARS) return <pre>{text}</pre>;
+  const hidden = text.length - TOOL_OUTPUT_PREVIEW_CHARS;
+  return (
+    <>
+      <pre>{text.slice(0, TOOL_OUTPUT_PREVIEW_CHARS)}</pre>
+      <button type="button" className="btn small ghost" onClick={() => setAll(true)}>
+        Show all ({hidden.toLocaleString()} more characters)
+      </button>
+    </>
+  );
+}
+
+/** JSON with keys, strings, numbers and literals coloured. */
+function JsonPre({ value }: { value: unknown }) {
+  const text = JSON.stringify(value, null, 2) ?? "";
+  const tokens = useMemo(() => tokenizeJson(text), [text]);
+  return (
+    <pre className="tool-json">
+      {tokens.map((token, index) =>
+        token.kind === "space" || token.kind === "punct" ? (
+          token.text
+        ) : (
+          <span key={index} className={`json-${token.kind}`}>
+            {token.text}
+          </span>
+        ),
+      )}
+    </pre>
+  );
+}
+
+/** Shell output framed as a terminal: the command, its exit code, then its output. */
+function TerminalOutput({ meta, text }: { meta: ToolChipMeta; text: string }) {
+  return (
+    <div className="tool-terminal" data-testid="tool-terminal">
+      {meta.commands?.length ? (
+        <div className="tool-terminal-head">
+          <code className="tool-terminal-cmd">
+            {meta.commands.map((cmd, index) => (
+              <span key={index} className="tool-terminal-line">
+                <span className="tool-terminal-prompt" aria-hidden="true">
+                  ${" "}
+                </span>
+                {cmd}
+              </span>
+            ))}
+          </code>
+          {meta.exitCode != null ? <ExitBadge code={meta.exitCode} /> : null}
+        </div>
+      ) : null}
+      {text ? <ToolOutput text={meta.exitCode != null ? stripExitTrailer(text) : text} /> : null}
+    </div>
+  );
+}
+
+function ExitBadge({ code }: { code: number }) {
+  return (
+    <span className={`tool-badge ${code === 0 ? "ok" : "bad"}`} data-testid="tool-exit">
+      exit {code}
+    </span>
+  );
+}
+
+/** Per-kind facts beside the label: exit code, +/− lines, match count, host. */
+function ChipBadges({ meta, hideExit }: { meta: ToolChipMeta; hideExit?: boolean }) {
+  const parts: ReactNode[] = [];
+  if (meta.exitCode != null && !hideExit) parts.push(<ExitBadge key="exit" code={meta.exitCode} />);
+  if (meta.added != null || meta.removed != null) {
+    parts.push(
+      <span key="diff" className="tool-badge diff" data-testid="tool-diffstat">
+        {meta.added ? <span className="diff-add">+{meta.added}</span> : null}
+        {meta.removed ? <span className="diff-del">−{meta.removed}</span> : null}
+        {!meta.added && !meta.removed ? "no changes" : null}
+      </span>,
+    );
+  }
+  if (meta.matches != null) {
+    parts.push(
+      <span
+        key="matches"
+        className={`tool-badge${meta.matches ? "" : " empty"}`}
+        data-testid="tool-matches"
+      >
+        {meta.matches === 1 ? "1 match" : `${meta.matches.toLocaleString()} matches`}
+      </span>,
+    );
+  }
+  if (meta.host) {
+    parts.push(
+      <span key="host" className="tool-badge host">
+        {meta.host}
+      </span>,
+    );
+  }
+  return parts.length ? <span className="tool-badges">{parts}</span> : null;
+}
+
+/** The site's own icon for a web call, falling back to the globe if it will not load. */
+function WebIcon({ host }: { host?: string }) {
+  const [broken, setBroken] = useState(false);
+  if (!host || broken) return <ToolKindIcon kind="web" />;
+  return (
+    <img
+      className="tool-favicon"
+      src={`https://${host}/favicon.ico`}
+      alt=""
+      width={12}
+      height={12}
+      referrerPolicy="no-referrer"
+      loading="lazy"
+      onError={() => setBroken(true)}
+    />
+  );
+}
+
+/** Live elapsed time while a call runs (shared 1s clock), its duration once done. */
+function ToolTiming({ call }: { call: ToolCall }) {
+  const running = !call.finishedAt;
+  const now = useSyncExternalStore(
+    useCallback(
+      (notify: () => void) => (running ? subscribeClock(notify) : () => undefined),
+      [running],
+    ),
+    clockNow,
+  );
+  const text = toolCallTiming(call, now);
+  if (!text) return null;
+  const start = Date.parse(call.startedAt);
+  const end = call.finishedAt ? Date.parse(call.finishedAt) : now;
+  // A call waiting on the operator is not slow; the wait is theirs.
+  const waiting = call.approval === "needed" && !call.finishedAt;
+  const slow =
+    !waiting && Number.isFinite(start) && Number.isFinite(end) && end - start >= SLOW_TOOL_CALL_MS;
+  return (
+    <span
+      className={`tool-chip-time${slow ? " slow" : ""}`}
+      data-testid="tool-chip-time"
+      title={slow ? "Slow call" : undefined}
+    >
+      {" · "}
+      {text}
+    </span>
+  );
+}
+
+/** One call in a tool activity group. Its body (args, output) only mounts while open. */
+function ToolChip({
+  sessionId,
+  call,
+  result,
+  onOpenPath,
+}: {
+  sessionId: string;
+  call: ToolCall;
+  result?: string;
+  onOpenPath?: (path: string, line?: number) => void;
+}) {
+  const error = call.error;
+  const chipOpen = call.approval === "needed" && !call.finishedAt;
+  const askPending = isAskUserToolName(call.name) && chipOpen;
+  const [open, setOpen] = useState(chipOpen);
+  useEffect(() => {
+    if (chipOpen) setOpen(true);
+  }, [chipOpen]);
+  const brand = toolBrand(call.name, call.arguments, result);
+  const meta = useMemo(
+    () => toolChipMeta(call.name, call.arguments, result, error),
+    [call.name, call.arguments, result, error],
+  );
+  const state = toolCallState({ ...call, result, error });
+  // The exit code moves to a badge; the rest of the label stays as text.
+  const bits = toolChipBits(call.name, call.arguments, result, error).filter(
+    (bit) => !(meta.exitCode != null && bit === `exit ${meta.exitCode}`),
+  );
+  const pathBit = meta.path && onOpenPath && bits.length > 1 ? 1 : -1;
+  return (
+    <div className="tool-call" data-state={state} data-kind={meta.kind}>
+      <details
+        className={`tool-chip${askPending ? " ask-user-chip" : ""}`}
+        data-state={state}
+        open={open}
+        onToggle={(event) => setOpen(event.currentTarget.open)}
+      >
+        <summary>
+          <ToolStateMark state={state} />
+          {brand ? (
+            <ToolBrandIcon brand={brand} />
+          ) : meta.kind === "web" ? (
+            <WebIcon host={meta.host} />
+          ) : (
+            <ToolKindIcon kind={meta.kind} />
+          )}
+          <span className="tool-chip-label">
+            {bits.map((bit, index) => (
+              <span key={index}>
+                {index ? " · " : null}
+                {index === pathBit ? (
+                  <button
+                    type="button"
+                    className="tool-chip-path"
+                    title={`Open ${meta.path}`}
+                    onClick={(event) => {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      onOpenPath!(meta.path!, meta.line);
+                    }}
+                  >
+                    {bit}
+                  </button>
+                ) : (
+                  bit
+                )}
+              </span>
+            ))}
+          </span>
+          <ChipBadges meta={meta} />
+          <span className="tool-sr">
+            {" · "}
+            {state === "failed" ? "failed" : toolChipStatus({ ...call, result, error })}
+          </span>
+          <ToolTiming call={call} />
+        </summary>
+        {open ? (
+          <>
+            {askPending ? (
+              <AskUserPrompt sessionId={sessionId} call={call} />
+            ) : chipOpen ? (
+              <details className="tool-args">
+                <summary>Details</summary>
+                <JsonPre value={toolArgsPreview(call.name, call.arguments, result)} />
+              </details>
+            ) : null}
+            {result && !patchFilesFromTool(call.name, call.arguments, result).length ? (
+              meta.kind === "terminal" ? (
+                <TerminalOutput meta={meta} text={result} />
+              ) : (
+                <ToolOutput text={result} />
+              )
+            ) : error ? (
+              meta.kind === "terminal" ? (
+                <TerminalOutput meta={meta} text={error} />
+              ) : (
+                <ToolOutput text={error} />
+              )
+            ) : !call.finishedAt && call.approval !== "needed" ? (
+              meta.kind === "terminal" && meta.commands?.length ? (
+                <TerminalOutput meta={meta} text="" />
+              ) : (
+                <JsonPre value={toolArgsPreview(call.name, call.arguments, result)} />
+              )
+            ) : null}
+          </>
+        ) : null}
+      </details>
+    </div>
+  );
+}
 
 function toolCallResult(
   call: ToolCall,
@@ -205,9 +467,11 @@ const ToolFollowup = memo(function ToolFollowup({
   );
   const needsApproval =
     call.approval === "needed" && !call.finishedAt && !isAskUserToolName(call.name);
-  if (!hasPatch && !pr && !needsApproval) return null;
+  const images = call.images ?? [];
+  if (!hasPatch && !pr && !needsApproval && !images.length) return null;
   return (
     <div className="tool-followup" data-testid="tool-followup">
+      {images.length ? <ToolImages sessionId={sessionId} call={call} /> : null}
       {hasPatch ? (
         <ToolPatch
           name={call.name}
@@ -232,6 +496,8 @@ const ToolFollowup = memo(function ToolFollowup({
           <BrainBriefDraft sessionId={sessionId} call={call} />
         ) : call.name === TEST_GATE_PROMPT_TOOL ? (
           <TestGatePrompt sessionId={sessionId} call={call} />
+        ) : isRequestIntegrationToolName(call.name) ? (
+          <IntegrationSetupCard sessionId={sessionId} call={call} />
         ) : (
           <ApprovalRow sessionId={sessionId} call={call} />
         )
@@ -262,8 +528,41 @@ function ApprovalRow({ sessionId, call }: { sessionId: string; call: ToolCall })
     }
   }
 
+  async function denyWithNote() {
+    if (working) return;
+    const note = await askPrompt({
+      title: "Deny with a note",
+      body: "Tell the agent why, or what to do instead.",
+      confirmLabel: "Deny",
+    });
+    if (note == null) return;
+    await resolve("denied", { answer: note.trim() || undefined, busy: "denied-note" });
+  }
+
   return (
-    <>
+    <div
+      className="approval-card"
+      data-testid="approval-card"
+      role="group"
+      aria-label={`Approve ${call.name}?`}
+      tabIndex={0}
+      onKeyDown={(event) => {
+        if (event.altKey || event.ctrlKey || event.metaKey || working) return;
+        const target = event.target as HTMLElement | null;
+        if (target?.closest("input, textarea, select")) return;
+        const key = event.key.toLowerCase();
+        if (key === "a") {
+          event.preventDefault();
+          void resolve("approved");
+        } else if (key === "d") {
+          event.preventDefault();
+          void resolve("denied");
+        } else if (key === "n") {
+          event.preventDefault();
+          void denyWithNote();
+        }
+      }}
+    >
       {skip.requested ? (
         <p className="approval-note" data-testid="approval-skip-request">
           The agent asks to skip the test gate
@@ -276,7 +575,8 @@ function ApprovalRow({ sessionId, call }: { sessionId: string; call: ToolCall })
           disabled={Boolean(working)}
           busy={working === "approved"}
           busyLabel="Approving…"
-          title={publish ? "Approve and run the workspace tests first" : undefined}
+          title={publish ? "Approve and run the workspace tests first (A)" : "Approve (A)"}
+          aria-keyshortcuts="A"
           onClick={() => void resolve("approved")}
         >
           {publish ? "Approve, run tests" : "Approve"}
@@ -323,13 +623,30 @@ function ApprovalRow({ sessionId, call }: { sessionId: string; call: ToolCall })
           disabled={Boolean(working)}
           busy={working === "denied"}
           busyLabel="Denying…"
+          title="Deny (D)"
+          aria-keyshortcuts="D"
           onClick={() => void resolve("denied")}
         >
           Deny
         </BusyButton>
+        <BusyButton
+          className="btn small ghost"
+          disabled={Boolean(working)}
+          busy={working === "denied-note"}
+          busyLabel="Denying…"
+          title="Deny and tell the agent why (N)"
+          aria-keyshortcuts="N"
+          onClick={() => void denyWithNote()}
+        >
+          Deny with note…
+        </BusyButton>
         {error ? <InlineError message={error} /> : null}
       </div>
-    </>
+      <p className="approval-keys" aria-hidden="true">
+        With this card focused: <kbd>A</kbd> approve · <kbd>D</kbd> deny · <kbd>N</kbd> deny with
+        note
+      </p>
+    </div>
   );
 }
 
@@ -515,6 +832,31 @@ export function ShotCard({ sessionId, message }: { sessionId: string; message: C
         <MediaLightbox src={src} alt="Guest screenshot" onClose={() => setOpen(false)} />
       ) : null}
     </>
+  );
+}
+
+/** Images a tool returned (e.g. a CLI agent reading a PNG), shown under its chip. */
+function ToolImages({ sessionId, call }: { sessionId: string; call: ToolCall }) {
+  const [open, setOpen] = useState<string>();
+  const label = toolChipLabel(call.name, call.arguments, call.result, call.error);
+  return (
+    <div className="tool-images" data-testid="tool-images">
+      {(call.images ?? []).map((img) => {
+        const src = `/api/sessions/${sessionId}/screenshots/${encodeURIComponent(img.name)}`;
+        return (
+          <button
+            key={img.name}
+            type="button"
+            className="tool-image"
+            onClick={() => setOpen(src)}
+            title={`Open ${label}`}
+          >
+            <img alt={label} src={src} loading="lazy" />
+          </button>
+        );
+      })}
+      {open ? <MediaLightbox src={open} alt={label} onClose={() => setOpen(undefined)} /> : null}
+    </div>
   );
 }
 

@@ -1,11 +1,18 @@
 import { isLocalOpenAiBase } from "@locus/shared";
-import { isUnknownStopError, type ChatEvent, type CompleteRequest } from "./types.js";
+import {
+  isUnknownStopError,
+  ProviderError,
+  type ChatEvent,
+  type CompleteRequest,
+} from "./types.js";
 import {
   isAbortError,
+  isRateLimitStatus,
   isRetryableProviderError,
   isTimeoutError,
   PROVIDER_RETRY_DELAYS_MS,
   providerTimeoutError,
+  RATE_LIMIT_RETRY_DELAYS_MS,
   sleep,
   timeoutClock,
 } from "./retry.js";
@@ -55,7 +62,7 @@ export interface StreamBudget {
   maxTokens?: number;
 }
 
-export type TurnRetryReason = "idle" | "transient";
+export type TurnRetryReason = "idle" | "transient" | "rate_limit";
 
 /** Fill ratio at which first-token latency is treated as context-rot, not a hang. */
 export const HOT_CONTEXT_FILL = 0.7;
@@ -65,6 +72,8 @@ export const STREAM_RETRY_HINTS: Record<TurnRetryReason, string> = {
   idle: "The provider went silent before a reply. Continue from the scratchpad and last tool result. Call a tool or write a short status now — do not restart the investigation.",
   transient:
     "The previous attempt produced no reply. Call a tool or write a short operator-facing status now. Do not restart the investigation.",
+  // The model never saw the failed attempt; nothing to tell it.
+  rate_limit: "",
 };
 
 export function contextAwareIdleMs(
@@ -94,7 +103,7 @@ export function withStreamRetryHint(
   reason: TurnRetryReason,
 ): CompleteRequest {
   const hint = STREAM_RETRY_HINTS[reason];
-  if (req.volatilePrefix?.includes(hint)) return req;
+  if (!hint || req.volatilePrefix?.includes(hint)) return req;
   return {
     ...req,
     volatilePrefix: [req.volatilePrefix, hint].filter(Boolean).join("\n\n"),
@@ -137,13 +146,24 @@ export function decideTurnRetry(ctx: TurnRetryContext): TurnRetryDecision {
   if (ctx.attempt >= ctx.delaysMs.length) return { retry: false };
   const clock = timeoutClock(ctx.error);
   if (clock === "deadline") return { retry: false };
+  // fetchProvider already retried this HTTP request; another layer here would multiply the attempts.
+  if (ctx.error instanceof ProviderError && (ctx.error.fetchAttempts ?? 0) > 1) {
+    return { retry: false };
+  }
   const idle = clock === "idle" || isTimeoutError(ctx.error);
   const transient = !idle && isRetryableProviderError(ctx.error);
   if (!idle && !transient) return { retry: false };
   if (idle && ctx.idleTimeouts >= IDLE_RETRY_LIMIT) return { retry: false };
-  const delayMs = ctx.delaysMs[ctx.attempt]!;
+  const rateLimited = ctx.error instanceof ProviderError && isRateLimitStatus(ctx.error.status);
+  const backoff = rateLimited
+    ? RATE_LIMIT_RETRY_DELAYS_MS[Math.min(ctx.attempt, RATE_LIMIT_RETRY_DELAYS_MS.length - 1)]!
+    : ctx.delaysMs[ctx.attempt]!;
+  const delayMs =
+    ctx.error instanceof ProviderError && ctx.error.retryAfterMs != null
+      ? Math.max(ctx.delaysMs[ctx.attempt]!, ctx.error.retryAfterMs)
+      : backoff;
   if (delayMs >= ctx.remainingMs) return { retry: false };
-  return { retry: true, delayMs, reason: idle ? "idle" : "transient" };
+  return { retry: true, delayMs, reason: idle ? "idle" : rateLimited ? "rate_limit" : "transient" };
 }
 
 function mergeSignals(signals: Array<AbortSignal | undefined>): AbortSignal | undefined {
@@ -246,8 +266,19 @@ export async function* runChatTurn(
         : createIdleController(budget.idleMs, parent);
     const signal = idle?.signal ?? parent;
     let yielded = false;
+    const onFetchRetry: CompleteRequest["onFetchRetry"] = (info) => {
+      // A retry-after wait is the provider answering, not going silent.
+      idle?.poke();
+      opts.onRetry?.({
+        attempt: info.attempt,
+        delayMs: info.delayMs,
+        error: info.error,
+        reason: isRateLimitStatus(info.status) ? "rate_limit" : "transient",
+      });
+      attemptReq.onFetchRetry?.(info);
+    };
     try {
-      for await (const ev of engine({ ...attemptReq, signal })) {
+      for await (const ev of engine({ ...attemptReq, signal, onFetchRetry })) {
         idle?.poke();
         if (ev.type === "activity") continue;
         if (ev.type === "reasoning" || ev.type === "status") {

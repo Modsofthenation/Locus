@@ -412,7 +412,12 @@ function renderBlocks(text: string, nest = 0): string {
 const MARKDOWN_CACHE_LIMIT = 128;
 const markdownCache = new Map<string, string>();
 
-export function formatMarkdown(text: string): string {
+/**
+ * Render markdown to HTML. Pass `{ cache: false }` for text that is still streaming, so
+ * every partial string does not evict finished messages from the cache.
+ */
+export function formatMarkdown(text: string, opts: { cache?: boolean } = {}): string {
+  if (opts.cache === false) return markdownCache.get(text) ?? renderMarkdown(text);
   const cached = markdownCache.get(text);
   if (cached !== undefined) {
     markdownCache.delete(text);
@@ -426,6 +431,32 @@ export function formatMarkdown(text: string): string {
   }
   markdownCache.set(text, html);
   return html;
+}
+
+/**
+ * Split streaming markdown at the last top-level block boundary (a blank line outside a
+ * fenced code block). `blocks` are finished and will not change as more tokens arrive;
+ * `tail` is the block still being written.
+ */
+export function splitStreamingMarkdown(text: string): { blocks: string[]; tail: string } {
+  const blocks: string[] = [];
+  let inFence = false;
+  let start = 0;
+  let pos = 0;
+  while (pos <= text.length) {
+    const nl = text.indexOf("\n", pos);
+    const end = nl < 0 ? text.length : nl;
+    const line = text.slice(pos, end);
+    const fences = line.split("```").length - 1;
+    if (fences % 2 === 1) inFence = !inFence;
+    else if (!inFence && nl >= 0 && !line.trim() && end > start) {
+      blocks.push(text.slice(start, nl + 1));
+      start = nl + 1;
+    }
+    if (nl < 0) break;
+    pos = nl + 1;
+  }
+  return { blocks, tail: text.slice(start) };
 }
 
 function renderMarkdown(text: string): string {

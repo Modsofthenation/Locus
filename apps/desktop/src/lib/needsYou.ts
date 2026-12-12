@@ -3,6 +3,7 @@ import {
   askUserItems,
   canonicalToolCall,
   isAskUserToolName,
+  isRequestIntegrationToolName,
   type AgentSession,
   type BoardSummary,
   type BrainSummary,
@@ -22,7 +23,7 @@ export type NeedsYouItem = {
 
 /** Tool waits that can Approve / Deny without an answer (not ask_user). */
 export function isBatchableApproval(name: string): boolean {
-  return !isAskUserToolName(name);
+  return !isAskUserToolName(name) && !isRequestIntegrationToolName(name);
 }
 
 export function batchableApprovals<T extends { call: { name: string } }>(items: T[]): T[] {

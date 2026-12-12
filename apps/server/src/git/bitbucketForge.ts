@@ -33,6 +33,7 @@ import {
 } from "./forgeAdapter.js";
 import { commitBitbucketFileToNewBranch } from "./forgeCommitFile.js";
 import { setBitbucketCommitStatus } from "./forgeCommitStatus.js";
+import { bitbucketReviewHistory } from "./bitbucketReviewHistory.js";
 
 function bitbucketJson<T>(
   fetchFn: ForgeFetcher,
@@ -799,5 +800,7 @@ export function createBitbucketForgeAdapter(fetchFn: ForgeFetcher): ForgeAdapter
       setBitbucketCommitStatus(fetchFn, account, owner, repo, input),
     commitFileToNewBranch: (account, owner, repo, input) =>
       commitBitbucketFileToNewBranch(fetchFn, account, owner, repo, input),
+    reviewHistory: (account, owner, repo, number) =>
+      bitbucketReviewHistory(fetchFn, account, owner, repo, number),
   };
 }

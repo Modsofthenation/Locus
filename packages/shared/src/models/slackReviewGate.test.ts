@@ -137,7 +137,7 @@ describe("slackMergeGateHealth", () => {
     expect(note).toMatchObject({ status: "ok", detail: expect.stringContaining("`ci/locus`") });
   });
 
-  it("warns on a refused status and on Azure DevOps", () => {
+  it("warns on a refused status; Azure DevOps takes a PR status like the others", () => {
     const refused = slackMergeGateHealth(reviewer({ enabled: true }), {
       forgeKinds: ["github"],
       lastError: { at: "2026-12-08T10:00:00Z", pr: "acme/api#7", message: "HTTP 403" },
@@ -147,7 +147,7 @@ describe("slackMergeGateHealth", () => {
       fix: expect.stringContaining("Commit statuses: write"),
     });
     expect(
-      slackMergeGateHealth(reviewer({ enabled: true }), { forgeKinds: ["azuredevops"] })[0]?.status,
-    ).toBe("warn");
+      slackMergeGateHealth(reviewer({ enabled: true }), { forgeKinds: ["azuredevops"] })[0],
+    ).toMatchObject({ status: "ok", fix: expect.stringContaining("Azure DevOps") });
   });
 });

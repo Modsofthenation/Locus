@@ -8,13 +8,11 @@ import {
   agentCanvasMcpTools,
   brainMcpTools,
   canvasMcpTools,
-  forgeIssueMcpTools,
   forgeMcpTools,
   integrationMcpTools,
   isAgentCanvasToolName,
   isBrainMcpToolName,
   isCanvasMcpToolName,
-  isForgeIssueMcpToolName,
   isForgeMcpToolName,
   isLoopbackOrigin,
   isGameSession,
@@ -173,6 +171,15 @@ export async function dispatchControlPlaneMcp(opts: {
   }
   const cliGitTools = opts.sessions.cliGitTools(sessionId);
   const cliSkillTools = opts.sessions.cliSkillTools(session);
+  // Coding agents get the PR tools too, so they can read and answer review feedback;
+  // executeTool still applies the session allowlist and approvals. Only review sessions
+  // post a review verdict. Skip names the CLI git tools already list (git_ci_logs) so
+  // tools/list has no duplicates.
+  const reviewing = isReviewSession(session);
+  const cliGitNames = new Set<string>(cliGitTools.map((tool) => tool.name));
+  const forgeTools = forgeMcpTools().filter(
+    (tool) => !cliGitNames.has(tool.name) && (reviewing || tool.name !== "git_pr_review"),
+  );
   const assets = isAssetSession(session);
   const designing = isDesignSession(session);
   const hostPeers = sessionOffersHostSessions(session) ? hostSessionsMcpTools() : [];
@@ -223,7 +230,7 @@ export async function dispatchControlPlaneMcp(opts: {
       : [
           ...integrationMcpTools(config.integrations),
           ...brainMcpTools(),
-          ...(isReviewSession(session) ? forgeMcpTools() : forgeIssueMcpTools()),
+          ...forgeTools,
           ...(isGameSession(session) ? canvasMcpTools() : []),
           ...(designing ? canvasMcpTools("design") : []),
           ...cliGitTools,
@@ -289,8 +296,12 @@ export async function dispatchControlPlaneMcp(opts: {
         }
       }
       if (isForgeMcpToolName(name)) {
-        if (!isReviewSession(session) && !isForgeIssueMcpToolName(name)) {
-          return { ok: false, output: "Forge PR tools are only available on review sessions" };
+        if (name === "git_pr_review" && !reviewing) {
+          return {
+            ok: false,
+            output:
+              "git_pr_review is only available on review sessions. Reply to feedback with git_pr_comment.",
+          };
         }
         try {
           return await opts.sessions.executeTool(sessionId, { name, args });

@@ -39,6 +39,7 @@ import {
   type ReviewThreadInfo,
 } from "./forgeAdapter.js";
 import { fetchGitlabCheckLog, listGitlabCheckRuns } from "./forgeCi.js";
+import { listGitlabCheckAttempts } from "./forgeCiAttempts.js";
 import { gitlabReviewHistory } from "./gitlabReviewHistory.js";
 import { setGitlabCommitStatus } from "./forgeCommitStatus.js";
 
@@ -815,6 +816,8 @@ export function createGitlabForgeAdapter(fetchFn: ForgeFetcher): ForgeAdapter {
       listGitlabCheckRuns(fetchFn, account, owner, repo, input),
     fetchCheckLog: (account, owner, repo, run) =>
       fetchGitlabCheckLog(fetchFn, account, owner, repo, run),
+    listCheckAttempts: (account, owner, repo, sha) =>
+      listGitlabCheckAttempts(fetchFn, account, owner, repo, sha),
     compareCommits: (account, owner, repo, base, head) =>
       compareGitlabCommits(fetchFn, account, owner, repo, base, head),
     readFile: (account, owner, repo, path, ref) =>

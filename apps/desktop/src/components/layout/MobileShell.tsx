@@ -52,6 +52,7 @@ import {
   toolActivityStatus,
   toolActivitySummary,
   toolChipLabel,
+  toolBrand,
   turnToolCalls,
   workspaceFollowFromTool,
   type AgentSession,
@@ -125,6 +126,7 @@ import {
 import { openSettings, useStore } from "@/state/store";
 import { flushSettings } from "@/lib/settingsLeave";
 import { screenshotSrc } from "@/components/chat/GuestTimeline";
+import { ToolBrandIcon } from "@/components/chat/ToolBrandIcon";
 import { BrowserPane } from "@/components/guest/BrowserPane";
 import {
   IconAgents,
@@ -2233,11 +2235,15 @@ function ApprovalCard(props: {
       : items[0]?.question || "The agent has a question"
     : toolChipLabel(props.call.name, props.call.arguments);
   const allAnswered = items.every((item) => answerFor(item.id).length > 0);
+  const brand = toolBrand(props.call.name, props.call.arguments);
 
   return (
     <div className="mobile-card tight">
       <p className="mobile-kicker">{ask ? "Question" : "Approval"}</p>
-      <h2>{heading}</h2>
+      <h2>
+        {!ask && brand ? <ToolBrandIcon brand={brand} /> : null}
+        {heading}
+      </h2>
       {!ask ? (
         <details className="tool-args">
           <summary>Details</summary>

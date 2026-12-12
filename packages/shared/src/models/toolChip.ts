@@ -1,4 +1,6 @@
 import { askUserItems } from "./askUser.js";
+import { parseIntegrationSetupArgs } from "./integrationSetup.js";
+import { integrationLabel } from "./integration.js";
 import {
   askUserArgsFromCursorAskQuestion,
   CURSOR_CREATE_PLAN_TOOL,
@@ -274,6 +276,7 @@ export function toolChipBits(
     name === "git_pr_comment" ||
     name === "git_pr_review" ||
     name === "git_pr_checks" ||
+    name === "git_pr_comments" ||
     name === "git_pr_merge" ||
     name === "git_issue_get" ||
     name === "git_issue_list" ||
@@ -303,6 +306,10 @@ export function toolChipBits(
     bits[0] = "skill";
     const skill = strArg(args, "name");
     if (skill) bits.push(clip(skill, 40));
+  } else if (name === "request_integration") {
+    bits[0] = "connect";
+    const setup = parseIntegrationSetupArgs(args);
+    bits.push(setup ? integrationLabel(setup.kind) : strArg(args, "kind") || "integration");
   } else if (name === "ask_user") {
     bits[0] = "ask user";
     const items = askUserItems(args);
@@ -1057,6 +1064,11 @@ function formatActivityList(verb: string | undefined, items: string[], more: num
   const list = items.join(", ");
   const head = verb ? `${verb} ${list}` : list;
   return more > 0 ? `${head} + ${more} more` : head;
+}
+
+/** Activity kinds of one call's units (`read`, `grep`, `run`, …), one per command or path. */
+export function toolActivityUnitKinds(call: ToolActivityCall): string[] {
+  return callActivityLabels(call).map(kindFromLabel);
 }
 
 function activityUnits(calls: ToolActivityCall[]): { kind: string; label: string }[] {

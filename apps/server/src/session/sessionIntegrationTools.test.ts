@@ -124,6 +124,22 @@ describe("executeIntegrationTool", () => {
     ).rejects.toThrow(/jira token/);
   });
 
+  it("points an interactive session at request_integration for a missing token", async () => {
+    const run = (patch: Partial<AgentSession>) =>
+      executeIntegrationTool(
+        { call: async () => ({ ok: true, output: "" }), noteSlackPost: async () => undefined },
+        session(patch),
+        "linear_search",
+        { query: "bug" },
+        { ...config, integrations: [] },
+        (_name, output) => output,
+      );
+    await expect(run({})).rejects.toThrow(/Call request_integration with kind "linear"/);
+    await expect(run({ automationId: "a1", allowedTools: ["linear_search"] })).rejects.toThrow(
+      /^Add a linear token in Settings → Integrations$/,
+    );
+  });
+
   it("rejects a missing Confluence token", async () => {
     await expect(
       executeIntegrationTool(

@@ -7,6 +7,7 @@ import {
   formatIssueComments,
   formatPrCard,
   formatPullComments,
+  formatPullCommentsFull,
   formatPullFiles,
   isForgeToolName,
   isOwnPullReviewRejected,
@@ -15,6 +16,7 @@ import {
   parseGitPrGetInclude,
   parseIssueListState,
   parsePullListState,
+  parsePullCommentsFilter,
   parsePullUrl,
   wrapUntrusted,
   type AgentSession,
@@ -112,6 +114,8 @@ async function runForgeTool(
       return commentPullRequest(deps, session, args);
     case "git_pr_checks":
       return checksPullRequest(deps, session, args);
+    case "git_pr_comments":
+      return commentsPullRequest(deps, session, args);
     case "git_ci_logs":
       return ciLogsPullRequest(deps, session, args);
     case "git_pr_merge":
@@ -402,6 +406,29 @@ async function commentPullRequest(
   }
 }
 
+async function commentsPullRequest(
+  deps: SessionForgeDeps,
+  session: AgentSession,
+  args: Record<string, unknown>,
+): Promise<ToolResult> {
+  const ready = await deps.requireForge(session, args);
+  if (failed(ready)) return ready;
+  const number = await pullNumberArg(deps, session, ready, args);
+  if (!number) return { ok: false, output: "Could not find an open pull request for this branch" };
+  try {
+    const pull = await deps.forge.getPull(ready.account, ready.owner, ready.repo, number);
+    return {
+      ok: true,
+      output: [
+        formatPrCard({ number: pull.number, title: pull.title, url: pull.url, state: pull.state }),
+        formatPullCommentsFull(pull.comments, parsePullCommentsFilter(args)),
+      ].join("\n\n"),
+    };
+  } catch (err) {
+    return { ok: false, output: err instanceof Error ? err.message : "Read comments failed" };
+  }
+}
+
 async function checksPullRequest(
   deps: SessionForgeDeps,
   session: AgentSession,
@@ -550,7 +577,8 @@ async function getIssueTool(
         .join("\n\n"),
     };
   } catch (err) {
-    return { ok: false, output: err instanceof Error ? err.message : "Get issue failed" };
+    const output = err instanceof Error ? err.message : "Get issue failed";
+    return issueFailure(deps, session, ready, number, output);
   }
 }
 
@@ -566,12 +594,44 @@ async function commentIssue(
   const number = issueNumberArg(args);
   if (!number) return { ok: false, output: "issue_number is required" };
   try {
-    return await deps.forge.postIssueComment(ready.account, ready.owner, ready.repo, number, {
-      body,
-    });
+    const posted = await deps.forge.postIssueComment(
+      ready.account,
+      ready.owner,
+      ready.repo,
+      number,
+      {
+        body,
+      },
+    );
+    return posted.ok ? posted : issueFailure(deps, session, ready, number, posted.output);
   } catch (err) {
-    return { ok: false, output: err instanceof Error ? err.message : "Comment failed" };
+    const output = err instanceof Error ? err.message : "Comment failed";
+    return issueFailure(deps, session, ready, number, output);
   }
+}
+
+/**
+ * An issue call that failed on a number that is really a pull request (Bitbucket answers
+ * those with a deprecation error) points the agent at the git_pr_* tools instead.
+ */
+async function issueFailure(
+  deps: SessionForgeDeps,
+  session: AgentSession,
+  ready: ForgeReady,
+  number: number,
+  output: string,
+): Promise<ToolResult> {
+  const isPull =
+    session.pull?.number === number ||
+    (await deps.forge.getPull(ready.account, ready.owner, ready.repo, number).then(
+      (pull) => pull?.number === number,
+      () => false,
+    ));
+  if (!isPull) return { ok: false, output };
+  return {
+    ok: false,
+    output: `#${number} is a pull request, not an issue. Read it with git_pr_get or git_pr_comments and reply with git_pr_comment, passing pull_number=${number}. (Issue lookup said: ${output.slice(0, 300)})`,
+  };
 }
 
 function issueNumberArg(args: Record<string, unknown>): number | undefined {

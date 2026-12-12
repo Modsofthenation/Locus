@@ -989,6 +989,7 @@ describe("toolsForOs", () => {
     expect(toolNeedsGuest("git_pr_loadpath")).toBe(false);
     expect(toolNeedsGuest("git_pr_comment")).toBe(false);
     expect(toolNeedsGuest("git_pr_checks")).toBe(false);
+    expect(toolNeedsGuest("git_pr_comments")).toBe(false);
     expect(toolNeedsGuest("git_pr_merge")).toBe(false);
     expect(toolNeedsGuest("git_issue_list")).toBe(false);
     expect(toolNeedsGuest("git_issue_get")).toBe(false);
@@ -1210,6 +1211,7 @@ describe("toolsForOs", () => {
       "git_pr_loadpath",
       "git_pr_comment",
       "git_pr_checks",
+      "git_pr_comments",
       "git_ci_logs",
       "git_pr_merge",
       "git_issue_list",
@@ -3399,6 +3401,28 @@ describe("vision and compactMessages", () => {
     expect(off[1]?.screenshotBase64).toBeUndefined();
   });
 
+  it("trims older tool results in steps so earlier prompt bytes stay put between rounds", () => {
+    const tool = (n: number) => ({
+      id: `t${n}`,
+      role: "tool" as const,
+      content: `result ${n} `.repeat(300),
+      createdAt: "",
+      toolCallId: `c${n}`,
+    });
+    const rows = (count: number) => Array.from({ length: count }, (_, i) => tool(i + 1));
+    const trimmed = (count: number) =>
+      compactMessages(rows(count), { vision: "off" }).map(
+        (row) => row.content.length < tool(1).content.length,
+      );
+    // With 8 results the first 4 are trimmed; adding results 9-11 trims nothing more.
+    expect(trimmed(8)).toEqual([true, true, true, true, false, false, false, false]);
+    for (const count of [9, 10, 11]) {
+      expect(trimmed(count).slice(0, 8)).toEqual(trimmed(8));
+    }
+    expect(trimmed(12).filter(Boolean)).toHaveLength(8);
+    expect(trimmed(3)).toEqual([false, false, false]);
+  });
+
   it("folds old turns into a system note when the transcript is over budget", () => {
     const messages = [
       { id: "u1", role: "user" as const, content: "first task ".repeat(20), createdAt: "" },
@@ -3422,7 +3446,7 @@ describe("vision and compactMessages", () => {
   });
 
   it("shrinks older tool results more than the newest ones", () => {
-    const messages = Array.from({ length: 6 }, (_, i) => ({
+    const messages = Array.from({ length: 8 }, (_, i) => ({
       id: `t${i}`,
       role: "tool" as const,
       content: "x".repeat(3_000),
@@ -3431,7 +3455,7 @@ describe("vision and compactMessages", () => {
     const compacted = compactMessages(messages, { vision: "off" });
     expect(compacted[0]?.content.length).toBeLessThan(1_400);
     expect(compacted[0]?.content).toContain("truncated");
-    expect(compacted[5]?.content.length).toBe(3_000);
+    expect(compacted[7]?.content.length).toBe(3_000);
   });
 
   it("stubs completed file_write arguments so the next turn is not a huge HTML echo", () => {

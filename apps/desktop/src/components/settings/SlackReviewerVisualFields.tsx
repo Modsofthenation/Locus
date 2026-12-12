@@ -1,12 +1,15 @@
 /**
  * Reviews → Reviewers → Execution → **Visual check** (`visualCheck`): where the preview is, which
- * routes to screenshot at which widths, and whether the model looks at them.
+ * routes to screenshot at which widths, whether the model looks at them, and the accessibility
+ * scan (`visualCheck.accessibility`).
  */
 import { useEffect, useState } from "react";
 import {
   formatSlackVisualRoutesText,
   parseSlackReviewVisualCheck,
   parseSlackVisualRoutesText,
+  SLACK_A11Y_IMPACTS,
+  type SlackReviewAccessibilityCheck,
   type SlackReviewVisualCheck,
   type SlackReviewer,
 } from "@locus/shared";
@@ -57,6 +60,9 @@ export function SlackReviewerVisualFields(props: {
   const id = reviewer.id;
   const set = (patch: Partial<SlackReviewVisualCheck>) =>
     onPatch({ visualCheck: parseSlackReviewVisualCheck({ ...value, ...patch }) });
+  const a11y = value.accessibility;
+  const setA11y = (patch: Partial<SlackReviewAccessibilityCheck>) =>
+    set({ accessibility: { ...a11y, ...patch } });
   const routesText = formatSlackVisualRoutesText(value.routes);
   const [routes, setRoutes] = useState(routesText);
   useEffect(() => setRoutes(routesText), [routesText]);
@@ -154,6 +160,56 @@ export function SlackReviewerVisualFields(props: {
             testId={`slack-reviewer-visual-inspect-${id}`}
             onChange={(inspect) => set({ inspect })}
           />
+          <SettingsToggleRow
+            label="Accessibility scan"
+            hint="Run axe-core on each page the visual check loads. With a base URL, only violations the base hasn't got are reported (by rule and element); without one, serious and critical ones on changed components, or on the page when none map. They join the review as findings."
+            on={a11y.enabled}
+            testId={`slack-reviewer-visual-a11y-${id}`}
+            onChange={(enabled) => setA11y({ enabled })}
+          />
+          {a11y.enabled ? (
+            <>
+              <div className="grid-2">
+                <div className="field">
+                  <label htmlFor={`slack-reviewer-visual-a11y-impact-${id}`}>Lowest impact</label>
+                  <select
+                    id={`slack-reviewer-visual-a11y-impact-${id}`}
+                    value={a11y.minImpact}
+                    data-testid={`slack-reviewer-visual-a11y-impact-${id}`}
+                    onChange={(e) =>
+                      setA11y({
+                        minImpact: e.target.value as SlackReviewAccessibilityCheck["minImpact"],
+                      })
+                    }
+                  >
+                    {SLACK_A11Y_IMPACTS.map((impact) => (
+                      <option key={impact} value={impact}>
+                        {impact}
+                      </option>
+                    ))}
+                  </select>
+                  <span className="hint">axe impact. Without a base, serious is the floor.</span>
+                </div>
+                <RangeNumberField
+                  id={`slack-reviewer-visual-a11y-max-${id}`}
+                  label="Accessibility findings"
+                  hint="At most this many per review (1–20)."
+                  value={a11y.maxFindings}
+                  min={1}
+                  max={20}
+                  onCommit={(maxFindings) => setA11y({ maxFindings })}
+                />
+              </div>
+              <ListField
+                label="Rules to skip"
+                value={a11y.rules.disable}
+                placeholder="color-contrast"
+                hint="axe rule ids, one per line."
+                testId={`slack-reviewer-visual-a11y-disable-${id}`}
+                onCommit={(disable) => setA11y({ rules: { disable } })}
+              />
+            </>
+          ) : null}
         </>
       ) : null}
     </>

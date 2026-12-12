@@ -52,8 +52,8 @@ export interface SlackReviewComment {
   passes?: string[];
   /**
    * Raised by a check that runs without a model, not by the model: `secret-scan` (always kept,
-   * whatever the floor, filters or comment cap) or `dependency-check`. Neither goes to the
-   * double-check.
+   * whatever the floor, filters or comment cap), `dependency-check`, `docs-drift` or `coverage`
+   * (changed lines the CI coverage report says no test runs). None goes to the double-check.
    */
   source?: SlackReviewFindingSource;
   /** `proveFindings`: what running a test in the sandbox showed. */
@@ -87,6 +87,8 @@ export const SLACK_REVIEW_FINDING_SOURCES = [
   "secret-scan",
   "dependency-check",
   "visual-check",
+  "docs-drift",
+  "coverage",
 ] as const;
 export type SlackReviewFindingSource = (typeof SLACK_REVIEW_FINDING_SOURCES)[number];
 

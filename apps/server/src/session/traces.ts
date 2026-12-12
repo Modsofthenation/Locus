@@ -81,6 +81,21 @@ export class SessionTraceLog {
     }
   }
 
+  /**
+   * One turn's events. Lines are filtered on the raw text before parsing, so a long session's
+   * trace (full tool outputs and all) is not parsed end to end at every turn's end.
+   */
+  async readTurn(sessionId: string, turnId: string): Promise<TraceEvent[]> {
+    const needle = `"turnId":${JSON.stringify(turnId)}`;
+    try {
+      const text = await readFile(tracePath(this.dataDir, sessionId), "utf8");
+      const lines = text.split(/\r?\n/).filter((line) => line.includes(needle));
+      return replayTrace(lines.join("\n")).filter((event) => event.turnId === turnId);
+    } catch {
+      return [];
+    }
+  }
+
   async list(): Promise<Array<{ sessionId: string; path: string; bytes: number; mtime: string }>> {
     const dir = join(this.dataDir, "traces");
     let names: string[] = [];

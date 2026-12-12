@@ -524,6 +524,110 @@ export function formatPullComments(comments: PullComment[], limit = PULL_COMMENT
   });
 }
 
+const PULL_COMMENTS_FULL_LIMIT = 50;
+const PULL_COMMENTS_FULL_MAX = 200;
+const PULL_COMMENTS_FULL_BODY_MAX = 4_000;
+const PULL_COMMENTS_FULL_BUDGET = 40_000;
+
+export type PullCommentsFilter = {
+  /** Only inline comments on this file (exact path or path suffix). */
+  path?: string;
+  /** Only comments by this author (login, case-insensitive). */
+  author?: string;
+  /** Only comments created at or after this ISO time. */
+  since?: string;
+  /** Most comments to return (default 50, max 200). */
+  limit?: number;
+};
+
+export function parsePullCommentsFilter(args: Record<string, unknown>): PullCommentsFilter {
+  const text = (value: unknown) =>
+    typeof value === "string" && value.trim() ? value.trim() : undefined;
+  const rawLimit = typeof args.limit === "number" ? args.limit : Number(args.limit);
+  const limit =
+    Number.isFinite(rawLimit) && rawLimit > 0
+      ? Math.min(Math.floor(rawLimit), PULL_COMMENTS_FULL_MAX)
+      : undefined;
+  return {
+    path: text(args.path),
+    author: text(args.author)?.replace(/^@/, ""),
+    since: text(args.since),
+    limit,
+  };
+}
+
+/**
+ * Every PR comment in full for git_pr_comments: conversation and inline, review summaries
+ * kept, grouped by thread in time order, with ids and links. Untrusted.
+ */
+export function formatPullCommentsFull(
+  comments: PullComment[],
+  filter: PullCommentsFilter = {},
+): string {
+  const sinceMs = filter.since ? Date.parse(filter.since) : Number.NaN;
+  const author = filter.author?.toLowerCase();
+  const path = filter.path;
+  const matched = comments
+    .filter((row) => {
+      if (path && !(row.path === path || row.path?.endsWith(`/${path}`))) return false;
+      if (author && row.author?.toLowerCase() !== author) return false;
+      if (Number.isFinite(sinceMs)) {
+        const at = Date.parse(row.createdAt);
+        if (Number.isFinite(at) && at < sinceMs) return false;
+      }
+      return true;
+    })
+    .sort((a, b) => (Date.parse(a.createdAt) || 0) - (Date.parse(b.createdAt) || 0));
+  if (!matched.length) {
+    return comments.length ? "(no comments match the filter)" : "(no comments)";
+  }
+  const limit = filter.limit ?? PULL_COMMENTS_FULL_LIMIT;
+  const groups = new Map<string, PullComment[]>();
+  for (const row of matched) {
+    const key = commentThreadKey(row);
+    const existing = groups.get(key);
+    if (existing) existing.push(row);
+    else groups.set(key, [row]);
+  }
+  const blocks: string[] = [];
+  let shown = 0;
+  let used = 0;
+  outer: for (const group of groups.values()) {
+    const head = group[0];
+    const loc = head?.path
+      ? `${head.path}${head.line ? `:${head.line}` : ""}${head.side === "LEFT" ? " (old side)" : ""}`
+      : "conversation";
+    const lines = [`### ${loc}`];
+    for (const row of group) {
+      if (shown >= limit) break;
+      const body =
+        row.body.length > PULL_COMMENTS_FULL_BODY_MAX
+          ? `${row.body.slice(0, PULL_COMMENTS_FULL_BODY_MAX)}…`
+          : row.body;
+      const entry = [
+        `[${row.id}] ${row.author ?? "unknown"}${row.createdAt ? ` · ${row.createdAt}` : ""}${row.url ? ` · ${row.url}` : ""}`,
+        body.trim(),
+      ].join("\n");
+      if (used + entry.length > PULL_COMMENTS_FULL_BUDGET && shown > 0) break outer;
+      lines.push(entry);
+      used += entry.length;
+      shown += 1;
+    }
+    if (lines.length > 1) blocks.push(lines.join("\n\n"));
+    if (shown >= limit) break;
+  }
+  const rest = matched.length - shown;
+  const footer = rest
+    ? `\n\n…${rest} more comment(s). Narrow with path, author, or since, or raise limit.`
+    : "";
+  return wrapUntrusted({
+    kind: "pr-text",
+    source: "comments",
+    text: `${shown} of ${matched.length} comment(s)\n\n${blocks.join("\n\n")}${footer}`,
+    maxBytes: PULL_COMMENTS_FULL_BUDGET + 8_000,
+  });
+}
+
 /** Spend the git_pr_get patch budget on these paths first (load-path read order). */
 export function orderPullFilesForPatches(files: PullFile[], priority?: string[]): PullFile[] {
   if (!priority?.length) return files;

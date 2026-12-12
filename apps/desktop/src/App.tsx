@@ -52,6 +52,7 @@ import { WorkspaceBody } from "@/components/workspace/WorkspaceBody";
 import { WorkspaceStage } from "@/components/workspace/WorkspaceStage";
 import { SwarmComputerPanel } from "@/components/layout/SwarmComputerPanel";
 import { api, connectEvents, retryEvents } from "@/lib/api";
+import { createStreamBatcher } from "@/lib/streamBatch";
 import { matchModKey } from "@/lib/shortcuts";
 import { flushSettings } from "@/lib/settingsLeave";
 import { locusWindowTitle } from "@/lib/windowTitle";
@@ -379,8 +380,33 @@ export function App() {
         dispatch({ type: "error", error: err instanceof Error ? err.message : "offline" });
       });
     };
+    const stream = createStreamBatcher((chunks) => {
+      for (const chunk of chunks) {
+        dispatch({
+          type: chunk.kind,
+          sessionId: chunk.sessionId,
+          messageId: chunk.messageId,
+          delta: chunk.delta,
+        });
+      }
+    });
     const stop = connectEvents(
       (event) => {
+        if (event.type === "chat.delta" || event.type === "chat.thinkingDelta") {
+          stream.push({
+            kind: event.type === "chat.delta" ? "delta" : "thinkingDelta",
+            sessionId: event.sessionId,
+            messageId: event.messageId,
+            delta: event.delta,
+          });
+          return;
+        }
+        // Apply buffered tokens before any other event for that session, so order holds.
+        if (event.type === "session.updated") stream.flushSession(event.session.id);
+        else if (event.type === "session.deleted") stream.flushSession(event.id);
+        else if ("sessionId" in event && typeof event.sessionId === "string") {
+          stream.flushSession(event.sessionId);
+        }
         switch (event.type) {
           case "session.updated": {
             const prev = seenGatesRef.current;
@@ -421,14 +447,6 @@ export function App() {
               message: event.message,
             });
             break;
-          case "chat.delta":
-            dispatch({
-              type: "delta",
-              sessionId: event.sessionId,
-              messageId: event.messageId,
-              delta: event.delta,
-            });
-            break;
           case "chat.thinking":
             dispatch({
               type: "thinking",
@@ -436,13 +454,8 @@ export function App() {
               snippet: event.snippet,
             });
             break;
-          case "chat.thinkingDelta":
-            dispatch({
-              type: "thinkingDelta",
-              sessionId: event.sessionId,
-              messageId: event.messageId,
-              delta: event.delta,
-            });
+          case "chat.status":
+            dispatch({ type: "turnStatus", sessionId: event.sessionId, status: event.status });
             break;
           case "clone.progress":
             dispatch({
@@ -515,6 +528,7 @@ export function App() {
             break;
           case "tool.updated": {
             const call = event.toolCall;
+            dispatch({ type: "toolCall", sessionId: event.sessionId, toolCall: call });
             if (!call.finishedAt || call.error) break;
             if (event.sessionId !== selectedRef.current) break;
             if (!isWorkspaceWriteTool(call.name)) break;
@@ -540,6 +554,7 @@ export function App() {
           }
           case "chat.done": {
             dispatch({ type: "thinking", sessionId: event.sessionId, snippet: "" });
+            dispatch({ type: "turnStatus", sessionId: event.sessionId, status: "" });
             const selectedId = selectedRef.current;
             const session = sessionsRef.current.find((s) => s.id === event.sessionId);
             if (shouldMarkUnread(event.sessionId, selectedId)) {
@@ -698,6 +713,7 @@ export function App() {
     return () => {
       cancelled = true;
       stop();
+      stream.dispose();
     };
   }, []);
 

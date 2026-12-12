@@ -76,7 +76,12 @@ export function compactMessages(
   for (let i = 0; i < messages.length; i += 1) {
     if (messages[i]?.role === "tool") toolIndexes.push(i);
   }
-  const recentTools = new Set(toolIndexes.slice(-RECENT_FULL_TOOL_RESULTS));
+  // Keep the newest results whole, but move the cut-off in steps: a window sliding by one each
+  // round shrank a different older result every round and rewrote the prompt cache from there on.
+  const firstRecent = Math.max(0, toolIndexes.length - RECENT_FULL_TOOL_RESULTS);
+  const steppedStart =
+    Math.floor(firstRecent / RECENT_FULL_TOOL_RESULTS) * RECENT_FULL_TOOL_RESULTS;
+  const recentTools = new Set(toolIndexes.slice(steppedStart));
   const next = messages.map((message, index) => {
     let row = message;
     if (message.screenshotBase64 && !keep.has(index)) {
@@ -213,7 +218,9 @@ export function foldOldTurns(
     opts.measuredInputTokens > 0
       ? opts.measuredInputTokens
       : undefined;
-  const used = measured ?? estimatedTotal;
+  // The measured count is the previous prompt, which may already have been folded; trusting it
+  // alone sent the full history unfolded every other round. Take whichever is larger.
+  const used = Math.max(measured ?? 0, estimatedTotal);
   const inspectedFiles = mergeInspectedFiles(opts.inspectedFiles);
   if (used <= maxTokens) {
     return {

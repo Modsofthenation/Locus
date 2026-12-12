@@ -53,6 +53,38 @@ describe("fetchProvider", () => {
     expect(await res.text()).toBe("ok");
   });
 
+  it("retries an Anthropic 529 overload and reports each wait", async () => {
+    let calls = 0;
+    const fetchFn: typeof fetch = async () => {
+      calls += 1;
+      if (calls === 1) {
+        return new Response("overloaded", { status: 529, headers: { "retry-after": "0" } });
+      }
+      return jsonResponse(200, "ok");
+    };
+    const retries: Array<{ attempt: number; delayMs: number; status?: number }> = [];
+    const res = await fetchProvider(fetchFn, "https://api.example/v1", { method: "POST" }, [0], {
+      onRetry: ({ attempt, delayMs, status }) => retries.push({ attempt, delayMs, status }),
+    });
+    expect(await res.text()).toBe("ok");
+    expect(retries).toEqual([{ attempt: 1, delayMs: 0, status: 529 }]);
+  });
+
+  it("marks an exhausted rate limit so the turn loop does not retry it again", async () => {
+    const fetchFn: typeof fetch = async () =>
+      new Response("slow down", { status: 429, headers: { "retry-after": "0" } });
+    const err = await fetchProvider(
+      fetchFn,
+      "https://api.example/v1",
+      { method: "POST" },
+      [0, 0],
+    ).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ProviderError);
+    expect((err as ProviderError).status).toBe(429);
+    expect((err as ProviderError).fetchAttempts).toBe(3);
+    expect((err as ProviderError).retryAfterMs).toBe(0);
+  });
+
   it("does not retry a TimeoutError", async () => {
     let calls = 0;
     const fetchFn: typeof fetch = async () => {

@@ -1,12 +1,15 @@
 /**
  * Reviews → Reviewers → Review context → **Production context** (`productionContext`): the Sentry
- * issues and incident.io incidents for the changed files, read with the accounts in Settings →
- * Integrations, and whether hot code is reviewed more strictly.
+ * issues and incident.io incidents for the changed files, Datadog and PagerDuty for the services
+ * they map to, read with the accounts in Settings → Integrations, and whether hot code is reviewed
+ * more strictly.
  */
 import { useEffect, useState } from "react";
 import {
+  formatSlackServiceMapText,
   formatSlackSentryProjectsText,
   parseSlackReviewProductionContext,
+  parseSlackServiceMapText,
   parseSlackSentryProjectsText,
   type SlackReviewer,
   type SlackReviewProductionContext,
@@ -54,6 +57,67 @@ function ProductionNumber(props: {
   );
 }
 
+/** A `owner/repo[:glob] = name, name` box, committed on blur. */
+function ServiceMapBox(props: {
+  id: string;
+  label: string;
+  placeholder: string;
+  hint: string;
+  value: Record<string, string[]>;
+  onCommit: (value: Record<string, string[]>) => void;
+}) {
+  const formatted = formatSlackServiceMapText(props.value);
+  const [text, setText] = useState(formatted);
+  useEffect(() => setText(formatted), [formatted]);
+  return (
+    <div className="field">
+      <label htmlFor={props.id}>{props.label}</label>
+      <textarea
+        id={props.id}
+        rows={3}
+        spellCheck={false}
+        value={text}
+        placeholder={props.placeholder}
+        data-testid={props.id}
+        onChange={(e) => setText(e.target.value)}
+        onBlur={() => {
+          const next = parseSlackServiceMapText(text);
+          if (formatSlackServiceMapText(next) !== formatted) props.onCommit(next);
+        }}
+      />
+      <span className="hint">{props.hint}</span>
+    </div>
+  );
+}
+
+/** A text input committed on blur. */
+function ProductionText(props: {
+  id: string;
+  label: string;
+  placeholder?: string;
+  value: string;
+  onCommit: (value: string) => void;
+}) {
+  const [text, setText] = useState(props.value);
+  useEffect(() => setText(props.value), [props.value]);
+  return (
+    <div className="field">
+      <label htmlFor={props.id}>{props.label}</label>
+      <input
+        id={props.id}
+        value={text}
+        spellCheck={false}
+        placeholder={props.placeholder}
+        data-testid={props.id}
+        onChange={(e) => setText(e.target.value)}
+        onBlur={() => {
+          if (text.trim() !== props.value) props.onCommit(text.trim());
+        }}
+      />
+    </div>
+  );
+}
+
 export function SlackReviewerProductionFields(props: {
   reviewer: SlackReviewer;
   onPatch: (patch: Patch) => void;
@@ -69,8 +133,8 @@ export function SlackReviewerProductionFields(props: {
   return (
     <>
       <SettingsToggleRow
-        label="Production context (Sentry, incident.io)"
-        hint="Unresolved Sentry issues with a stack frame in a changed file and recent incident.io incidents that name one go with the review, busiest first, read with the accounts in Settings → Integrations. Read-only; does nothing without an account, and never holds up a review (10 seconds at most)."
+        label="Production context (Sentry, incident.io, Datadog, PagerDuty)"
+        hint="Unresolved Sentry issues with a stack frame in a changed file, recent incident.io incidents that name one, and Datadog and PagerDuty for the services the changed files map to go with the review, read with the accounts in Settings → Integrations. Read-only; does nothing without an account, and never holds up a review (10 seconds at most)."
         on={prod.enabled}
         testId={`slack-reviewer-production-${id}`}
         onChange={(enabled) => set({ enabled })}
@@ -89,6 +153,20 @@ export function SlackReviewerProductionFields(props: {
               on={prod.incidents}
               testId={`slack-reviewer-production-incidents-${id}`}
               onChange={(incidents) => set({ incidents })}
+            />
+          </div>
+          <div className="grid-2">
+            <SettingsToggleRow
+              label="Datadog services"
+              on={prod.datadog}
+              testId={`slack-reviewer-production-datadog-${id}`}
+              onChange={(datadog) => set({ datadog })}
+            />
+            <SettingsToggleRow
+              label="PagerDuty incidents"
+              on={prod.pagerduty}
+              testId={`slack-reviewer-production-pagerduty-${id}`}
+              onChange={(pagerduty) => set({ pagerduty })}
             />
           </div>
           <div className="grid-2">
@@ -155,6 +233,57 @@ export function SlackReviewerProductionFields(props: {
                 with no line searches every project the token can see.
               </span>
             </div>
+          ) : null}
+          {prod.datadog ? (
+            <>
+              <ServiceMapBox
+                id={`slack-reviewer-production-datadog-services-${id}`}
+                label="Datadog services"
+                placeholder={"acme/api = api\nacme/mono:services/billing/** = billing-api"}
+                hint="One rule per line, owner/repo or owner/repo:path/glob = service, service. Each changed file takes the first rule that matches it; at most 3 services per review. Empty: Datadog isn't read."
+                value={prod.datadogServices}
+                onCommit={(datadogServices) => set({ datadogServices })}
+              />
+              <div className="grid-2">
+                <ProductionText
+                  id={`slack-reviewer-production-datadog-env-${id}`}
+                  label="Datadog env"
+                  placeholder="prod (empty: every env)"
+                  value={prod.datadogEnv}
+                  onCommit={(datadogEnv) => set({ datadogEnv })}
+                />
+                <ProductionText
+                  id={`slack-reviewer-production-datadog-p95-${id}`}
+                  label="p95 query (seconds)"
+                  value={prod.datadogQueries.p95}
+                  onCommit={(p95) => set({ datadogQueries: { ...prod.datadogQueries, p95 } })}
+                />
+              </div>
+              <div className="grid-2">
+                <ProductionText
+                  id={`slack-reviewer-production-datadog-hits-${id}`}
+                  label="Requests query"
+                  value={prod.datadogQueries.hits}
+                  onCommit={(hits) => set({ datadogQueries: { ...prod.datadogQueries, hits } })}
+                />
+                <ProductionText
+                  id={`slack-reviewer-production-datadog-errors-${id}`}
+                  label="Errors query"
+                  value={prod.datadogQueries.errors}
+                  onCommit={(errors) => set({ datadogQueries: { ...prod.datadogQueries, errors } })}
+                />
+              </div>
+            </>
+          ) : null}
+          {prod.pagerduty ? (
+            <ServiceMapBox
+              id={`slack-reviewer-production-pagerduty-services-${id}`}
+              label="PagerDuty services"
+              placeholder={"acme/api = PABC123\nacme/mono:services/billing/** = PXYZ789"}
+              hint="One rule per line, owner/repo or owner/repo:path/glob = service id, service id (the id in the service's URL). Empty: PagerDuty isn't read."
+              value={prod.pagerdutyServices}
+              onCommit={(pagerdutyServices) => set({ pagerdutyServices })}
+            />
           ) : null}
         </>
       ) : null}

@@ -1,8 +1,14 @@
-import { ProviderError, type FetchFn } from "./types.js";
+import { ProviderError, type FetchFn, type FetchRetryInfo } from "./types.js";
 
 export const PROVIDER_RETRY_DELAYS_MS = [400, 1_200, 3_000];
 export const RATE_LIMIT_RETRY_DELAYS_MS = [1_000, 4_000, 16_000];
-const RETRYABLE_STATUS = new Set([408, 409, 429, 500, 502, 503, 504]);
+const RETRYABLE_STATUS = new Set([408, 409, 429, 500, 502, 503, 504, 529]);
+/** 429 rate limited, 529 Anthropic overloaded: back off longer and honour retry-after. */
+const RATE_LIMIT_STATUS = new Set([429, 529]);
+
+export function isRateLimitStatus(status: number | undefined): boolean {
+  return status != null && RATE_LIMIT_STATUS.has(status);
+}
 
 export function isRetryableProviderStatus(status: number): boolean {
   return RETRYABLE_STATUS.has(status);
@@ -113,26 +119,31 @@ export async function fetchProvider(
   url: string,
   init: RequestInit,
   delaysMs: number[] = PROVIDER_RETRY_DELAYS_MS,
+  hooks: { onRetry?: (info: FetchRetryInfo) => void } = {},
 ): Promise<Response> {
   let lastError: unknown;
   for (let attempt = 0; attempt <= delaysMs.length; attempt++) {
     if (init.signal?.aborted) throw init.signal.reason ?? new Error("Aborted");
+    let waitMs = delaysMs[attempt] ?? 0;
+    let status: number | undefined;
     try {
       const res = await fetchFn(url, init);
       if (res.ok) return res;
+      status = res.status;
       const retry = isRetryableProviderStatus(res.status) && attempt < delaysMs.length;
-      const waitMs =
-        res.status === 429
-          ? retryAfterDelayMs(
-              res,
-              RATE_LIMIT_RETRY_DELAYS_MS[Math.min(attempt, RATE_LIMIT_RETRY_DELAYS_MS.length - 1)]!,
-            )
-          : delaysMs[attempt]!;
+      const rateLimitMs = isRateLimitStatus(res.status)
+        ? retryAfterDelayMs(
+            res,
+            RATE_LIMIT_RETRY_DELAYS_MS[Math.min(attempt, RATE_LIMIT_RETRY_DELAYS_MS.length - 1)]!,
+          )
+        : undefined;
+      if (rateLimitMs != null) waitMs = rateLimitMs;
       const text = await res.text().catch(() => "");
-      if (!retry) throw new ProviderError(text || `Provider HTTP ${res.status}`, res.status);
-      lastError = new ProviderError(text || `Provider HTTP ${res.status}`, res.status);
-      await sleep(waitMs, init.signal ?? undefined);
-      continue;
+      const error = new ProviderError(text || `Provider HTTP ${res.status}`, res.status);
+      error.fetchAttempts = attempt + 1;
+      if (rateLimitMs != null) error.retryAfterMs = rateLimitMs;
+      if (!retry) throw error;
+      lastError = error;
     } catch (err) {
       if (
         err instanceof ProviderError &&
@@ -142,10 +153,12 @@ export async function fetchProvider(
         throw err;
       }
       if (isAbortError(err) || isTimeoutError(err)) throw err;
+      if (err instanceof ProviderError) err.fetchAttempts = attempt + 1;
       lastError = err;
       if (attempt >= delaysMs.length) throw err;
     }
-    await sleep(delaysMs[attempt]!, init.signal ?? undefined);
+    hooks.onRetry?.({ attempt: attempt + 1, delayMs: waitMs, status, error: lastError });
+    await sleep(waitMs, init.signal ?? undefined);
   }
   throw lastError instanceof Error ? lastError : new Error("Provider request failed");
 }

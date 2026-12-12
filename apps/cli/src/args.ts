@@ -55,6 +55,8 @@ const BOOLEAN_FLAGS = new Set([
   "no-metrics",
   "keep-home",
   "keep-running",
+  "staged",
+  "uncommitted",
 ]);
 
 const VALUE_FLAGS = new Set([
@@ -181,6 +183,9 @@ const VALUE_FLAGS = new Set([
   "reason",
   "scope",
   "home",
+  "reviewer",
+  "base",
+  "fail-on",
 ]);
 
 const MULTI_VALUE_FLAGS = new Set([

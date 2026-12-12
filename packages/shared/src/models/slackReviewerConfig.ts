@@ -9,6 +9,10 @@ import {
 } from "./slackReviewReactions.js";
 import { parseSlackReviewAnalyzers, type SlackReviewAnalyzers } from "./slackReviewTools.js";
 import {
+  parseSlackReviewDependencyLicenses,
+  type SlackReviewDependencyLicenses,
+} from "./slackReviewLicenses.js";
+import {
   parseSlackReviewerHostedElsewhere,
   type SlackReviewerHostedElsewhere,
 } from "./slackReviewerHosting.js";
@@ -30,7 +34,13 @@ import {
   type SlackReviewerImpactReport,
   type SlackReviewerStaleNudge,
 } from "./slackReviewerDigest.js";
+import {
+  parseSlackReviewAccessibility,
+  SLACK_REVIEW_ACCESSIBILITY_DEFAULT,
+  type SlackReviewAccessibilityCheck,
+} from "./slackReviewAccessibility.js";
 import { applySlackReviewerPreset, type SlackReviewerPreset } from "./slackReviewerPresets.js";
+import { parseSlackReviewCiFailures, type SlackReviewCiFailures } from "./slackReviewCiFailures.js";
 import {
   parseSlackReviewerCommandMode,
   parseSlackReviewerPausedUntil,
@@ -256,6 +266,12 @@ export interface SlackReviewer {
   prDiscussion: boolean;
   /** With `ciContext`, send the condensed log of up to two failing CI jobs. Default true. */
   ciLogs: boolean;
+  /**
+   * With `ciContext`, explain why CI failed: the trimmed log of the most relevant failing checks,
+   * flaky / pre-existing failures marked, and a "🔴 CI:" line per check in the Slack reply.
+   * Replaces `ciLogs` when on. Off by default.
+   */
+  ciFailures: SlackReviewCiFailures;
   /** On a follow-up review, resolve this reviewer's PR comment threads for findings now fixed. Default true. */
   resolveFixedThreads: boolean;
   /** A "won't fix #2" comment on the PR, or a "won't fix" reply to one of its inline comments, dismisses that finding. Default true. */
@@ -338,9 +354,12 @@ export interface SlackReviewer {
    * this multiplies the cost of those PRs. Not with `splitLargePrs` parts. Default false.
    */
   specialistPasses: boolean;
-  /** Which specialist passes run. Default all four. */
+  /** Which specialist passes run. Default security, concurrency, contracts, tests; iac, privacy and performance are opt-in. */
   specialistPassesList: SlackSpecialistPass[];
-  /** When specialist passes run, by changed lines and paths. Default `{ minDiffLines: 200 }`. */
+  /**
+   * When specialist passes run, by changed lines and paths, and which passes need a relevant file
+   * (`relevantOnly`, `passPaths`). Default `{ minDiffLines: 200 }`.
+   */
   specialistWhen: SlackSpecialistWhen;
   /**
    * Ask the model for the change's risk, a short walkthrough and a test plan, and show the risk in
@@ -388,6 +407,11 @@ export interface SlackReviewer {
   /** With `dependencyCheck`, look up added and upgraded versions in the OSV advisory database. Default true. */
   dependencyAdvisories: boolean;
   /**
+   * With `dependencyCheck`, the licence of each added or upgraded package (lockfile, else the
+   * registry) against deny / allow lists of SPDX ids. Off by default.
+   */
+  dependencyLicenses: SlackReviewDependencyLicenses;
+  /**
    * Scan added lines for credentials (keys, tokens, private keys) before the model runs. A hit is
    * always a blocker, whatever the model says. Default true.
    */
@@ -433,6 +457,18 @@ export interface SlackReviewer {
    * default: it fetches the other repos.
    */
   crossRepoImpact: SlackReviewCrossRepoImpact;
+  /**
+   * Docs drift: when the PR removes or renames a public name (an export, CLI flag, config key, env
+   * var, route or event), search the repo's docs in the clone for mentions of the old name the PR
+   * doesn't update, and report each as a finding on the doc line. Off by default.
+   */
+  docsDrift: SlackReviewDocsDrift;
+  /**
+   * Coverage of changed lines: read the coverage report CI already made for the PR head (a CI
+   * artifact, or a path in the clone) and tell the model which added lines no test runs.
+   * Optionally raise minor `tests` findings for the largest uncovered ranges. Off by default.
+   */
+  coverage: SlackReviewCoverage;
   /**
    * Fix until clean: after "fix #n" starts a fix agent, watch the PR for its push, re-review only
    * the new commits, rerun any proving test, post per finding whether it is fixed and verified, and
@@ -510,7 +546,7 @@ export interface SlackReviewer {
   pausedUntil?: string;
 }
 
-/** `productionContext`: Sentry issues and incident.io incidents for the changed files. */
+/** `productionContext`: Sentry issues, incident.io incidents, Datadog and PagerDuty for the changed files. */
 export interface SlackReviewProductionContext {
   enabled: boolean;
   /** Search Sentry for unresolved issues with a stack frame in a changed file. Default true. */
@@ -534,6 +570,18 @@ export interface SlackReviewProductionContext {
    * findings. Default false: production context is only sent to the model.
    */
   strictOnHot: boolean;
+  /** Read Datadog for the mapped services (error rate, p95, error logs, alerting monitors). Default true; needs an account and `datadogServices`. */
+  datadog: boolean;
+  /** `owner/repo` pattern, optionally `:path/glob` → Datadog service names. Empty: Datadog isn't read. */
+  datadogServices: Record<string, string[]>;
+  /** `env` tag for the Datadog queries; empty for every env. */
+  datadogEnv: string;
+  /** Datadog metric queries; `$filter` is `service:<name>[,env:<env>]`, `$service` and `$env` also work. */
+  datadogQueries: { hits: string; errors: string; p95: string };
+  /** Read PagerDuty incidents for the mapped services over `lookbackDays`. Default true; needs an account and `pagerdutyServices`. */
+  pagerduty: boolean;
+  /** `owner/repo` pattern, optionally `:path/glob` → PagerDuty service ids. Empty: PagerDuty isn't read. */
+  pagerdutyServices: Record<string, string[]>;
 }
 
 export const SLACK_REVIEW_PRODUCTION_CONTEXT_DEFAULT: SlackReviewProductionContext = {
@@ -545,13 +593,52 @@ export const SLACK_REVIEW_PRODUCTION_CONTEXT_DEFAULT: SlackReviewProductionConte
   sentryProjects: {},
   hotEvents: 100,
   strictOnHot: false,
+  datadog: true,
+  datadogServices: {},
+  datadogEnv: "",
+  datadogQueries: {
+    hits: "sum:trace.http.request.hits{$filter}.as_count()",
+    errors: "sum:trace.http.request.errors{$filter}.as_count()",
+    p95: "p95:trace.http.request{$filter}",
+  },
+  pagerduty: true,
+  pagerdutyServices: {},
 };
+
+/** A service map (`owner/repo[:glob]` → names): at most 50 rows of at most 20 names. */
+function productionServiceMap(raw: unknown): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const [pattern, names] of Object.entries(raw as Record<string, unknown>).slice(0, 50)) {
+    const key = pattern.trim().slice(0, 200);
+    const list = (typeof names === "string" ? names.split(",") : strList(names, 20))
+      .map((row) => row.trim().slice(0, 200))
+      .filter(Boolean)
+      .slice(0, 20);
+    if (key && list.length) out[key] = list;
+  }
+  return out;
+}
+
+function productionQuery(raw: unknown, fallback: string): string {
+  return typeof raw === "string" && raw.trim() ? raw.trim().slice(0, 500) : fallback;
+}
 
 export function parseSlackReviewProductionContext(raw: unknown): SlackReviewProductionContext {
   const d = SLACK_REVIEW_PRODUCTION_CONTEXT_DEFAULT;
-  if (raw === false) return { ...d, sentryProjects: {}, enabled: false };
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ...d, sentryProjects: {} };
+  const fresh = {
+    sentryProjects: {},
+    datadogServices: {},
+    pagerdutyServices: {},
+    datadogQueries: { ...d.datadogQueries },
+  };
+  if (raw === false) return { ...d, ...fresh, enabled: false };
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ...d, ...fresh };
   const value = raw as Record<string, unknown>;
+  const queries =
+    value.datadogQueries && typeof value.datadogQueries === "object"
+      ? (value.datadogQueries as Record<string, unknown>)
+      : {};
   const projects: Record<string, string[]> = {};
   if (value.sentryProjects && typeof value.sentryProjects === "object") {
     for (const [pattern, slugs] of Object.entries(
@@ -574,6 +661,17 @@ export function parseSlackReviewProductionContext(raw: unknown): SlackReviewProd
     sentryProjects: projects,
     hotEvents: int(value.hotEvents, d.hotEvents, 1, 1_000_000),
     strictOnHot: value.strictOnHot === true,
+    datadog: value.datadog !== false,
+    datadogServices: productionServiceMap(value.datadogServices),
+    datadogEnv:
+      typeof value.datadogEnv === "string" ? value.datadogEnv.trim().slice(0, 100) : d.datadogEnv,
+    datadogQueries: {
+      hits: productionQuery(queries.hits, d.datadogQueries.hits),
+      errors: productionQuery(queries.errors, d.datadogQueries.errors),
+      p95: productionQuery(queries.p95, d.datadogQueries.p95),
+    },
+    pagerduty: value.pagerduty !== false,
+    pagerdutyServices: productionServiceMap(value.pagerdutyServices),
   };
 }
 
@@ -609,6 +707,116 @@ export function parseSlackReviewCrossRepoImpact(raw: unknown): SlackReviewCrossR
     maxRepos: int(value.maxRepos, d.maxRepos, 1, 20),
     maxContracts: int(value.maxContracts, d.maxContracts, 1, 40),
     maxHits: int(value.maxHits, d.maxHits, 1, 100),
+  };
+}
+
+/** `docsDrift`: docs that still mention a name the PR removes or renames. */
+export interface SlackReviewDocsDrift {
+  enabled: boolean;
+  /** Globs of doc files to search (`**` and `*`; a glob without `/` matches the file name). */
+  paths: string[];
+  /** Globs of doc files left out (changelogs by default: they name old things on purpose). */
+  ignore: string[];
+  /** Severity of each finding. Default minor. */
+  severity: SlackReviewSeverity;
+  /** Changed names searched for per review (1–40). Default 10. */
+  maxNames: number;
+  /** Mentions reported per review (1–100). Default 20. */
+  maxMentions: number;
+  /** Also search the docs of the other linked repos (`crossRepoImpact.repos` picks them). */
+  linkedRepos: boolean;
+}
+
+export const SLACK_REVIEW_DOCS_DRIFT_PATHS = [
+  "**/*.md",
+  "**/*.mdx",
+  "docs/**",
+  "**/*.rst",
+  "**/README*",
+] as const;
+export const SLACK_REVIEW_DOCS_DRIFT_IGNORE = [
+  "**/CHANGELOG*",
+  "**/HISTORY*",
+  "**/RELEASE*NOTES*",
+  "**/node_modules/**",
+  "**/vendor/**",
+] as const;
+
+export const SLACK_REVIEW_DOCS_DRIFT_DEFAULT: SlackReviewDocsDrift = {
+  enabled: false,
+  paths: [...SLACK_REVIEW_DOCS_DRIFT_PATHS],
+  ignore: [...SLACK_REVIEW_DOCS_DRIFT_IGNORE],
+  severity: "minor",
+  maxNames: 10,
+  maxMentions: 20,
+  linkedRepos: false,
+};
+
+export function parseSlackReviewDocsDrift(raw: unknown): SlackReviewDocsDrift {
+  const d = SLACK_REVIEW_DOCS_DRIFT_DEFAULT;
+  const fresh = { ...d, paths: [...d.paths], ignore: [...d.ignore] };
+  if (raw === true) return { ...fresh, enabled: true };
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return fresh;
+  const value = raw as Record<string, unknown>;
+  const paths = strList(value.paths, 30);
+  return {
+    enabled: value.enabled === true,
+    paths: Array.isArray(value.paths) && paths.length ? paths : fresh.paths,
+    ignore: Array.isArray(value.ignore) ? strList(value.ignore, 30) : fresh.ignore,
+    severity: oneOf(value.severity, SLACK_REVIEW_SEVERITIES, d.severity),
+    maxNames: int(value.maxNames, d.maxNames, 1, 40),
+    maxMentions: int(value.maxMentions, d.maxMentions, 1, 100),
+    linkedRepos: value.linkedRepos === true,
+  };
+}
+
+/** `coverage`: which changed lines the CI coverage report says no test runs. */
+export interface SlackReviewCoverage {
+  enabled: boolean;
+  /**
+   * CI artifact holding the report: a GitHub Actions artifact name, or on GitLab the name of the
+   * job whose artifacts hold it. Empty skips artifacts. Default `coverage`.
+   */
+  artifact: string;
+  /** A report file (or a folder holding one) in the clone. Empty skips it. Default empty. */
+  path: string;
+  /** Raise minor `tests` findings for the largest uncovered ranges. Default false. */
+  findings: boolean;
+  /** Uncovered changed lines a range needs before it becomes a finding (1–200). Default 5. */
+  minLines: number;
+  /** Coverage findings per review (1–10). Default 3. */
+  maxFindings: number;
+  /** The team's target for changed lines, in percent (0 = none, 1–100). Default 0. */
+  minPercent: number;
+}
+
+export const SLACK_REVIEW_COVERAGE_DEFAULT: SlackReviewCoverage = {
+  enabled: false,
+  artifact: "coverage",
+  path: "",
+  findings: false,
+  minLines: 5,
+  maxFindings: 3,
+  minPercent: 0,
+};
+
+export function parseSlackReviewCoverage(raw: unknown): SlackReviewCoverage {
+  const d = SLACK_REVIEW_COVERAGE_DEFAULT;
+  if (raw === true) return { ...d, enabled: true };
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ...d };
+  const value = raw as Record<string, unknown>;
+  const text = (v: unknown, fallback: string) =>
+    typeof v === "string" ? v.trim().slice(0, 200) : fallback;
+  return {
+    enabled: value.enabled === true,
+    artifact: text(value.artifact, d.artifact),
+    path: text(value.path, d.path)
+      .replace(/\\/g, "/")
+      .replace(/^(?:\.\/)+/, ""),
+    findings: value.findings === true,
+    minLines: int(value.minLines, d.minLines, 1, 200),
+    maxFindings: int(value.maxFindings, d.maxFindings, 1, 10),
+    minPercent: int(value.minPercent, d.minPercent, 0, 100),
   };
 }
 
@@ -847,7 +1055,8 @@ export interface SlackReviewVisualCheck {
   /** Viewport widths in CSS pixels (320–2560), at most 3. Default 1280 and 390. */
   widths: number[];
   /** Send the screenshots to the model to look for layout breaks (needs a vision model). Default true. */
-  inspect: boolean;
+  inspect: boolean; /** Run axe-core on each page and report the violations this PR adds. Off by default. */
+  accessibility: SlackReviewAccessibilityCheck;
 }
 
 export const SLACK_REVIEW_VISUAL_CHECK_DEFAULT: SlackReviewVisualCheck = {
@@ -859,6 +1068,7 @@ export const SLACK_REVIEW_VISUAL_CHECK_DEFAULT: SlackReviewVisualCheck = {
   maxRoutes: 3,
   widths: [1280, 390],
   inspect: true,
+  accessibility: SLACK_REVIEW_ACCESSIBILITY_DEFAULT,
 };
 
 function httpUrl(value: unknown): string {
@@ -873,6 +1083,7 @@ export function parseSlackReviewVisualCheck(raw: unknown): SlackReviewVisualChec
     uiPaths: [...d.uiPaths],
     routes: {},
     widths: [...d.widths],
+    accessibility: parseSlackReviewAccessibility(undefined),
   });
   if (raw === true) return { ...fresh(), enabled: true };
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return fresh();
@@ -913,6 +1124,7 @@ export function parseSlackReviewVisualCheck(raw: unknown): SlackReviewVisualChec
     maxRoutes: int(value.maxRoutes, d.maxRoutes, 1, 8),
     widths: widths.length ? widths : [...d.widths],
     inspect: value.inspect !== false,
+    accessibility: parseSlackReviewAccessibility(value.accessibility),
   };
 }
 
@@ -1074,6 +1286,7 @@ export const SLACK_REVIEWER_OVERRIDE_KEYS = [
   "mergeGate",
   "stackedPrs",
   "releaseNotes",
+  "coverage",
 ] as const satisfies ReadonlyArray<keyof SlackReviewer>;
 export type SlackReviewerOverrideKey = (typeof SLACK_REVIEWER_OVERRIDE_KEYS)[number];
 export type SlackReviewerOverride = Partial<Pick<SlackReviewer, SlackReviewerOverrideKey>>;
@@ -1497,6 +1710,7 @@ export function parseSlackReviewer(raw: unknown, index = 0): SlackReviewer | und
     maxWatchedThreads: clampSlackReviewerNumber("maxWatchedThreads", value.maxWatchedThreads),
     prDiscussion: value.prDiscussion !== false,
     ciLogs: value.ciLogs !== false,
+    ciFailures: parseSlackReviewCiFailures(value.ciFailures),
     resolveFixedThreads: value.resolveFixedThreads !== false,
     dismissOnPr: value.dismissOnPr !== false,
     learnFromDismissals: value.learnFromDismissals !== false,
@@ -1541,6 +1755,7 @@ export function parseSlackReviewer(raw: unknown, index = 0): SlackReviewer | und
     autoTune: oneOf(value.autoTune, SLACK_REVIEW_AUTO_TUNE_MODES, "off"),
     dependencyCheck: value.dependencyCheck !== false,
     dependencyAdvisories: value.dependencyAdvisories !== false,
+    dependencyLicenses: parseSlackReviewDependencyLicenses(value.dependencyLicenses),
     secretScan: value.secretScan !== false,
     proveFindings: parseSlackReviewProve(value.proveFindings),
     languageServers: value.languageServers === true,
@@ -1549,6 +1764,8 @@ export function parseSlackReviewer(raw: unknown, index = 0): SlackReviewer | und
     accuracyWatch: parseSlackReviewerAccuracyWatch(value.accuracyWatch),
     productionContext: parseSlackReviewProductionContext(value.productionContext),
     crossRepoImpact: parseSlackReviewCrossRepoImpact(value.crossRepoImpact),
+    docsDrift: parseSlackReviewDocsDrift(value.docsDrift),
+    coverage: parseSlackReviewCoverage(value.coverage),
     fixLoop: parseSlackReviewFixLoop(value.fixLoop),
     outcomeWatch: parseSlackReviewOutcomeWatch(value.outcomeWatch),
     mergeGate: parseSlackReviewMergeGate(value.mergeGate),

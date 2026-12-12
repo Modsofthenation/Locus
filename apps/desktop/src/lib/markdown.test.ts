@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatMarkdown, prUrlFromToolOutput } from "./markdown";
+import { formatMarkdown, prUrlFromToolOutput, splitStreamingMarkdown } from "./markdown";
 
 describe("formatMarkdown", () => {
   it("renders fences, lists, links, and emphasis", () => {
@@ -211,5 +211,47 @@ describe("prUrlFromToolOutput", () => {
         "Opened #12 Fix login (open)\nhttps://gitlab.com/a/b/-/merge_requests/12",
       ),
     ).toBe("https://gitlab.com/a/b/-/merge_requests/12");
+  });
+});
+
+describe("splitStreamingMarkdown", () => {
+  it("splits finished paragraphs from the tail", () => {
+    expect(splitStreamingMarkdown("One.\n\nTwo.\n\nThr")).toEqual({
+      blocks: ["One.\n\n", "Two.\n\n"],
+      tail: "Thr",
+    });
+  });
+
+  it("keeps an open code fence in the tail, blank lines included", () => {
+    const text = "Intro\n\n```ts\nconst a = 1;\n\nconst b";
+    expect(splitStreamingMarkdown(text)).toEqual({
+      blocks: ["Intro\n\n"],
+      tail: "```ts\nconst a = 1;\n\nconst b",
+    });
+  });
+
+  it("splits after a closed fence", () => {
+    const text = "```\na\n\nb\n```\n\nafter";
+    expect(splitStreamingMarkdown(text)).toEqual({
+      blocks: ["```\na\n\nb\n```\n\n"],
+      tail: "after",
+    });
+  });
+
+  it("reassembles to the original text", () => {
+    const text = "a\n\n\n\nb\n\n```\nx\n```\nc\n\n";
+    const { blocks, tail } = splitStreamingMarkdown(text);
+    expect(blocks.join("") + tail).toBe(text);
+  });
+
+  it("returns the whole text as tail without a boundary", () => {
+    expect(splitStreamingMarkdown("just one line")).toEqual({ blocks: [], tail: "just one line" });
+  });
+});
+
+describe("formatMarkdown cache option", () => {
+  it("renders the same HTML with and without the cache", () => {
+    const text = "**bold** streaming " + Math.random();
+    expect(formatMarkdown(text, { cache: false })).toBe(formatMarkdown(text));
   });
 });

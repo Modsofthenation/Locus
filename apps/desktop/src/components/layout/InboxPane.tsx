@@ -812,7 +812,9 @@ export function InboxPane() {
         slackActive={slack.active}
         runs={state.runs}
         automations={state.automations}
+        config={state.config}
         agentWord={agentWord}
+        onSessionUpdate={(updated) => dispatch({ type: "session", session: updated })}
         idle={
           firstRun ? (
             <>

@@ -73,6 +73,8 @@ export type CliTurnContinueResult =
 
 export type CliTurnContinuePorts = {
   require: (sessionId: string) => Promise<AgentSession>;
+  /** The repo's own verify commands, so `make check` counts as verifying like in model turns. */
+  codingVerifyOptions?: (session: AgentSession) => Promise<{ verifyCommands: string[] }>;
   hasSteerAfter: (sessionId: string, replyId: string) => Promise<boolean>;
   flushStreaming: (sessionId: string) => Promise<void>;
   readCanvas: (sessionId: string) => Promise<{ html: string | null }>;
@@ -177,10 +179,13 @@ export async function continueAfterCliRound(
     input.designing && !isGame && !isAsset
       ? await ports.leftoverAdherenceNudge(live, canvasHtml)
       : undefined;
-  const codingFlags = foldCodingVerifyFlags(toolCalls, {
-    mutated: input.mutatedThisTurn,
-    verified: input.verifiedThisTurn,
-  });
+  const codingFlags = foldCodingVerifyFlags(
+    toolCalls,
+    { mutated: input.mutatedThisTurn, verified: input.verifiedThisTurn },
+    isCodingLoopSession(live)
+      ? await ports.codingVerifyOptions?.(live).catch(() => undefined)
+      : undefined,
+  );
   const decision = decideAfterCliRound({
     aborted: false,
     isDesign: input.designing,
@@ -237,6 +242,8 @@ export async function continueAfterCliRound(
         isReviewProgressTool(call.name) || isReviewProgressTool(forgeToolNameFromCall(call)),
     ),
     forgeUnavailable: sawNoRepoAttached(toolCalls),
+    // A CLI round is a whole agent run with many tool calls, so count its search calls rather
+    // than search-only rounds as the model loop does.
     searchRounds: wroteAgentCanvas(toolCalls)
       ? 0
       : toolCalls.filter((call) => isWorkspaceSearchTool(call.name, call.arguments)).length,

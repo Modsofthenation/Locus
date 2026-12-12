@@ -271,6 +271,54 @@ describe("reducer", () => {
     expect(after[39]).not.toBe(before[39]);
   });
 
+  it("applies tool.updated to the matching call right away", () => {
+    const startedAt = "2020-01-01T00:00:00.000Z";
+    let state = reducer(initialState, {
+      type: "session",
+      session: {
+        ...session("a", "One"),
+        messages: [
+          {
+            id: "m1",
+            role: "assistant",
+            content: "",
+            createdAt: startedAt,
+            toolCalls: [
+              { id: "c0", name: "file_read", arguments: { path: "a" }, startedAt },
+              { id: "c1", name: "exec", arguments: { command: "ls" }, startedAt },
+            ],
+          },
+        ],
+      },
+    });
+    const before = state.sessions[0]!.messages[0]!.toolCalls!;
+    state = reducer(state, {
+      type: "toolCall",
+      sessionId: "a",
+      toolCall: {
+        id: "c1",
+        name: "exec",
+        arguments: { command: "[redacted]" },
+        result: "ok",
+        startedAt,
+        finishedAt: "2020-01-01T00:00:02.000Z",
+      },
+    });
+    const calls = state.sessions[0]!.messages[0]!.toolCalls!;
+    expect(calls[0]).toBe(before[0]);
+    expect(calls[1]).toMatchObject({
+      result: "ok",
+      finishedAt: "2020-01-01T00:00:02.000Z",
+      arguments: { command: "ls" },
+    });
+    const same = reducer(state, {
+      type: "toolCall",
+      sessionId: "a",
+      toolCall: { id: "missing", name: "x", arguments: {}, startedAt },
+    });
+    expect(same).toBe(state);
+  });
+
   it("appends thinking deltas onto the assistant message", () => {
     let state = reducer(initialState, { type: "session", session: session("a", "One") });
     state = reducer(state, {
@@ -1664,5 +1712,19 @@ describe("dockerReady", () => {
   it("assumes ready when an older server only reports the docker kind", () => {
     expect(hydrate({ dockerKind: "docker" }).dockerReady).toBe(true);
     expect(hydrate({ dockerKind: "mock" }).dockerReady).toBe(false);
+  });
+});
+
+describe("turn status", () => {
+  it("keeps a provider retry note per session until it is cleared", () => {
+    let state = reducer(initialState, {
+      type: "turnStatus",
+      sessionId: "a",
+      status: "Rate limited or overloaded at the provider. Retrying in 20s (attempt 2).",
+    });
+    expect(state.turnStatus.a).toMatch(/Retrying in 20s/);
+    expect(reducer(state, { type: "turnStatus", sessionId: "b", status: "" })).toBe(state);
+    state = reducer(state, { type: "turnStatus", sessionId: "a", status: "" });
+    expect(state.turnStatus.a).toBeUndefined();
   });
 });

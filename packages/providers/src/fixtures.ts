@@ -1,5 +1,6 @@
 import type { AiProvider, ChatMessage, GuestOs } from "@locus/shared";
 import type { ChatTurnOptions } from "./loop.js";
+import { TRUNCATED_TOOL_ARGS_KEY, truncatedToolCallNote } from "./types.js";
 
 /**
  * Recorded OpenAI-compatible / OpenCode stream quirks.
@@ -361,7 +362,7 @@ export const STREAM_FIXTURES: StreamFixture[] = [
   },
   {
     id: "anthropic-default-completion-budget",
-    quirk: "Anthropic streams send a 4096 max_tokens completion budget",
+    quirk: "Anthropic streams send a 16384 max_tokens completion budget",
     providerKind: "anthropic",
     baseUrl: "https://api.anthropic.com",
     model: "claude-sonnet-4-5",
@@ -373,7 +374,86 @@ export const STREAM_FIXTURES: StreamFixture[] = [
         ],
       },
     ],
-    expect: { text: "Hey", maxTokens: 4096 },
+    expect: { text: "Hey", maxTokens: 16_384 },
+  },
+  {
+    id: "anthropic-midstream-overloaded",
+    quirk: "Anthropic reports overload as an SSE error event after a 200; retry it like a 529",
+    providerKind: "anthropic",
+    baseUrl: "https://api.anthropic.com",
+    model: "claude-sonnet-4-5",
+    loop: { delaysMs: [0], idleMs: 0 },
+    attempts: [
+      {
+        frames: [
+          { type: "message_start", message: { usage: { input_tokens: 10, output_tokens: 0 } } },
+          { type: "error", error: { type: "overloaded_error", message: "Overloaded" } },
+        ],
+      },
+      {
+        frames: [
+          { type: "content_block_delta", delta: { type: "text_delta", text: "Back" } },
+          { type: "message_stop" },
+        ],
+      },
+    ],
+    expect: { text: "Back", calls: 2 },
+  },
+  {
+    id: "anthropic-stream-cut-before-reply",
+    quirk: "A stream that closes with no message_stop and no output was cut off; retry it",
+    providerKind: "anthropic",
+    baseUrl: "https://api.anthropic.com",
+    model: "claude-sonnet-4-5",
+    loop: { delaysMs: [0], idleMs: 0 },
+    attempts: [
+      { frames: [{ type: "message_start", message: {} }] },
+      {
+        frames: [
+          { type: "content_block_delta", delta: { type: "text_delta", text: "Done" } },
+          { type: "message_stop" },
+        ],
+      },
+    ],
+    expect: { text: "Done", calls: 2 },
+  },
+  {
+    id: "anthropic-tool-call-cut-by-max-tokens",
+    quirk:
+      "A tool call whose JSON is cut off by max_tokens is marked, not run on partial arguments",
+    providerKind: "anthropic",
+    baseUrl: "https://api.anthropic.com",
+    model: "claude-sonnet-4-5",
+    attempts: [
+      {
+        frames: [
+          {
+            type: "content_block_start",
+            index: 0,
+            content_block: { type: "tool_use", id: "t1", name: "file_write" },
+          },
+          {
+            type: "content_block_delta",
+            index: 0,
+            delta: {
+              type: "input_json_delta",
+              partial_json: '{"path":"src/a.ts","content":"export const',
+            },
+          },
+          { type: "message_delta", delta: { stop_reason: "max_tokens" } },
+          { type: "message_stop" },
+        ],
+      },
+    ],
+    expect: {
+      toolCalls: [
+        {
+          id: "t1",
+          name: "file_write",
+          arguments: { [TRUNCATED_TOOL_ARGS_KEY]: truncatedToolCallNote("file_write", 16_384) },
+        },
+      ],
+    },
   },
   {
     id: "opencode-reasoning-only-eof",
