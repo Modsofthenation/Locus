@@ -65,6 +65,22 @@ describe("session traces", () => {
     expect(events[0]?.args).not.toHaveProperty("token");
   });
 
+  it("reads one turn's events without the rest of the session", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "locus-"));
+    cleanup.push(dir);
+    const log = new SessionTraceLog(dir);
+    const t = new Date().toISOString();
+    await log.write({ t, kind: "selfCorrect", sessionId: "s1", turnId: "10" });
+    await log.write({ t, kind: "selfCorrect", sessionId: "s1", turnId: "100" });
+    await log.write({ t, kind: "turn.end", sessionId: "s1", turnId: "100" });
+    expect((await log.readTurn("s1", "100")).map((event) => event.kind)).toEqual([
+      "selfCorrect",
+      "turn.end",
+    ]);
+    expect(await log.readTurn("s1", "10")).toHaveLength(1);
+    expect(await log.readTurn("missing", "10")).toEqual([]);
+  });
+
   it("clips HTML write bodies in tool traces", async () => {
     const dir = await mkdtemp(join(tmpdir(), "locus-"));
     cleanup.push(dir);

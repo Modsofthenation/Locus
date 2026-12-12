@@ -8,6 +8,7 @@ import {
   isImageFile,
   pastedTextFile,
   shouldAttachPastedText,
+  attachmentFiles,
 } from "./attachments";
 
 function png(name = "shot.png") {
@@ -130,5 +131,29 @@ describe("composerFilesFromClipboard", () => {
       ["clip.png"],
     );
     expect(second?.name).toBe("clip 2.png");
+  });
+});
+
+describe("attachmentFiles", () => {
+  it("reads attachments back as files and reports the ones it cannot", async () => {
+    const paths: string[] = [];
+    const result = await attachmentFiles(
+      [
+        { name: "a.txt", mime: "text/plain", bytes: 2, storedName: "1-a.txt" },
+        { name: "b.png", mime: "image/png", bytes: 3, storedName: "2-b.png" },
+      ],
+      async (path) => {
+        paths.push(path);
+        return path.endsWith("a.txt")
+          ? new Response("hi", { status: 200 })
+          : new Response("gone", { status: 404 });
+      },
+    );
+    expect(paths).toEqual([".locus-attachments/1-a.txt", ".locus-attachments/2-b.png"]);
+    expect(result.missing).toEqual(["b.png"]);
+    expect(result.files).toHaveLength(1);
+    expect(result.files[0]?.name).toBe("a.txt");
+    expect(result.files[0]?.type).toBe("text/plain");
+    expect(await result.files[0]?.text()).toBe("hi");
   });
 });

@@ -31,6 +31,8 @@ export interface AdvancedSettings {
   maxUsdPerTurn?: number;
   maxMsPerTurn?: number;
   maxSubagentsPerTurn?: number;
+  /** Read-only `spawn_agent` helpers that may run at once in one session (1-8, default 4). */
+  maxParallelSubagents?: number;
   notifyWebhook?: string;
   webhookBaseUrl?: string;
   slackSigningSecret?: string;

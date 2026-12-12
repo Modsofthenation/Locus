@@ -1,4 +1,5 @@
 import type {
+  CiCheckAttempt,
   CiCheckRun,
   ForgeRepoHint,
   GitForgeAccount,
@@ -115,6 +116,8 @@ export interface CommitStatusInput {
   targetUrl?: string;
   /** Used where a forge requires a URL and `targetUrl` is unset (Bitbucket): the PR. */
   fallbackUrl?: string;
+  /** The PR the commit heads. Azure DevOps sets a PR status (what branch policy reads) with it. */
+  number?: number;
 }
 
 /** Inline comments whose reactions `reviewCommentReactions` reads at most, per call. */
@@ -203,7 +206,8 @@ export interface ForgeAdapter {
   listBranches(account: GitForgeAccount, owner: string, repo: string): Promise<RepoBranchList>;
   /**
    * Files changed from `base` to `head`, when `base` is an ancestor of `head`. Undefined when it
-   * is not (force-push, rebase) or the forge can't tell. Optional: GitHub, GitLab, Bitbucket.
+   * is not (force-push, rebase) or the forge can't tell. Optional: GitHub, GitLab, Bitbucket,
+   * Gitea / Forgejo and Azure DevOps (the last two read and diff each file).
    */
   compareCommits?(
     account: GitForgeAccount,
@@ -224,7 +228,7 @@ export interface ForgeAdapter {
   ): Promise<PullCommit[]>;
   /**
    * Text of one file at a ref, or undefined when it doesn't exist or exceeds
-   * `READ_FILE_MAX_BYTES`. Optional: GitHub-compatible forges, GitLab, Bitbucket.
+   * `READ_FILE_MAX_BYTES`. Optional: GitHub-compatible forges, GitLab, Bitbucket, Azure DevOps.
    */
   readFile?(
     account: GitForgeAccount,
@@ -258,7 +262,7 @@ export interface ForgeAdapter {
   ): Promise<ReviewCommentReactions[]>;
   /**
    * Create `branch` from `base` and commit one file (created or replaced) on it. Optional:
-   * GitHub, GitLab, Gitea / Forgejo and Bitbucket. Throws on failure, including when the branch
+   * GitHub, GitLab, Gitea / Forgejo, Bitbucket and Azure DevOps. Throws on failure, including when the branch
    * already exists.
    */
   commitFileToNewBranch?(
@@ -269,7 +273,7 @@ export interface ForgeAdapter {
   ): Promise<void>;
   /**
    * Inline review comments pinned to commits, and commits with parents, for building benchmark
-   * cases from history. Optional: GitHub and GitLab.
+   * cases from history. Optional: GitHub, GitLab, Bitbucket, Gitea / Forgejo and Azure DevOps.
    */
   reviewHistory?(
     account: GitForgeAccount,
@@ -278,7 +282,8 @@ export interface ForgeAdapter {
     number: number,
   ): Promise<PullReviewHistory>;
   /**
-   * Set a named status on a commit. Optional: GitHub, Gitea / Forgejo, GitLab and Bitbucket.
+   * Set a named status on a commit. Optional: GitHub, Gitea / Forgejo, GitLab, Bitbucket and
+   * Azure DevOps (a PR status when `number` is set).
    * Throws on failure (a token without status permission answers 403 / 404).
    */
   setCommitStatus?(
@@ -301,4 +306,11 @@ export interface ForgeAdapter {
     repo: string,
     run: CiCheckRun,
   ): Promise<{ text?: string; note?: string }>;
+  /** Every run of every check at a commit, re-runs included. Optional: GitHub and GitLab. */
+  listCheckAttempts?(
+    account: GitForgeAccount,
+    owner: string,
+    repo: string,
+    sha: string,
+  ): Promise<CiCheckAttempt[]>;
 }

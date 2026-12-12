@@ -1,4 +1,4 @@
-import { riskGateRefusal } from "@locus/shared";
+import { riskGateRefusal, sniffImageBase64 } from "@locus/shared";
 import { registerAndroidRoutes } from "./androidRoutes.js";
 import { workerMergeGate } from "../session/riskGate.js";
 import { readFile, stat } from "node:fs/promises";
@@ -1134,7 +1134,7 @@ export function registerSessionRoutes(
       await stat(dest);
       const data = await readFile(dest);
       return c.body(data, 200, {
-        "content-type": "image/png",
+        "content-type": sniffImageBase64(data.subarray(0, 12).toString("base64")) ?? "image/png",
         "content-disposition": `inline; filename="${attachmentFilename(dest)}"`,
       });
     } catch (err) {

@@ -315,28 +315,4 @@ describe("benchmark from GitLab history", () => {
     // The reviewed diff and the fix commit were both read with GitLab's compare.
     expect(calls.filter((url) => url.includes("/repository/compare"))).toHaveLength(2);
   });
-
-  it("explains why a forge without review history can't build cases", async () => {
-    const calls: string[] = [];
-    const bitbucket: GitForgeAccount = {
-      id: "bb",
-      kind: "bitbucket",
-      name: "Bitbucket",
-      token: "t",
-      apiBaseUrl: "https://api.bitbucket.org/2.0",
-    };
-    const svc = await service(calls, [bitbucket]);
-    const built = await svc.benchmarks.build("r1", {
-      urls: ["https://bitbucket.org/acme/api/pull-requests/3"],
-    });
-    expect(built.set.cases).toEqual([]);
-    expect(built.skipped).toEqual([
-      {
-        url: "https://bitbucket.org/acme/api/pull-requests/3",
-        reason:
-          "building cases from history isn't supported on Bitbucket: add them by hand with their base and head SHA",
-      },
-    ]);
-    expect(calls).toEqual([]);
-  });
 });

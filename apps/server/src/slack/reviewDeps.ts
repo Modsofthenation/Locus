@@ -6,6 +6,10 @@ import {
   analyzeSlackDependencyChanges,
   buildSlackDependencyContext,
   formatSlackDependencyForge,
+  slackLicenseContextLines,
+  slackLicenseFindings,
+  summarizeSlackLicenses,
+  type SlackDependencyLicense,
   parseSlackOsvBatch,
   scanSlackReviewSecrets,
   slackDependencyOsvQueries,
@@ -18,10 +22,12 @@ import {
   type SlackDependencyAdvisory,
   type SlackDependencyReport,
   type SlackDependencySummary,
+  type SlackReviewComment,
   type SlackReviewer,
   type SlackSecretHit,
 } from "@locus/shared";
 import { errorText } from "./reviewerHelpers.js";
+import { lookupDependencyLicenses, type LicenseLookupResult } from "./reviewLicenses.js";
 
 export const OSV_API = "https://api.osv.dev/v1";
 /** The whole OSV lookup, batch and advisory reads together. */
@@ -98,6 +104,10 @@ export interface ModelFreeChecks {
   secretHits: SlackSecretHit[];
   dependencies: SlackDependencyReport | undefined;
   advisories: SlackDependencyAdvisory[];
+  /** Licences of added and upgraded packages (`dependencyLicenses`), judged. */
+  licenses: SlackDependencyLicense[];
+  /** One finding per licence issue under the reviewer's policy. */
+  licenseFindings: SlackReviewComment[];
   dependencySummary: SlackDependencySummary | undefined;
   /** Fenced context section for the model, or empty. */
   dependencySection: string;
@@ -107,9 +117,14 @@ export interface ModelFreeChecks {
 
 /** Run the secret scan and the dependency check the reviewer has on, over every PR file. */
 export async function runModelFreeChecks(
-  reviewer: Pick<SlackReviewer, "secretScan" | "dependencyCheck" | "dependencyAdvisories">,
+  reviewer: Pick<SlackReviewer, "secretScan" | "dependencyCheck" | "dependencyAdvisories"> &
+    Partial<Pick<SlackReviewer, "dependencyLicenses">>,
   files: PullFile[],
-  opts: { osv?: typeof lookupOsvAdvisories; fetch?: typeof fetch } = {},
+  opts: {
+    osv?: typeof lookupOsvAdvisories;
+    licenses?: typeof lookupDependencyLicenses;
+    fetch?: typeof fetch;
+  } = {},
 ): Promise<ModelFreeChecks> {
   const notes: string[] = [];
   const secretHits = reviewer.secretScan ? scanSlackReviewSecrets(files) : [];
@@ -124,11 +139,24 @@ export async function runModelFreeChecks(
       secretHits,
       dependencies: undefined,
       advisories: [],
+      licenses: [],
+      licenseFindings: [],
       dependencySummary: undefined,
       dependencySection: "",
       notes,
     };
   }
+  const policy = reviewer.dependencyLicenses?.enabled ? reviewer.dependencyLicenses : undefined;
+  // The licence lookups run alongside the OSV one.
+  const licensing: Promise<LicenseLookupResult | undefined> = policy
+    ? (opts.licenses ?? lookupDependencyLicenses)(report, policy, {
+        ...(opts.fetch ? { fetch: opts.fetch } : {}),
+      }).catch((err: unknown) => ({
+        licenses: [],
+        fetched: 0,
+        note: `Licence check failed: ${errorText(err)}`,
+      }))
+    : Promise.resolve(undefined);
   let lookup: OsvLookupResult = { advisories: [], checked: false };
   if (reviewer.dependencyAdvisories) {
     lookup = await (opts.osv ?? lookupOsvAdvisories)(report, {
@@ -140,14 +168,26 @@ export async function runModelFreeChecks(
     }));
     if (lookup.note) notes.push(lookup.note);
   }
+  const licensed = await licensing;
+  const licenses = licensed?.licenses ?? [];
+  if (licensed?.note) notes.push(licensed.note);
   const summary = summarizeSlackDependencies(report, lookup.advisories, lookup.checked);
+  if (policy && licensed) summary.licenses = summarizeSlackLicenses(licenses, policy);
   notes.push(
-    `Dependency check: ${report.changes.length} change${report.changes.length === 1 ? "" : "s"} in ${report.files.join(", ")}${lookup.checked ? `; OSV: ${lookup.advisories.length} known vulnerabilit${lookup.advisories.length === 1 ? "y" : "ies"}` : ""}`,
+    `Dependency check: ${report.changes.length} change${report.changes.length === 1 ? "" : "s"} in ${report.files.join(", ")}${lookup.checked ? `; OSV: ${lookup.advisories.length} known vulnerabilit${lookup.advisories.length === 1 ? "y" : "ies"}` : ""}${summary.licenses ? `; licences: ${summary.licenses.checked} checked, ${summary.licenses.violations} not accepted, ${summary.licenses.unknown} unknown` : ""}`,
   );
+  for (const row of licenses) {
+    if (row.status === "ok") continue;
+    notes.push(
+      `Licence ${row.status === "violation" ? "not accepted" : "unknown"}: ${row.name}${row.version ? ` ${row.version}` : ""} (${row.source}${row.license ? `: ${row.license.slice(0, 80)}` : ""})`,
+    );
+  }
   return {
     secretHits,
     dependencies: report,
     advisories: lookup.advisories,
+    licenses,
+    licenseFindings: policy ? slackLicenseFindings(licenses, policy) : [],
     dependencySummary: summary,
     dependencySection: buildSlackDependencyContext(
       report,
@@ -155,6 +195,7 @@ export async function runModelFreeChecks(
       reviewer.dependencyAdvisories && !lookup.checked && lookup.note
         ? "The advisory lookup failed: vulnerabilities weren't checked."
         : "",
+      policy ? slackLicenseContextLines(licenses, policy, licensed?.note ?? "") : [],
     ),
     notes,
   };

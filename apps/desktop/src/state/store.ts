@@ -4,6 +4,7 @@ import type {
   CustomTheme,
   AgentSession,
   ChatMessage,
+  ToolCall,
   Automation,
   AutomationRun,
   BoardDocument,
@@ -237,6 +238,8 @@ export interface UiState {
   canvasHtml: Record<string, string>;
   gameShots: Record<string, string>;
   thinking: Record<string, string>;
+  /** Turn status from the server (provider retry waits), shown whatever the thought-trace setting. */
+  turnStatus: Record<string, string>;
   cloneProgress: Record<string, CloneProgress>;
   imageProgress: Record<string, ImageBuildProgress>;
   bootProgress: Record<string, BootProgress>;
@@ -352,6 +355,7 @@ export const initialState: UiState = {
   canvasHtml: {},
   gameShots: {},
   thinking: {},
+  turnStatus: {},
   cloneProgress: {},
   imageProgress: {},
   bootProgress: {},
@@ -484,7 +488,10 @@ export type Action =
   | { type: "delta"; sessionId: string; messageId: string; delta: string }
   | { type: "message"; sessionId: string; message: ChatMessage }
   | { type: "thinking"; sessionId: string; snippet: string }
+  | { type: "turnStatus"; sessionId: string; status: string }
   | { type: "thinkingDelta"; sessionId: string; messageId: string; delta: string }
+  /** Live tool call update (tool.updated): running → done without waiting for a snapshot. */
+  | { type: "toolCall"; sessionId: string; toolCall: ToolCall }
   | { type: "cloneProgress"; sessionId: string; progress: CloneProgress | null }
   | { type: "imageProgress"; sessionId: string; progress: ImageBuildProgress | null }
   | { type: "bootProgress"; sessionId: string; progress: BootProgress | null }
@@ -700,6 +707,8 @@ function reduceUiState(state: UiState, action: Action): UiState {
       delete gameShots[action.id];
       const thinking = { ...state.thinking };
       delete thinking[action.id];
+      const turnStatus = { ...state.turnStatus };
+      delete turnStatus[action.id];
       const cloneProgress = { ...state.cloneProgress };
       delete cloneProgress[action.id];
       const imageProgress = { ...state.imageProgress };
@@ -714,6 +723,7 @@ function reduceUiState(state: UiState, action: Action): UiState {
         canvasHtml,
         gameShots,
         thinking,
+        turnStatus,
         cloneProgress,
         imageProgress,
         bootProgress,
@@ -1325,6 +1335,15 @@ function reduceUiState(state: UiState, action: Action): UiState {
       }
       return { ...state, sessions };
     }
+    case "turnStatus": {
+      if (!action.status) {
+        if (!state.turnStatus[action.sessionId]) return state;
+        const turnStatus = { ...state.turnStatus };
+        delete turnStatus[action.sessionId];
+        return { ...state, turnStatus };
+      }
+      return { ...state, turnStatus: { ...state.turnStatus, [action.sessionId]: action.status } };
+    }
     case "thinking": {
       if (!action.snippet) {
         if (!state.thinking[action.sessionId]) return state;
@@ -1344,6 +1363,10 @@ function reduceUiState(state: UiState, action: Action): UiState {
         action.messageId,
         (m) => ({ ...m, thinking: appendThinkingText(m.thinking, action.delta) }),
       );
+      return sessions ? { ...state, sessions } : state;
+    }
+    case "toolCall": {
+      const sessions = patchSessionToolCall(state.sessions, action.sessionId, action.toolCall);
       return sessions ? { ...state, sessions } : state;
     }
     case "cloneProgress": {
@@ -1470,6 +1493,37 @@ export function patchSessionMessage(
     if (nextMessage === current) return sessions;
     const messages = session.messages.slice();
     messages[i] = nextMessage;
+    const next = sessions.slice();
+    next[sessionIdx] = { ...session, messages };
+    return next;
+  }
+  return undefined;
+}
+
+/** Apply a tool call update to the message that owns it (searching from the newest). */
+export function patchSessionToolCall(
+  sessions: AgentSession[],
+  sessionId: string,
+  toolCall: ToolCall,
+): AgentSession[] | undefined {
+  const sessionIdx = sessions.findIndex((row) => row.id === sessionId);
+  if (sessionIdx < 0) return undefined;
+  const session = sessions[sessionIdx]!;
+  for (let i = session.messages.length - 1; i >= 0; i -= 1) {
+    const message = session.messages[i]!;
+    const calls = message.toolCalls;
+    const callIdx = calls?.findIndex((call) => call.id === toolCall.id) ?? -1;
+    if (!calls || callIdx < 0) continue;
+    const old = calls[callIdx]!;
+    const merged: ToolCall = { ...old, ...toolCall };
+    // tool.updated carries trace-redacted arguments on start; keep the transcript's copy.
+    if (old.arguments && Object.keys(old.arguments).length) merged.arguments = old.arguments;
+    // A streamed snapshot may already hold a longer result; keep it.
+    if ((old.result?.length ?? 0) > (toolCall.result?.length ?? 0)) merged.result = old.result;
+    const nextCalls = calls.slice();
+    nextCalls[callIdx] = merged;
+    const messages = session.messages.slice();
+    messages[i] = { ...message, toolCalls: nextCalls };
     const next = sessions.slice();
     next[sessionIdx] = { ...session, messages };
     return next;

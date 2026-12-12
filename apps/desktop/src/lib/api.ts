@@ -1217,6 +1217,11 @@ export const api = {
     ),
   workspaceRawUrl: (id: string, path: string) =>
     `/api/sessions/${encodeURIComponent(id)}/workspace/raw?path=${encodeURIComponent(path)}`,
+  /** Raw bytes of a workspace file (e.g. a sent attachment under .locus-attachments). */
+  workspaceRaw: (id: string, path: string) =>
+    apiFetch(
+      `/api/sessions/${encodeURIComponent(id)}/workspace/raw?path=${encodeURIComponent(path)}`,
+    ),
   saveWorkspaceFile: (id: string, path: string, content: string) =>
     json<{ path: string; mtime: string }>(
       `/api/sessions/${encodeURIComponent(id)}/workspace/file`,

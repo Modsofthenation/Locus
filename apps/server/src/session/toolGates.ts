@@ -13,6 +13,7 @@ import {
   toolDeniedByPolicy,
   validateToolArgs,
 } from "@locus/shared";
+import { TRUNCATED_TOOL_ARGS_KEY } from "@locus/providers";
 
 export type ToolGateDecision =
   | { kind: "allow" }
@@ -50,6 +51,8 @@ function gatePolicy(
   args: Record<string, unknown>,
   ctx: ToolGateContext,
 ): ToolGateDecision {
+  const truncated = args[TRUNCATED_TOOL_ARGS_KEY];
+  if (typeof truncated === "string") return { kind: "fail", output: truncated };
   if (name === "file_write")
     Object.assign(args, fillCanvasFileWritePath(args, { design: ctx.isDesign }));
   const schema = TOOL_SCHEMAS[name as ComputerUseToolName] ?? codeIntelToolSchema(name);

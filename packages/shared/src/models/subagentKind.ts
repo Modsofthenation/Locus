@@ -85,6 +85,42 @@ export function resolveSubagentKind(input: {
   );
 }
 
+/** Explore and review helpers only read, so several can run at once in one session. */
+export function subagentKindIsReadOnly(kind: SubagentKind): boolean {
+  return kind !== "implement";
+}
+
+/** Read-only `spawn_agent` helpers a session may run at the same time, unless config says otherwise. */
+export const DEFAULT_MAX_PARALLEL_SUBAGENTS = 4;
+/** Upper bound for `advanced.maxParallelSubagents`. */
+export const MAX_PARALLEL_SUBAGENTS_LIMIT = 8;
+
+/** Clamp a configured concurrency limit to 1..MAX_PARALLEL_SUBAGENTS_LIMIT (default when unset). */
+export function parallelSubagentLimit(configured?: number): number {
+  if (typeof configured !== "number" || !Number.isFinite(configured)) {
+    return DEFAULT_MAX_PARALLEL_SUBAGENTS;
+  }
+  return Math.max(1, Math.min(MAX_PARALLEL_SUBAGENTS_LIMIT, Math.round(configured)));
+}
+
+/**
+ * Whether a `spawn_agent` call may share a concurrent batch with the other reads in its round.
+ * Only read-only kinds qualify; an implement helper writes the workspace, so it runs on its own.
+ * The kind is resolved the same way the tool resolves it when it runs.
+ */
+export function spawnAgentRunsInParallel(
+  call: { name: string; arguments?: Record<string, unknown> },
+  context: { prompt?: string; sessionDefault?: unknown },
+): boolean {
+  if (call.name !== "spawn_agent") return false;
+  const kind = resolveSubagentKind({
+    toolKind: call.arguments?.kind,
+    prompt: context.prompt,
+    sessionDefault: context.sessionDefault,
+  });
+  return subagentKindIsReadOnly(kind);
+}
+
 export function subagentSystemPrompt(kind: SubagentKind, focus?: string): string {
   const lines =
     kind === "review"

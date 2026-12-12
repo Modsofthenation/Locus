@@ -17,6 +17,7 @@ import {
 import { NewAutomationModal } from "@/components/automations/NewAutomation";
 import { NewSessionModal } from "@/components/chat/NewSession";
 import { ChatThread } from "@/components/chat/ChatThread";
+import { ToolActivity } from "@/components/chat/ChatToolActivity";
 import { KeyboardShortcutsSheet } from "@/components/layout/KeyboardShortcutsSheet";
 import { EmptyHero, EmptyHint } from "@/components/layout/EmptyHero";
 import { Splitter } from "@/components/layout/Splitter";
@@ -89,6 +90,7 @@ const SCREENS = [
   "feedback",
   "shortcuts",
   "chat",
+  "tool-activity",
   "empty-hint",
   "splitter",
   "home-first",
@@ -354,7 +356,7 @@ function stubApi(): void {
   api.checkUpdates = async () =>
     ({
       status: "unavailable",
-      current: "0.36.0",
+      current: "0.37.0",
       message: "No GitHub release found yet.",
     }) as never;
 }
@@ -959,6 +961,162 @@ function ChatPreview() {
   );
 }
 
+/** Fixed instants so durations read the same on every capture. */
+function at(seconds: number): string {
+  return new Date(Date.parse("2026-03-01T07:58:00.000Z") + seconds * 1000).toISOString();
+}
+
+type PreviewCall = ToolActivityProps["calls"][number];
+type ToolActivityProps = Parameters<typeof ToolActivity>[0];
+
+const TOOL_PREVIEW_GROUPS: { title: string; calls: PreviewCall[] }[] = [
+  {
+    title: "Exploring (done, collapsed)",
+    calls: [
+      {
+        id: "e1",
+        name: "file_read",
+        arguments: { path: "src/server/routes.ts" },
+        result: "export const routes = [];",
+        startedAt: at(0),
+        finishedAt: at(0),
+      },
+      {
+        id: "e2",
+        name: "file_read",
+        arguments: { path: "src/server/auth.ts" },
+        result: "export function auth() {}",
+        startedAt: at(1),
+        finishedAt: at(1),
+      },
+      {
+        id: "e3",
+        name: "grep",
+        arguments: { pattern: "requireSession", path: "src" },
+        result: "src/server/auth.ts:12:requireSession\nsrc/server/routes.ts:40:requireSession",
+        startedAt: at(2),
+        finishedAt: at(2),
+      },
+      {
+        id: "e4",
+        name: "exec",
+        arguments: { command: "npm test -- auth" },
+        result: "PASS src/server/auth.test.ts\n(exit 0)",
+        startedAt: at(3),
+        finishedAt: at(9),
+      },
+    ],
+  },
+  {
+    title: "Timeline (open, one failure, one slow call, one running)",
+    calls: [
+      {
+        id: "t1",
+        name: "glob",
+        arguments: { pattern: "src/**/*.test.ts" },
+        result: "src/a.test.ts\nsrc/b.test.ts\nsrc/c.test.ts\nsrc/d.test.ts\nsrc/e.test.ts",
+        startedAt: at(10),
+        finishedAt: at(10),
+      },
+      {
+        id: "t2",
+        name: "WebFetch",
+        arguments: { url: "https://developer.mozilla.org/en-US/docs/Web/API/fetch" },
+        result: "<html>…</html>",
+        startedAt: at(11),
+        finishedAt: at(13),
+      },
+      {
+        id: "t3",
+        name: "mcp_call",
+        arguments: { server: "jira", tool: "getIssue" },
+        error: "Jira unreachable (ECONNRESET)",
+        startedAt: at(14),
+        finishedAt: at(16),
+      },
+      {
+        id: "t4",
+        name: "exec",
+        arguments: { command: "npm run build" },
+        result: "vite v6 building for production…\n✓ 812 modules transformed.\n(exit 0)",
+        startedAt: at(17),
+        finishedAt: at(59),
+      },
+      {
+        id: "t5",
+        name: "grep",
+        arguments: { pattern: "TODO\\(auth\\)" },
+        startedAt: at(110),
+      },
+    ],
+  },
+  {
+    title: "Terminal output (failed command, open)",
+    calls: [
+      {
+        id: "x1",
+        name: "exec",
+        arguments: { command: "npm test -- --run src/server" },
+        result:
+          "FAIL src/server/auth.test.ts > rejects expired tokens\n  AssertionError: expected 200 to be 401\n   ❯ src/server/auth.test.ts:42:18\n\nTest Files  1 failed | 11 passed (12)\n(exit 1)",
+        startedAt: at(60),
+        finishedAt: at(64),
+      },
+    ],
+  },
+  {
+    title: "Edit and write",
+    calls: [
+      {
+        id: "w1",
+        name: "Edit",
+        arguments: {
+          file_path: "src/server/auth.ts",
+          old_string: "if (token.exp < now) return ok();\nlog(token);",
+          new_string: "if (token.exp < now) {\n  return unauthorized();\n}\nlog(token);",
+        },
+        result: "ok",
+        startedAt: at(65),
+        finishedAt: at(65),
+      },
+    ],
+  },
+  {
+    title: "Waiting for approval",
+    calls: [
+      {
+        id: "a1",
+        name: "exec",
+        arguments: { command: "git push origin feature/auth-expiry" },
+        approval: "needed",
+        startedAt: at(70),
+      },
+    ],
+  },
+];
+
+function ToolActivityPreview() {
+  return (
+    <div className="chat" data-testid="visual-tool-activity" style={{ padding: 24, maxWidth: 760 }}>
+      {TOOL_PREVIEW_GROUPS.map((group) => (
+        <section key={group.title} data-group={group.title} style={{ marginBottom: 18 }}>
+          <h4 style={{ margin: "0 0 6px", fontSize: 12, opacity: 0.6, fontWeight: 500 }}>
+            {group.title}
+          </h4>
+          <div className="msg assistant">
+            <ToolActivity
+              sessionId="visual"
+              calls={group.calls}
+              tools={[]}
+              onOpenPath={() => undefined}
+            />
+          </div>
+        </section>
+      ))}
+    </div>
+  );
+}
+
 const SAMPLE_GENERATED: CustomTheme[] = [
   customThemeFromInput(
     {
@@ -1151,6 +1309,7 @@ function Screen(props: { screen: VisualScreen; theme: ThemeId; drawer: boolean }
   if (props.screen === "feedback") return <FeedbackPreview />;
   if (props.screen === "shortcuts") return <ShortcutsPreview />;
   if (props.screen === "chat") return <ChatPreview />;
+  if (props.screen === "tool-activity") return <ToolActivityPreview />;
   if (props.screen === "empty-hint") return <EmptyHintPreview />;
   if (props.screen === "splitter") return <SplitterPreview />;
   if (props.screen === "home-first" || props.screen === "home-race") {

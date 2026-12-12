@@ -134,6 +134,12 @@ import {
   maybeSuggestRules,
   reviewerRuleSuggestions,
 } from "./reviewerRules.js";
+import {
+  dismissLocalFindings,
+  reviewLocalBranch,
+  type SlackLocalReviewHost,
+  type SlackLocalReviewResult,
+} from "./reviewLocal.js";
 import type { ReviewPipelineContext } from "./reviewRun.js";
 import type {
   SlackReviewerHealthReport,
@@ -1303,6 +1309,33 @@ export class SlackReviewerService {
     return run;
   }
 
+  /** Review a local branch before its PR exists (`POST …/local-review`). See `reviewLocal.ts`. */
+  reviewLocal(reviewerId: string, body: unknown): Promise<SlackLocalReviewResult> {
+    return reviewLocalBranch(this.localReviewHost(), reviewerId, body);
+  }
+
+  /** Dismiss findings of a branch's last local review (`POST …/local-review/dismiss`). */
+  dismissLocal(reviewerId: string, body: unknown): ReturnType<typeof dismissLocalFindings> {
+    return dismissLocalFindings(this.localReviewHost(), reviewerId, body);
+  }
+
+  private localReviewHost(): SlackLocalReviewHost {
+    return {
+      loadConfig: () => this.store.loadConfig(),
+      loadState: () => this.loadState(),
+      saveState: () => this.saveState(),
+      now: () => this.now(),
+      run: async (job) => {
+        let run: SlackReviewRun | undefined;
+        await this.enqueue(job, (result) => {
+          run = result;
+        });
+        if (!run) throw new Error("The local review failed; see the server log");
+        return run;
+      },
+    };
+  }
+
   /**
    * Run `task` once one of the reviewer's `limit` slots is free and nothing else for the same `key`
    * (a PR) is running. Waiting tasks start in order, but one whose PR is busy lets later ones
@@ -1380,7 +1413,7 @@ export class SlackReviewerService {
   }
 
   private enqueue(job: ReviewJob, done?: (run: SlackReviewRun) => void): Promise<void> {
-    const key = `${job.reviewer.id}:${slackReviewPullKey(job.pr)}${job.dryRun ? ":dry" : ""}${job.pin ? `@${job.pin.headSha}` : ""}${job.shadowId ? `#${job.shadowId}` : ""}`;
+    const key = `${job.reviewer.id}:${slackReviewPullKey(job.pr)}${job.dryRun ? ":dry" : ""}${job.pin ? `@${job.pin.headSha}` : ""}${job.shadowId ? `#${job.shadowId}` : ""}${job.local ? `~${job.local.id}` : ""}`;
     if (this.pending.has(key)) return this.pendingRuns.get(key) ?? Promise.resolve();
     const prKey = slackReviewPullKey(job.pr);
     // Shadow runs have a lane of their own, one at a time, so a live review never waits for one.

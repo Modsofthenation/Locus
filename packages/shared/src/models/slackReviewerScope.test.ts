@@ -270,6 +270,14 @@ describe("REVIEW.md conventions", () => {
     expect(slackReviewProposeSupported("bitbucket")).toBe(true);
     expect(slackReviewProposeSupported("gitea")).toBe(true);
     expect(slackReviewProposeSupported("forgejo")).toBe(true);
-    expect(slackReviewProposeSupported("azuredevops")).toBe(false);
+    expect(slackReviewProposeSupported("azuredevops")).toBe(true);
+    expect(slackReviewProposeSupported("codecommit")).toBe(false);
+    // Azure DevOps keys are org/project/repo; the repo URL has `_git`.
+    expect(parseSlackRepoNotesKey("dev.azure.com/acme/web/api")).toEqual({
+      host: "dev.azure.com",
+      owner: "acme/web",
+      repo: "api",
+      repoUrl: "https://dev.azure.com/acme/web/_git/api",
+    });
   });
 });

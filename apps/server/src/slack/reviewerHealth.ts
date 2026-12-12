@@ -588,17 +588,46 @@ async function analyzerChecks(
  */
 function productionChecks(reviewer: SlackReviewer, deps: SlackReviewerHealthDeps): Check[] {
   const settings = reviewer.productionContext;
-  if (!settings.enabled || (!settings.sentry && !settings.incidents)) return [];
+  if (!settings.enabled) return [];
   const rows = deps.config.integrations ?? [];
-  const has = (kind: "sentry" | "incidentio") =>
+  const has = (kind: "sentry" | "incidentio" | "datadog" | "pagerduty") =>
     rows.some((row) => row.kind === kind && integrationHasToken(row));
-  if ((settings.sentry && has("sentry")) || (settings.incidents && has("incidentio"))) return [];
+  const services = productionServiceChecks(settings, has);
+  if (!settings.sentry && !settings.incidents) return services;
+  if ((settings.sentry && has("sentry")) || (settings.incidents && has("incidentio"))) {
+    return services;
+  }
   return [
     check(
       "production-context",
       "ok",
       "Production context",
       "On, but there is no Sentry or incident.io account in Settings → Integrations, so reviews go without it. Add one to send the changed files' production errors and incidents with each review.",
+    ),
+    ...services,
+  ];
+}
+
+/** A Datadog or PagerDuty service map with no account to read it: a note, never a warning. */
+function productionServiceChecks(
+  settings: SlackReviewer["productionContext"],
+  has: (kind: "datadog" | "pagerduty") => boolean,
+): Check[] {
+  const missing = [
+    settings.datadog && Object.keys(settings.datadogServices).length && !has("datadog")
+      ? "Datadog"
+      : "",
+    settings.pagerduty && Object.keys(settings.pagerdutyServices).length && !has("pagerduty")
+      ? "PagerDuty"
+      : "",
+  ].filter(Boolean);
+  if (!missing.length) return [];
+  return [
+    check(
+      "production-services",
+      "ok",
+      "Production context services",
+      `A ${missing.join(" and ")} service map is set, but there is no ${missing.join(" or ")} account in Settings → Integrations, so reviews go without it.`,
     ),
   ];
 }

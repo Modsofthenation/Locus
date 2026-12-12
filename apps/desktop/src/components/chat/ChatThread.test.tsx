@@ -5,7 +5,7 @@ import { act, useRef, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
 import { clusterChatThread, type AgentSession, type ChatMessage } from "@locus/shared";
-import { ChatThread } from "./ChatThread";
+import { ChatThread, rowToolCalls, turnStartMs } from "./ChatThread";
 import { Store, initialState } from "@/state/store";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -39,6 +39,11 @@ function Shell(props: {
   docker?: boolean;
   swarmMode?: boolean;
   messages?: ChatMessage[];
+  turning?: boolean;
+  workingOnBlank?: string;
+  onRetryLast?: () => void;
+  onSwitchModel?: () => void;
+  onOpenSettings?: (tab: string) => void;
 }) {
   const threadRef = useRef<HTMLDivElement>(null);
   const messages = props.messages ?? [];
@@ -61,14 +66,18 @@ function Shell(props: {
       showTailWorking={false}
       workingLabel="Thinking"
       thinkingSnippet=""
-      turning={false}
+      turning={Boolean(props.turning)}
+      workingOnBlank={props.workingOnBlank}
+      lastUserId={[...messages].reverse().find((row) => row.role === "user")?.id}
       teamMembers={[]}
       hostChat={Boolean(props.hostChat)}
       docker={Boolean(props.docker)}
       onOpenPath={noop}
       onOpenSubagent={noop}
       onEditLast={noop}
-      onRetryLast={noop}
+      onRetryLast={props.onRetryLast ?? noop}
+      onSwitchModel={props.onSwitchModel}
+      onOpenSettings={props.onOpenSettings}
       onCopyText={noop}
       onRemoveSubscription={noop}
     />,
@@ -171,5 +180,157 @@ describe("ChatThread", () => {
     // A user message breaks the run, so the next reply is labelled again.
     expect(label("u2")).toMatch(/^You/);
     expect(label("a4")).toMatch(/^Agent/);
+  });
+
+  it("renders a streaming reply as finished blocks plus a live tail", () => {
+    const at = "2020-01-01T00:00:00.000Z";
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    const user: ChatMessage = { id: "u1", role: "user", content: "go", createdAt: at };
+    const render = (content: string, turning: boolean) =>
+      act(() => {
+        root.render(
+          <Shell
+            docker
+            turning={turning}
+            messages={[user, { id: "a1", role: "assistant", content, createdAt: at }]}
+          />,
+        );
+      });
+    render("First paragraph.\n\nSecond par", true);
+    const bubble = host.querySelector("[data-msg-id='a1'] .md-bubble") as HTMLElement;
+    expect(bubble.dataset.streaming).toBe("true");
+    const segs = bubble.querySelectorAll(".md-seg");
+    expect(segs).toHaveLength(2);
+    const first = segs[0];
+    render("First paragraph.\n\nSecond paragraph grows", true);
+    // The finished block keeps its DOM node while the tail updates.
+    expect(host.querySelectorAll("[data-msg-id='a1'] .md-seg")[0]).toBe(first);
+    expect(host.textContent).toContain("Second paragraph grows");
+    render("First paragraph.\n\nSecond paragraph grows.", false);
+    const done = host.querySelector("[data-msg-id='a1'] .md-bubble") as HTMLElement;
+    expect(done.dataset.streaming).toBeUndefined();
+    expect(done.querySelector(".md-seg")).toBeNull();
+  });
+  it("shows a provider failure as an error card with next steps", () => {
+    const at = "2020-01-01T00:00:00.000Z";
+    const calls: string[] = [];
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    act(() => {
+      root.render(
+        <Shell
+          docker
+          onRetryLast={() => calls.push("retry")}
+          onSwitchModel={() => calls.push("model")}
+          onOpenSettings={(tab) => calls.push(`settings:${tab}`)}
+          messages={[
+            { id: "u1", role: "user", content: "go", createdAt: at },
+            {
+              id: "e1",
+              role: "system",
+              content: "429 Too Many Requests: slow down",
+              createdAt: at,
+            },
+          ]}
+        />,
+      );
+    });
+    const card = host.querySelector("[data-testid='turn-error-card']") as HTMLElement;
+    expect(card.dataset.kind).toBe("rate_limit");
+    expect(card.querySelector("pre")?.textContent).toBe("429 Too Many Requests: slow down");
+    const click = (label: string) =>
+      act(() =>
+        [...card.querySelectorAll("button")].find((btn) => btn.textContent === label)!.click(),
+      );
+    click("Retry");
+    click("Switch model");
+    click("Open provider settings");
+    expect(calls).toEqual(["retry", "model", "settings:providers"]);
+  });
+
+  it("keeps older error cards without actions", () => {
+    const at = "2020-01-01T00:00:00.000Z";
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    act(() => {
+      root.render(
+        <Shell
+          docker
+          messages={[
+            { id: "u1", role: "user", content: "go", createdAt: at },
+            { id: "e1", role: "system", content: "401 Unauthorized", createdAt: at },
+            { id: "u2", role: "user", content: "again", createdAt: at },
+            { id: "a2", role: "assistant", content: "ok", createdAt: at },
+          ]}
+        />,
+      );
+    });
+    const card = host.querySelector("[data-testid='turn-error-card']") as HTMLElement;
+    expect(card.dataset.kind).toBe("auth");
+    expect(card.querySelector("button")).toBeNull();
+  });
+  it("counts the turn timer from your message and keeps the live region quiet", () => {
+    const now = Date.now();
+    const sent = new Date(now - 42_000).toISOString();
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    act(() => {
+      root.render(
+        <Shell
+          docker
+          turning
+          workingOnBlank="a1"
+          messages={[
+            { id: "u1", role: "user", content: "go", createdAt: sent },
+            { id: "a1", role: "assistant", content: "", createdAt: new Date(now).toISOString() },
+          ]}
+        />,
+      );
+    });
+    const working = host.querySelector("[data-testid='agent-working']") as HTMLElement;
+    expect(working.getAttribute("aria-live")).toBeNull();
+    expect(working.getAttribute("role")).toBeNull();
+    const elapsed = host.querySelector("[data-testid='agent-wait-elapsed']") as HTMLElement;
+    expect(elapsed.getAttribute("aria-hidden")).toBe("true");
+    expect(elapsed.textContent).toMatch(/4[23]s/);
+    const thread = host.querySelector(".thread") as HTMLElement;
+    expect(thread.getAttribute("role")).toBe("log");
+    expect(thread.getAttribute("aria-live")).toBe("off");
+    expect(thread.getAttribute("aria-label")).toBeTruthy();
+  });
+});
+
+describe("turnStartMs", () => {
+  it("uses a sane ISO start and falls back to now", () => {
+    const now = Date.parse("2026-01-01T12:00:00.000Z");
+    expect(turnStartMs("2026-01-01T11:59:00.000Z", now)).toBe(now - 60_000);
+    expect(turnStartMs("2026-01-01T12:05:00.000Z", now)).toBe(now);
+    expect(turnStartMs("2025-12-30T12:00:00.000Z", now)).toBe(now);
+    expect(turnStartMs("garbage", now)).toBe(now);
+    expect(turnStartMs(undefined, now)).toBe(now);
+  });
+});
+
+describe("rowToolCalls", () => {
+  it("returns the same array for the same message and tools", () => {
+    const at = "2020-01-01T00:00:00.000Z";
+    const message: ChatMessage = {
+      id: "a1",
+      role: "assistant",
+      content: "",
+      createdAt: at,
+      toolCalls: [{ id: "c1", name: "shell", arguments: {}, startedAt: at }],
+    };
+    const tools: ChatMessage[] = [];
+    const first = rowToolCalls(message, tools);
+    expect(first).toHaveLength(1);
+    expect(rowToolCalls(message, tools)).toBe(first);
+    expect(rowToolCalls({ ...message }, tools)).not.toBe(first);
+    expect(rowToolCalls({ ...message, role: "user" }, tools)).toHaveLength(0);
   });
 });

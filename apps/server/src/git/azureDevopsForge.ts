@@ -9,13 +9,19 @@ import {
   type PullRequestRef,
   type RepoBranchList,
 } from "@locus/shared";
+import { fail, pullFlags, type ForgeFetcher } from "./forgeHttp.js";
+import { azJson, azurePullUrl, orgOf, refName, repoPath } from "./azureDevopsHttp.js";
 import {
-  azureDevOpsAuthHeaders,
-  fail,
-  forgeJson,
-  pullFlags,
-  type ForgeFetcher,
-} from "./forgeHttp.js";
+  azureReviewHistory,
+  azureThreadComments,
+  commitAzureFileToNewBranch,
+  compareAzureCommits,
+  listAzurePullCommits,
+  listAzureThreads,
+  postAzureReview,
+  readAzureFile,
+  setAzureStatus,
+} from "./azureDevopsReview.js";
 import type {
   CreatePullInput,
   CreatedPull,
@@ -24,57 +30,6 @@ import type {
   PostIssueCommentInput,
   PostReviewInput,
 } from "./forgeAdapter.js";
-
-const API = "api-version=7.1";
-
-function azHostAccount(account: GitForgeAccount): GitForgeAccount {
-  try {
-    const url = new URL(account.apiBaseUrl);
-    return { ...account, apiBaseUrl: `${url.protocol}//${url.host}` };
-  } catch {
-    return { ...account, apiBaseUrl: "https://dev.azure.com" };
-  }
-}
-
-function azJson<T>(
-  fetchFn: ForgeFetcher,
-  account: GitForgeAccount,
-  path: string,
-  init?: RequestInit,
-) {
-  const suffix = path.includes("?") ? `&${API}` : `?${API}`;
-  return forgeJson<T>(
-    fetchFn,
-    azHostAccount(account),
-    `${path}${suffix}`,
-    init,
-    azureDevOpsAuthHeaders,
-  );
-}
-
-function orgOf(account: GitForgeAccount, owner: string): { org: string; project: string } {
-  const bits = owner.split("/").filter(Boolean);
-  if (bits.length >= 2) return { org: bits[0]!, project: bits[1]! };
-  try {
-    const url = new URL(account.apiBaseUrl);
-    const seg = url.pathname
-      .replace(/^\/+|\/+$/g, "")
-      .split("/")
-      .find((part) => part && part !== "_apis");
-    if (seg) return { org: seg, project: bits[0] || seg };
-  } catch {
-    /* fall through */
-  }
-  if (account.username?.trim()) {
-    return { org: account.username.trim(), project: bits[0] || account.username.trim() };
-  }
-  return { org: bits[0] || "", project: bits[0] || "" };
-}
-
-function repoPath(account: GitForgeAccount, owner: string, repo: string): string {
-  const { org, project } = orgOf(account, owner);
-  return `/${org}/${encodeURIComponent(project)}/_apis/git/repositories/${encodeURIComponent(repo)}`;
-}
 
 type AzRepo = {
   id?: string;
@@ -99,18 +54,11 @@ type AzPull = {
   sourceRefName?: string;
   targetRefName?: string;
   lastMergeSourceCommit?: { commitId?: string };
+  lastMergeTargetCommit?: { commitId?: string };
+  lastMergeCommit?: { commitId?: string };
   repository?: { name?: string; webUrl?: string; project?: { name?: string } };
   labels?: Array<{ name?: string; active?: boolean }>;
 };
-
-function refName(raw?: string): string {
-  return (raw ?? "").replace(/^refs\/heads\//, "");
-}
-
-function pullUrl(account: GitForgeAccount, owner: string, repo: string, id: number): string {
-  const { org, project } = orgOf(account, owner);
-  return `https://dev.azure.com/${org}/${encodeURIComponent(project)}/_git/${encodeURIComponent(repo)}/pullrequest/${id}`;
-}
 
 function mapPull(
   account: GitForgeAccount,
@@ -133,7 +81,8 @@ function mapPull(
     headRef: refName(row.sourceRefName),
     baseRef: refName(row.targetRefName),
     headSha: row.lastMergeSourceCommit?.commitId ?? "",
-    url: row.url || pullUrl(account, owner, repo, number),
+    // `url` in the REST answer is the API's; the web link is what a PR link parses from.
+    url: azurePullUrl(account, owner, repo, number),
     author: row.createdBy?.displayName,
     draft: flags.draft,
     createdAt: row.creationDate,
@@ -168,8 +117,8 @@ export function createAzureDevOpsForgeAdapter(fetchFn: ForgeFetcher): ForgeAdapt
     },
 
     async listPulls(account, owner, repo, state: PullListState) {
-      const status = state === "all" ? undefined : state === "draft" ? "active" : "active";
-      const qs = status ? `?searchCriteria.status=${status}` : "";
+      const qs =
+        state === "all" ? "?searchCriteria.status=all&$top=50" : "?searchCriteria.status=active";
       const { ok, json, text } = await azJson<{ value?: AzPull[] }>(
         fetchFn,
         account,
@@ -188,39 +137,32 @@ export function createAzureDevOpsForgeAdapter(fetchFn: ForgeFetcher): ForgeAdapt
       if (!ok) throw fail({ status: 400 } as Response, text);
       const summary = mapPull(account, owner, repo, json);
       if (!summary) throw fail({ status: 400 } as Response, text || "Pull request not found");
-      const threads = await azJson<{
-        value?: Array<{
-          id?: number;
-          comments?: Array<{
-            id?: number;
-            content?: string;
-            author?: { displayName?: string };
-            publishedDate?: string;
-          }>;
-        }>;
-      }>(fetchFn, account, `${repoPath(account, owner, repo)}/pullrequests/${number}/threads`);
-      const comments = (threads.json.value ?? []).flatMap((thread) =>
-        (thread.comments ?? []).flatMap((row) => {
-          if (!row.content) return [];
-          return [
-            {
-              id: String(row.id ?? thread.id ?? ""),
-              body: row.content,
-              author: row.author?.displayName,
-              createdAt: row.publishedDate ?? "",
-            },
-          ];
-        }),
-      );
+      const head = json.lastMergeSourceCommit?.commitId;
+      const target = json.lastMergeTargetCommit?.commitId;
+      const [threads, commits, files] = await Promise.all([
+        listAzureThreads(fetchFn, account, owner, repo, number).catch(() => []),
+        listAzurePullCommits(fetchFn, account, owner, repo, number).catch(() => []),
+        // Azure has no PR diff endpoint: the changes from the merge base, each file diffed here.
+        head && target
+          ? compareAzureCommits(fetchFn, account, owner, repo, target, head, {
+              ancestorOnly: false,
+            }).catch(() => undefined)
+          : undefined,
+      ]);
+      const merged = (json.status ?? "").toLowerCase() === "completed";
       return {
         ...summary,
         body: json.description ?? "",
         labels: (json.labels ?? []).flatMap((row) =>
           row.active !== false && row.name?.trim() ? [row.name.trim()] : [],
         ),
-        files: [],
-        comments,
-        commits: [],
+        ...(merged && json.closedDate ? { mergedAt: json.closedDate } : {}),
+        ...(merged && json.lastMergeCommit?.commitId
+          ? { mergeCommitSha: json.lastMergeCommit.commitId }
+          : {}),
+        files: files ?? [],
+        comments: azureThreadComments(threads),
+        commits,
         checks: [],
       };
     },
@@ -245,7 +187,7 @@ export function createAzureDevOpsForgeAdapter(fetchFn: ForgeFetcher): ForgeAdapt
       return {
         number: json.pullRequestId,
         title: json.title || input.title,
-        url: json.url || pullUrl(account, owner, repo, json.pullRequestId),
+        url: azurePullUrl(account, owner, repo, json.pullRequestId),
         state: json.status,
       };
     },
@@ -278,9 +220,23 @@ export function createAzureDevOpsForgeAdapter(fetchFn: ForgeFetcher): ForgeAdapt
       return { ok: false, output: "Azure DevOps work-item comments are not supported" };
     },
 
-    async postReview(account, owner, repo, number, input: PostReviewInput) {
-      return this.postComment(account, owner, repo, number, { body: input.body });
-    },
+    postReview: (account, owner, repo, number, input: PostReviewInput) =>
+      postAzureReview(fetchFn, account, owner, repo, number, input),
+
+    readFile: (account, owner, repo, path, ref) =>
+      readAzureFile(fetchFn, account, owner, repo, path, ref),
+
+    compareCommits: (account, owner, repo, base, head) =>
+      compareAzureCommits(fetchFn, account, owner, repo, base, head),
+
+    setCommitStatus: (account, owner, repo, input) =>
+      setAzureStatus(fetchFn, account, owner, repo, input),
+
+    commitFileToNewBranch: (account, owner, repo, input) =>
+      commitAzureFileToNewBranch(fetchFn, account, owner, repo, input),
+
+    reviewHistory: (account, owner, repo, number) =>
+      azureReviewHistory(fetchFn, account, owner, repo, number),
 
     async merge(account, owner, repo, number) {
       const current = await azJson<AzPull>(

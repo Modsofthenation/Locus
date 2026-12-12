@@ -97,6 +97,7 @@ import {
   cmdReviewersImport,
   cmdReviewersList,
 } from "./reviewers.js";
+import { cmdLocalReview, cmdLocalReviewDismiss } from "./localReview.js";
 
 export interface Ctx {
   client: LocusClient;
@@ -303,6 +304,8 @@ const ROUTES: Array<{ path: string[]; run: Handler }> = [
   { path: ["reviewers", "export"], run: cmdReviewersExport },
   { path: ["reviewers", "import"], run: cmdReviewersImport },
   { path: ["reviewers"], run: async (ctx) => ctx.writeln(helpFor(["reviewers"])) },
+  { path: ["review", "dismiss"], run: (ctx) => cmdLocalReviewDismiss(ctx) },
+  { path: ["review"], run: (ctx) => cmdLocalReview(ctx) },
 
   { path: ["grafana", "status"], run: cmdGrafanaStatus },
   { path: ["grafana", "dashboards"], run: cmdGrafanaDashboards },

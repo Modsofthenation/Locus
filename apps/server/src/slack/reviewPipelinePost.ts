@@ -4,6 +4,8 @@
  * detail, and `finishReview`.
  */
 import {
+  formatSlackA11yLine,
+  formatSlackCiFailureLines,
   formatSlackReviewFindings,
   formatSlackStackLine,
   formatSlackReleaseNoteForge,
@@ -25,6 +27,7 @@ import {
   suggestionStyle,
 } from "./reviewerHelpers.js";
 import { dependencyForgeSection } from "./reviewDeps.js";
+import { withCoverageVar } from "./reviewCoverage.js";
 import { reviewTriageDetail, reviewTriageForgeSections, reviewTriageVars } from "./reviewTriage.js";
 import { finalReplyBlocks } from "./reviewerActions.js";
 import { verifyFixLoop } from "./reviewerFixLoop.js";
@@ -83,6 +86,9 @@ export async function postReviewResult(
     ...(run.checks.secretHits.length ? { secrets: run.checks.secretHits.length } : {}),
     ...(proveRecord ? { prove: proveRecord } : {}),
     ...(run.visualRecord ? { visual: run.visualRecord } : {}),
+    ...(run.ciFailures.record ? { ciFailures: run.ciFailures.record } : {}),
+    ...(run.docsDrift?.record ? { docsDrift: run.docsDrift.record } : {}),
+    ...(run.coverage?.summary ? { coverage: run.coverage.summary } : {}),
   };
   if (job.dryRun) {
     return finishReview(ctx, run, {
@@ -172,7 +178,10 @@ export async function postReviewResult(
     {
       comments: reviewPlural(count, "comment"),
       // Part summaries go one per line under the headline.
-      summary: parts.length && summary.includes("\n") ? `\n${summary}` : summary,
+      summary: withCiLines(
+        parts.length && summary.includes("\n") ? `\n${summary}` : summary,
+        formatSlackCiFailureLines(run.ciFailures.record, settled.findings),
+      ),
       findings: formatSlackReviewFindings(settled.findings),
       progress,
       usage: usageLine,
@@ -182,7 +191,10 @@ export async function postReviewResult(
       title: pull.title,
       author: pull.author,
       sha: pull.headSha.slice(0, 7),
-      ...finalReplyVars(run, reviewTriageVars(reviewer, triage, suggested.reviewers)),
+      ...withCoverageVar(
+        finalReplyVars(run, reviewTriageVars(reviewer, triage, suggested.reviewers)),
+        run,
+      ),
       overlaps: run.overlap.line,
     },
     slackReviewAuthorMention(reviewer, pull.author),
@@ -219,14 +231,20 @@ export async function postReviewResult(
 
 /**
  * The triage variables with the lines that ride under the risk line: the stack line
- * (`stackedPrs`) and the release note (`releaseNotes`), so `{risk}` in a custom template carries
- * them too.
+ * (`stackedPrs`), the release note (`releaseNotes`) and the accessibility line
+ * (`visualCheck.accessibility`), so `{risk}` in a custom template carries them too.
  */
 function finalReplyVars(
-  run: Pick<ReviewSettled, "reviewer" | "stack" | "releaseNote">,
+  run: Pick<ReviewSettled, "reviewer" | "stack" | "releaseNote" | "visualRecord">,
   vars: ReturnType<typeof reviewTriageVars>,
 ): ReturnType<typeof reviewTriageVars> {
   const stack = run.reviewer.stackedPrs ? formatSlackStackLine(run.stack) : "";
   const note = run.reviewer.releaseNotes ? formatSlackReleaseNoteLine(run.releaseNote) : "";
-  return stack || note ? { ...vars, risk: `${vars.risk}${stack}${note}` } : vars;
+  const a11y = formatSlackA11yLine(run.visualRecord?.accessibility);
+  return stack || note || a11y ? { ...vars, risk: `${vars.risk}${stack}${note}${a11y}` } : vars;
+}
+
+/** The `ciFailures` lines ("🔴 CI: `unit` failed — …") on their own lines after the summary. */
+function withCiLines(summary: string, lines: string): string {
+  return lines ? `${summary.trimEnd()}\n${lines}` : summary;
 }

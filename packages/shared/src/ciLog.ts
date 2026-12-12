@@ -57,6 +57,17 @@ export interface CiFailureReport {
   pending: string[];
 }
 
+/**
+ * One run of a check at a commit, re-runs included (GitHub `filter=all`, GitLab retried jobs),
+ * for telling a flaky failure from a real one.
+ */
+export interface CiCheckAttempt {
+  name: string;
+  status: PullCheck["status"];
+  /** When it finished (or started), ISO. Orders attempts of the same check. */
+  at?: string;
+}
+
 const FAILING = new Set<PullCheck["status"]>(["failure", "error", "cancelled"]);
 
 export function isFailingCheckStatus(status: string | undefined): boolean {

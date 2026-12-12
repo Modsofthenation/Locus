@@ -12,7 +12,7 @@ export const STANDARD_REVIEW_LENS = [
 
 /** Injected into Cursor CLI review turns so the agent uses Locus host PR tools, not a third-party forge MCP. */
 export const CURSOR_REVIEW_ROUTING_CARD = [
-  "PR review host tools are on the locus MCP server: git_pr_get, git_pr_loadpath, git_pr_comment, git_pr_review, git_pr_checks.",
+  "PR review host tools are on the locus MCP server: git_pr_get, git_pr_loadpath, git_pr_comment, git_pr_review, git_pr_checks, git_pr_comments.",
   "Do not list MCP tools and do not use Bitbucket/GitHub/GitLab MCP.",
   'The user message already has the load path, change stack, and existing comments. Call git_pr_get once with include=["files"] (omit paths[] unless that response lists files without patches). Review those clipped patches before reading whole files.',
   "Do not re-fetch comments, checks, or the load path unless a section is missing. Fire independent clone file_read/grep calls in the same round.",

@@ -93,6 +93,8 @@ export type HostCliTurnInput = {
   planTurn: boolean;
   stop: () => boolean;
   kind: HostCliKind;
+  /** Before each nudge round: true when a spend, time or daily cap stopped the turn (already reported). */
+  budgetStop?: (round: number) => Promise<boolean>;
 };
 
 /** Session keeps the Maps; CLI Turn only begin/end at this seam. */
@@ -119,6 +121,8 @@ export function mapCliSpawnControl(
 
 export type HostCliTurnPorts = {
   require: (sessionId: string) => Promise<AgentSession>;
+  /** The repo's own verify commands (see CliTurnContinuePorts). */
+  codingVerifyOptions?: (session: AgentSession) => Promise<{ verifyCommands: string[] }>;
   loadConfig: () => Promise<LocusConfig>;
   dataDir: string;
   appendMessage: (sessionId: string, message: ChatMessage) => Promise<unknown>;
@@ -555,8 +559,10 @@ async function hostCliTurn(
   let adherenceNudges = 0;
   let wroteCanvasThisTurn = false;
   let calledPlaywrightThisTurn = false;
+  let verifyOptsPromise: Promise<{ verifyCommands: string[] }> | undefined;
   for (let round = 0; round < 32; round++) {
     if (input.abort.signal.aborted) break;
+    if (round > 0 && input.budgetStop && (await input.budgetStop(round))) break;
     const replyId = randomUUID();
     lastReplyId = replyId;
     await ports.appendMessage(input.sessionId, {
@@ -771,10 +777,12 @@ async function hostCliTurn(
     const afterCli = await ports.require(input.sessionId);
     const reply = afterCli.messages.find((m) => m.id === replyId);
     const spawnCalls = reply?.toolCalls ?? [];
-    ({ mutated: mutatedThisTurn, verified: verifiedThisTurn } = foldCodingVerifyFlags(spawnCalls, {
-      mutated: mutatedThisTurn,
-      verified: verifiedThisTurn,
-    }));
+    verifyOptsPromise ??= ports.codingVerifyOptions?.(afterCli);
+    ({ mutated: mutatedThisTurn, verified: verifiedThisTurn } = foldCodingVerifyFlags(
+      spawnCalls,
+      { mutated: mutatedThisTurn, verified: verifiedThisTurn },
+      await verifyOptsPromise?.catch(() => undefined),
+    ));
     if (wroteLiveCanvas(spawnCalls)) wroteCanvasThisTurn = true;
     if (
       calledPlaywright(spawnCalls) &&

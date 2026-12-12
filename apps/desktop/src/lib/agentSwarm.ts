@@ -1,12 +1,17 @@
 import {
   canonicalToolName,
   clipFact,
+  estimateUsd,
   sessionDisplayName,
   type AgentSession,
   type Automation,
   type AutomationRun,
+  type PullCheckRollup,
+  type PullState,
   type SlackReviewActive,
+  type TokenUsage,
   type ToolCall,
+  type UsageRates,
 } from "@locus/shared";
 import { agentActivity, agentRuntimeLabel, isActiveSession, sessionOutcome } from "./dashboard";
 
@@ -39,7 +44,64 @@ export type SwarmTarget =
   | { type: "run"; automationId: string; runId: string }
   | { type: "slack"; channelId: string; threadTs: string };
 
-export type SwarmBead = { id: string; lane: ToolLane; label: string };
+export type SwarmBeadStatus = "open" | "ok" | "failed";
+
+export type SwarmBead = {
+  id: string;
+  lane: ToolLane;
+  label: string;
+  status?: SwarmBeadStatus;
+  /** How long the call took, once it finished. */
+  ms?: number;
+  /** When the call started. */
+  at?: string;
+  /** Held for your approval, not running. */
+  awaiting?: boolean;
+};
+
+/** Why a run is waiting on you: a tool call to approve, or a question to answer. */
+export type SwarmWaitReason = "approval" | "question";
+
+/** Numbers about one run, all read from what the session already records. */
+export type SwarmRunStats = {
+  /** LLM spend for the whole chat, when the provider has rates. */
+  usd?: number;
+  /** Tokens (in + out) for the whole chat. */
+  tokens?: number;
+  /** LLM spend per minute over this turn. */
+  burnUsdPerMin?: number;
+  /** Tokens (in + out) over this turn, and per minute. */
+  turnTokens?: number;
+  burnTokensPerMin?: number;
+  /** How full the context window was at the last prompt. */
+  context?: { pct: number; used: number; window: number };
+  /** Set when the chat compacted its context during this turn. */
+  compactedAt?: string;
+  /** Tool calls this turn: how many, how many failed, average time of the finished ones. */
+  calls?: { total: number; failed: number; avgMs?: number };
+  /** The open tool call, once it has run for SLOW_CALL_MS. */
+  slow?: { label: string; ms: number };
+  pull?: {
+    number: number;
+    url: string;
+    title: string;
+    state?: PullState;
+    checks?: PullCheckRollup;
+  };
+  /** Files read and edited this turn. */
+  files?: { read: number; edited: number; editedPaths: string[] };
+  /** Edited paths another live run in the same folder is also editing, and that run's key. */
+  collisions?: Array<{ path: string; with: string; withKey: string }>;
+  /** Tokens spent by subagents, and the hungriest one. */
+  subagentTokens?: { total: number; top?: { task: string; tokens: number } };
+  /** Guest processes still running (dev servers, watchers). */
+  processes?: number;
+  waitReason?: SwarmWaitReason;
+  /** When it started waiting on you. */
+  waitingSince?: string;
+  /** Latest sign of life this turn: a message, or a tool call starting or finishing. */
+  lastActivityAt?: string;
+};
 
 export type SwarmRun = {
   key: string;
@@ -64,9 +126,15 @@ export type SwarmRun = {
   since: string;
   meta: string[];
   target?: SwarmTarget;
+  model?: string;
+  /** Host folder the run edits in, when it shares this machine's files. */
+  workspace?: string;
+  stats?: SwarmRunStats;
 };
 
 export const TRAIL_MAX = 8;
+/** An open tool call counts as slow after this long. */
+export const SLOW_CALL_MS = 60_000;
 /** Finished runs linger in the swarm this long before they leave. */
 export const SETTLE_MS = 90_000;
 
@@ -135,7 +203,8 @@ function turnToolCalls(session: AgentSession): ToolCall[] {
   return calls.reverse();
 }
 
-function turnStart(session: AgentSession): string {
+/** When the chat's current (or last) turn started: its latest visible user message. */
+export function turnStart(session: AgentSession): string {
   for (let index = session.messages.length - 1; index >= 0; index--) {
     const message = session.messages[index]!;
     if (message.role === "user" && !message.hidden) return message.createdAt;
@@ -149,7 +218,7 @@ function beadLabel(call: ToolCall): string {
   return clipFact([canonicalToolName(call.name), cmd || path].filter(Boolean).join(" · "), 80);
 }
 
-function sessionKind(session: AgentSession): { kind: SwarmKind; range: SwarmRange } {
+export function sessionKind(session: AgentSession): { kind: SwarmKind; range: SwarmRange } {
   if (session.kind === "review") return { kind: "review", range: 1 };
   if (session.automationId) return { kind: "job", range: 2 };
   if (session.kind === "design" || session.kind === "game" || session.kind === "assets") {
@@ -176,10 +245,169 @@ function sessionPhase(
   return kind === "review" ? "reviewing" : "thinking";
 }
 
+function pathsIn(call: ToolCall): string[] {
+  const args = call.arguments;
+  const out: string[] = [];
+  for (const key of ["path", "file_path", "filePath", "target"]) {
+    const value = args[key];
+    if (typeof value === "string" && value.trim()) out.push(value.trim());
+  }
+  if (Array.isArray(args.paths)) {
+    for (const value of args.paths) if (typeof value === "string" && value.trim()) out.push(value);
+  }
+  const patch = [args.patch, args.input, args.diff].find((v) => typeof v === "string") as
+    string | undefined;
+  if (patch) {
+    for (const match of patch.matchAll(/^\*\*\* (?:Update|Add|Delete) File: (.+)$/gm)) {
+      out.push(match[1]!.trim());
+    }
+  }
+  return [...new Set(out)];
+}
+
+function usageTokens(usage?: TokenUsage): number {
+  return usage ? Math.max(0, usage.inputTokens) + Math.max(0, usage.outputTokens) : 0;
+}
+
+/** Everything the roster and stats strip say about a chat beyond its phase. */
+export function sessionStats(
+  session: AgentSession,
+  calls: ToolCall[],
+  open: ToolCall | undefined,
+  needsYou: boolean,
+  rates: UsageRates | undefined,
+  now: number,
+): SwarmRunStats {
+  const stats: SwarmRunStats = {};
+  const start = Date.parse(turnStart(session)) || now;
+  const minutes = Math.max(1 / 60, (now - start) / 60_000);
+
+  // Spend: the whole chat, and this turn's rate from the per-reply usage.
+  if (session.usage) {
+    const usd = estimateUsd(session.usage, rates);
+    if (usd != null) stats.usd = usd;
+    const tokens = usageTokens(session.usage);
+    if (tokens) stats.tokens = tokens;
+  }
+  let turnTokens = 0;
+  let turnUsd: number | undefined;
+  let compactedAt: string | undefined;
+  for (let index = session.messages.length - 1; index >= 0; index--) {
+    const message = session.messages[index]!;
+    if (message.role === "user" && !message.hidden) break;
+    if (message.compact) compactedAt ??= message.createdAt;
+    if (!message.usage) continue;
+    turnTokens += usageTokens(message.usage);
+    const usd = estimateUsd(message.usage, rates);
+    if (usd != null) turnUsd = (turnUsd ?? 0) + usd;
+  }
+  if (turnTokens) {
+    stats.turnTokens = turnTokens;
+    stats.burnTokensPerMin = turnTokens / minutes;
+  }
+  if (turnUsd != null) stats.burnUsdPerMin = turnUsd / minutes;
+  if (compactedAt) stats.compactedAt = compactedAt;
+
+  const ctx = session.context;
+  if (ctx && ctx.window > 0 && ctx.used > 0) {
+    stats.context = {
+      pct: Math.min(100, Math.round((ctx.used / ctx.window) * 100)),
+      used: ctx.used,
+      window: ctx.window,
+    };
+  }
+
+  if (calls.length) {
+    const finished = calls.filter((call) => call.finishedAt);
+    const times = finished
+      .map((call) => (Date.parse(call.finishedAt!) || 0) - (Date.parse(call.startedAt) || 0))
+      .filter((ms) => ms >= 0);
+    stats.calls = {
+      total: calls.length,
+      failed: calls.filter((call) => call.error || call.approval === "denied").length,
+      ...(times.length ? { avgMs: times.reduce((a, b) => a + b, 0) / times.length } : {}),
+    };
+  }
+  if (open) {
+    const ms = now - (Date.parse(open.startedAt) || now);
+    if (ms >= SLOW_CALL_MS && open.approval !== "needed") {
+      stats.slow = { label: beadLabel(open), ms };
+    }
+  }
+
+  if (session.pull?.url) {
+    const pull = session.pull;
+    stats.pull = {
+      number: pull.number,
+      url: pull.url,
+      title: pull.title,
+      ...(pull.state ? { state: pull.state } : {}),
+      ...(pull.checkState ? { checks: pull.checkState } : {}),
+    };
+  }
+
+  const read = new Set<string>();
+  const edited = new Set<string>();
+  for (const call of calls) {
+    if (call.error) continue;
+    const lane = toolLane(call.name, call.arguments);
+    if (lane !== "read" && lane !== "edit") continue;
+    for (const path of pathsIn(call)) (lane === "edit" ? edited : read).add(path);
+  }
+  if (read.size || edited.size) {
+    stats.files = { read: read.size, edited: edited.size, editedPaths: [...edited].sort() };
+  }
+
+  let subTotal = 0;
+  let top: { task: string; tokens: number } | undefined;
+  for (const agent of session.subagents ?? []) {
+    const tokens = Math.max(0, agent.inputTokens ?? 0) + Math.max(0, agent.outputTokens ?? 0);
+    subTotal += tokens;
+    if (tokens && (!top || tokens > top.tokens)) top = { task: clipFact(agent.task, 60), tokens };
+  }
+  if (subTotal) stats.subagentTokens = { total: subTotal, ...(top ? { top } : {}) };
+
+  const processes = session.backgroundProcesses?.length ?? 0;
+  if (processes) stats.processes = processes;
+
+  let last = Date.parse(turnStart(session)) || 0;
+  for (let index = session.messages.length - 1; index >= 0; index--) {
+    const message = session.messages[index]!;
+    if (message.role === "user" && !message.hidden) break;
+    last = Math.max(last, Date.parse(message.createdAt) || 0);
+  }
+  for (const call of calls) {
+    last = Math.max(last, Date.parse(call.startedAt) || 0, Date.parse(call.finishedAt ?? "") || 0);
+  }
+  if (last) stats.lastActivityAt = new Date(last).toISOString();
+
+  if (needsYou) {
+    const asking = [...calls].reverse().find((call) => call.approval === "needed");
+    stats.waitReason = asking ? "approval" : "question";
+    let since = asking?.startedAt;
+    if (!since) {
+      for (let index = session.messages.length - 1; index >= 0; index--) {
+        const message = session.messages[index]!;
+        if (message.hidden) continue;
+        since = message.createdAt;
+        break;
+      }
+    }
+    stats.waitingSince = since ?? session.updatedAt;
+  }
+  return stats;
+}
+
+function beadStatus(call: ToolCall): SwarmBeadStatus {
+  if (call.error || call.approval === "denied") return "failed";
+  return call.finishedAt ? "ok" : "open";
+}
+
 export function swarmFromSession(
   session: AgentSession,
   needsYou: boolean,
   now = Date.now(),
+  rates?: UsageRates,
 ): SwarmRun | undefined {
   if (session.archived || session.status === "draft") return undefined;
   const active = isActiveSession(session);
@@ -193,6 +421,9 @@ export function swarmFromSession(
   const tasks = session.taskList ?? [];
   const done = tasks.filter((task) => task.status === "done").length;
   const phase = sessionPhase(session, needsYou, open, kind);
+  const stats = sessionStats(session, calls, open, needsYou, rates, now);
+  const approving =
+    stats.waitReason === "approval" ? calls.find((c) => c.approval === "needed") : undefined;
   return {
     key: `session:${session.id}`,
     kind,
@@ -204,21 +435,35 @@ export function swarmFromSession(
     phase,
     activity:
       phase === "needs-you"
-        ? "Waiting for your answer"
+        ? approving
+          ? `Waiting for approval · ${beadLabel(approving)}`
+          : "Waiting for your answer"
         : phase === "done" || phase === "error"
           ? outcome?.detail
           : agentActivity(session),
     lane: open ? toolLane(open.name, open.arguments) : undefined,
-    trail: calls.slice(-TRAIL_MAX).map((call) => ({
-      id: call.id,
-      lane: toolLane(call.name, call.arguments),
-      label: beadLabel(call),
-    })),
+    trail: calls.slice(-TRAIL_MAX).map((call) => {
+      const ms = call.finishedAt
+        ? (Date.parse(call.finishedAt) || 0) - (Date.parse(call.startedAt) || 0)
+        : -1;
+      return {
+        id: call.id,
+        lane: toolLane(call.name, call.arguments),
+        label: beadLabel(call),
+        status: beadStatus(call),
+        at: call.startedAt,
+        ...(ms >= 0 ? { ms } : {}),
+        ...(call.approval === "needed" && !call.finishedAt ? { awaiting: true } : {}),
+      };
+    }),
     progress: tasks.length ? { done, total: tasks.length } : undefined,
     subagents: (session.subagents ?? []).filter((row) => row.status === "running").length,
     since: turnStart(session),
     meta: [agentRuntimeLabel(session), session.model].filter(Boolean),
     target: { type: "session", id: session.id },
+    ...(session.model ? { model: session.model } : {}),
+    ...(session.hostDir ? { workspace: session.hostDir } : {}),
+    stats,
   };
 }
 
@@ -298,12 +543,19 @@ export function buildSwarm(input: {
   runs?: AutomationRun[];
   automations?: Automation[];
   now?: number;
+  /** Per-chat token prices, for spend. Without it spend is left out. */
+  rates?: (session: AgentSession) => UsageRates | undefined;
 }): SwarmRun[] {
   const now = input.now ?? Date.now();
   const rows: SwarmRun[] = [];
   const sessionIds = new Set<string>();
   for (const session of input.sessions) {
-    const row = swarmFromSession(session, input.waitingIds.has(session.id), now);
+    const row = swarmFromSession(
+      session,
+      input.waitingIds.has(session.id),
+      now,
+      input.rates?.(session),
+    );
     if (!row) continue;
     rows.push(row);
     sessionIds.add(session.id);
@@ -320,8 +572,36 @@ export function buildSwarm(input: {
     const row = swarmFromRun(run, name, now);
     if (row) rows.push(row);
   }
+  markCollisions(rows);
   // Stable key order keeps each body on the same slot of its range between renders.
   return rows.sort((a, b) => a.range - b.range || a.key.localeCompare(b.key));
+}
+
+/**
+ * Two live runs editing the same file in the same host folder will trip over each other.
+ * Runs in their own VM or worktree have their own copy, so only a shared folder counts.
+ */
+export function markCollisions(rows: SwarmRun[]): void {
+  const editors = new Map<string, SwarmRun[]>();
+  for (const row of rows) {
+    if (!row.workspace || row.phase === "done" || row.phase === "error") continue;
+    for (const path of row.stats?.files?.editedPaths ?? []) {
+      const key = `${row.workspace}\u0000${path}`;
+      editors.set(key, [...(editors.get(key) ?? []), row]);
+    }
+  }
+  for (const [key, group] of editors) {
+    if (group.length < 2) continue;
+    const path = key.split("\u0000")[1]!;
+    for (const row of group) {
+      const other = group.find((item) => item !== row)!;
+      row.stats ??= {};
+      row.stats.collisions = [
+        ...(row.stats.collisions ?? []),
+        { path, with: other.title, withKey: other.key },
+      ];
+    }
+  }
 }
 
 /** Roster order: what needs you first, then live work, then queued, then settled. */

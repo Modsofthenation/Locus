@@ -32,6 +32,8 @@ import {
   type SlackGateState,
   type SlackRuleSuggestionState,
   type SlackReviewStackMemo,
+  type SlackLocalBranchRecord,
+  type PullFile,
 } from "@locus/shared";
 
 export interface ReviewedEntry {
@@ -152,6 +154,11 @@ export interface ReviewerState {
   gateError?: { at: string; pr: string; message: string };
   /** Rule suggestions (`ruleSuggestions`): confirmed-finding evidence, drafted rules, what was proposed. */
   ruleSuggestions?: SlackRuleSuggestionState;
+  /**
+   * Local branches reviewed before their PR (`locus review`), by `slackLocalBranchKey`: the last
+   * findings and the ones dismissed, which the branch's PR treats as dismissed too.
+   */
+  localBranches?: Record<string, SlackLocalBranchRecord>;
 }
 
 /** `autoReview` polling state for one reviewer. */
@@ -188,6 +195,24 @@ export interface StateFile {
 export interface SlackReviewPin {
   baseSha: string;
   headSha: string;
+}
+
+/** A local branch reviewed before its PR exists (always a dry run). See `reviewLocal.ts`. */
+export interface SlackLocalReviewJob {
+  /** Keeps two local reviews of one repo apart in the queue. */
+  id: string;
+  base: string;
+  head?: string;
+  /** Unified diff sent with the request, reviewed instead of the forge's compare. */
+  diff?: string;
+  branch?: string;
+  baseBranch?: string;
+  title?: string;
+  description?: string;
+  /** Set by the pipeline: the files reviewed, for the findings' anchors. */
+  files?: PullFile[];
+  /** Set by the pipeline: dismissals carried from earlier local reviews of the branch. */
+  carried?: number;
 }
 
 export interface ReviewJob {
@@ -233,6 +258,8 @@ export interface ReviewJob {
    * has seen a push verifies it; this marks the one the loop asked for.
    */
   fixLoop?: { round: number };
+  /** Review before the PR: a local branch or diff, with no PR on the forge yet. */
+  local?: SlackLocalReviewJob;
 }
 
 export interface AnswerJob {
@@ -294,6 +321,7 @@ export function reviewerStateFor(state: StateFile, reviewer: SlackReviewer): Rev
     ...(current?.accuracyWatch ? { accuracyWatch: current.accuracyWatch } : {}),
     ...(current?.outcomeWatch ? { outcomeWatch: current.outcomeWatch } : {}),
     ...(current?.outcomes ? { outcomes: current.outcomes } : {}),
+    ...(current?.localBranches ? { localBranches: current.localBranches } : {}),
   };
   state.reviewers[reviewer.id] = next;
   return next;

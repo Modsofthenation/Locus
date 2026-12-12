@@ -36,6 +36,7 @@ const READ_TOOLS = new Set([
   "git_pr_get",
   "git_pr_loadpath",
   "git_pr_checks",
+  "git_pr_comments",
   "git_ci_logs",
   "git_issue_list",
   "git_issue_get",

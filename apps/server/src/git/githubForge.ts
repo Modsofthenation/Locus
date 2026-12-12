@@ -43,8 +43,10 @@ import {
   type ReviewThreadInfo,
 } from "./forgeAdapter.js";
 import { fetchGithubCheckLog, githubCheckRunStatus, listGithubCheckRuns } from "./forgeCi.js";
+import { listGithubCheckAttempts } from "./forgeCiAttempts.js";
 import { commitGiteaFileToNewBranch } from "./forgeCommitFile.js";
 import { setGithubCommitStatus } from "./forgeCommitStatus.js";
+import { compareGiteaCommits, giteaReviewHistory } from "./giteaReviewHistory.js";
 
 function githubCompatible(account: GitForgeAccount): boolean {
   return account.kind === "gitea" || account.kind === "forgejo";
@@ -1113,8 +1115,10 @@ export async function compareGithubCommits(
   base: string,
   head: string,
 ): Promise<PullFile[] | undefined> {
-  // Gitea / Forgejo compare responses differ; only GitHub's shape is read here.
-  if (githubCompatible(account)) return undefined;
+  // Gitea / Forgejo compare responses carry no patches: read and diff each file there.
+  if (githubCompatible(account)) {
+    return compareGiteaCommits(fetchFn, account, owner, repo, base, head);
+  }
   const { ok, json } = await githubJson<{
     status?: string;
     files?: Array<{
@@ -1381,6 +1385,8 @@ export function createGithubForgeAdapter(fetchFn: ForgeFetcher): ForgeAdapter {
       listGithubCheckRuns(fetchFn, account, owner, repo, input.headSha),
     fetchCheckLog: (account, owner, repo, run) =>
       fetchGithubCheckLog(fetchFn, account, owner, repo, run),
+    listCheckAttempts: (account, owner, repo, sha) =>
+      listGithubCheckAttempts(fetchFn, account, owner, repo, sha),
     compareCommits: (account, owner, repo, base, head) =>
       compareGithubCommits(fetchFn, account, owner, repo, base, head),
     listCommits: (account, owner, repo, input) =>
@@ -1402,7 +1408,7 @@ export function createGithubForgeAdapter(fetchFn: ForgeFetcher): ForgeAdapter {
 
 /**
  * Review comments with their commit id and original line, and commits with parents, from the
- * pull read. Gitea and Forgejo report neither a comment's commit nor a two-commit diff.
+ * pull read. Gitea and Forgejo read them from the PR's reviews (`giteaReviewHistory`).
  */
 export async function githubReviewHistory(
   fetchFn: ForgeFetcher,
@@ -1412,7 +1418,7 @@ export async function githubReviewHistory(
   number: number,
 ): Promise<PullReviewHistory> {
   if (githubCompatible(account)) {
-    throw new Error(`Review history is not supported on ${account.kind}`);
+    return giteaReviewHistory(fetchFn, account, owner, repo, number);
   }
   const pull = await getGithubPull(fetchFn, account, owner, repo, number);
   return {

@@ -15,6 +15,11 @@ import type {
   SlackReviewSeverity,
 } from "./slackReviewerConfig.js";
 import { isSlackTestPath } from "./slackReviewTools.js";
+import {
+  slackProductionServiceLines,
+  type SlackProductionDatadogService,
+  type SlackProductionPagerDutyService,
+} from "./slackReviewProductionServices.js";
 
 /** Changed files looked up per review. */
 export const SLACK_REVIEW_PRODUCTION_FILES_MAX = 10;
@@ -539,13 +544,30 @@ export function buildSlackReviewProduction(input: {
   lookbackDays: number;
   now: number;
   maxChars?: number;
+  /** Datadog services the change touches (`productionContext.datadog`). */
+  datadog?: readonly SlackProductionDatadogService[];
+  /** PagerDuty services the change touches (`productionContext.pagerduty`). */
+  pagerduty?: readonly SlackProductionPagerDutyService[];
+  /** Incidents shown per PagerDuty service. Default 5. */
+  maxItems?: number;
 }): string {
   const { issues, incidents, lookbackDays, now } = input;
-  if (!issues.length && !incidents.length) return "";
+  const datadog = input.datadog ?? [];
+  const pagerduty = input.pagerduty ?? [];
+  if (!issues.length && !incidents.length && !datadog.length && !pagerduty.length) return "";
   const max = input.maxChars ?? SLACK_REVIEW_PRODUCTION_CHARS;
   const hot = new Set(input.hotFiles);
-  const lines: string[] = [];
+  // Service status first: it is short, and an alert matters more than the busiest issue.
+  const services = slackProductionServiceLines({
+    datadog,
+    pagerduty,
+    lookbackDays,
+    now,
+    maxItems: input.maxItems ?? 5,
+  });
+  const lines: string[] = [...services.lines];
   if (issues.length) {
+    if (lines.length) lines.push("");
     lines.push(
       `Unresolved Sentry issues with a stack frame in a changed file (last ${lookbackDays} days, busiest first):`,
     );
@@ -570,8 +592,15 @@ export function buildSlackReviewProduction(input: {
   const hotNote = hot.size
     ? ` Hot files (at least this many errors in production): ${[...hot].join(", ")}; review changes there with extra care.`
     : "";
+  const sources = [
+    issues.length || (!datadog.length && !pagerduty.length) ? "Sentry" : "",
+    incidents.length || (!datadog.length && !pagerduty.length) ? "incident.io" : "",
+    datadog.length ? "Datadog" : "",
+    pagerduty.length ? "PagerDuty" : "",
+  ].filter(Boolean);
+  const serviceNote = services.instruction ? ` ${services.instruction}` : "";
   return [
-    `Production context for the changed files (Sentry, incident.io): what this code does in production now. Check whether the change fixes, worsens or touches a failing path listed here, and name the issue id or incident in a finding when it is relevant. Don't raise a finding only because an error or incident exists.${hotNote}`,
+    `Production context for the changed files (${sources.join(", ")}): what this code does in production now. Check whether the change fixes, worsens or touches a failing path listed here, and name the issue id or incident in a finding when it is relevant. Don't raise a finding only because an error or incident exists.${hotNote}${serviceNote}`,
     wrapUntrusted({
       kind: "tool-output",
       source: "production-context",
@@ -588,6 +617,8 @@ export function formatSlackProductionNote(input: {
   hotFiles: number;
   /** Undefined: incident.io wasn't searched. */
   incidents?: number;
+  /** More bits (Datadog, PagerDuty: `formatSlackProductionServicesNote`). */
+  extra?: readonly string[];
 }): string {
   const bits: string[] = [];
   if (input.issues !== undefined) {
@@ -596,18 +627,31 @@ export function formatSlackProductionNote(input: {
     );
   }
   if (input.incidents !== undefined) bits.push(reviewPlural(input.incidents, "incident"));
+  bits.push(...(input.extra ?? []));
   return `Production context: ${bits.join(", ") || "nothing searched"}`;
 }
 
-/** Usage line bit: "prod: 3 issues, 1 incident" (empty with neither), "🔥 hot" when strict mode applied. */
+/**
+ * Usage line bit: "prod: 3 issues, 1 incident, 1 alerting monitor, 2 PagerDuty incidents (1 open)"
+ * (empty with nothing), "🔥 hot" when strict mode applied.
+ */
 export function formatSlackProductionUsage(input: {
   issues: number;
   incidents: number;
   strict?: boolean;
+  /** Datadog monitors alerting now on the touched services. */
+  alerting?: number;
+  /** PagerDuty incidents on the touched services in the window, and how many are open. */
+  pages?: number;
+  openPages?: number;
 }): string {
   const bits = [
     input.issues ? reviewPlural(input.issues, "issue") : "",
     input.incidents ? reviewPlural(input.incidents, "incident") : "",
+    input.alerting ? reviewPlural(input.alerting, "alerting monitor") : "",
+    input.pages
+      ? `${reviewPlural(input.pages, "PagerDuty incident")}${input.openPages ? ` (${input.openPages} open)` : ""}`
+      : "",
   ].filter(Boolean);
   if (!bits.length && !input.strict) return "";
   return [bits.length ? `prod: ${bits.join(", ")}` : "", input.strict ? "🔥 hot" : ""]

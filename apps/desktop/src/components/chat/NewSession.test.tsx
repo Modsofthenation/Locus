@@ -144,7 +144,7 @@ describe("NewSessionModal parallel agents", () => {
   it("verifies E2B before launching the existing prompt, repository, and model on the cloud worker", async () => {
     vi.mocked(api.e2bReleaseTemplate).mockResolvedValue({
       release: {
-        version: "0.36.0",
+        version: "0.37.0",
         template: "locus/locus-worker-v0-32-0",
         templateId: "tpl-1",
         rate: { hourlyUsd: 0.6, verifiedOn: new Date().toISOString().slice(0, 10) },

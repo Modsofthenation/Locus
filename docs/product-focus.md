@@ -29,6 +29,7 @@ The keyless **core loop eval** (`apps/server/src/evals/coreLoop.eval.test.ts`, n
 | Fan-out to three Host attempts ready | `fanout` stage | Under 1 s on the CI runner |
 | Merge the picked attempt | `merge` stage | Under 0.5 s |
 | Built-in benchmark pass rate | `benchmark.yml` | At or above `apps/server/bench/benchmark-baseline.json`, run weekly |
+| Slack reviewer recall and precision proxy | `benchmark.yml` (reviewer eval) | Each within `maxDrop` of `apps/server/bench/reviewer-eval-baseline.json`, run weekly |
 | First-run to merged sample fix | setup wizard → sample task → Merge | Under 3 minutes with a key, no Docker |
 
 ## Rules of thumb

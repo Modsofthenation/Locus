@@ -3,6 +3,7 @@ import {
   SLACK_UPLOAD_MAX_BYTES,
   automationAllowsIntegration,
   integrationKindForTool,
+  integrationNotConnectedMessage,
   integrationReady,
   isIntegrationToolName,
   type AgentSession,
@@ -114,7 +115,12 @@ export async function executeIntegrationTool(
     throw new Error(`Tool ${name} is not allowed for this automation`);
   }
   if (!integrationReady(name, config.integrations)) {
-    throw new Error(`Add a ${integrationKindForTool(name)} token in Settings → Integrations`);
+    const kind = integrationKindForTool(name);
+    throw new Error(
+      kind
+        ? integrationNotConnectedMessage(kind, { canRequest: !session.automationId })
+        : `Add a token for ${name} in Settings → Integrations`,
+    );
   }
   const withFile =
     name === "slack_upload" ? await resolveSlackUploadPath(deps, session.id, args) : args;

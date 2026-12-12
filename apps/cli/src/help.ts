@@ -91,6 +91,8 @@ Codebase:
 Slack:
   locus slack status|login|logout|channels|history|replies|send|react|gif|ask|star|unstar
   locus reviewers list|health|export|import
+  locus review [--reviewer id] [--base ref] [--staged|--uncommitted] [--fail-on major]
+  locus review dismiss <n…|all> [reason]
 
 Grafana:
   locus grafana status|dashboards|get|query
@@ -285,6 +287,17 @@ again before --as bot works.`,
       --keep-running leaves them running here (a backup).
   locus reviewers import <file>
       Adds or replaces reviewers by id. Imported reviewers run on this machine.`,
+  review: `Review the current branch before its PR exists (docs/slack-pr-reviewer.md#review-before-the-pr).
+Nothing is posted to Slack or the forge.
+
+  locus review [--reviewer id] [--base ref] [--staged|--uncommitted] [--fail-on severity] [--json]
+      Maps the remote to host/owner/repo, compares with the merge-base of the default
+      branch's remote ref (or --base), and sends the head commit (a pushed one) or a diff
+      (--staged: the index; --uncommitted: the work tree; an unpushed head: base..HEAD).
+      Exit 1 with a finding at --fail-on or worse (default major; none never fails),
+      2 when the review failed or was skipped.
+  locus review dismiss <n…|all> [reason] [--reviewer id]
+      Dismiss findings of this branch's last local review. Its PR treats them as dismissed.`,
   grafana: `Grafana explorer. Uses the vaulted Settings → Integrations token.
 
   locus grafana status

@@ -420,7 +420,18 @@ describe("decideTurnRetry", () => {
       name: "retries a 429 before any tokens",
       ctx: { error: new ProviderError("busy", 429) },
       retry: true,
-      reason: "transient" as const,
+      reason: "rate_limit" as const,
+    },
+    {
+      name: "retries an Anthropic 529 overload",
+      ctx: { error: new ProviderError("Overloaded", 529, true) },
+      retry: true,
+      reason: "rate_limit" as const,
+    },
+    {
+      name: "does not stack retries on a request fetchProvider already retried",
+      ctx: { error: Object.assign(new ProviderError("busy", 429), { fetchAttempts: 4 }) },
+      retry: false,
     },
     {
       name: "retries an empty unknown finish",
@@ -473,5 +484,11 @@ describe("decideTurnRetry", () => {
     const decision = decideTurnRetry({ ...base, ...ctx });
     expect(decision.retry).toBe(retry);
     if (retry && decision.retry) expect(decision.reason).toBe(reason);
+  });
+
+  it("waits as long as the provider's retry-after asks", () => {
+    const error = Object.assign(new ProviderError("busy", 429), { retryAfterMs: 7_000 });
+    const decision = decideTurnRetry({ ...base, error });
+    expect(decision).toEqual({ retry: true, delayMs: 7_000, reason: "rate_limit" });
   });
 });

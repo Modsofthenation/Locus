@@ -16,6 +16,7 @@ import {
   estimateSlackReviewPreviewUsd,
   isSlackBenchmarkId,
   isSlackBenchmarkSha,
+  parseAzureDevOpsUrl,
   parsePullUrl,
   parseSlackReviewPreviewCount,
   parseSlackBenchmarkExpectedList,
@@ -148,6 +149,10 @@ function parseRepoInput(
     return undefined;
   }
   if (url.protocol !== "https:" && url.protocol !== "http:") return undefined;
+  const azure = parseAzureDevOpsUrl(url);
+  if (azure) {
+    return { host: "dev.azure.com", owner: azure.owner, repo: azure.repo, repoUrl: azure.repoUrl };
+  }
   const parts = url.pathname.split("/").filter(Boolean);
   const cut = parts.findIndex((part) =>
     ["-", "pull", "pulls", "merge_requests", "pull-requests"].includes(part),
@@ -1187,7 +1192,7 @@ export class SlackReviewBenchmarks {
             { baseSha: source.baseSha, headSha: source.headSha },
             run.override,
           );
-          fillCase(row, result);
+          fillSlackBenchmarkCase(row, result);
           spent += result.usd ?? 0;
         } catch (err) {
           row.status = "failed";
@@ -1213,7 +1218,10 @@ export class SlackReviewBenchmarks {
 }
 
 /** Copy a dry run's result onto its case. A skipped review counts as failed: it found nothing. */
-function fillCase(row: SlackBenchmarkCaseResult, result: SlackReviewRun): void {
+export function fillSlackBenchmarkCase(
+  row: SlackBenchmarkCaseResult,
+  result: SlackReviewRun,
+): void {
   const ran = result.outcome !== "failed" && result.outcome !== "skipped";
   row.status = ran ? "done" : "failed";
   if (!ran) row.reason = `${result.outcome}${result.reason ? `: ${result.reason}` : ""}`;

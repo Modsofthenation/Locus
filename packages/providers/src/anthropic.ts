@@ -10,8 +10,9 @@ import {
 } from "@locus/shared";
 import { DEFAULT_ANTHROPIC_MAX_TOKENS, readSseFrames, screenshotMediaType } from "./openai.js";
 import {
-  parseToolArgs,
+  finalToolArguments,
   mergeTokenUsage,
+  ProviderError,
   readTokenUsage,
   shouldEmitFileWriteDelta,
   type ChatEvent,
@@ -44,39 +45,66 @@ export async function* streamAnthropic(
     body.tools = [...tools.slice(0, -1), { ...last, cache_control: CACHE_CONTROL }];
   }
 
-  const res = await fetchProvider(fetchFn, url, {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      "x-api-key": req.provider.apiKey ?? "",
-      "anthropic-version": "2023-06-01",
-      "anthropic-beta": "prompt-caching-2024-07-31",
-      ...req.provider.extraHeaders,
-    },
-    body: JSON.stringify(body),
-    signal: req.signal,
-  });
+  const send = (maxTokens: unknown) =>
+    fetchProvider(
+      fetchFn,
+      url,
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-api-key": req.provider.apiKey ?? "",
+          "anthropic-version": "2023-06-01",
+          "anthropic-beta": "prompt-caching-2024-07-31",
+          ...req.provider.extraHeaders,
+        },
+        body: JSON.stringify({ ...body, max_tokens: maxTokens }),
+        signal: req.signal,
+      },
+      undefined,
+      { onRetry: req.onFetchRetry },
+    );
+  let res: Response;
+  try {
+    res = await send(body.max_tokens);
+  } catch (err) {
+    // Older models (Claude 3 Haiku) cap output at 4096; fall back once instead of failing the turn.
+    if (!isOutputCapRejection(err, body.max_tokens)) throw err;
+    body.max_tokens = ANTHROPIC_FALLBACK_MAX_TOKENS;
+    res = await send(body.max_tokens);
+  }
 
   const pending = new Map<number, { id: string; name: string; args: string }>();
   const deltaAt = new Map<number, number>();
   const deltaLen = new Map<number, number>();
   let usage: { inputTokens: number; outputTokens: number } | undefined;
+  let stopReason: string | undefined;
+  let stopped = false;
+  let sawOutput = false;
   for await (const data of readSseFrames(res)) {
     yield { type: "activity" };
     const json = JSON.parse(data) as {
       type?: string;
       index?: number;
       content_block?: { type?: string; id?: string; name?: string };
-      delta?: { type?: string; text?: string; partial_json?: string };
+      delta?: { type?: string; text?: string; partial_json?: string; stop_reason?: string };
       usage?: unknown;
       message?: { usage?: unknown };
+      error?: { type?: string; message?: string };
     };
+    if (json.type === "error") throw anthropicStreamError(json.error);
     usage = mergeTokenUsage(usage, readTokenUsage(json.usage));
     usage = mergeTokenUsage(usage, readTokenUsage(json.message?.usage));
+    if (json.type === "message_delta" && json.delta?.stop_reason) {
+      stopReason = json.delta.stop_reason;
+    }
+    if (json.type === "message_stop") stopped = true;
     if (json.type === "content_block_delta" && json.delta?.text) {
+      sawOutput = true;
       yield { type: "text", text: json.delta.text };
     }
     if (json.type === "content_block_start" && json.content_block?.type === "tool_use") {
+      sawOutput = true;
       pending.set(json.index ?? pending.size, {
         id: json.content_block.id ?? "",
         name: json.content_block.name ?? "",
@@ -108,16 +136,55 @@ export async function* streamAnthropic(
       }
     }
   }
+  // A stream that closes without message_stop was cut off (proxy reset, overload). With nothing
+  // streamed yet runChatTurn retries it; a cut-off tool call must not run on partial arguments.
+  if (!stopped && !sawOutput) {
+    throw new ProviderError(
+      "The model's stream ended before it replied. Retrying.",
+      undefined,
+      true,
+    );
+  }
+  const hitOutputLimit = stopReason === "max_tokens" || (!stopped && pending.size > 0);
   for (const acc of pending.values()) {
     if (!acc.name) continue;
     yield {
       type: "tool_call",
       id: acc.id || acc.name,
       name: acc.name,
-      arguments: parseToolArgs(acc.args),
+      arguments: finalToolArguments(
+        acc.name,
+        acc.args,
+        hitOutputLimit,
+        typeof body.max_tokens === "number" ? body.max_tokens : undefined,
+      ),
     };
   }
   if (usage) yield { type: "usage", ...usage };
+}
+
+const ANTHROPIC_FALLBACK_MAX_TOKENS = 4096;
+
+function isOutputCapRejection(err: unknown, maxTokens: unknown): boolean {
+  return (
+    err instanceof ProviderError &&
+    err.status === 400 &&
+    typeof maxTokens === "number" &&
+    maxTokens > ANTHROPIC_FALLBACK_MAX_TOKENS &&
+    /max_tokens/i.test(err.message)
+  );
+}
+
+/** Anthropic sends overloads and rate limits mid-stream as an `error` event, not an HTTP status. */
+export function anthropicStreamError(error?: { type?: string; message?: string }): ProviderError {
+  const type = error?.type ?? "api_error";
+  const message = error?.message || `Anthropic stream error (${type})`;
+  if (type === "overloaded_error") return new ProviderError(message, 529, true);
+  if (type === "rate_limit_error") return new ProviderError(message, 429, true);
+  if (type === "api_error" || type === "timeout_error") {
+    return new ProviderError(message, 500, true);
+  }
+  return new ProviderError(message);
 }
 
 export function toAnthropic(

@@ -8,6 +8,7 @@ import {
   buildSlackReviewSystem,
   slackReviewPullKey,
   slackReviewPullLabel,
+  slackLocalBranchDismissed,
   type GitForgeAccount,
   type SlackReviewRun,
 } from "@locus/shared";
@@ -46,6 +47,7 @@ import { postReviewResult } from "./reviewPipelinePost.js";
 import { fixLoopPriorFindings } from "./reviewerFixLoop.js";
 import { openReviewGate } from "./reviewerGate.js";
 import { readReviewStack } from "./reviewStack.js";
+import { readLocalReviewPull } from "./reviewLocal.js";
 
 /** Review one PR: each stage in turn, until one ends the review. */
 export async function runReview(
@@ -112,7 +114,7 @@ async function gateReview(
   ctx: ReviewPipelineContext,
   run: ReviewStart,
 ): Promise<ReviewStage<ReviewGated>> {
-  const { job, pr } = run;
+  const { job, pr, trace } = run;
   const reviewer = run.reviewer;
   const finish = (fields: ReviewRunFields, sha?: string) => finishReview(ctx, run, fields, sha);
   const skip = (reason: string, sha?: string, overridable = false) =>
@@ -137,7 +139,15 @@ async function gateReview(
   let pull: ReviewPull;
   try {
     account = await ctx.forgeAccount(config, pr);
-    pull = await ctx.forge.getPull(account, pr.owner, pr.repo, pr.number);
+    if (job.local) {
+      // Review before the PR: the sent diff or the forge's compare, as a PR with no number.
+      const read = await readLocalReviewPull(ctx.forge, account, pr, job.local, ctx.now(), trace);
+      if ("reason" in read)
+        return { done: await finish({ outcome: "failed", reason: read.reason }) };
+      pull = read.pull;
+      // Settings resolve from the job's reviewer, so the clone is turned off there.
+      if (read.noClone) job.reviewer = run.reviewer = { ...job.reviewer, cloneRepo: false };
+    } else pull = await ctx.forge.getPull(account, pr.owner, pr.repo, pr.number);
   } catch (err) {
     const reason = `couldn't read the PR (${errorText(err)})`;
     await ctx.say(job, "failed", { reason });
@@ -219,7 +229,15 @@ async function gateReview(
     }
   }
   // A benchmark replay starts fresh: no earlier findings or dismissals of this PR.
-  const dismissed = job.pin ? [] : (prior?.dismissed ?? []);
+  // Findings dismissed in local reviews of the head branch count as dismissed here too.
+  const carried = job.pin
+    ? []
+    : slackLocalBranchDismissed(reviewerState.localBranches, pr, pull.headRef, ctx.now());
+  if (carried.length) {
+    trace?.note(`${carried.length} finding(s) dismissed in local reviews of ${pull.headRef}`);
+    if (job.local) job.local.carried = carried.length;
+  }
+  const dismissed = job.pin ? [] : [...(prior?.dismissed ?? []), ...carried];
   /** Earlier reviews of this PR that ran to the end: picks 💬 / 💬+1 / 💬+2 in round-based maps. */
   const round = slackReviewRounds(prior);
   // Follow-up: hand the model the earlier findings so it can say which were fixed. Dismissed

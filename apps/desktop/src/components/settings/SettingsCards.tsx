@@ -16,6 +16,8 @@ import {
   DEFAULT_FARGATE_SIZE,
   DEFAULT_WORKER_IDLE_TTL_MS,
   INTEGRATION_KINDS,
+  SLACK_DATADOG_SITES,
+  slackDatadogSite,
   NAMED_ENV_NAME_MAX,
   cursorModelPickerIds,
   defaultIntegrationUrl,
@@ -2486,9 +2488,12 @@ export function IntegrationCard({
   onSignInGoogle,
   onDisconnectGoogle,
   onRemove,
+  lockKind = false,
   repos = [],
 }: {
   account: IntegrationAccount;
+  /** Hide the Service picker (the in-chat setup card names the integration it needs). */
+  lockKind?: boolean;
   /** Linked repos, for the Slack default repo picker. */
   repos?: Array<{ id: string; name: string }>;
   expanded: boolean;
@@ -2504,7 +2509,8 @@ export function IntegrationCard({
   onDisconnectSlack: () => void;
   onSignInGoogle: () => void;
   onDisconnectGoogle: () => void;
-  onRemove: () => void;
+  /** Omit to hide Remove (the in-chat setup card has Skip instead). */
+  onRemove?: () => void;
 }) {
   const status = integrationStatusLabel(account);
   const connected = integrationConnected(account);
@@ -2543,42 +2549,56 @@ export function IntegrationCard({
               <label>Name</label>
               <input value={account.name} onChange={(e) => onPatch({ name: e.target.value })} />
             </div>
+            {lockKind ? null : (
+              <div className="field">
+                <label>Service</label>
+                <Select
+                  ariaLabel="Service"
+                  value={account.kind}
+                  options={INTEGRATION_KINDS.map((kind) => ({
+                    value: kind,
+                    label: integrationLabel(kind),
+                  }))}
+                  onChange={(value) => {
+                    const kind = value as IntegrationKind;
+                    if (!isIntegrationKind(kind)) return;
+                    onPatch((row) => ({
+                      ...row,
+                      kind,
+                      baseUrl: defaultIntegrationUrl(kind),
+                      name: row.name || integrationLabel(kind),
+                    }));
+                  }}
+                />
+              </div>
+            )}
+          </div>
+          {account.kind === "datadog" ? (
             <div className="field">
-              <label>Service</label>
+              <label>Site</label>
               <Select
-                ariaLabel="Service"
-                value={account.kind}
-                options={INTEGRATION_KINDS.map((kind) => ({
-                  value: kind,
-                  label: integrationLabel(kind),
-                }))}
-                onChange={(value) => {
-                  const kind = value as IntegrationKind;
-                  if (!isIntegrationKind(kind)) return;
-                  onPatch((row) => ({
-                    ...row,
-                    kind,
-                    baseUrl: defaultIntegrationUrl(kind),
-                    name: row.name || integrationLabel(kind),
-                  }));
-                }}
+                ariaLabel="Datadog site"
+                value={slackDatadogSite(account.baseUrl) ?? "datadoghq.com"}
+                options={SLACK_DATADOG_SITES.map((row) => ({ value: row.site, label: row.label }))}
+                onChange={(site) => onPatch({ baseUrl: `https://api.${site}` })}
               />
             </div>
-          </div>
-          <div className="field">
-            <label>
-              {account.kind === "aws"
-                ? "IAM endpoint"
-                : account.kind === "kubernetes"
-                  ? "API server"
-                  : "Base URL"}
-            </label>
-            <input
-              value={account.baseUrl}
-              spellCheck={false}
-              onChange={(e) => onPatch({ baseUrl: e.target.value })}
-            />
-          </div>
+          ) : (
+            <div className="field">
+              <label>
+                {account.kind === "aws"
+                  ? "IAM endpoint"
+                  : account.kind === "kubernetes"
+                    ? "API server"
+                    : "Base URL"}
+              </label>
+              <input
+                value={account.baseUrl}
+                spellCheck={false}
+                onChange={(e) => onPatch({ baseUrl: e.target.value })}
+              />
+            </div>
+          )}
           {account.kind === "aws" ? (
             <div className="field">
               <label>Access key ID</label>
@@ -2604,21 +2624,23 @@ export function IntegrationCard({
                         ? "Personal access token"
                         : account.kind === "linear"
                           ? "API key"
-                          : account.kind === "incidentio"
+                          : account.kind === "incidentio" || account.kind === "datadog"
                             ? "API key"
-                            : account.kind === "aws"
-                              ? "Secret access key"
-                              : account.kind === "portainer"
-                                ? "Access token"
-                                : isGoogleIntegrationKind(account.kind)
-                                  ? "Access token (optional)"
-                                  : account.kind === "kubernetes"
-                                    ? "Service account token"
-                                    : account.kind === "launchdarkly"
-                                      ? "API access token"
-                                      : account.kind === "unleash"
-                                        ? "Admin API token"
-                                        : "Token"}
+                            : account.kind === "pagerduty"
+                              ? "REST API token"
+                              : account.kind === "aws"
+                                ? "Secret access key"
+                                : account.kind === "portainer"
+                                  ? "Access token"
+                                  : isGoogleIntegrationKind(account.kind)
+                                    ? "Access token (optional)"
+                                    : account.kind === "kubernetes"
+                                      ? "Service account token"
+                                      : account.kind === "launchdarkly"
+                                        ? "API access token"
+                                        : account.kind === "unleash"
+                                          ? "Admin API token"
+                                          : "Token"}
             </label>
             <input
               type="password"
@@ -2639,19 +2661,23 @@ export function IntegrationCard({
                               ? "lin_api_… from Linear Settings → API"
                               : account.kind === "incidentio"
                                 ? "API key from Settings → API keys"
-                                : account.kind === "aws"
-                                  ? "Leave empty to use IMDS"
-                                  : account.kind === "portainer"
-                                    ? "Portainer access token (User → My account → Access tokens)"
-                                    : isGoogleIntegrationKind(account.kind)
-                                      ? "ya29.… from Sign in with Google"
-                                      : account.kind === "kubernetes"
-                                        ? "Leave empty for kubectl proxy on loopback"
-                                        : account.kind === "launchdarkly"
-                                          ? "api-… with the Reader role"
-                                          : account.kind === "unleash"
-                                            ? "Admin or personal access token"
-                                            : "Token"
+                                : account.kind === "datadog"
+                                  ? "API key from Organization Settings → API Keys"
+                                  : account.kind === "pagerduty"
+                                    ? "Read-only REST API key (Integrations → API Access Keys)"
+                                    : account.kind === "aws"
+                                      ? "Leave empty to use IMDS"
+                                      : account.kind === "portainer"
+                                        ? "Portainer access token (User → My account → Access tokens)"
+                                        : isGoogleIntegrationKind(account.kind)
+                                          ? "ya29.… from Sign in with Google"
+                                          : account.kind === "kubernetes"
+                                            ? "Leave empty for kubectl proxy on loopback"
+                                            : account.kind === "launchdarkly"
+                                              ? "api-… with the Reader role"
+                                              : account.kind === "unleash"
+                                                ? "Admin or personal access token"
+                                                : "Token"
               }
               value={account.token ?? ""}
               onChange={(e) => {
@@ -2753,6 +2779,32 @@ export function IntegrationCard({
               Your Unleash server&apos;s origin (https://unleash.acme.dev) and an admin or personal
               access token. Used only by Slack reviewers with feature-flag context, to read a
               flag&apos;s strategies in an environment. Read-only.
+            </p>
+          ) : null}
+          {account.kind === "datadog" ? (
+            <>
+              <div className="field">
+                <label>Application key</label>
+                <input
+                  type="password"
+                  placeholder="Application key from Organization Settings → Application Keys"
+                  value={account.sessionToken ?? ""}
+                  onChange={(e) => onPatch({ sessionToken: e.target.value })}
+                />
+              </div>
+              <p className="hint">
+                Both keys are stored in the encrypted vault. The application key needs metrics_read,
+                logs_read_data and monitors_read. Slack PR reviewers with Production context read
+                error rate, p95, error logs and alerting monitors for the services mapped to a
+                PR&apos;s files.
+              </p>
+            </>
+          ) : null}
+          {account.kind === "pagerduty" ? (
+            <p className="hint">
+              A read-only REST API key is enough. Base URL is https://api.pagerduty.com
+              (https://api.eu.pagerduty.com for an EU account). Slack PR reviewers with Production
+              context read recent incidents for the services mapped to a PR&apos;s files.
             </p>
           ) : null}
           {account.kind === "aws" ? (
@@ -3020,9 +3072,11 @@ export function IntegrationCard({
             />
             Enabled
           </label>
-          <button className="btn small" onClick={onRemove}>
-            Remove
-          </button>
+          {onRemove ? (
+            <button className="btn small" onClick={onRemove}>
+              Remove
+            </button>
+          ) : null}
         </div>
       ) : null}
     </div>

@@ -12,6 +12,10 @@ vi.mock("@/lib/api", () => ({
   },
 }));
 
+vi.mock("@/lib/dialog", () => ({
+  askPrompt: vi.fn(async () => "use the staging db"),
+}));
+
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 describe("ToolActivity slack_post draft", () => {
@@ -138,6 +142,48 @@ describe("ToolActivity slack_post draft", () => {
       "t-push",
       "approved",
       "test-gate:skip",
+      undefined,
+    );
+  });
+
+  it("denies with a note and answers to A/D keys on the focused card", async () => {
+    await renderCall({
+      id: "c-note",
+      name: "exec",
+      arguments: { command: "rm -rf build" },
+      approval: "needed",
+      startedAt: "2020-01-01T00:00:00.000Z",
+    });
+    expect(host!.querySelector(".approval-keys")?.textContent).toMatch(/A approve/);
+    await clickButton("Deny with note…");
+    expect(api.resolveApproval).toHaveBeenCalledWith(
+      "s1",
+      "c-note",
+      "denied",
+      "use the staging db",
+      undefined,
+    );
+  });
+
+  it("approves from the keyboard when the approval card is focused", async () => {
+    await renderCall({
+      id: "c-key",
+      name: "exec",
+      arguments: { command: "ls" },
+      approval: "needed",
+      startedAt: "2020-01-01T00:00:00.000Z",
+    });
+    const card = host!.querySelector("[data-testid='approval-card']") as HTMLElement;
+    card.focus();
+    await act(async () => {
+      card.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }));
+      await Promise.resolve();
+    });
+    expect(api.resolveApproval).toHaveBeenCalledWith(
+      "s1",
+      "c-key",
+      "approved",
+      undefined,
       undefined,
     );
   });
@@ -398,5 +444,136 @@ describe("ToolActivity slack_post draft", () => {
     const activity = host.querySelector("[data-testid='tool-activity']") as HTMLDetailsElement;
     expect(activity.querySelector(".tool-activity-label")?.textContent).toBe("Read a.ts, b.ts");
     expect(activity.querySelector(".tool-activity-status")?.textContent).toBe("failed");
+  });
+
+  it("keeps an opened group open when another call joins it", async () => {
+    const read = (id: string, path: string): ToolCall => ({
+      id,
+      name: "file_read",
+      arguments: { path },
+      result: "ok",
+      startedAt: "2020-01-01T00:00:00.000Z",
+      finishedAt: "2020-01-01T00:00:00.000Z",
+    });
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    const first = [read("r1", "/workspace/a.ts"), read("r2", "/workspace/b.ts")];
+    await act(async () => {
+      root!.render(<ToolActivity sessionId="s1" calls={first} tools={[]} />);
+    });
+    const activity = host.querySelector("[data-testid='tool-activity']") as HTMLDetailsElement;
+    activity.open = true;
+    await act(async () => {
+      root!.render(
+        <ToolActivity
+          sessionId="s1"
+          calls={[...first, read("r3", "/workspace/c.ts")]}
+          tools={[]}
+        />,
+      );
+    });
+    expect(host.querySelector("[data-testid='tool-activity']")).toBe(activity);
+    expect(activity.open).toBe(true);
+    expect(host.querySelectorAll(".tool-chip").length).toBe(3);
+  });
+
+  it("shows live elapsed time for a running call and the duration once done", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2020-01-01T00:00:05.000Z"));
+    try {
+      const running: ToolCall = {
+        id: "x1",
+        name: "exec",
+        arguments: { command: "npm test" },
+        startedAt: "2020-01-01T00:00:00.000Z",
+      };
+      host = document.createElement("div");
+      document.body.appendChild(host);
+      root = createRoot(host);
+      await act(async () => {
+        root!.render(<ToolActivity sessionId="s1" calls={[running]} tools={[]} />);
+      });
+      const time = () => host!.querySelector("[data-testid='tool-chip-time']")?.textContent;
+      expect(time()).toBe(" · 5s");
+      await act(async () => {
+        vi.advanceTimersByTime(2000);
+      });
+      expect(time()).toBe(" · 7s");
+      await act(async () => {
+        root!.render(
+          <ToolActivity
+            sessionId="s1"
+            calls={[{ ...running, result: "ok", finishedAt: "2020-01-01T00:01:04.000Z" }]}
+            tools={[]}
+          />,
+        );
+      });
+      expect(time()).toBe(" · 1m 4s");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("mounts output only when a chip is open and caps very long output", async () => {
+    const long = "x".repeat(25_000);
+    const calls: ToolCall[] = [
+      {
+        id: "big",
+        name: "exec",
+        arguments: { command: "cat big.log" },
+        result: long,
+        startedAt: "2020-01-01T00:00:00.000Z",
+        finishedAt: "2020-01-01T00:00:00.000Z",
+      },
+    ];
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => {
+      root!.render(<ToolActivity sessionId="s1" calls={calls} tools={[]} />);
+    });
+    expect(host.querySelector(".tool-chip pre")).toBeNull();
+    await act(async () => {
+      (host!.querySelector(".tool-chip summary") as HTMLElement).click();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(host.querySelector(".tool-chip pre")?.textContent?.length).toBe(20_000);
+    const showAll = [...host.querySelectorAll(".tool-chip button")].find((btn) =>
+      btn.textContent?.startsWith("Show all"),
+    ) as HTMLButtonElement;
+    expect(showAll.textContent).toMatch(/5\D?000 more/);
+    await act(async () => {
+      showAll.click();
+    });
+    expect(host.querySelector(".tool-chip pre")?.textContent?.length).toBe(25_000);
+  });
+});
+
+describe("ToolActivity images", () => {
+  it("shows images a tool returned under its chip, even while the group is closed", async () => {
+    const call: ToolCall = {
+      id: "toolu_1",
+      name: "file_read",
+      arguments: { path: "/tmp/siq-shots/db.png" },
+      result: '[{"type":"image","source":{"data":"[image/png 182 KB, shown in chat]"}}]',
+      images: [{ name: "tool-toolu_1-0.png", mime: "image/png" }],
+      startedAt: "2020-01-01T00:00:00.000Z",
+      finishedAt: "2020-01-01T00:00:01.000Z",
+    };
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    await act(async () => {
+      root.render(<ToolActivity sessionId="s1" calls={[call]} tools={[]} />);
+    });
+    const img = host.querySelector("[data-testid='tool-images'] img") as HTMLImageElement;
+    expect(img?.getAttribute("src")).toBe("/api/sessions/s1/screenshots/tool-toolu_1-0.png");
+    await act(async () => {
+      img.closest("button")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(host.querySelector("[data-testid='media-lightbox']")).not.toBeNull();
+    act(() => root.unmount());
+    host.remove();
   });
 });

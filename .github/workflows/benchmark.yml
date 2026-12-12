@@ -2,7 +2,9 @@ name: benchmark
 
 # Weekly model benchmark: the built-in suite (toy JS cases plus the TS / Python / Go bug-fix
 # fixtures) as real Host agent turns against one model. Fails when the pass rate drops more
-# than the allowed amount below apps/server/bench/benchmark-baseline.json.
+# than the allowed amount below apps/server/bench/benchmark-baseline.json. Then the Slack reviewer
+# eval reviews the fixture PRs in apps/server/src/evals/reviewerEvalCases.ts on the same model and
+# fails when recall or precision drops below apps/server/bench/reviewer-eval-baseline.json.
 #
 # Configure in Settings → Secrets and variables → Actions:
 #   secret   LOCUS_BENCH_API_KEY    provider API key (the job skips with a notice when unset)
@@ -83,10 +85,21 @@ jobs:
           --out benchmark-run.json
           --baseline apps/server/bench/benchmark-baseline.json
           --timeout-min 10
+      # Runs even when the agent suite regressed, so both numbers land in every report.
+      - if: always() && steps.creds.outputs.enabled == 'true'
+        name: Run the Slack reviewer eval
+        run: >-
+          npx tsx apps/server/bench/reviewerEvalCi.ts
+          --provider "$LOCUS_BENCH_PROVIDER"
+          --model "$LOCUS_BENCH_MODEL"
+          --out reviewer-eval-run.json
+          --baseline apps/server/bench/reviewer-eval-baseline.json
       - if: always() && steps.creds.outputs.enabled == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: benchmark-run
-          path: benchmark-run.json
+          path: |
+            benchmark-run.json
+            reviewer-eval-run.json
           if-no-files-found: warn
           retention-days: 90

@@ -552,7 +552,7 @@ function ProposeNotesButton(props: {
       disabledReason={
         supported
           ? undefined
-          : `Not supported on this forge (${account?.kind ?? "no Git account"}). GitHub, GitLab, Bitbucket, Gitea and Forgejo only.`
+          : `Not supported on this forge (${account?.kind ?? "no Git account"}). GitHub, GitLab, Bitbucket, Gitea, Forgejo and Azure DevOps only.`
       }
       data-testid={`slack-reviewer-notes-propose-${props.repo}`}
       onClick={props.onPropose}

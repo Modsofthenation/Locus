@@ -1,10 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
+  DEFAULT_MAX_PARALLEL_SUBAGENTS,
+  MAX_PARALLEL_SUBAGENTS_LIMIT,
+  parallelSubagentLimit,
   parseSubagentKind,
   requestedDefaultSubagent,
   resolveSubagentKind,
   sessionDefaultSubagent,
+  spawnAgentRunsInParallel,
   subagentKindFromPrompt,
+  subagentKindIsReadOnly,
   subagentSystemPrompt,
 } from "./subagentKind.js";
 import { turnUserPrompt } from "./compare.js";
@@ -69,5 +74,38 @@ describe("subagent kind", () => {
     expect(subagentSystemPrompt("explore")).toContain("bounded research or exploration");
     expect(subagentSystemPrompt("implement")).toContain("apply_patch");
     expect(subagentSystemPrompt("implement")).toContain("Do not git_push");
+  });
+
+  it("treats explore and review helpers as read-only", () => {
+    expect(subagentKindIsReadOnly("explore")).toBe(true);
+    expect(subagentKindIsReadOnly("review")).toBe(true);
+    expect(subagentKindIsReadOnly("implement")).toBe(false);
+  });
+
+  it("clamps the parallel helper limit", () => {
+    expect(parallelSubagentLimit()).toBe(DEFAULT_MAX_PARALLEL_SUBAGENTS);
+    expect(parallelSubagentLimit(Number.NaN)).toBe(DEFAULT_MAX_PARALLEL_SUBAGENTS);
+    expect(parallelSubagentLimit(0)).toBe(1);
+    expect(parallelSubagentLimit(2.6)).toBe(3);
+    expect(parallelSubagentLimit(99)).toBe(MAX_PARALLEL_SUBAGENTS_LIMIT);
+  });
+
+  it("lets only read-only spawn_agent calls join a concurrent batch", () => {
+    const call = (args: Record<string, unknown>) => ({ name: "spawn_agent", arguments: args });
+    expect(spawnAgentRunsInParallel(call({ task: "find x" }), {})).toBe(true);
+    expect(spawnAgentRunsInParallel(call({ task: "x", kind: "review" }), {})).toBe(true);
+    expect(spawnAgentRunsInParallel(call({ task: "x", kind: "implement" }), {})).toBe(false);
+    expect(spawnAgentRunsInParallel(call({ task: "x" }), { sessionDefault: "implement" })).toBe(
+      false,
+    );
+    expect(
+      spawnAgentRunsInParallel(call({ task: "x" }), { prompt: "use the implement subagent" }),
+    ).toBe(false);
+    expect(
+      spawnAgentRunsInParallel(call({ task: "x", kind: "explore" }), {
+        sessionDefault: "implement",
+      }),
+    ).toBe(true);
+    expect(spawnAgentRunsInParallel({ name: "file_write", arguments: {} }, {})).toBe(false);
   });
 });

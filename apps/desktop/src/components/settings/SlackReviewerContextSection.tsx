@@ -6,6 +6,10 @@ import { SlackReviewerProductionFields } from "./SlackReviewerProductionFields";
 import { SlackReviewerFlagFields } from "./SlackReviewerFlagFields";
 import { SlackReviewerCrossRepoFields } from "./SlackReviewerCrossRepoFields";
 import { SlackReviewerOverlapFields } from "./SlackReviewerOverlapFields";
+import { SlackReviewerCiFailuresFields } from "./SlackReviewerCiFailuresFields";
+import { SlackReviewerLicenseFields } from "./SlackReviewerLicenseFields";
+import { SlackReviewerDocsDriftFields } from "./SlackReviewerDocsDriftFields";
+import { SlackReviewerCoverageFields } from "./SlackReviewerCoverageFields";
 
 type Patch = Partial<SlackReviewer> | ((row: SlackReviewer) => SlackReviewer);
 
@@ -62,6 +66,8 @@ export function SlackReviewerContextSection(props: {
       <SlackReviewerFlagFields reviewer={reviewer} onPatch={onPatch} />
       <SlackReviewerCrossRepoFields reviewer={reviewer} onPatch={onPatch} />
       <SlackReviewerOverlapFields reviewer={reviewer} onPatch={onPatch} />
+      <SlackReviewerDocsDriftFields reviewer={reviewer} onPatch={onPatch} />
+      <SlackReviewerCoverageFields reviewer={reviewer} onPatch={onPatch} />
       <SettingsToggleRow
         label="Learn from what reviewers catch that the review missed"
         hint="Human inline comments on a reviewed PR that no finding matched are remembered per repo and sent with later reviews of the same files. They show under the repo's notes and can be proposed as REVIEW.md rules."
@@ -84,6 +90,9 @@ export function SlackReviewerContextSection(props: {
           testId={`slack-reviewer-ci-logs-${reviewer.id}`}
           onChange={(ciLogs) => onPatch({ ciLogs })}
         />
+      ) : null}
+      {reviewer.ciContext ? (
+        <SlackReviewerCiFailuresFields reviewer={reviewer} onPatch={onPatch} />
       ) : null}
       <SettingsToggleRow
         label="Read the comments already on the PR"
@@ -123,6 +132,9 @@ export function SlackReviewerContextSection(props: {
           testId={`slack-reviewer-deps-osv-${reviewer.id}`}
           onChange={(dependencyAdvisories) => onPatch({ dependencyAdvisories })}
         />
+      ) : null}
+      {reviewer.dependencyCheck ? (
+        <SlackReviewerLicenseFields reviewer={reviewer} onPatch={onPatch} />
       ) : null}
       <SettingsToggleRow
         label="Suggest fixes"

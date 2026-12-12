@@ -217,7 +217,8 @@ const SCHEMA_KEYWORDS = new Set([
   "content",
 ]);
 
-function genericName(kind: SlackReviewContractKind, name: string): boolean {
+/** A name too generic or short to search for (also used by `docsDrift`). */
+export function slackReviewGenericName(kind: SlackReviewContractKind, name: string): boolean {
   if (kind === "route") return GENERIC_ROUTES.has(name.replace(/\/+$/, "") || "/");
   const lower = name.toLowerCase();
   if (GENERIC_NAMES.has(lower)) return true;
@@ -270,8 +271,8 @@ function langOf(path: string): Lang {
   return "other";
 }
 
-/** Code that ships: not tests, fixtures, generated or vendored files. */
-function contractFile(path: string): boolean {
+/** Code that ships: not tests, fixtures, generated or vendored files (also used by `docsDrift`). */
+export function slackReviewContractFile(path: string): boolean {
   const lower = path.toLowerCase();
   if (DEFAULT_REVIEW_IGNORE_GLOBS.some((glob) => reviewPathMatchesGlob(path, glob))) return false;
   if (/(^|\/)(?:node_modules|vendor|dist|build|target|__generated__|generated)\//.test(lower))
@@ -585,7 +586,7 @@ function hunkSides(patch: string): Array<{ old: SideLine[]; new: SideLine[] }> {
 }
 
 function fileSides(file: PullFile): FileSides | undefined {
-  if (!file.patch || !contractFile(file.path)) return undefined;
+  if (!file.patch || !slackReviewContractFile(file.path)) return undefined;
   const lang = langOf(file.path);
   const sides = hunkSides(file.patch);
   return {
@@ -683,7 +684,7 @@ export function slackReviewContracts(
     const fresh = side.added.filter(
       (decl) =>
         !removedNames.has(declKey(decl)) &&
-        !genericName(decl.kind, decl.name) &&
+        !slackReviewGenericName(decl.kind, decl.name) &&
         SAFE_NAME.test(decl.name),
     );
     const gone: Decl[] = [];
@@ -692,7 +693,7 @@ export function slackReviewContracts(
       const key = declKey(old);
       if (seen.has(key)) continue;
       seen.add(key);
-      if (!SAFE_NAME.test(old.name) || genericName(old.kind, old.name)) continue;
+      if (!SAFE_NAME.test(old.name) || slackReviewGenericName(old.kind, old.name)) continue;
       const kept = addedByKey.get(key);
       if (kept) {
         // Same kind of declaration with a new signature. A function kept as an alias (`export

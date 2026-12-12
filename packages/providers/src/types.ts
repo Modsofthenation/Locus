@@ -29,6 +29,8 @@ export interface CompleteRequest {
   stream?: boolean;
   /** OpenAI-compatible tool_choice. Default auto. */
   toolChoice?: "auto" | "required";
+  /** Called before fetchProvider waits to retry the HTTP request (rate limit, 5xx, network). */
+  onFetchRetry?: (info: FetchRetryInfo) => void;
 }
 
 export type ChatEvent =
@@ -131,6 +133,10 @@ function asFiniteNumber(value: unknown): number | undefined {
 export type FetchFn = typeof fetch;
 
 export class ProviderError extends Error {
+  /** Server-requested wait (retry-after) before the next attempt. */
+  retryAfterMs?: number;
+  /** HTTP attempts fetchProvider already made; runChatTurn does not stack its own retries on top. */
+  fetchAttempts?: number;
   constructor(
     message: string,
     readonly status?: number,
@@ -139,6 +145,25 @@ export class ProviderError extends Error {
     super(message);
     this.name = "ProviderError";
   }
+}
+
+/** Set on a tool call's arguments when the reply hit the output limit before they were complete. */
+export const TRUNCATED_TOOL_ARGS_KEY = "_truncated";
+
+export function truncatedToolCallNote(name: string, maxTokens?: number): string {
+  const limit = maxTokens ? ` (${maxTokens} tokens)` : "";
+  return (
+    `${name} was not run: the reply hit the model's output limit${limit} before its arguments were complete. ` +
+    "Send smaller pieces: write a short file first, then extend it with apply_patch or further calls."
+  );
+}
+
+export interface FetchRetryInfo {
+  /** 1-based number of the attempt that failed. */
+  attempt: number;
+  delayMs: number;
+  status?: number;
+  error: unknown;
 }
 
 /** OpenCode / Ox Alpha often closes an empty SSE stream with finish_reason "unknown". */
@@ -160,6 +185,22 @@ export function parseToolArgs(raw: string): Record<string, unknown> {
   } catch {
     return { _raw: raw };
   }
+}
+
+/**
+ * Arguments for a tool call at the end of a reply. When the reply stopped on the output limit and
+ * the JSON is incomplete (and not a recoverable canvas write), the call is marked so the gate
+ * refuses it with a note instead of running it on `_raw` or cut-off arguments.
+ */
+export function finalToolArguments(
+  name: string,
+  raw: string,
+  hitOutputLimit: boolean,
+  maxTokens?: number,
+): Record<string, unknown> {
+  const args = assembleToolArguments(name, raw);
+  if (!hitOutputLimit || !("_raw" in args)) return args;
+  return { [TRUNCATED_TOOL_ARGS_KEY]: truncatedToolCallNote(name, maxTokens) };
 }
 
 /** Prefer parsed JSON; recover truncated file_write path/content instead of `_raw`. */

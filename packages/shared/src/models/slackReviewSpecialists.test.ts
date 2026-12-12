@@ -12,6 +12,9 @@ import {
   parseSlackSpecialistWhen,
   slackSameFinding,
   slackSpecialistGate,
+  slackSpecialistRelevantPaths,
+  DEFAULT_SLACK_SPECIALIST_PASSES,
+  SLACK_SPECIALIST_FOCUS,
   SLACK_SPECIALIST_PASSES,
 } from "./slackReviewSpecialists.js";
 import { applySlackBenchmarkOverride } from "./slackReviewBenchmark.js";
@@ -34,7 +37,15 @@ describe("specialist passes", () => {
   it("is off by default and parses its settings with bounds", () => {
     const reviewer = parseSlackReviewer({ id: "r", channelId: "C1" })!;
     expect(reviewer.specialistPasses).toBe(false);
-    expect(reviewer.specialistPassesList).toEqual([...SLACK_SPECIALIST_PASSES]);
+    // The original four; iac, privacy and performance are opt-in.
+    expect(reviewer.specialistPassesList).toEqual([
+      "security",
+      "concurrency",
+      "contracts",
+      "tests",
+    ]);
+    expect([...DEFAULT_SLACK_SPECIALIST_PASSES]).toEqual(reviewer.specialistPassesList);
+    expect(parseSlackSpecialistPasses(undefined)).toEqual([...DEFAULT_SLACK_SPECIALIST_PASSES]);
     expect(reviewer.specialistWhen).toEqual({ minDiffLines: 200 });
 
     expect(parseSlackSpecialistPasses(["Security", "tests", "tests", "style", 3])).toEqual([
@@ -105,6 +116,122 @@ describe("specialist passes", () => {
         big,
       ),
     ).toMatchObject({ run: false, reason: "no passes chosen" });
+  });
+
+  it("parses the opt-in passes and their relevance settings", () => {
+    expect(SLACK_SPECIALIST_PASSES).toEqual(
+      expect.arrayContaining(["iac", "privacy", "performance"]),
+    );
+    expect(parseSlackSpecialistPasses(["IaC", "privacy", "Performance", "perf"])).toEqual([
+      "iac",
+      "privacy",
+      "performance",
+    ]);
+    expect(
+      parseSlackReviewer({ id: "r", channelId: "C1", specialistPassesList: ["iac"] })!,
+    ).toMatchObject({ specialistPassesList: ["iac"] });
+    expect(
+      parseSlackSpecialistWhen({
+        relevantOnly: false,
+        passPaths: { IAC: ["deploy/**", 3, " "], privacy: [], style: ["x/**"], tests: "x" },
+      }),
+    ).toEqual({ relevantOnly: false, passPaths: { iac: ["deploy/**"], privacy: [] } });
+    // relevantOnly true is the default and isn't stored.
+    expect(parseSlackSpecialistWhen({ relevantOnly: true })).toEqual({});
+    expect(slackSpecialistRelevantPaths("iac", undefined)).toContain("**/*.tf");
+    expect(slackSpecialistRelevantPaths("privacy", undefined)).toBeUndefined();
+    expect(slackSpecialistRelevantPaths("performance", undefined)).toBeUndefined();
+    expect(slackSpecialistRelevantPaths("iac", { passPaths: { iac: [] } })).toBeUndefined();
+    expect(slackSpecialistRelevantPaths("privacy", { passPaths: { privacy: ["src/**"] } })).toEqual(
+      ["src/**"],
+    );
+    const run = applySlackBenchmarkOverride(parseSlackReviewer({ id: "r", channelId: "C1" })!, {
+      specialistPasses: true,
+      specialistPassesList: ["iac", "privacy"],
+      specialistWhen: { relevantOnly: false },
+    });
+    expect(run).toMatchObject({
+      specialistPassesList: ["iac", "privacy"],
+      specialistWhen: { relevantOnly: false },
+    });
+  });
+
+  it("runs iac only when an infra file changed", () => {
+    const on = {
+      specialistPasses: true,
+      specialistPassesList: ["security", "iac", "privacy", "performance"] as const,
+      specialistWhen: {},
+    };
+    const reviewer = { ...on, specialistPassesList: [...on.specialistPassesList] };
+    const code = [{ path: "src/a.ts", patch: patch(3) }];
+    expect(slackSpecialistGate(reviewer, code)).toMatchObject({
+      run: true,
+      passes: ["security", "privacy", "performance"],
+      irrelevant: ["iac"],
+    });
+    for (const path of [
+      "infra/main.tf",
+      "envs/prod.tfvars",
+      "deploy/k8s/api.yaml",
+      "charts/api/Chart.yaml",
+      "charts/api/templates/deployment.yaml",
+      "Dockerfile",
+      "services/api/Dockerfile.prod",
+      ".github/workflows/ci.yml",
+      "cdk/lib/stack.ts",
+      "infra/cdk-app/bin/app.ts",
+    ]) {
+      expect(slackSpecialistGate(reviewer, [...code, { path, patch: patch(1) }]).passes).toContain(
+        "iac",
+      );
+    }
+    // Only iac chosen and nothing relevant: no passes, and the trace says why.
+    expect(slackSpecialistGate({ ...reviewer, specialistPassesList: ["iac"] }, code)).toMatchObject(
+      { run: false, passes: [], reason: "no changed file is relevant to iac" },
+    );
+    // relevantOnly false runs it anyway; passPaths replaces its globs.
+    expect(
+      slackSpecialistGate({ ...reviewer, specialistWhen: { relevantOnly: false } }, code).passes,
+    ).toContain("iac");
+    expect(
+      slackSpecialistGate({ ...reviewer, specialistWhen: { passPaths: { iac: ["src/**"] } } }, code)
+        .passes,
+    ).toContain("iac");
+    expect(
+      slackSpecialistGate(
+        { ...reviewer, specialistWhen: { passPaths: { privacy: ["db/**"] } } },
+        code,
+      ),
+    ).toMatchObject({ passes: ["security", "performance"], irrelevant: ["iac", "privacy"] });
+    // An ignored file doesn't make it relevant.
+    expect(
+      slackSpecialistGate({ ...reviewer, ignorePaths: ["infra/**"] }, [
+        ...code,
+        { path: "infra/main.tf", patch: patch(1) },
+      ]).irrelevant,
+    ).toEqual(["iac"]);
+    // The original four have no relevance globs, so they behave as before.
+    expect(
+      slackSpecialistGate(
+        { specialistPasses: true, specialistPassesList: [...DEFAULT_SLACK_SPECIALIST_PASSES] },
+        [{ path: "src/a.ts", patch: patch(300) }],
+      ),
+    ).toEqual({ run: true, passes: [...DEFAULT_SLACK_SPECIALIST_PASSES], diffLines: 300 });
+  });
+
+  it("gives each new pass its focus", () => {
+    expect(buildSlackSpecialistAddendum("iac")).toContain("force_destroy");
+    expect(SLACK_SPECIALIST_FOCUS.iac).toContain("0.0.0.0/0");
+    expect(SLACK_SPECIALIST_FOCUS.iac).toContain("unpinned images and actions");
+    expect(buildSlackSpecialistAddendum("privacy")).toContain("analytics or telemetry events");
+    expect(SLACK_SPECIALIST_FOCUS.privacy).toContain("third parties");
+    expect(buildSlackSpecialistAddendum("performance")).toContain("N+1 queries");
+    expect(SLACK_SPECIALIST_FOCUS.performance).toContain("cache invalidation");
+    for (const pass of SLACK_SPECIALIST_PASSES) {
+      expect(buildSlackSpecialistAddendum(pass)).toContain(
+        `you look only at ${SLACK_SPECIALIST_FOCUS[pass]}`,
+      );
+    }
   });
 
   it("names the focus in the user message addendum", () => {

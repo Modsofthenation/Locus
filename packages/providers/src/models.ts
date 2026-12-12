@@ -31,7 +31,7 @@ export async function listProviderModels(
     return listCodexCliModels(provider);
   }
   if (isKiroCliProvider(provider)) {
-    return listKiroCliModels(provider);
+    return listKiroCliModels(provider, spawnFn);
   }
   if (isGenericCliProvider(provider)) {
     return listGenericCliModels(provider);
@@ -164,7 +164,7 @@ export async function testProvider(
     if (!health.ok) throw new ProviderError(health.message ?? "Kiro CLI health check failed");
     return {
       ok: true,
-      models: (await listKiroCliModels(provider)).length,
+      models: (await listKiroCliModels(provider, spawnFn)).length,
       ...(health.version ? { version: health.version } : {}),
       authMode: health.authMode,
       command: health.command,

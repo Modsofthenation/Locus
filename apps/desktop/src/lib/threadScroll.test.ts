@@ -3,6 +3,10 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import {
+  followAfterScroll,
+  isScrollUpKey,
+  jumpToLatestLabel,
+  observeScrollUpIntent,
   isStuckToBottom,
   observePinThreadToLatest,
   pinThreadToLatest,
@@ -110,5 +114,70 @@ describe("pinThreadToLatest", () => {
     expect(top).toBe(2600);
     stop();
     vi.unstubAllGlobals();
+  });
+});
+
+describe("followAfterScroll", () => {
+  const at = (scrollTop: number, scrollHeight = 1000) => ({
+    scrollTop,
+    scrollHeight,
+    clientHeight: 100,
+  });
+
+  it("stops following on a small upward scroll the content did not cause", () => {
+    expect(followAfterScroll(true, at(900), at(880))).toBe(false);
+  });
+
+  it("keeps following when the content grew or shrank under the reader", () => {
+    expect(followAfterScroll(true, at(900), at(900, 1050))).toBe(true);
+    expect(followAfterScroll(true, at(900), at(850, 950))).toBe(true);
+  });
+
+  it("stops following after a jump far from the bottom", () => {
+    expect(followAfterScroll(true, null, at(0))).toBe(false);
+  });
+
+  it("resumes only at the bottom once unpinned", () => {
+    expect(followAfterScroll(false, at(800), at(850))).toBe(false);
+    expect(followAfterScroll(false, at(850), at(895))).toBe(true);
+  });
+});
+
+describe("isScrollUpKey", () => {
+  it("matches keys that scroll up", () => {
+    expect(isScrollUpKey({ key: "PageUp", shiftKey: false })).toBe(true);
+    expect(isScrollUpKey({ key: "Home", shiftKey: false })).toBe(true);
+    expect(isScrollUpKey({ key: "ArrowUp", shiftKey: false })).toBe(true);
+    expect(isScrollUpKey({ key: " ", shiftKey: true })).toBe(true);
+    expect(isScrollUpKey({ key: "ArrowDown", shiftKey: false })).toBe(false);
+    expect(isScrollUpKey({ key: " ", shiftKey: false })).toBe(false);
+  });
+});
+
+describe("jumpToLatestLabel", () => {
+  it("adds the new-row count", () => {
+    expect(jumpToLatestLabel(0)).toBe("Jump to latest");
+    expect(jumpToLatestLabel(3)).toBe("Jump to latest · 3 new");
+  });
+});
+
+describe("observeScrollUpIntent", () => {
+  it("reports upward wheel and keys, not downward or typing", () => {
+    const el = document.createElement("div");
+    const input = document.createElement("textarea");
+    el.appendChild(input);
+    const onUp = vi.fn();
+    const stop = observeScrollUpIntent(el, onUp);
+    el.dispatchEvent(new WheelEvent("wheel", { deltaY: 40 }));
+    expect(onUp).not.toHaveBeenCalled();
+    el.dispatchEvent(new WheelEvent("wheel", { deltaY: -40 }));
+    expect(onUp).toHaveBeenCalledTimes(1);
+    el.dispatchEvent(new KeyboardEvent("keydown", { key: "PageUp", bubbles: true }));
+    expect(onUp).toHaveBeenCalledTimes(2);
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
+    expect(onUp).toHaveBeenCalledTimes(2);
+    stop();
+    el.dispatchEvent(new WheelEvent("wheel", { deltaY: -40 }));
+    expect(onUp).toHaveBeenCalledTimes(2);
   });
 });

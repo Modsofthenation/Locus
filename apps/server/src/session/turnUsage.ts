@@ -128,6 +128,11 @@ export async function recordPromptContext(
     rulesChars: number;
     skillsChars: number;
     conversationChars: number;
+    /**
+     * Tool descriptions travel as native schemas, not in the system text. Count them as part of
+     * the prompt so the meter's tools row and total stay right.
+     */
+    nativeToolSchemas?: boolean;
   },
 ): Promise<NonNullable<AgentSession["context"]>> {
   const mcpTools = opts.tools.filter((tool) => isMcpToolName(tool.name));
@@ -135,8 +140,9 @@ export async function recordPromptContext(
   const otherTools = opts.tools.filter(
     (tool) => !isMcpToolName(tool.name) && !isSpawnAgentToolName(tool.name),
   );
+  const schemaChars = opts.nativeToolSchemas ? toolCatalogChars(otherTools) : 0;
   const parts = collectPromptContextParts({
-    systemChars: assembled.system.length,
+    systemChars: assembled.system.length + schemaChars,
     toolsChars: toolCatalogChars(otherTools),
     rulesChars: opts.rulesChars,
     skillsChars: opts.skillsChars,
@@ -147,6 +153,7 @@ export async function recordPromptContext(
   });
   const chars =
     assembled.system.length +
+    schemaChars +
     assembled.cacheBlocks.reduce((n, block) => n + block.length, 0) +
     (assembled.volatilePrefix?.length ?? 0) +
     assembled.messages.reduce((n, message) => n + messageChars(message), 0);
@@ -278,10 +285,41 @@ export function noteThinking(svc: SessionInternals, sessionId: string, text: str
 }
 
 export function clearThinking(svc: SessionInternals, sessionId: string): void {
+  if (turnStatusShown.delete(sessionId)) {
+    svc.hub.broadcast({ type: "chat.status", sessionId, status: "" });
+  }
   const had = svc.thinkingBuf.has(sessionId) || svc.thinkingTimers.has(sessionId);
   svc.thinkingBuf.delete(sessionId);
   const timer = svc.thinkingTimers.get(sessionId);
   if (timer) clearTimeout(timer);
   svc.thinkingTimers.delete(sessionId);
   if (had) svc.hub.broadcast({ type: "chat.thinking", sessionId, snippet: "" });
+}
+
+const turnStatusShown = new Set<string>();
+
+/**
+ * Show a short turn status (a provider retry, a rate-limit wait) in the chat's working indicator.
+ * It stays until the next stream output clears the thinking snippet, or the turn ends.
+ */
+export function showTurnStatus(svc: SessionInternals, sessionId: string, status: string): void {
+  turnStatusShown.add(sessionId);
+  svc.hub.broadcast({ type: "chat.status", sessionId, status });
+}
+
+/** Operator-facing line for a provider retry, e.g. "Rate limited by the provider. Retrying in 20s (attempt 2)." */
+export function providerRetryNote(info: {
+  attempt: number;
+  delayMs: number;
+  reason: "idle" | "transient" | "rate_limit";
+}): string {
+  const secs = Math.max(1, Math.round(info.delayMs / 1000));
+  const wait = info.delayMs > 0 ? ` Retrying in ${secs}s` : " Retrying now";
+  const what =
+    info.reason === "rate_limit"
+      ? "Rate limited or overloaded at the provider."
+      : info.reason === "idle"
+        ? "The provider went quiet."
+        : "The provider request failed.";
+  return `${what}${wait} (attempt ${info.attempt + 1}).`;
 }

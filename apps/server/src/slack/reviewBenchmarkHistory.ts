@@ -2,7 +2,9 @@
  * Where a benchmark case's history comes from, per forge. A forge takes part by implementing
  * `ForgeAdapter.reviewHistory` (inline review comments with the commit each was made on, and the
  * PR's commits oldest first with their parents) and `compareCommits`: GitHub
- * (`githubReviewHistory`) and GitLab (`gitlabReviewHistory`, MR discussions and commits) today.
+ * (`githubReviewHistory`), GitLab (`gitlabReviewHistory`), Bitbucket Cloud
+ * (`bitbucketReviewHistory`), Gitea / Forgejo (`giteaReviewHistory`) and Azure DevOps
+ * (`azureReviewHistory`).
  * Everything after that read (picking the reviewed head, later fixes, expected findings) is
  * forge-neutral, in `reviewBenchmark.ts` and `@locus/shared`.
  */

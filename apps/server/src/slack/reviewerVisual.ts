@@ -25,6 +25,8 @@ import {
   type GitForgeAccount,
   type LocusConfig,
   type ParsedPullUrl,
+  type SlackA11yPageScan,
+  type SlackReviewA11yRecord,
   type SlackReviewComment,
   type SlackReviewer,
   type SlackReviewVisualCheck,
@@ -37,6 +39,7 @@ import {
 import { PNG } from "pngjs";
 import { apiRoot, githubAuthHeaders, gitlabAuthHeaders, gitlabProject } from "../git/forgeHttp.js";
 import type { SlackReviewTraceRecorder } from "./reviewTrace.js";
+import { accessibilityFindings, axePageScanner, type A11yPage } from "./reviewerAccessibility.js";
 import type { SlackReviewerComplete, SlackReviewerDeps } from "./reviewerDeps.js";
 import { addUsage, errorText } from "./reviewerHelpers.js";
 
@@ -52,7 +55,8 @@ const GAP = 8;
 
 /** A browser that screenshots one URL at one viewport width. Tests swap it. */
 export interface VisualBrowser {
-  shoot(url: string, width: number): Promise<Buffer>;
+  /** `onPage` runs on the loaded page after the screenshot (the accessibility scan); it never throws. */
+  shoot(url: string, width: number, onPage?: (page: A11yPage) => Promise<void>): Promise<Buffer>;
   close(): Promise<void>;
 }
 export type VisualBrowserLauncher = () => Promise<VisualBrowser>;
@@ -75,7 +79,7 @@ export const launchVisualBrowser: VisualBrowserLauncher = async () => {
     timeout: 15_000,
   });
   return {
-    async shoot(url, width) {
+    async shoot(url, width, onPage) {
       const context = await browser.newContext({
         viewport: { width, height: visualViewportHeight(width) },
         deviceScaleFactor: 1,
@@ -100,7 +104,13 @@ export const launchVisualBrowser: VisualBrowserLauncher = async () => {
         if (response && !response.ok()) throw new Error(`HTTP ${response.status()}`);
         // Let client-side rendering settle, but never wait long on a chatty page.
         await page.waitForLoadState("networkidle", { timeout: 3_000 }).catch(() => undefined);
-        return await page.screenshot({ animations: "disabled", caret: "hide", timeout: 8_000 });
+        const png = await page.screenshot({
+          animations: "disabled",
+          caret: "hide",
+          timeout: 8_000,
+        });
+        if (onPage) await onPage(page);
+        return png;
       } finally {
         await context.close().catch(() => undefined);
       }
@@ -216,6 +226,10 @@ export async function findVisualPreviewUrl(input: {
 export interface VisualCapture {
   record: SlackReviewVisualRecord;
   images: Array<{ png: Buffer; meta: SlackVisualInspectImage }>;
+  /** `accessibility`: axe's results on every page loaded. */
+  scans?: SlackA11yPageScan[];
+  /** `accessibility`: the findings and what the scan did. */
+  a11y?: { comments: SlackReviewComment[]; record: SlackReviewA11yRecord };
 }
 
 /** Screenshot every route at every width on the preview, and on the base when it is set. */
@@ -225,6 +239,8 @@ export async function captureVisualShots(input: {
   routes: ReturnType<typeof slackVisualRoutes>;
   widths: number[];
   launch: VisualBrowserLauncher;
+  /** `accessibility`: scan each loaded page (preview and base). */
+  scanPage?: (page: A11yPage) => Promise<Pick<SlackA11yPageScan, "violations" | "error">>;
   now?: () => number;
   budgetMs?: number;
 }): Promise<VisualCapture> {
@@ -238,6 +254,14 @@ export async function captureVisualShots(input: {
     findings: 0,
   };
   const images: VisualCapture["images"] = [];
+  const scans: SlackA11yPageScan[] = [];
+  const scanner = input.scanPage;
+  const onPage = (route: string, width: number, side: SlackA11yPageScan["side"]) =>
+    scanner
+      ? async (page: A11yPage) => {
+          scans.push({ route, width, side, ...(await scanner(page)) });
+        }
+      : undefined;
   let browser: VisualBrowser;
   try {
     browser = await input.launch();
@@ -268,7 +292,7 @@ export async function captureVisualShots(input: {
         }
         let afterPng: Buffer;
         try {
-          afterPng = await browser.shoot(after, width);
+          afterPng = await browser.shoot(after, width, onPage(route.path, width, "preview"));
           shot.preview = true;
         } catch (err) {
           shot.error = errorText(err).slice(0, 120);
@@ -277,7 +301,9 @@ export async function captureVisualShots(input: {
         let beforePng: Buffer | undefined;
         const before = input.baseUrl ? slackVisualRouteUrl(input.baseUrl, route.path) : undefined;
         if (before && now() < deadline) {
-          beforePng = await browser.shoot(before, width).catch(() => undefined);
+          beforePng = await browser
+            .shoot(before, width, onPage(route.path, width, "base"))
+            .catch(() => undefined);
           shot.base = Boolean(beforePng);
         }
         if (images.length >= VISUAL_MAX_IMAGES) continue;
@@ -299,7 +325,7 @@ export async function captureVisualShots(input: {
   if (!images.length && !record.skipped) {
     record.skipped = `no screenshot (${record.shots.find((row) => row.error)?.error ?? "nothing to open"})`;
   }
-  return { record, images };
+  return { record, images, ...(scanner ? { scans } : {}) };
 }
 
 /** What `startVisualCheck` needs of the review. */
@@ -351,7 +377,16 @@ export async function startVisualCheck(
     routes,
     widths: check.widths,
     launch: deps.visualBrowser ?? launchVisualBrowser,
+    ...(check.accessibility.enabled ? { scanPage: axePageScanner(check.accessibility) } : {}),
   });
+  if (check.accessibility.enabled) {
+    capture.a11y = accessibilityFindings({
+      check: check.accessibility,
+      scans: capture.scans ?? [],
+      routes,
+      ...(run.trace ? { trace: run.trace } : {}),
+    });
+  }
   for (const shot of capture.record.shots) {
     if (shot.error)
       run.trace?.note(`Visual check: ${shot.route} at ${shot.width}px failed: ${shot.error}`);

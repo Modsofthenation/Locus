@@ -73,6 +73,20 @@ describe("Execution → visual check", () => {
     edit("slack-reviewer-visual-max-routes-r1", "40");
     expect(reviewer.visualCheck.maxRoutes).toBe(8);
 
+    expect(host.querySelector('[data-testid="slack-reviewer-visual-a11y-impact-r1"]')).toBeNull();
+    act(() => q('[data-testid="slack-reviewer-visual-a11y-r1"]').click());
+    expect(reviewer.visualCheck.accessibility.enabled).toBe(true);
+    const impact = q<HTMLSelectElement>('[data-testid="slack-reviewer-visual-a11y-impact-r1"]');
+    act(() => {
+      impact.value = "critical";
+      impact.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(reviewer.visualCheck.accessibility.minImpact).toBe("critical");
+    edit("slack-reviewer-visual-a11y-max-r1", "50");
+    expect(reviewer.visualCheck.accessibility.maxFindings).toBe(20);
+    edit("slack-reviewer-visual-a11y-disable-r1", "Region\nbad id!");
+    expect(reviewer.visualCheck.accessibility.rules.disable).toEqual(["region"]);
+
     render(true);
     expect(host.textContent).toContain("can't be sent images");
   });

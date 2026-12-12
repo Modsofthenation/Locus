@@ -1,6 +1,7 @@
 import {
   formatPrCard,
   parseOwnerRepo,
+  type CiCheckAttempt,
   type CiFailureReport,
   type GitForgeAccount,
   type PullCheck,
@@ -315,7 +316,7 @@ export class ForgeClient {
 
   /**
    * A PR's inline review comments pinned to commits and its commits with parents, for building
-   * benchmark cases. Undefined on forges that don't report them (only GitHub and GitLab do).
+   * benchmark cases. Undefined on forges whose adapter has no `reviewHistory`.
    */
   async reviewHistory(
     account: GitForgeAccount,
@@ -376,6 +377,21 @@ export class ForgeClient {
         maxLogs: input.maxLogs,
       },
     );
+  }
+
+  /**
+   * Every run of every check at a commit, re-runs included, for spotting flaky failures.
+   * Undefined on forges that can't list them (only GitHub and GitLab can).
+   */
+  async ciAttempts(
+    account: GitForgeAccount,
+    owner: string,
+    repo: string,
+    sha: string,
+  ): Promise<CiCheckAttempt[] | undefined> {
+    const adapter = this.adapter(account);
+    if (!adapter.listCheckAttempts) return undefined;
+    return adapter.listCheckAttempts(account, owner, repo, sha);
   }
 }
 

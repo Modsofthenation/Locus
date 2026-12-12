@@ -10,6 +10,7 @@ import type { SlackSpecialistPass } from "./slackReviewSpecialists.js";
 import type { SlackReviewProveRecord } from "./slackReviewProve.js";
 import type { SlackReviewVisualRecord } from "./slackReviewVisual.js";
 import type { SlackFixLoopRunRecord } from "./slackReviewFixLoop.js";
+import type { SlackReviewCiFailuresRecord } from "./slackReviewCiFailures.js";
 import type { SlackReviewerStats } from "./slackReviewStats.js";
 import type { SlackReviewerPollStatus } from "./slackReviewerPolling.js";
 import type { SlackReviewerSettingsChange } from "./slackReviewerCommands.js";
@@ -17,6 +18,8 @@ import { type ParsedPullUrl, parsePullUrl } from "../ci.js";
 import type { SlackMessage } from "./slack.js";
 import type { SlackReviewComment } from "./slackReviewResult.js";
 import type { SlackDependencySummary } from "./slackReviewDeps.js";
+import type { SlackDocsDriftRecord } from "./slackReviewDocsDrift.js";
+import type { SlackCoverageSummary } from "./slackReviewCoverage.js";
 import {
   SLACK_REVIEWER_MAX_LINKS_PER_MESSAGE,
   type SlackReviewer,
@@ -93,12 +96,18 @@ export interface SlackReviewRun {
   dependencies?: SlackDependencySummary;
   /** Credentials the secret scan found on added lines (`secretScan`). */
   secrets?: number;
+  /** Changed lines the CI coverage report covers (`coverage`), when a report was found. */
+  coverage?: SlackCoverageSummary;
   /** What `proveFindings` reproduced with a test in the sandbox, and the existing tests' run. */
   prove?: SlackReviewProveRecord;
   /** What `visualCheck` screenshotted, posted and found. */
   visual?: SlackReviewVisualRecord;
   /** This review checked a fix loop round (`fixLoop`): what it found fixed and what was left. */
   fixLoop?: SlackFixLoopRunRecord;
+  /** The failing CI checks `ciFailures` read, each with its one-line cause and flaky mark. */
+  ciFailures?: SlackReviewCiFailuresRecord;
+  /** Changed names searched for in the docs and stale mentions reported (`docsDrift`). */
+  docsDrift?: SlackDocsDriftRecord;
 }
 
 /** What the `verifyFindings` check did on one review. */

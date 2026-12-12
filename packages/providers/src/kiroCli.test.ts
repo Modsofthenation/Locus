@@ -6,6 +6,8 @@ import type { AiProvider } from "@locus/shared";
 import {
   buildKiroCliArgv,
   checkKiroCli,
+  listKiroCliModels,
+  parseKiroCliModelIds,
   parseKiroCliEvents,
   streamKiroCli,
   type KiroCliSpawner,
@@ -1022,5 +1024,42 @@ describe("kiro cli adapter", () => {
       authMode: "missing",
       message: "Kiro CLI is not authenticated. Run `kiro-cli login` or paste a KIRO_API_KEY.",
     });
+  });
+
+  it("lists models from `kiro-cli chat --list-models --format json`", async () => {
+    const calls: string[][] = [];
+    const models = await listKiroCliModels(provider, (req) => {
+      calls.push(req.args);
+      return {
+        lines: (async function* () {
+          yield JSON.stringify({
+            models: [
+              { model_id: "claude-opus-4.6", model_name: "Claude Opus 4.6" },
+              { model_id: "claude-sonnet-4.5" },
+              { model_id: "deepseek-3.2" },
+            ],
+          });
+        })(),
+        wait: async () => ({ code: 0, stderr: "" }),
+      };
+    });
+    expect(calls[0]).toEqual(["chat", "--list-models", "--format", "json"]);
+    expect(models).toEqual(["auto", "claude-opus-4.6", "claude-sonnet-4.5", "deepseek-3.2"]);
+  });
+
+  it("falls back to the saved list when the CLI cannot list models", async () => {
+    const models = await listKiroCliModels(
+      { ...provider, models: ["auto", "claude-sonnet-4.5"] },
+      spawner([], 1, "unknown flag --list-models"),
+    );
+    expect(models).toEqual(["auto", "claude-sonnet-4.5"]);
+  });
+
+  it("parses plain-text model listings", () => {
+    expect(
+      parseKiroCliModelIds(
+        "Available models:\n* auto\n  claude-opus-4.6   2.2x credits\n  qwen3-coder-480b  0.5x credits\n",
+      ),
+    ).toEqual(["auto", "claude-opus-4.6", "qwen3-coder-480b"]);
   });
 });

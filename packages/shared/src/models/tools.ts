@@ -8,6 +8,7 @@ import {
   type IntegrationAccount,
 } from "./integration.js";
 import { AGENT_CANVAS_TOOLS, isAgentCanvasToolName } from "./agentCanvas.js";
+import { execCommandsAreReadOnly } from "../planExec.js";
 import { BOARD_TOOL_NAMES } from "./board.js";
 import { PROJECT_TOOL_NAMES } from "./project.js";
 import { isRuntimeToolName } from "./workingState.js";
@@ -71,6 +72,7 @@ export type ComputerUseToolName =
   | "git_pr_loadpath"
   | "git_pr_comment"
   | "git_pr_checks"
+  | "git_pr_comments"
   | "git_ci_logs"
   | "git_pr_merge"
   | "git_issue_list"
@@ -480,6 +482,12 @@ export const COMPUTER_USE_TOOLS: ToolSpec[] = [
     name: "git_pr_checks",
     description:
       "List check runs / pipeline status for the open pull request. Skip if git_pr_get already returned Checks or checks are in the user message. Optional pull_number. Host-side (not a third-party pipeline MCP).",
+    os: [...ALL_TOOL_OS],
+  },
+  {
+    name: "git_pr_comments",
+    description:
+      "Read a pull request's comments in full: conversation comments, inline review comments with file:line, and review summaries, grouped by thread in time order with ids, authors, and links. git_pr_get only clips the first line of each. Optional pull_number or pull_url, path (one file), author, since (ISO time), limit (default 50, max 200). Read-only, host-side.",
     os: [...ALL_TOOL_OS],
   },
   {
@@ -1247,6 +1255,7 @@ export const SHARED_RUNTIME_TOOLS: ComputerUseToolName[] = [
   "git_pr_loadpath",
   "git_pr_comment",
   "git_pr_checks",
+  "git_pr_comments",
   "git_ci_logs",
   "git_pr_merge",
   "git_issue_list",
@@ -1448,6 +1457,7 @@ const PROJECT_CHAT_SHARED_TOOLS = new Set<ComputerUseToolName>([
   "git_pr_list",
   "git_pr_get",
   "git_pr_checks",
+  "git_pr_comments",
   "git_ci_logs",
   "git_issue_list",
   "git_issue_get",
@@ -1599,6 +1609,7 @@ const PARALLEL_SAFE_TOOLS = new Set<string>([
   "git_pr_get",
   "git_pr_loadpath",
   "git_pr_checks",
+  "git_pr_comments",
   "git_ci_logs",
   "git_issue_list",
   "git_issue_get",
@@ -1686,14 +1697,44 @@ export function toolCallsRunInParallel(
   calls: Array<{ name: string; arguments?: Record<string, unknown> }>,
 ): boolean {
   if (calls.length <= 1) return false;
-  return calls.every((call) => {
-    if (PARALLEL_SAFE_TOOLS.has(call.name)) return true;
-    const allowed = PARALLEL_SAFE_READ_ACTIONS[call.name];
-    if (!allowed) return false;
-    const action =
-      typeof call.arguments?.action === "string" ? call.arguments.action.trim().toLowerCase() : "";
-    return allowed.has(action);
-  });
+  return calls.every(isParallelSafeToolCall);
+}
+
+/** A read that can run at the same time as other reads in its round. */
+export function isParallelSafeToolCall(call: {
+  name: string;
+  arguments?: Record<string, unknown>;
+}): boolean {
+  if (PARALLEL_SAFE_TOOLS.has(call.name)) return true;
+  if (call.name === "exec") return execCommandsAreReadOnly(call.arguments);
+  const allowed = PARALLEL_SAFE_READ_ACTIONS[call.name];
+  if (!allowed) return false;
+  const action =
+    typeof call.arguments?.action === "string" ? call.arguments.action.trim().toLowerCase() : "";
+  return allowed.has(action);
+}
+
+/**
+ * Split a round's calls, in order, into batches: each run of calls that may run together becomes
+ * one concurrent batch, and every other call is a batch of its own. A write waits for the reads
+ * before it, and reads after it wait for the write.
+ */
+export function parallelToolBatches<T>(calls: T[], runsTogether: (call: T) => boolean): T[][] {
+  const batches: T[][] = [];
+  let open: T[] | undefined;
+  for (const call of calls) {
+    if (runsTogether(call)) {
+      if (!open) {
+        open = [];
+        batches.push(open);
+      }
+      open.push(call);
+    } else {
+      open = undefined;
+      batches.push([call]);
+    }
+  }
+  return batches;
 }
 
 export function execArgCommands(args: Record<string, unknown> = {}): string[] {
@@ -1754,6 +1795,7 @@ export const FORGE_TOOLS = [
   "git_pr_loadpath",
   "git_pr_comment",
   "git_pr_checks",
+  "git_pr_comments",
   "git_ci_logs",
   "git_pr_merge",
   "git_issue_list",
@@ -1841,23 +1883,12 @@ export const FORGE_MCP_TOOLS: ComputerUseToolName[] = [
   "git_pr_comment",
   "git_pr_review",
   "git_pr_checks",
+  "git_pr_comments",
   "git_ci_logs",
   "git_issue_list",
   "git_issue_get",
   "git_issue_comment",
 ];
-
-export function isForgeIssueMcpToolName(name: string): boolean {
-  return name === "git_issue_list" || name === "git_issue_get" || name === "git_issue_comment";
-}
-
-export function forgeIssueMcpTools(): Array<{
-  name: string;
-  description: string;
-  inputSchema: JsonSchema;
-}> {
-  return forgeMcpTools().filter((tool) => isForgeIssueMcpToolName(tool.name));
-}
 
 export function isForgeMcpToolName(name: string): name is ComputerUseToolName {
   return (FORGE_MCP_TOOLS as readonly string[]).includes(name);

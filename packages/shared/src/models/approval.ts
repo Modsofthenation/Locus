@@ -182,7 +182,7 @@ export function policyToolNeedsApproval(
   if (name === "mcp_list_tools" || name === "mcp_get_tool_info" || name === "read_skill") {
     return false;
   }
-  if (name === "ask_user") return true;
+  if (name === "ask_user" || name === "request_integration") return true;
   if (name.startsWith("mcp_")) {
     if (policyListMatches(policy?.autoAllow, name, args) || policy?.autoAllow?.includes("mcp"))
       return false;

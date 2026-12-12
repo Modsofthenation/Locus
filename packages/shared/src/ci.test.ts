@@ -120,6 +120,28 @@ describe("ci helpers", () => {
     expect(parsePullUrl("not a url")).toBeUndefined();
   });
 
+  it("parses Azure DevOps PR URLs, legacy visualstudio.com links onto dev.azure.com", () => {
+    const want = {
+      host: "dev.azure.com",
+      owner: "acme/Web",
+      repo: "api",
+      number: 12,
+      repoUrl: "https://dev.azure.com/acme/Web/_git/api",
+    };
+    expect(parsePullUrl("https://dev.azure.com/acme/Web/_git/api/pullrequest/12")).toEqual(want);
+    expect(
+      parsePullUrl("https://acme.visualstudio.com/Web/_git/api/pullrequest/12?_a=files"),
+    ).toEqual(want);
+    expect(
+      parsePullUrl("https://dev.azure.com/acme/My%20Project/_git/api/pullrequest/3"),
+    ).toMatchObject({
+      owner: "acme/My Project",
+      repoUrl: "https://dev.azure.com/acme/My%20Project/_git/api",
+    });
+    expect(parsePullUrl("https://dev.azure.com/acme/Web/_git/api")).toBeUndefined();
+    expect(parsePullUrl("https://dev.azure.com/acme/Web/_git/api/pullrequest/x")).toBeUndefined();
+  });
+
   it("formats a PR comment", () => {
     const result: CiResult = {
       outcome: "fail",

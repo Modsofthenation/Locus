@@ -1,6 +1,8 @@
 import type { ExtraToolDef, ToolCall } from "@locus/shared";
 import {
+  parallelToolBatches,
   ASK_USER_TOOL,
+  REQUEST_INTEGRATION_TOOL,
   DESIGN_CANVAS_PATH,
   DOCKER_SWARM_TOOL,
   HOST_SESSIONS_TOOL,
@@ -442,7 +444,11 @@ export function calledFakeAssetPlaytest(calls: ToolCall[]): boolean {
 export type ToolRoundPorts = {
   stop: () => boolean;
   stale: () => boolean;
-  parallel: boolean;
+  /**
+   * `true` runs every call at once, `false` one by one. A function runs each consecutive group of
+   * calls it accepts concurrently and the rest one by one, in order.
+   */
+  parallel: boolean | ((call: ToolCall) => boolean);
   now: () => string;
   priorResult: (callId: string) => Promise<string | undefined>;
   execute: (call: ToolCall) => Promise<ToolResult | undefined>;
@@ -458,34 +464,55 @@ const CANCELLED_TOOL = "Cancelled";
 /** Fan-out one model round's tool calls. Plan/approval stay in the execute adapter. */
 export async function runParentToolCalls(calls: ToolCall[], ports: ToolRoundPorts): Promise<void> {
   const settled = new Set<ToolCall>();
+  let failure: unknown;
   const runCall = async (call: ToolCall): Promise<void> => {
-    if (ports.stop() || ports.stale()) return;
-    const prior = await ports.priorResult(call.id);
-    if (prior != null) {
-      call.result = prior;
-      call.finishedAt = call.finishedAt ?? ports.now();
+    try {
+      if (ports.stop() || ports.stale()) return;
+      const prior = await ports.priorResult(call.id);
+      if (prior != null) {
+        call.result = prior;
+        call.finishedAt = call.finishedAt ?? ports.now();
+        settled.add(call);
+        return;
+      }
+      await ports.hooks.start(call);
+      const result = await ports.execute(call);
+      if (ports.stale()) return;
+      await ports.hooks.finish(call, result ?? unfinishedToolResult(ports.stop()));
       settled.add(call);
-      return;
+    } catch (err) {
+      // One call's hook failing must not end the round while its siblings are still running.
+      if (ports.stale() || settled.has(call)) return;
+      const message = err instanceof Error ? err.message : String(err);
+      try {
+        await ports.hooks.finish(call, { ok: false, output: `Tool failed: ${message}` });
+        settled.add(call);
+      } catch {
+        failure ??= err;
+      }
     }
-    await ports.hooks.start(call);
-    const result = await ports.execute(call);
-    if (ports.stale()) return;
-    await ports.hooks.finish(call, result ?? unfinishedToolResult(ports.stop()));
-    settled.add(call);
   };
-  if (ports.parallel) {
-    await Promise.all(calls.map((call) => runCall(call)));
-  } else {
-    for (const call of calls) {
-      await runCall(call);
-      if (ports.stop() || ports.stale()) break;
-    }
+  const batches =
+    ports.parallel === true
+      ? [calls]
+      : ports.parallel === false
+        ? calls.map((call) => [call])
+        : parallelToolBatches(calls, ports.parallel);
+  for (const batch of batches) {
+    if (batch.length === 1) await runCall(batch[0]!);
+    else await Promise.all(batch.map((call) => runCall(call)));
+    if (ports.stop() || ports.stale()) break;
   }
   if (ports.stale()) return;
   for (const call of calls) {
     if (settled.has(call)) continue;
-    await ports.hooks.finish(call, unfinishedToolResult(ports.stop()));
+    try {
+      await ports.hooks.finish(call, unfinishedToolResult(ports.stop()));
+    } catch (err) {
+      failure ??= err;
+    }
   }
+  if (failure) throw failure;
 }
 
 function unfinishedToolResult(cancelled: boolean): ToolResult {
@@ -533,17 +560,17 @@ export function approvalToolOutcome(input: {
   answer?: string;
 }): ApprovalToolOutcome {
   if (input.decision !== "approved") {
+    // "Deny with note…" sends the operator's guidance; the model needs it to change course.
+    const note = input.decision === "denied" ? input.answer?.trim() : undefined;
+    const base = input.askUser
+      ? "The operator declined to answer."
+      : input.decision === "denied"
+        ? "Denied by user"
+        : "Cancelled";
     return {
       kind: "refused",
       approval: "denied",
-      result: {
-        ok: false,
-        output: input.askUser
-          ? "The operator declined to answer."
-          : input.decision === "denied"
-            ? "Denied by user"
-            : "Cancelled",
-      },
+      result: { ok: false, output: note ? `${base}. Operator's note: ${note}` : base },
     };
   }
   if (input.askUser) {
@@ -672,7 +699,7 @@ export function parentExtraTools(input: ParentExtraToolsInput): ExtraToolDef[] {
   if (input.webSearch && !input.planTurn) extras.push(WEBSEARCH_TOOL);
   if (input.hasSkills) extras.push(READ_SKILL_TOOL);
   if (!input.planTurn && !input.isDesign && !input.inSubagent) extras.push(...WORKFLOW_TOOLS);
-  if (input.allowAskUser) extras.push(ASK_USER_TOOL);
+  if (input.allowAskUser) extras.push(ASK_USER_TOOL, REQUEST_INTEGRATION_TOOL);
   if (input.persistMemory && !input.planTurn) extras.push(REMEMBER_TOOL);
   if (!input.planTurn && !input.isDesign && !input.inSubagent) {
     extras.push(SUBSCRIBE_TOOL, UNSUBSCRIBE_TOOL);

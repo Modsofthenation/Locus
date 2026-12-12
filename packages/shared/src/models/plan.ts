@@ -34,6 +34,7 @@ export const PLAN_READ_TOOLS = new Set([
   "mcp_get_tool_info",
   "read_skill",
   "ask_user",
+  "request_integration",
   "jira_search",
   "jira_get",
   "confluence_search",

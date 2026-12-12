@@ -336,6 +336,14 @@ export interface ToolCall {
   approval?: ToolApproval;
   startedAt: string;
   finishedAt?: string;
+  /** Images the tool returned (e.g. a CLI agent reading a PNG), stored as session screenshots. */
+  images?: ToolCallImage[];
+}
+
+export interface ToolCallImage {
+  /** File under the session's screenshots (`/api/sessions/:id/screenshots/:name`). */
+  name: string;
+  mime?: string;
 }
 
 /**
@@ -856,6 +864,11 @@ export interface AgentSession {
   autoAllow?: string[];
   /** Last compact boundary for the context meter. */
   lastCompact?: CompactNotice;
+  /**
+   * Summary of the last fold, reused while later rounds drop the same messages, so the loop does
+   * not call the compact model or post another notice every round.
+   */
+  compactSummary?: { throughMessageId: string; body: string; source: "llm" | "heuristic" };
   /** Guest processes started with start_process, polled until they exit. */
   backgroundProcesses?: BackgroundProcess[];
   /**
@@ -1213,6 +1226,25 @@ export function addUsage(a?: TokenUsage, b?: TokenUsage): TokenUsage | undefined
     outputTokens: (a?.outputTokens ?? 0) + (b?.outputTokens ?? 0),
     ...(cached > 0 ? { cachedInputTokens: cached } : {}),
     ...(cacheWrite > 0 ? { cacheWriteTokens: cacheWrite } : {}),
+  };
+}
+
+/**
+ * Usage added since `base` was taken from the same running total, e.g. this turn's share of
+ * `session.usage`. Counters never go below zero (a rewind can shrink the total).
+ */
+export function usageSince(total?: TokenUsage, base?: TokenUsage): TokenUsage | undefined {
+  if (!total) return undefined;
+  if (!base) return total;
+  const diff = (a?: number, b?: number) => Math.max(0, (a ?? 0) - (b ?? 0));
+  const cached = diff(total.cachedInputTokens, base.cachedInputTokens);
+  const cacheWrite = diff(total.cacheWriteTokens, base.cacheWriteTokens);
+  return {
+    inputTokens: diff(total.inputTokens, base.inputTokens),
+    outputTokens: diff(total.outputTokens, base.outputTokens),
+    ...(cached > 0 ? { cachedInputTokens: cached } : {}),
+    ...(cacheWrite > 0 ? { cacheWriteTokens: cacheWrite } : {}),
+    ...(total.estimated ? { estimated: true } : {}),
   };
 }
 

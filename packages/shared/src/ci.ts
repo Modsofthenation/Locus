@@ -62,7 +62,50 @@ export interface ParsedPullUrl {
   repoUrl: string;
 }
 
-/** GitHub `/pull/N`, GitLab `/-/merge_requests/N`, Bitbucket `/pull-requests/N`. */
+/**
+ * An Azure DevOps repo or PR path: `dev.azure.com/<org>/<project>/_git/<repo>[/pullrequest/<n>]`
+ * or the legacy `<org>.visualstudio.com/<project>/_git/<repo>[/pullrequest/<n>]`. Both come back
+ * on `dev.azure.com` with `owner` = `<org>/<project>`, so one PR has one key whichever link was
+ * posted. Undefined for any other URL.
+ */
+export function parseAzureDevOpsUrl(
+  url: URL,
+): { owner: string; repo: string; number?: number; repoUrl: string } | undefined {
+  const host = url.hostname.toLowerCase();
+  const parts = url.pathname
+    .split("/")
+    .filter(Boolean)
+    .map((part) => {
+      try {
+        return decodeURIComponent(part);
+      } catch {
+        return part;
+      }
+    });
+  const git = parts.indexOf("_git");
+  let org: string | undefined;
+  let project: string | undefined;
+  if (host === "dev.azure.com" && git === 2) {
+    [org, project] = parts as [string, string];
+  } else if (host.endsWith(".visualstudio.com") && git === 1) {
+    org = host.slice(0, -".visualstudio.com".length);
+    project = parts[0];
+  }
+  const repo = parts[git + 1]?.replace(/\.git$/i, "");
+  if (!org || !project || !repo) return undefined;
+  const owner = `${org}/${project}`;
+  const repoUrl = `https://dev.azure.com/${org}/${encodeURIComponent(project)}/_git/${encodeURIComponent(repo)}`;
+  const tail = parts.slice(git + 2);
+  if (tail[0]?.toLowerCase() !== "pullrequest") return { owner, repo, repoUrl };
+  const number = Number(tail[1]);
+  if (!Number.isInteger(number) || number <= 0) return undefined;
+  return { owner, repo, number, repoUrl };
+}
+
+/**
+ * GitHub `/pull/N`, GitLab `/-/merge_requests/N`, Bitbucket `/pull-requests/N`, Azure DevOps
+ * `/_git/<repo>/pullrequest/N` (`dev.azure.com` or `<org>.visualstudio.com`).
+ */
 export function parsePullUrl(raw: string): ParsedPullUrl | undefined {
   let url: URL;
   try {
@@ -71,6 +114,17 @@ export function parsePullUrl(raw: string): ParsedPullUrl | undefined {
     return undefined;
   }
   if (url.protocol !== "https:" && url.protocol !== "http:") return undefined;
+  const azure = parseAzureDevOpsUrl(url);
+  if (azure) {
+    if (!azure.number) return undefined;
+    return {
+      host: "dev.azure.com",
+      owner: azure.owner,
+      repo: azure.repo,
+      number: azure.number,
+      repoUrl: azure.repoUrl,
+    };
+  }
   const parts = url.pathname.split("/").filter(Boolean);
   const gh = parts.indexOf("pull");
   const gl = parts.indexOf("merge_requests");

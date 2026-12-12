@@ -4,6 +4,7 @@
  * queue and Slack posts without the class.
  */
 import type { lookupOsvAdvisories } from "./reviewDeps.js";
+import type { lookupDependencyLicenses } from "./reviewLicenses.js";
 import type {
   AiProvider,
   DailyBudgetStatus,
@@ -28,6 +29,7 @@ import type { ReviewAnalyzerInput, ReviewAnalyzerResult } from "./reviewAnalyzer
 import type { ReviewProveSandboxFactory } from "./reviewProve.js";
 import type { CrossRepoGrep } from "./reviewerCrossRepo.js";
 import type { VisualBrowserLauncher } from "./reviewerVisual.js";
+import type { DocsDriftGrep } from "./reviewDocsDrift.js";
 import type { ReviewJob, AnswerJob, StateFile } from "./reviewerState.js";
 
 export type SlackReviewerSlack = Pick<SlackGateway, "peekHistory" | "replies" | "post" | "react"> &
@@ -49,6 +51,8 @@ export type SlackReviewerForge = Pick<ForgeClient, "getPull" | "postReview"> &
       | "readFile"
       | "getIssue"
       | "ciReport"
+      | "ciAttempts"
+      | "latestCommitSha"
       | "resolveReviewThreads"
       | "listPulls"
       | "listRepos"
@@ -126,12 +130,16 @@ export interface SlackReviewerDeps {
   analyzers?: (input: ReviewAnalyzerInput) => Promise<ReviewAnalyzerResult>;
   /** Look up the versions a PR adds in OSV (`dependencyAdvisories`). Tests swap this. */
   osv?: typeof lookupOsvAdvisories;
+  /** Look up the licences of the packages a PR adds (`dependencyLicenses`). Tests swap this. */
+  licenses?: typeof lookupDependencyLicenses;
   /** The no-network container `proveFindings` runs tests in. Defaults to Docker. Tests swap this. */
   prove?: ReviewProveSandboxFactory;
   /** Fetch another linked repo and `git grep` it (`crossRepoImpact`). Tests swap this. */
   crossRepoGrep?: CrossRepoGrep;
   /** The browser `visualCheck` screenshots with. Defaults to Chromium. Tests swap this. */
   visualBrowser?: VisualBrowserLauncher;
+  /** `git grep` the review clone's docs (`docsDrift`). Tests swap this. */
+  docsDriftGrep?: DocsDriftGrep;
 }
 
 /**

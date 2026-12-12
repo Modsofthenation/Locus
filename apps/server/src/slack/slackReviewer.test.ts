@@ -192,6 +192,8 @@ async function harness(
     fetch?: typeof fetch;
     /** Stands in for fetching and grepping another linked repo (`crossRepoImpact`). */
     crossRepoGrep?: SlackReviewerDeps["crossRepoGrep"];
+    /** Stands in for grepping the clone's docs (`docsDrift`). */
+    docsDriftGrep?: SlackReviewerDeps["docsDriftGrep"];
     /** The service's clock. */
     now?: () => number;
   } = {},
@@ -411,6 +413,7 @@ async function harness(
     ...(opts.prove ? { prove: opts.prove } : {}),
     ...(opts.fetch ? { fetch: opts.fetch } : {}),
     ...(opts.crossRepoGrep ? { crossRepoGrep: opts.crossRepoGrep } : {}),
+    ...(opts.docsDriftGrep ? { docsDriftGrep: opts.docsDriftGrep } : {}),
     ...(opts.now ? { now: opts.now } : {}),
   };
   h.service = new SlackReviewerService(store, h.deps);
@@ -638,6 +641,35 @@ describe("SlackReviewerService", () => {
     expect(h.reviews).toHaveLength(1);
     expect(h.reviews[0]!.comments).toBeUndefined();
     expect(h.reviews[0]!.body).toContain("`src/a.ts:2`\n  B is wrong");
+  });
+
+  it("reviews an Azure DevOps PR link with findings as line threads", async () => {
+    const azure: GitForgeAccount = {
+      id: "az",
+      kind: "azuredevops",
+      name: "Azure DevOps",
+      token: "pat",
+      apiBaseUrl: "https://dev.azure.com/acme",
+    };
+    const h = await harness({}, { forges: [azure] });
+    const seen: string[] = [];
+    const getPull = h.deps.forge!.getPull;
+    h.deps.forge!.getPull = async (account, owner, repo, number) => {
+      seen.push(`${account.kind} ${owner}/${repo}#${number}`);
+      return getPull(account, owner, repo, number);
+    };
+    await prime(h);
+    h.history.push(
+      post("101.0", "<https://acme.visualstudio.com/Web/_git/api/pullrequest/7|PR 7>"),
+    );
+    await h.service.tick();
+    await h.service.idle();
+    expect(seen[0]).toBe("azuredevops acme/Web/api#7");
+    expect(h.reviews).toHaveLength(1);
+    expect(h.reviews[0]!.comments).toEqual([
+      { path: "src/a.ts", line: 2, side: "RIGHT", body: "**#1 · major**: B is wrong" },
+    ]);
+    expect(h.service.recentRuns()[0]).toMatchObject({ pr: "acme/Web/api#7", outcome: "commented" });
   });
 
   it("puts every finding in the body on a forge without line comments", async () => {
@@ -2596,6 +2628,61 @@ describe("reliability and learning", () => {
     }
   });
 
+  it("explains failing CI with ciFailures: trimmed logs to the model, a CI line in Slack", async () => {
+    const h = await harness({ ciFailures: { enabled: true } });
+    h.pull.checks = [{ name: "unit", status: "failure" }];
+    h.ciReport = {
+      headSha: "abc1234def",
+      pending: [],
+      failures: [
+        {
+          name: "unit",
+          status: "failure",
+          source: "actions",
+          logAvailable: true,
+          log: {
+            text: "FAIL src/a.test.ts > B > is upper case\nAssertionError: expected 'b' to be 'B'",
+            regions: 1,
+            failingTests: ["src/a.test.ts > B > is upper case"],
+            truncated: false,
+            totalLines: 2,
+          },
+        },
+      ],
+    };
+    h.reply.text = JSON.stringify({
+      verdict: "comment",
+      summary: "B breaks the unit check.",
+      comments: [
+        {
+          path: "src/a.ts",
+          line: 2,
+          severity: "major",
+          category: "bug",
+          body: "B is wrong, unit fails",
+        },
+      ],
+    });
+    const run = await h.service.reviewNow("r1", "https://github.com/acme/api/pull/7", "101.0");
+    const prompt = h.requests[0]!.messages[0]!.content as string;
+    expect(prompt).toContain("CI failures at the head commit");
+    expect(prompt).toContain("expected 'b' to be 'B'");
+    // ciFailures replaces ciLogs: one CI report read, not two.
+    expect(h.ciCalls).toBe(1);
+    expect(run.ciFailures).toEqual({
+      checks: [
+        {
+          name: "unit",
+          status: "failure",
+          cause: "failing test: src/a.test.ts > B > is upper case",
+        },
+      ],
+    });
+    expect(h.posts.at(-1)!.text).toContain(
+      "🔴 CI: `unit` failed — failing test: src/a.test.ts &gt; B &gt; is upper case (see #1)",
+    );
+  });
+
   it("sends failing CI logs and the PR's existing comments, but not its own", async () => {
     const h = await harness();
     h.pull.checks = [{ name: "unit", status: "failure" }];
@@ -3823,7 +3910,7 @@ describe("propose remembered dismissals as REVIEW.md", () => {
     expect(Object.keys(await h.service.repoNotes("r1"))).toEqual(["github.com/acme/api"]);
   });
 
-  it("refuses on a forge that can't commit files", async () => {
+  it("refuses when the forge client can't commit files", async () => {
     const azure: GitForgeAccount = {
       id: "az",
       kind: "azuredevops",
@@ -5007,6 +5094,40 @@ describe("specialist passes, triage and suggested reviewers", () => {
     );
   });
 
+  it("leaves out a pass no changed file is relevant to, and runs it when one is", async () => {
+    const h = await harness({
+      specialistPasses: true,
+      specialistPassesList: ["security", "iac", "performance"],
+      specialistWhen: {},
+    });
+    const run = await withPassReplies(h).reviewNow("r1", URL7, "555.0");
+    const users = h.requests.map((req) => req.messages[0]!.content);
+    expect(users.some((text) => text.includes("you look only at infrastructure as code"))).toBe(
+      false,
+    );
+    expect(users.filter((text) => text.includes("you look only at performance"))).toHaveLength(1);
+    expect(run.specialists?.passes).toEqual(["security", "performance"]);
+    const trace = await h.service.trace(run.traceId!);
+    const notes = trace!.steps.filter((step) => step.kind === "note").map((step) => step.text);
+    expect(notes).toContain("Specialist passes left out, no relevant file changed: iac");
+
+    const infra = await harness({
+      specialistPasses: true,
+      specialistPassesList: ["iac"],
+      specialistWhen: {},
+    });
+    infra.pull.files = [
+      ...infra.pull.files,
+      {
+        path: "infra/main.tf",
+        status: "modified",
+        patch: "@@ -1,1 +1,1 @@\n+force_destroy = true",
+      },
+    ];
+    const infraRun = await withPassReplies(infra).reviewNow("r1", URL7, "555.0");
+    expect(infraRun.specialists?.passes).toEqual(["iac"]);
+  });
+
   it("skips passes on PRs under the size condition, and at the cost cap", async () => {
     const small = await harness({ specialistPasses: true });
     const run = await withPassReplies(small).reviewNow("r1", URL7, undefined, { dryRun: true });
@@ -6035,5 +6156,65 @@ describe("release notes", () => {
     await off.service.reviewNow("r1", URL7, "101.0");
     expect(off.requests[0]!.system).not.toContain('"release_note"');
     expect(off.posts.at(-1)!.text).not.toContain("Release note");
+  });
+});
+
+describe("SlackReviewerService docs drift", () => {
+  const URL7 = "https://github.com/acme/api/pull/7";
+  const RENAMES_FLAG =
+    '@@ -10,2 +10,2 @@\n program\n-  .option("--retries <n>", "retry count")\n+  .option("--max-retries <n>", "retry count")';
+  const clone = async () => ({
+    dir: "/nonexistent",
+    sha: "abc1234def",
+    run: async () => ({ ok: true, output: "" }),
+    dispose: async () => undefined,
+  });
+
+  it("reports a doc line that still names a renamed flag, and tells the model", async () => {
+    const grepped: string[][] = [];
+    const h = await harness(
+      { docsDrift: { enabled: true } },
+      {
+        checkout: clone,
+        docsDriftGrep: async ({ patterns }) => {
+          grepped.push(patterns);
+          return [{ path: "docs/cli.md", line: 42, text: "Pass `--retries 3` to retry." }];
+        },
+      },
+    );
+    h.pull.files = [{ path: "src/cli.ts", status: "modified", patch: RENAMES_FLAG }];
+    const run = await h.service.reviewNow("r1", URL7, "101.0");
+    expect(grepped).toHaveLength(1);
+    const text = h.requests[0]!.messages[0]!.content as string;
+    expect(text).toContain("Docs that mention changed names");
+    expect(text).toContain("- docs/cli.md:42");
+    expect(run.findings).toContainEqual(
+      expect.objectContaining({
+        path: "docs/cli.md",
+        line: 42,
+        severity: "minor",
+        source: "docs-drift",
+      }),
+    );
+    expect(run.docsDrift).toEqual({ names: 1, mentions: 1 });
+    expect(h.posts.at(-1)!.text).toContain("docs drift: 1 stale mention");
+  });
+
+  it("does nothing when off, and skips without a clone", async () => {
+    let grepped = 0;
+    const docsDriftGrep: NonNullable<SlackReviewerDeps["docsDriftGrep"]> = async () => {
+      grepped++;
+      return [];
+    };
+    const off = await harness({}, { checkout: clone, docsDriftGrep });
+    off.pull.files = [{ path: "src/cli.ts", status: "modified", patch: RENAMES_FLAG }];
+    const offRun = await off.service.reviewNow("r1", URL7, undefined, { dryRun: true });
+    expect(offRun.docsDrift).toBeUndefined();
+    const noClone = await harness({ docsDrift: { enabled: true } }, { docsDriftGrep });
+    noClone.pull.files = [{ path: "src/cli.ts", status: "modified", patch: RENAMES_FLAG }];
+    const run = await noClone.service.reviewNow("r1", URL7, undefined, { dryRun: true });
+    expect(grepped).toBe(0);
+    expect(run.outcome).not.toBe("failed");
+    expect(run.docsDrift).toEqual({ names: 1, mentions: 0 });
   });
 });

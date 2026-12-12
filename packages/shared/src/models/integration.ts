@@ -10,6 +10,8 @@ export const INTEGRATION_KINDS = [
   "miro",
   "figma",
   "incidentio",
+  "datadog",
+  "pagerduty",
   "aws",
   "portainer",
   ...GOOGLE_INTEGRATION_KINDS,
@@ -61,7 +63,7 @@ export interface IntegrationAccount {
   defaultModel?: string;
   /** AWS access key id. Secret key is `token`. */
   accessKeyId?: string;
-  /** Temporary AWS session token (STS / IMDS). Vaulted. */
+  /** Temporary AWS session token (STS / IMDS); for Datadog, the application key. Vaulted. */
   sessionToken?: string;
   /** AWS region for STS. IAM Query still signs as us-east-1. */
   region?: string;
@@ -93,6 +95,8 @@ export const DEFAULT_INTEGRATION_SPECS: Array<Omit<IntegrationAccount, "id" | "t
   { kind: "miro", name: "Miro", enabled: false, baseUrl: "https://api.miro.com" },
   { kind: "figma", name: "Figma", enabled: false, baseUrl: "https://api.figma.com" },
   { kind: "incidentio", name: "incident.io", enabled: false, baseUrl: "https://api.incident.io" },
+  { kind: "datadog", name: "Datadog", enabled: false, baseUrl: "https://api.datadoghq.com" },
+  { kind: "pagerduty", name: "PagerDuty", enabled: false, baseUrl: "https://api.pagerduty.com" },
   { kind: "aws", name: "AWS IAM", enabled: false, baseUrl: "https://iam.amazonaws.com" },
   { kind: "portainer", name: "Portainer", enabled: false, baseUrl: "http://127.0.0.1:9000" },
   { kind: "gmail", name: "Gmail", enabled: false, baseUrl: "https://gmail.googleapis.com" },
@@ -126,6 +130,8 @@ export function integrationLabel(kind: IntegrationKind): string {
   if (kind === "miro") return "Miro";
   if (kind === "figma") return "Figma";
   if (kind === "incidentio") return "incident.io";
+  if (kind === "datadog") return "Datadog";
+  if (kind === "pagerduty") return "PagerDuty";
   if (kind === "aws") return "AWS IAM";
   if (kind === "portainer") return "Portainer";
   if (kind === "gmail") return "Gmail";
@@ -146,6 +152,8 @@ export function integrationBlurb(kind: IntegrationKind): string {
   if (kind === "miro") return "Copy boards in and out";
   if (kind === "figma") return "Read files and comment";
   if (kind === "incidentio") return "Incidents and follow-ups";
+  if (kind === "datadog") return "Service errors, latency and monitors for PR reviews";
+  if (kind === "pagerduty") return "Service incidents for PR reviews";
   if (kind === "aws") return "IAM and STS identity";
   if (kind === "portainer") return "Containers and stacks";
   if (kind === "gmail") return "Search and send mail";
@@ -464,6 +472,9 @@ export function parseIntegrationAccount(raw: unknown): IntegrationAccount | unde
     tokenScopes: tokenScopes?.length ? tokenScopes : undefined,
     tokenSavedAt: strOpt(value.tokenSavedAt),
   };
+  if (value.kind === "datadog") {
+    return { ...account, sessionToken: strOpt(value.sessionToken) };
+  }
   if (value.kind === "aws") {
     const region = strOpt(value.region);
     const roleArn = strOpt(value.roleArn);

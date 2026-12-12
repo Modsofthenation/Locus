@@ -10,6 +10,7 @@ import type { PullFile } from "./repo.js";
 import type { SlackReviewComment } from "./slackReviewResult.js";
 import type { SlackReviewSeverity } from "./slackReviewerConfig.js";
 import { parseHunks } from "./slackReviewDiff.js";
+import type { SlackDependencyLicenseSummary } from "./slackReviewLicenses.js";
 
 /** OSV ecosystem names. */
 export type SlackDependencyEcosystem = "npm" | "PyPI" | "Go" | "crates.io" | "RubyGems";
@@ -32,6 +33,8 @@ export interface SlackDependencyChange {
   typosquatOf?: string;
   /** The lockfile says the package runs an install script, and that line is new. */
   installScript?: boolean;
+  /** The licence the lockfile gives for the new version (npm v7+ `package-lock.json`). */
+  license?: string;
   /** Where the change shows: a manifest line when there is one, else the lockfile's. */
   path: string;
   line?: number;
@@ -123,6 +126,8 @@ interface Seen {
   line?: number;
   exact: boolean;
   installScript?: boolean;
+  /** A `"license"` line of the package's lockfile entry (added or unchanged). */
+  license?: string;
 }
 
 /** A diff line with its side and new-file line number (added and context lines). */
@@ -203,9 +208,11 @@ function parsePackageLock(list: Row[], seen: Seen[]) {
       current = key[2];
       continue;
     }
-    if (!current || row.side === " ") continue;
+    if (!current) continue;
+    // Context lines only matter for the licence: a version bump often leaves it unchanged.
+    if (row.side === " " && !/^\s*"license"\s*:/.test(row.text)) continue;
     const version = /^\s*"version"\s*:\s*"([^"]+)"/.exec(row.text);
-    if (version) {
+    if (version && row.side !== " ") {
       seen.push({
         name: current,
         version: version[1]!,
@@ -217,6 +224,11 @@ function parsePackageLock(list: Row[], seen: Seen[]) {
     }
     if (row.side === "+" && /^\s*"hasInstallScript"\s*:\s*true/.test(row.text)) {
       seen.push({ name: current, version: "", side: "+", exact: true, installScript: true });
+      continue;
+    }
+    const license = /^\s*"license"\s*:\s*"([^"]{1,200})"/.exec(row.text);
+    if (license && row.side !== "-") {
+      seen.push({ name: current, version: "", side: "+", exact: true, license: license[1]! });
     }
   }
 }
@@ -685,6 +697,7 @@ export function analyzeSlackDependencyChanges(files: PullFile[]): SlackDependenc
       lock?: { before: Seen[]; after: Seen[]; path: string };
       manifest?: { before: Seen[]; after: Seen[]; path: string };
       installScript?: boolean;
+      license?: string;
     }
   >();
   for (const file of files) {
@@ -701,6 +714,10 @@ export function analyzeSlackDependencyChanges(files: PullFile[]): SlackDependenc
       byKey.set(key, entry);
       if (seen.installScript) {
         entry.installScript = true;
+        continue;
+      }
+      if (seen.license !== undefined) {
+        entry.license ??= seen.license;
         continue;
       }
       const slot = kind.lock ? "lock" : "manifest";
@@ -743,6 +760,7 @@ export function analyzeSlackDependencyChanges(files: PullFile[]): SlackDependenc
       ...(from && to && majorStep(from, to) ? { major: true } : {}),
       ...(typosquatOf ? { typosquatOf } : {}),
       ...(entry.installScript ? { installScript: true } : {}),
+      ...(entry.license && to ? { license: entry.license } : {}),
       path: anchor
         ? entry.manifest?.after.includes(anchor)
           ? entry.manifest.path
@@ -887,6 +905,8 @@ export function buildSlackDependencyContext(
   report: SlackDependencyReport | undefined,
   advisories: SlackDependencyAdvisory[] = [],
   note = "",
+  /** More `- …` lines (the licence check's). */
+  extra: string[] = [],
 ): string {
   if (!report || !slackDependencyReportHasNews(report)) return "";
   const lines = [
@@ -900,9 +920,10 @@ export function buildSlackDependencyContext(
     ),
     ...advisories.map((row) => `- known vulnerability: ${advisoryLabel(row)}`),
     ...(note ? [`- ${note}`] : []),
+    ...extra,
   ];
   return [
-    "Dependency changes from the manifests and lockfiles (read without a model; lockfiles are not in the diff). Check the code uses new and upgraded packages correctly, that a major upgrade's breaking changes are handled, and that new install scripts are needed. Known vulnerabilities are already reported; don't repeat them.",
+    `Dependency changes from the manifests and lockfiles (read without a model; lockfiles are not in the diff). Check the code uses new and upgraded packages correctly, that a major upgrade's breaking changes are handled, and that new install scripts are needed. Known vulnerabilities${extra.length ? " and licence issues" : ""} are already reported; don't repeat them.`,
     wrapUntrusted({
       kind: "pr-text",
       source: "dependencies",
@@ -939,6 +960,8 @@ export interface SlackDependencySummary {
   advisories: number;
   /** The OSV lookup ran (it is skipped with no resolved versions, or when it fails). */
   advisoriesChecked?: boolean;
+  /** The licence check (`dependencyLicenses`), when it ran. */
+  licenses?: SlackDependencyLicenseSummary;
 }
 
 export function summarizeSlackDependencies(
@@ -980,6 +1003,12 @@ export function formatSlackDependencyNote(summary: SlackDependencySummary | unde
       : "",
     summary.advisories
       ? `${summary.advisories} known vulnerabilit${summary.advisories === 1 ? "y" : "ies"}`
+      : "",
+    summary.licenses?.violations
+      ? `${summary.licenses.violations} licence issue${summary.licenses.violations === 1 ? "" : "s"}`
+      : "",
+    summary.licenses?.unknown
+      ? `${summary.licenses.unknown} licence${summary.licenses.unknown === 1 ? "" : "s"} unknown`
       : "",
   ].filter(Boolean);
   return parts.length ? `deps: ${parts.join(", ")}` : "";

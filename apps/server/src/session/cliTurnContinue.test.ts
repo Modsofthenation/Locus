@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AgentSession, ChatMessage } from "@locus/shared";
-import { EMPTY_CANVAS_NUDGE, RED_VERIFY_NUDGE } from "@locus/shared";
+import { EMPTY_CANVAS_NUDGE, RED_VERIFY_NUDGE, VERIFY_NUDGE } from "@locus/shared";
 import { continueAfterCliRound, type CliTurnContinuePorts } from "./cliTurnContinue.js";
 
 function session(partial: Partial<AgentSession> = {}): AgentSession {
@@ -172,5 +172,32 @@ describe("continueAfterCliRound", () => {
     expect(await continueAfterCliRound(coding, { ...input, redVerifyNudges: 2 })).toEqual({
       stop: true,
     });
+  });
+
+  it("counts the repo's own verify command as verifying, like model turns", async () => {
+    const messages = [
+      msg({
+        id: "r1",
+        role: "assistant",
+        toolCalls: [
+          { id: "c1", name: "apply_patch", arguments: { patch: "diff" }, startedAt: "2026-01-01" },
+          { id: "c2", name: "exec", arguments: { command: "make check" }, startedAt: "2026-01-01" },
+        ],
+      }),
+    ];
+    const input = { ...base, designing: false, messages };
+    const without = await continueAfterCliRound(
+      ports({ require: async () => session({ kind: "agent" }) }),
+      input,
+    );
+    expect(without.stop ? undefined : without.prompt).toBe(VERIFY_NUDGE);
+    const withRepoCommand = await continueAfterCliRound(
+      ports({
+        require: async () => session({ kind: "agent" }),
+        codingVerifyOptions: async () => ({ verifyCommands: ["make check"] }),
+      }),
+      input,
+    );
+    expect(withRepoCommand).toEqual({ stop: true });
   });
 });

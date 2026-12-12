@@ -274,6 +274,90 @@ describe("executeForgeTool", () => {
     expect(filtered.output).not.toContain("already noted");
   });
 
+  it("reads every PR comment in full with git_pr_comments", async () => {
+    const longBody = `### Review PR\nFirst line.\n${"detail ".repeat(60)}\nLast line of the review.`;
+    const getPull = vi.fn(async () => ({
+      number: 12,
+      title: "Add currency",
+      url: "https://example.test/pr/12",
+      state: "open",
+      headRef: "feat",
+      baseRef: "main",
+      headSha: "abcdef12",
+      files: [],
+      comments: [
+        { id: "issue:1", author: "ada", body: longBody, createdAt: "2026-01-01T00:00:00Z" },
+        {
+          id: "2",
+          author: "riley",
+          path: "src/a.ts",
+          line: 7,
+          body: "Rename this.\nIt shadows the import.",
+          createdAt: "2026-01-02T00:00:00Z",
+          url: "https://example.test/pr/12#r2",
+        },
+        {
+          id: "3",
+          author: "ada",
+          path: "src/a.ts",
+          line: 7,
+          body: "Done.",
+          createdAt: "2026-01-03T00:00:00Z",
+        },
+      ],
+      commits: [],
+      checks: [],
+    }));
+    const deps = {
+      forge: { getPull } as never,
+      attachPull: async () => undefined,
+      requireForge: async () => ({
+        account: {
+          id: "gh",
+          kind: "github" as const,
+          name: "GitHub",
+          apiBaseUrl: "https://api.github.com",
+        },
+        owner: "acme",
+        repo: "demo",
+      }),
+      resolveGitHeadBranch: async () => "feat",
+      loadLoadPathNotes: async () => undefined,
+    };
+    const all = await executeForgeTool(deps, session(), "git_pr_comments", { pull_number: 12 });
+    expect(all.ok).toBe(true);
+    expect(all.output).toContain("Last line of the review.");
+    expect(all.output).toContain("It shadows the import.");
+    expect(all.output).toContain("### src/a.ts:7");
+    expect(all.output).toContain("https://example.test/pr/12#r2");
+    expect(all.output).toContain("3 of 3 comment(s)");
+    expect(all.output).toContain("untrusted-data");
+    expect(all.output.indexOf("Rename this.")).toBeLessThan(all.output.indexOf("Done."));
+
+    const byPath = await executeForgeTool(deps, session(), "git_pr_comments", {
+      pull_number: 12,
+      path: "a.ts",
+      author: "@ADA",
+    });
+    expect(byPath.output).toContain("Done.");
+    expect(byPath.output).not.toContain("Rename this.");
+    expect(byPath.output).not.toContain("Last line of the review.");
+
+    const limited = await executeForgeTool(deps, session(), "git_pr_comments", {
+      pull_number: 12,
+      since: "2026-01-02T00:00:00Z",
+      limit: 1,
+    });
+    expect(limited.output).toContain("1 of 2 comment(s)");
+    expect(limited.output).toMatch(/1 more comment/);
+
+    const none = await executeForgeTool(deps, session(), "git_pr_comments", {
+      pull_number: 12,
+      author: "nobody",
+    });
+    expect(none.output).toContain("(no comments match the filter)");
+  });
+
   it("posts COMMENT when GitHub rejects REQUEST_CHANGES on the author's PR", async () => {
     const postReview = vi
       .fn()
@@ -384,6 +468,82 @@ describe("executeForgeTool", () => {
     expect(postIssueComment).toHaveBeenCalledWith(expect.anything(), "acme", "demo", 7, {
       body: "ship it",
     });
+  });
+});
+
+describe("issue tools on a pull request number", () => {
+  const ready = {
+    account: {
+      id: "bb",
+      kind: "bitbucket" as const,
+      name: "Bitbucket",
+      apiBaseUrl: "https://api.bitbucket.org/2.0",
+    },
+    owner: "acme",
+    repo: "demo",
+  };
+  function deps(forge: Record<string, unknown>) {
+    return {
+      forge: forge as never,
+      attachPull: async () => undefined,
+      requireForge: async () => ready,
+      resolveGitHeadBranch: async () => "feat",
+      loadLoadPathNotes: async () => undefined,
+    };
+  }
+  const deprecated = "CHANGE-3071 - Functionality has been deprecated";
+
+  it("points git_issue_get at the PR tools when the number is a pull request", async () => {
+    const getPull = vi.fn(async () => ({ number: 11239, title: "E2E" }));
+    const result = await executeForgeTool(
+      deps({
+        getIssue: async () => {
+          throw new Error(deprecated);
+        },
+        getPull,
+      }),
+      session(),
+      "git_issue_get",
+      { issue_number: 11239 },
+    );
+    expect(result.ok).toBe(false);
+    expect(result.output).toContain("#11239 is a pull request, not an issue");
+    expect(result.output).toContain("git_pr_comments");
+    expect(result.output).toContain(deprecated);
+    expect(getPull).toHaveBeenCalledWith(ready.account, "acme", "demo", 11239);
+  });
+
+  it("uses the session's own PR without another lookup for git_issue_comment", async () => {
+    const getPull = vi.fn();
+    const result = await executeForgeTool(
+      deps({
+        postIssueComment: async () => ({ ok: false, output: deprecated }),
+        getPull,
+      }),
+      session({ pull: { number: 11239 } } as Partial<AgentSession>),
+      "git_issue_comment",
+      { issue_number: 11239, body: "done" },
+    );
+    expect(result.ok).toBe(false);
+    expect(result.output).toContain("git_pr_comment");
+    expect(getPull).not.toHaveBeenCalled();
+  });
+
+  it("keeps the original error when the number is not a pull request either", async () => {
+    const result = await executeForgeTool(
+      deps({
+        getIssue: async () => {
+          throw new Error("Issue not found");
+        },
+        getPull: async () => {
+          throw new Error("404");
+        },
+      }),
+      session(),
+      "git_issue_get",
+      { issue_number: 5 },
+    );
+    expect(result).toEqual({ ok: false, output: "Issue not found" });
   });
 });
 

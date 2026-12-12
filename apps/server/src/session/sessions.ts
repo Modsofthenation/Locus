@@ -108,6 +108,8 @@ import {
   NO_REPO_ATTACHED,
   repoDisplayName,
   sessionRepoCheckouts,
+  repoBoundNote,
+  type RepoBoundSource,
   destRelativeToWorkspace,
   matchWorkspaceCheckout,
   resolveForgeAccount,
@@ -425,6 +427,7 @@ import {
   resumeWorkerCheckpoint,
 } from "./workerGuests.js";
 import { CLI_CANVAS_UNCHANGED_NOTE, now, type SessionInternals } from "./sessionInternals.js";
+import { SubagentSlots } from "./subagentSlots.js";
 
 export type ChatEngine = (
   req: CompleteRequest,
@@ -526,7 +529,8 @@ export class SessionService {
   /** Last canvas snapshot sent on a CLI nudge round, so an unchanged one is not resent. */
   private cliCanvasSnapshotSent = new Map<string, { turnId: string; snap: string }>();
   private turnStartedAt = new Map<string, number>();
-  private inSubagent = new Set<string>();
+  /** spawn_agent helpers running per session; read-only ones may share it (see subagentSlots.ts). */
+  private inSubagent = new SubagentSlots();
   private reconnectingWorkerTurns = new Set<string>();
   private recoveringWorkerTurns = new Set<string>();
   private publishTestCache = new Map<string, WorkspaceScriptResult>();
@@ -1867,6 +1871,7 @@ export class SessionService {
   private cliTurnContinuePorts(): CliTurnContinuePorts {
     return {
       require: (id) => this.require(id),
+      codingVerifyOptions: (session) => this.codingVerifyOptions(session),
       hasSteerAfter: (id, replyId) => this.hasSteerAfter(id, replyId),
       flushStreaming: (id) => this.design.flushStreaming(id),
       readCanvas: (id) => this.design.readCanvas(id),
@@ -1901,6 +1906,7 @@ export class SessionService {
   private hostCliTurnPorts(): HostCliTurnPorts {
     return {
       require: (id) => this.require(id),
+      codingVerifyOptions: (session) => this.codingVerifyOptions(session),
       loadConfig: () => this.store.loadConfig(),
       dataDir: this.store.dataDir,
       appendMessage: (id, message) => this.appendMessage(id, message),
@@ -1966,6 +1972,7 @@ export class SessionService {
     planTurn: boolean;
     stop: () => boolean;
     kind: HostCliKind;
+    budgetStop?: (round: number) => Promise<boolean>;
   }): Promise<string> {
     return runHostCliTurn(this.hostCliTurnPorts(), input);
   }
@@ -3988,6 +3995,7 @@ export class SessionService {
       rulesChars: number;
       skillsChars: number;
       conversationChars: number;
+      nativeToolSchemas?: boolean;
     },
   ): Promise<NonNullable<AgentSession["context"]>> {
     return recordPromptContext(this.internals, sessionId, assembled, opts);
@@ -4259,15 +4267,37 @@ export class SessionService {
           current.extraRepoIds = [...new Set([...(current.extraRepoIds ?? []), match.id])];
         }
       });
-      if (updated) this.hub.broadcast({ type: "session.updated", session: updated });
+      if (updated) {
+        this.hub.broadcast({ type: "session.updated", session: updated });
+        await this.noteRepoBound(sessionId, checkout, { primary: false, source: "clone" });
+      }
       return;
     }
+    let bound = false;
     const updated = await this.store.mutateSession(sessionId, (current) => {
       if (current.repo?.url) return;
       current.repo = checkout;
       if (match) current.repoId = current.repoId ?? match.id;
+      bound = true;
     });
     if (updated) this.hub.broadcast({ type: "session.updated", session: updated });
+    if (updated && bound) {
+      await this.noteRepoBound(sessionId, checkout, { primary: true, source: "clone" });
+    }
+  }
+
+  /** Call out in the chat that a repo was bound to the session after it started. */
+  private async noteRepoBound(
+    sessionId: string,
+    checkout: import("@locus/shared").RepoCheckout,
+    opts: { primary: boolean; source: RepoBoundSource },
+  ): Promise<void> {
+    await this.appendMessage(sessionId, {
+      id: randomUUID(),
+      role: "system",
+      content: repoBoundNote(checkout, opts),
+      createdAt: now(),
+    });
   }
 
   /**
@@ -4282,13 +4312,16 @@ export class SessionService {
     const linked = target.repoId ? repos.find((row) => row.id === target.repoId) : undefined;
     const checkout = linked?.checkout ?? target.repo;
     if (!checkout?.url) return;
+    let bound = false;
     const updated = await this.store.mutateSession(sessionId, (current) => {
       if (current.repo?.url) return;
       current.repo = { ...checkout };
       if (linked) current.repoId = current.repoId ?? linked.id;
+      bound = true;
     });
-    if (updated?.repo?.url === checkout.url) {
+    if (updated && bound) {
       this.hub.broadcast({ type: "session.updated", session: updated });
+      await this.noteRepoBound(sessionId, checkout, { primary: true, source: "thread" });
     }
   }
 

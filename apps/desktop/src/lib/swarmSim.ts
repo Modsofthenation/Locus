@@ -1,4 +1,5 @@
 import type { SwarmPhase, SwarmRange, SwarmRun, ToolLane } from "./agentSwarm";
+import type { SwarmCollisionLink, SwarmLink } from "./swarmMetrics";
 
 /**
  * Flocking for the Home live swarm. Locus is the hive at the centre. Each run is a flock of
@@ -47,7 +48,37 @@ export type SwarmFlock = {
   seen: Set<string>;
   /** Left the list: absorb, then delete. */
   leaving: boolean;
+  /** Tool calls already seen finish, so each finish ripples once. */
+  settled: Set<string>;
+  /** Tasks done, pull request number and compaction last seen, to celebrate changes. */
+  tasksDone: number;
+  pull?: number;
+  compactedAt?: string;
+  /** Lane of the latest tool call, so tinted particles keep it between calls. */
+  lane?: ToolLane;
+  /**
+   * Sim time a busy flock may shed particles it no longer needs. Busy phases swap on every tool
+   * call; holding the surplus a while keeps the flock from flinging particles home each step.
+   */
+  shrinkAt?: number;
 };
+
+/**
+ * A one-off effect at a flock: a test passing or failing, a tool call failing, a task done,
+ * a pull request opened, or the context compacting.
+ */
+export type SwarmRippleKind = "test-ok" | "test-fail" | "fail" | "task" | "pull" | "compact";
+
+export type SwarmRipple = {
+  flock: string;
+  kind: SwarmRippleKind;
+  t0: number;
+  x: number;
+  y: number;
+};
+
+/** Where a forager came home to, kept a while so busy paths glow brighter. */
+export type SwarmScar = { x: number; y: number; lane: ToolLane; side: number; t0: number };
 
 export type SwarmForager = {
   flock: string;
@@ -56,6 +87,12 @@ export type SwarmForager = {
   t0: number;
   side: number;
 };
+
+/**
+ * Where a finished run's flock last was: a faint hex that fades over the hour, so the sky keeps
+ * a memory of what ran there.
+ */
+export type SwarmMark = { key: string; x: number; y: number; ok: boolean; t0: number };
 
 export type SwarmSim = {
   width: number;
@@ -67,8 +104,27 @@ export type SwarmSim = {
   pulse: number;
   /** Lane of the latest forager to reach the hive, for the pulse colour. */
   pulseLane?: ToolLane;
+  ripples: SwarmRipple[];
+  scars: SwarmScar[];
+  links: SwarmLink[];
+  /** Pairs of flocks editing the same file in the same folder. */
+  collisions: SwarmCollisionLink[];
+  marks: SwarmMark[];
   rand: () => number;
 };
+
+export const RIPPLE_S: Record<SwarmRippleKind, number> = {
+  "test-ok": 1.6,
+  "test-fail": 1.8,
+  fail: 1.1,
+  task: 1.4,
+  pull: 2.6,
+  compact: 1.6,
+};
+/** Heat trails fade over this long. */
+export const SCAR_S = 24;
+const SCAR_MAX = 90;
+const RIPPLE_MAX = 30;
 
 export type PhaseBehaviour = {
   /** Particles in the main flock. */
@@ -103,7 +159,22 @@ const RANGE_DRIFT: Record<SwarmRange, number> = { 0: 0.05, 1: 0.034, 2: 0.022 };
 export const FORAGER_S = 1.8;
 const FORAGER_MAX = 40;
 const SUBAGENT_PARTICLES = 6;
+/** How long a busy flock keeps particles it no longer needs, in case the next step wants them. */
+export const SHRINK_HOLD_S = 6;
+/** Phases an agent flips between from step to step. */
+const BUSY: ReadonlySet<SwarmPhase> = new Set([
+  "booting",
+  "thinking",
+  "tool",
+  "testing",
+  "reviewing",
+]);
 const SUBAGENT_MAX = 4;
+/** How long a finished run's mark stays on the sky, in sim seconds, and how many are kept. */
+export const MARK_S = 60 * 60;
+const MARK_MAX = 24;
+/** Gap between neighbouring flocks that share a folder, as a fraction of a normal gap. */
+const SHARED_GAP = 0.45;
 
 export function hiveRadius(sim: Pick<SwarmSim, "width" | "height">): number {
   return Math.max(14, halfSize(sim) * 0.13);
@@ -125,7 +196,20 @@ export function seededRandom(seed = 7): () => number {
 }
 
 export function createSwarm(width: number, height: number, rand = seededRandom()): SwarmSim {
-  return { width, height, time: 0, flocks: new Map(), foragers: [], pulse: 0, rand };
+  return {
+    width,
+    height,
+    time: 0,
+    flocks: new Map(),
+    foragers: [],
+    pulse: 0,
+    ripples: [],
+    scars: [],
+    links: [],
+    collisions: [],
+    marks: [],
+    rand,
+  };
 }
 
 export function resizeSwarm(sim: SwarmSim, width: number, height: number): void {
@@ -137,6 +221,18 @@ export function resizeSwarm(sim: SwarmSim, width: number, height: number): void 
       p.y *= sy;
       p.trail = [];
     }
+  }
+  for (const scar of sim.scars) {
+    scar.x *= sx;
+    scar.y *= sy;
+  }
+  for (const ripple of sim.ripples) {
+    ripple.x *= sx;
+    ripple.y *= sy;
+  }
+  for (const mark of sim.marks) {
+    mark.x *= sx;
+    mark.y *= sy;
   }
   sim.width = width;
   sim.height = height;
@@ -207,9 +303,11 @@ export function syncSwarm(sim: SwarmSim, runs: SwarmRun[], initial = false): voi
   const keys = new Set(runs.map((run) => run.key));
   const perRange = new Map<SwarmRange, SwarmRun[]>();
   for (const run of runs) perRange.set(run.range, [...(perRange.get(run.range) ?? []), run]);
-  for (const [range, rows] of perRange) {
+  for (const [range, unsorted] of perRange) {
+    const rows = groupByWorkspace(unsorted);
+    const slots = slotAngles(rows);
     rows.forEach((run, index) => {
-      const slot = RANGE_OFFSET[range] + (index * Math.PI * 2) / rows.length;
+      const slot = RANGE_OFFSET[range] + slots[index]!;
       let flock = sim.flocks.get(run.key);
       if (!flock) {
         flock = {
@@ -225,6 +323,13 @@ export function syncSwarm(sim: SwarmSim, runs: SwarmRun[], initial = false): voi
           spin: sim.rand() < 0.5 ? -1 : 1,
           seen: new Set(run.trail.map((bead) => bead.id)),
           leaving: false,
+          settled: new Set(
+            run.trail.filter((bead) => bead.status && bead.status !== "open").map((b) => b.id),
+          ),
+          tasksDone: run.progress?.done ?? 0,
+          pull: run.stats?.pull?.number,
+          compactedAt: run.stats?.compactedAt,
+          lane: run.lane,
         };
         sim.flocks.set(run.key, flock);
         const anchor = anchorFor(sim, flock);
@@ -244,7 +349,10 @@ export function syncSwarm(sim: SwarmSim, runs: SwarmRun[], initial = false): voi
         }
         if (sim.foragers.length > FORAGER_MAX)
           sim.foragers.splice(0, sim.foragers.length - FORAGER_MAX);
+        noteMilestones(sim, flock, run);
+        if (!ended(flock.run) && ended(run)) leaveMark(sim, flock, run.phase === "done");
         flock.run = run;
+        if (run.lane) flock.lane = run.lane;
         flock.slot = slot;
         flock.leaving = false;
       }
@@ -259,6 +367,81 @@ export function syncSwarm(sim: SwarmSim, runs: SwarmRun[], initial = false): voi
   }
 }
 
+function ended(run: SwarmRun): boolean {
+  return run.phase === "done" || run.phase === "error";
+}
+
+/** A run that just finished marks the spot where it worked, before it flies home. */
+function leaveMark(sim: SwarmSim, flock: SwarmFlock, ok: boolean): void {
+  if (!flock.run.title || !flock.particles.length) return;
+  sim.marks = sim.marks.filter((mark) => mark.key !== flock.key);
+  sim.marks.push({ key: flock.key, x: flock.cx, y: flock.cy, ok, t0: sim.time });
+  if (sim.marks.length > MARK_MAX) sim.marks.splice(0, sim.marks.length - MARK_MAX);
+}
+
+/**
+ * Runs in the same host folder sit next to each other on their range, so work that can collide
+ * is visibly close. Groups keep the order of their first run; runs keep their order in a group.
+ */
+export function groupByWorkspace(rows: SwarmRun[]): SwarmRun[] {
+  const groups = new Map<string, SwarmRun[]>();
+  for (const run of rows) {
+    const id = run.workspace ? `w:${run.workspace}` : `k:${run.key}`;
+    groups.set(id, [...(groups.get(id) ?? []), run]);
+  }
+  return [...groups.values()].flat();
+}
+
+/** Angle of each slot from the range's start: even gaps, closer between folder-mates. */
+export function slotAngles(rows: SwarmRun[]): number[] {
+  if (!rows.length) return [];
+  const gaps = rows.map((run, index) => {
+    const next = rows[(index + 1) % rows.length]!;
+    return rows.length > 1 && run.workspace && run.workspace === next.workspace ? SHARED_GAP : 1;
+  });
+  const total = gaps.reduce((a, b) => a + b, 0);
+  let at = 0;
+  return gaps.map((gap) => {
+    const angle = (at / total) * Math.PI * 2;
+    at += gap;
+    return angle;
+  });
+}
+
+function ripple(sim: SwarmSim, flock: SwarmFlock, kind: SwarmRippleKind): void {
+  sim.ripples.push({ flock: flock.key, kind, t0: sim.time, x: flock.cx, y: flock.cy });
+  if (sim.ripples.length > RIPPLE_MAX) sim.ripples.splice(0, sim.ripples.length - RIPPLE_MAX);
+}
+
+/** Ripple once for each thing that changed since the last sync. */
+function noteMilestones(sim: SwarmSim, flock: SwarmFlock, run: SwarmRun): void {
+  for (const bead of run.trail) {
+    if (!bead.status || bead.status === "open" || flock.settled.has(bead.id)) continue;
+    flock.settled.add(bead.id);
+    if (bead.lane === "test") ripple(sim, flock, bead.status === "ok" ? "test-ok" : "test-fail");
+    else if (bead.status === "failed") ripple(sim, flock, "fail");
+  }
+  const done = run.progress?.done ?? 0;
+  if (done > flock.tasksDone) ripple(sim, flock, "task");
+  flock.tasksDone = done;
+  const pull = run.stats?.pull?.number;
+  if (pull != null && pull !== flock.pull) ripple(sim, flock, "pull");
+  flock.pull = pull;
+  const compacted = run.stats?.compactedAt;
+  if (compacted && compacted !== flock.compactedAt) ripple(sim, flock, "compact");
+  flock.compactedAt = compacted;
+}
+
+/** Links between flocks: work passing between teammates. Links to flocks not here are dropped. */
+export function linkSwarm(
+  sim: SwarmSim,
+  links: SwarmLink[],
+  collisions: SwarmCollisionLink[] = [],
+): void {
+  sim.links = links.filter((link) => sim.flocks.has(link.from) && sim.flocks.has(link.to));
+  sim.collisions = collisions.filter((c) => sim.flocks.has(c.from) && sim.flocks.has(c.to));
+}
+
 function fillFlock(sim: SwarmSim, flock: SwarmFlock, initial: boolean): void {
   const behave = behaviour(flock);
   const spread = behave.spread * halfSize(sim);
@@ -270,6 +453,25 @@ function fillFlock(sim: SwarmSim, flock: SwarmFlock, initial: boolean): void {
     if (p.homing) continue;
     have.set(p.sub, [...(have.get(p.sub) ?? []), p]);
   }
+  // A busy flock stepping to a phase that wants fewer particles keeps them a while: the next
+  // step usually wants them back, and shedding sends a stream of particles to the hive and back.
+  const main = have.get(-1)?.length ?? 0;
+  const busy = !flock.leaving && BUSY.has(flock.run.phase);
+  if (busy && behave.count < main) {
+    flock.shrinkAt ??= sim.time + SHRINK_HOLD_S;
+    if (sim.time < flock.shrinkAt) want.set(-1, main);
+    else flock.shrinkAt = undefined;
+  } else flock.shrinkAt = undefined;
+  // A flock already out foraging grows where it is (a new splinter breaks off the main flock).
+  // Only a new flock flies out of the hive.
+  const centre = (rows: SwarmParticle[] | undefined) =>
+    rows?.length
+      ? {
+          x: rows.reduce((sum, p) => sum + p.x, 0) / rows.length,
+          y: rows.reduce((sum, p) => sum + p.y, 0) / rows.length,
+        }
+      : undefined;
+  const mainCentre = centre(have.get(-1));
   // Splinters of subagents that finished fly home.
   for (const [sub, rows] of have) {
     if (!want.has(sub)) for (const p of rows) p.homing = true;
@@ -277,9 +479,11 @@ function fillFlock(sim: SwarmSim, flock: SwarmFlock, initial: boolean): void {
   for (const [sub, count] of want) {
     const rows = have.get(sub) ?? [];
     for (let index = count; index < rows.length; index++) rows[index]!.homing = true;
+    const home = centre(rows) ?? mainCentre;
     for (let index = rows.length; index < count; index++) {
-      const from = initial ? { x: flock.ax, y: flock.ay } : { x: 0, y: 0 };
-      flock.particles.push(spawn(sim, flock, sub, from, initial ? spread : hiveRadius(sim) * 0.5));
+      const from = initial ? { x: flock.ax, y: flock.ay } : (home ?? { x: 0, y: 0 });
+      const scatter = initial ? spread : home ? spread * 0.5 : hiveRadius(sim) * 0.5;
+      flock.particles.push(spawn(sim, flock, sub, from, scatter));
     }
   }
 }
@@ -317,6 +521,8 @@ export function stepSwarm(sim: SwarmSim, dtRaw: number): void {
   const scale = halfSize(sim) / 150;
   const hive = hiveRadius(sim);
   for (const flock of [...sim.flocks.values()]) {
+    // A held surplus is shed once the flock has stayed in the leaner phase.
+    if (flock.shrinkAt != null && sim.time >= flock.shrinkAt) fillFlock(sim, flock, false);
     const behave = behaviour(flock);
     const anchor = anchorFor(sim, flock);
     flock.ax = anchor.x;
@@ -417,8 +623,33 @@ export function stepSwarm(sim: SwarmSim, dtRaw: number): void {
       sim.pulse = 1;
       sim.pulseLane = forager.lane;
     }
-    return u <= 1 && sim.flocks.has(forager.flock);
+    const flock = sim.flocks.get(forager.flock);
+    if (u > 1 && flock) {
+      // Home again: leave a fading heat trail along the path it flew.
+      sim.scars.push({
+        x: flock.cx,
+        y: flock.cy,
+        lane: forager.lane,
+        side: forager.side,
+        t0: sim.time,
+      });
+    }
+    return u <= 1 && Boolean(flock);
   });
+  if (sim.scars.length > SCAR_MAX) sim.scars.splice(0, sim.scars.length - SCAR_MAX);
+  sim.scars = sim.scars.filter((scar) => sim.time - scar.t0 < SCAR_S);
+  sim.ripples = sim.ripples.filter((r) => sim.time - r.t0 < RIPPLE_S[r.kind]);
+  if (sim.marks.length && sim.time - sim.marks[0]!.t0 >= MARK_S) {
+    sim.marks = sim.marks.filter((mark) => sim.time - mark.t0 < MARK_S);
+  }
+  for (const r of sim.ripples) {
+    // Ripples ride along with their flock while it is still here.
+    const flock = sim.flocks.get(r.flock);
+    if (flock && !flock.leaving) {
+      r.x = flock.cx;
+      r.y = flock.cy;
+    }
+  }
 }
 
 /** The flock under a point (hive-centred coordinates), if any. */

@@ -14,6 +14,7 @@ import {
   formatSlackProveNote,
   formatSlackVerifyNote,
   formatSlackVisualNote,
+  formatSlackA11yNote,
   isTransientReviewError,
   mergeSlackForcedFindings,
   mergeSlackReviewResults,
@@ -63,6 +64,13 @@ import {
 } from "./reviewerHelpers.js";
 import { nestedGuidelinesFromCheckout, repoConfigFromCheckout } from "./reviewerRepoContext.js";
 import { applyProductionStrictness, productionUsageBit } from "./reviewerProduction.js";
+import { readDocsDrift } from "./reviewDocsDrift.js";
+import { withFreshForgeToken } from "../git/forgeOauth.js";
+import {
+  finishReviewCoverage,
+  startReviewCoverage,
+  withCoverageFindings,
+} from "./reviewCoverage.js";
 import {
   finishReview,
   resolveRunSettings,
@@ -94,6 +102,8 @@ export async function prepareReviewCheckout(
   const { job, pr, pull, account, config, pick, checkoutMode, changedPaths, trace } = run;
   // Clone the PR head so the model can check the change against the code around it. A failed
   // clone is not a failed review: it falls back to the diff and says so in the usage line.
+  // The coverage artifact (`coverage`) is looked up meanwhile.
+  const coverageStarted = startReviewCoverage(ctx, run);
   let checkout: ReviewCheckout | undefined;
   let checkoutNote = "";
   if (checkoutMode) {
@@ -184,6 +194,47 @@ export async function prepareReviewCheckout(
     );
     if (run.analyzersSection) run.user = firstReviewUser(run);
   }
+  // --- Docs drift (docsDrift): doc lines that still name what the PR removes or renames. Findings
+  // for every model; the section only for an API model (a CLI prompt is already sized).
+  if (run.reviewer.docsDrift.enabled) {
+    const drift = await readDocsDrift({
+      settings: run.reviewer.docsDrift,
+      files: pull.files,
+      ...(checkout ? { dir: checkout.dir } : {}),
+      ...(ctx.deps.docsDriftGrep ? { grep: ctx.deps.docsDriftGrep } : {}),
+      // A pinned replay (benchmark) would search today's linked repos: their own docs only.
+      ...(job.pin
+        ? {}
+        : {
+            linked: {
+              pr,
+              repos: () => (ctx.deps.linkedRepos ? ctx.deps.linkedRepos() : ctx.store.loadRepos()),
+              patterns: run.reviewer.crossRepoImpact.repos,
+              max: run.reviewer.crossRepoImpact.maxRepos,
+              forges: config.forges,
+              freshToken: (row) =>
+                ctx.deps.freshForgeToken
+                  ? ctx.deps.freshForgeToken(row)
+                  : withFreshForgeToken(ctx.store, row, ctx.deps.fetch ?? fetch),
+              parentDir: ctx.checkoutsDir(),
+              ...(ctx.deps.crossRepoGrep ? { grep: ctx.deps.crossRepoGrep } : {}),
+            },
+          }),
+    }).catch((err: unknown) => ({
+      section: "",
+      findings: [],
+      names: [],
+      note: `Docs drift: failed (${errorText(err).slice(0, 120)})`,
+      usage: "",
+    }));
+    if (drift.note) trace?.note(drift.note);
+    run.docsDrift = drift;
+    if (drift.section && !pick.cli) run.user = firstReviewUser(run);
+  }
+  // --- end docs drift
+  // Coverage of changed lines: the artifact, else `coverage.path` in the clone. Never throws.
+  await finishReviewCoverage(ctx, run, checkout, coverageStarted);
+  if (run.coverage?.section) run.user = firstReviewUser(run);
   const reviewer = run.reviewer;
   // --- Suggested reviewers (suggestReviewers): CODEOWNERS and recent authors, read while the
   // model runs. Never fails the review.
@@ -205,6 +256,10 @@ export async function prepareReviewCheckout(
     trace?.note("Specialist passes skipped: the PR is reviewed in parts");
   } else if (reviewer.specialistPasses && !specialistGate.run) {
     trace?.note(`Specialist passes not run: ${specialistGate.reason}`);
+  } else if (specialistGate.run && specialistGate.irrelevant?.length) {
+    trace?.note(
+      `Specialist passes left out, no relevant file changed: ${specialistGate.irrelevant.join(", ")}`,
+    );
   }
   // --- end specialist gate
   // --- Visual check (visualCheck): screenshots of the preview while the model runs. Not on
@@ -357,6 +412,7 @@ export async function runReviewPasses(
     analyzerNote,
     run.crossRepoUsage,
     run.overlap.usage,
+    run.docsDrift?.usage ?? "",
     checkout?.languageServerNote?.() ?? "",
     capped ? `stopped reading at the $${reviewer.maxCostUsd.toFixed(2)} cost cap` : "",
     job.reviewer.repoConfig && repoFile?.error ? `review config ignored: ${repoFile.error}` : "",
@@ -418,7 +474,7 @@ export async function settleReviewFindings(
       specialists,
       trace,
     );
-    const parsed = withModelFreeFindings(mergedPasses.result, run);
+    const parsed = withCoverageFindings(withModelFreeFindings(mergedPasses.result, run), run);
     specialistRecord = mergedPasses.record;
     triage = parsed.triage;
     releaseNote = parsed.releaseNote;
@@ -605,9 +661,12 @@ export async function settleReviewFindings(
     addUsage(usage, inspected.usage);
     if (inspected.usd !== undefined) run.usd = (run.usd ?? 0) + inspected.usd;
     if (inspected.note) visualRecord.inspectNote = inspected.note;
-    if (inspected.comments.length) {
-      visualRecord.findings = inspected.comments.length;
-      const comments = [...settled.findings, ...inspected.comments];
+    // Accessibility (visualCheck.accessibility): axe's new violations join the findings too.
+    const a11yComments = capture.a11y?.comments ?? [];
+    if (capture.a11y) visualRecord.accessibility = capture.a11y.record;
+    if (inspected.comments.length) visualRecord.findings = inspected.comments.length;
+    if (inspected.comments.length || a11yComments.length) {
+      const comments = [...settled.findings, ...inspected.comments, ...a11yComments];
       settled = settleSlackReview(
         { verdict: settled.verdict, summary: settled.summary, comments },
         diff,
@@ -617,6 +676,8 @@ export async function settleReviewFindings(
     }
     const note = formatSlackVisualNote(visualRecord);
     if (note) notes.push(note);
+    const a11yNote = formatSlackA11yNote(visualRecord.accessibility);
+    if (a11yNote) notes.push(a11yNote);
     run.usageLine = run.usageLineNow();
   }
   await releaseCheckout();
@@ -651,10 +712,14 @@ export function withStackDismissals(
  */
 export function withModelFreeFindings(
   result: SlackReviewResult,
-  run: Pick<ReviewModelRan, "checks">,
+  run: Pick<ReviewModelRan, "checks" | "docsDrift">,
 ): SlackReviewResult {
   const { secretHits, advisories } = run.checks;
-  if (!secretHits.length && !advisories.length) return result;
+  const licenseFindings = run.checks.licenseFindings ?? [];
+  const drift = run.docsDrift?.findings ?? [];
+  if (!secretHits.length && !advisories.length && !licenseFindings.length && !drift.length) {
+    return result;
+  }
   const redact = (text: string) => redactSlackSecrets(text, secretHits);
   const comments = result.comments.map((row) => ({
     ...row,
@@ -667,6 +732,8 @@ export function withModelFreeFindings(
     comments: mergeSlackForcedFindings(comments, [
       ...slackSecretFindings(secretHits),
       ...slackDependencyFindings(advisories),
+      ...licenseFindings,
+      ...drift,
     ]),
   };
 }

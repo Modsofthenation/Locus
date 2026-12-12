@@ -83,6 +83,7 @@ describe("openReviewGate", () => {
         description: "Locus is reviewing abc1234",
         targetUrl: "https://slack.com/archives/C1/p1700000000000200",
         fallbackUrl: url,
+        number: 7,
       },
     ]);
     await close!(run({ findings: [major] }));

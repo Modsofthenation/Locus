@@ -41,6 +41,7 @@ import {
   canvasFrameHtml,
   VIRTIO_ISO,
   rewindTargets,
+  isRepoBoundNote,
   type AgentSession,
   type Automation,
   type AutomationRun,
@@ -2531,6 +2532,88 @@ describe("docker agents", () => {
       expect(
         fresh?.messages.some((m) => m.role === "system" && m.content === EMPTY_CANVAS_NUDGE),
       ).toBe(false);
+    } finally {
+      await sessions.abortChat(created.id).catch(() => undefined);
+      hypervisor.shutdown();
+    }
+  });
+
+  it("pauses on request_integration until the operator connects it in chat", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "locus-"));
+    cleanup.push(dir);
+    const store = new JsonStore(dir);
+    await store.init();
+    const config = await store.loadConfig();
+    const provider = config.providers[0]!;
+    provider.apiKey = "sk-test";
+    await store.saveConfig(config);
+    let calls = 0;
+    async function* engine() {
+      calls += 1;
+      if (calls === 1) {
+        yield {
+          type: "tool_call" as const,
+          id: "r1",
+          name: "request_integration",
+          arguments: { kind: "linear", reason: "To read ENG-12" },
+        };
+        return;
+      }
+      yield { type: "text" as const, text: "Read ENG-12." };
+    }
+    const hypervisor = new MockHypervisor(dir);
+    const docker = new MockDockerEngine(dir);
+    const sessions = new SessionService(store, hypervisor, new Hub(), engine, undefined, docker);
+    const created = await sessions.create({
+      os: "ubuntu",
+      templateId: config.templates[0]!.id,
+      runtime: "docker",
+      dockerImage: "locus/agent",
+      providerId: provider.id,
+      model: provider.defaultModel,
+      startVm: true,
+    });
+    try {
+      await waitUntilDockerRunning(sessions, created.id);
+      const turn = sessions.sendChat(created.id, "Fix ENG-12");
+      const deadline = Date.now() + 4000;
+      let pending = false;
+      while (Date.now() < deadline) {
+        const fresh = await sessions.get(created.id);
+        pending = Boolean(
+          fresh?.messages
+            .flatMap((m) => m.toolCalls ?? [])
+            .some((c) => c.name === "request_integration" && c.approval === "needed"),
+        );
+        if (pending) break;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      expect(pending).toBe(true);
+      const saved = await store.loadConfig();
+      saved.integrations = [
+        ...(saved.integrations ?? []).filter((row) => row.kind !== "linear"),
+        {
+          id: "lin",
+          kind: "linear",
+          name: "Linear",
+          enabled: true,
+          baseUrl: "https://api.linear.app",
+          token: "lin_api_test",
+        },
+      ];
+      await store.saveConfig(saved);
+      await sessions.resolveApproval(created.id, "r1", "approved", "connected");
+      await turn;
+      const doneBy = Date.now() + 4000;
+      let result: string | undefined;
+      while (Date.now() < doneBy) {
+        const fresh = await sessions.get(created.id);
+        result = fresh?.messages.find((m) => m.role === "tool" && m.toolCallId === "r1")?.content;
+        if (result && calls === 2) break;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      expect(result).toMatch(/Linear is connected/);
+      expect(calls).toBe(2);
     } finally {
       await sessions.abortChat(created.id).catch(() => undefined);
       hypervisor.shutdown();
@@ -6737,7 +6820,7 @@ describe("golden images, media, and abort", () => {
         return new Response("Not Found", { status: 404 });
       }) as typeof fetch,
     });
-    const res = await app.request("/api/updates?current=0.36.0");
+    const res = await app.request("/api/updates?current=0.37.0");
     expect(res.status).toBe(200);
     const body = (await res.json()) as { status: string; message?: string };
     expect(body.status).toBe("unavailable");
@@ -6971,6 +7054,32 @@ describe("golden images, media, and abort", () => {
     expect(body.scratchpad).toBeUndefined();
     expect(body.taskList).toBeUndefined();
     expect(body.plan).toBeUndefined();
+    ctx.hypervisor.shutdown();
+  });
+
+  it("calls out in the chat when a repo is bound mid-session", async () => {
+    const ctx = await setup();
+    cleanup.push(ctx.dir);
+    const config = await ctx.store.loadConfig();
+    const created = await ctx.sessions.create({
+      os: "ubuntu",
+      templateId: config.templates[0]!.id,
+      runtime: "host",
+      providerId: config.providers[0]!.id,
+      model: config.providers[0]!.defaultModel,
+      startVm: false,
+    });
+    const repo = { forge: "github" as const, url: "https://github.com/acme/app.git" };
+    await ctx.sessions.attachRepoIfMissing(created.id, { repo });
+    await ctx.sessions.attachRepoIfMissing(created.id, {
+      repo: { forge: "github", url: "https://github.com/acme/other.git" },
+    });
+    const fresh = await ctx.sessions.get(created.id);
+    expect(fresh?.repo?.url).toBe(repo.url);
+    const notes = fresh?.messages.filter((m) => m.role === "system" && isRepoBoundNote(m.content));
+    expect(notes?.map((m) => m.content)).toEqual([
+      "Repo bound: acme/app as the session's repo (the thread named it).",
+    ]);
     ctx.hypervisor.shutdown();
   });
 

@@ -7,6 +7,7 @@ import type { OverlapRead } from "./reviewerOverlap.js";
 import type { ModelFreeChecks } from "./reviewDeps.js";
 import type { ReviewProductionRead } from "./reviewerProduction.js";
 import type { ReviewFlagsRead } from "./reviewerFlags.js";
+import type { ReviewCoverageRead } from "./reviewCoverage.js";
 import {
   mergeSlackRepoFixes,
   noteSlackShadowOutcome,
@@ -43,7 +44,9 @@ import {
 import type { ReviewQuotaReader } from "./reviewQuota.js";
 import type { SlackReviewTraceRecorder } from "./reviewTrace.js";
 import type { ReviewCheckout } from "./reviewCheckout.js";
+import type { ReviewDocsDriftRead } from "./reviewDocsDrift.js";
 import type { SlackReviewerContext, SlackReviewerForge } from "./reviewerDeps.js";
+import type { CiFailuresRead } from "./reviewCiFailures.js";
 import {
   MAX_FEEDBACK_PER_REVIEWER,
   MAX_REVIEWED_PER_REVIEWER,
@@ -135,6 +138,8 @@ export interface ReviewWithContext extends ReviewConfigured {
   /** Flag checks in the diff and their rollout (`flagContext`); `section` is fenced. */
   readonly flags: ReviewFlagsRead;
   readonly ciLogs: string;
+  /** Failing checks' trimmed logs with flaky marks (`ciFailures`), fenced, and the run record. */
+  readonly ciFailures: CiFailuresRead;
   readonly discussion: string;
   readonly repoNotes: string;
   readonly guidelineOpts: { budget: number; maxFiles: number };
@@ -164,6 +169,10 @@ export interface ReviewPlanned extends ReviewWithContext {
   readonly pullInfo: SlackReviewPullInfo;
   /** Operator Semgrep / ast-grep hits on the changed files, fenced; set once the clone is in. */
   analyzersSection: string;
+  /** Doc lines that still name what the PR removes or renames (`docsDrift`); set once the clone is in. */
+  docsDrift?: ReviewDocsDriftRead;
+  /** Changed lines the CI coverage report says no test runs (`coverage`); set once the clone is in. */
+  coverage?: ReviewCoverageRead;
   user: string;
 }
 

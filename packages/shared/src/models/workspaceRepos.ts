@@ -370,3 +370,27 @@ export function sessionRepoState(input: SessionRepoFields): SessionRepoFields {
     extraRepoIds: input.extraRepoIds?.length ? input.extraRepoIds : undefined,
   };
 }
+
+/** Opening words of the chat note Locus posts when a repo is bound to a session mid-chat. */
+export const REPO_BOUND_PREFIX = "Repo bound: ";
+
+export type RepoBoundSource = "clone" | "thread";
+
+/**
+ * The system note for a repo bound after the session started: the agent cloned it, or a
+ * Slack thread named it. `primary` is the session's main repo; otherwise it joined as an extra.
+ */
+export function repoBoundNote(
+  checkout: Pick<RepoCheckout, "url" | "dest">,
+  opts: { primary: boolean; source: RepoBoundSource },
+): string {
+  const name = repoDisplayName(checkout.url);
+  const role = opts.primary ? "as the session's repo" : "as an extra repo";
+  const how = opts.source === "clone" ? "the agent cloned it" : "the thread named it";
+  const where = checkout.dest ? ` at ${checkout.dest}` : "";
+  return `${REPO_BOUND_PREFIX}${name} ${role}${where} (${how}).`;
+}
+
+export function isRepoBoundNote(content: string): boolean {
+  return content.startsWith(REPO_BOUND_PREFIX);
+}

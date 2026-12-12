@@ -45,3 +45,27 @@ export function planExecCommandsAreSafe(args?: Record<string, unknown>): boolean
   const commands = execCommandsFromArgs(args ?? {});
   return commands.length > 0 && commands.every(isPlanSafeExec);
 }
+
+const READ_ONLY = [
+  /^git\s+(status|diff|log|show|blame|rev-parse|ls-files)\b/i,
+  /^(ls|pwd|rg|grep|find|wc|cat|head|tail|file|stat)\b/i,
+];
+
+/**
+ * Exec that only reads the workspace (git diff, rg, ls, cat …), so it can run beside other reads.
+ * Narrower than plan-mode safe: tests and linters are left out because they write caches and use CPU.
+ */
+export function execCommandsAreReadOnly(args?: Record<string, unknown>): boolean {
+  const commands = execCommandsFromArgs(args ?? {});
+  return (
+    commands.length > 0 &&
+    commands.every((command) => {
+      if (!isPlanSafeExec(command)) return false;
+      const text = command.replace(/\s+/g, " ").trim();
+      return text
+        .split(/\s*(?:&&|\|\||;|\||&)\s*/)
+        .filter(Boolean)
+        .every((part) => READ_ONLY.some((re) => re.test(part)));
+    })
+  );
+}

@@ -1,6 +1,7 @@
 import {
   canonicalToolCall,
   isAskUserToolName,
+  isRequestIntegrationToolName,
   operatorVisibleText,
   patchFilesFromTool,
   sessionRuntime,
@@ -173,7 +174,7 @@ export function approvalPreview(
     where: whereLabel(session),
     risk,
     riskReason: reason,
-    batchable: !isAskUserToolName(call.name),
+    batchable: !isAskUserToolName(call.name) && !isRequestIntegrationToolName(call.name),
   };
 }
 
@@ -185,7 +186,7 @@ export function sameToolRows(
 ): InboxRow[] {
   const byId = new Map(sessions.map((session) => [session.id, session]));
   const name = findPendingCall(byId.get(row.sessionId ?? ""), row.callId)?.call.name;
-  if (!name || isAskUserToolName(name)) return [];
+  if (!name || isAskUserToolName(name) || isRequestIntegrationToolName(name)) return [];
   return rows.filter((other) => {
     if (!other.sessionId || !other.callId) return false;
     const call = findPendingCall(byId.get(other.sessionId), other.callId)?.call;

@@ -739,9 +739,98 @@ export function spawnKiroCli(req: Parameters<KiroCliSpawner>[0]) {
   return spawnCursorCli(req);
 }
 
-export async function listKiroCliModels(provider: AiProvider): Promise<string[]> {
-  const models = provider.models.filter((id) => id.trim());
-  return models.length ? [...models] : [...KIRO_CLI_MODELS];
+/**
+ * Ask the installed CLI which models this account can use
+ * (`kiro-cli chat --list-models --format json`). Falls back to the saved list,
+ * then the built-in catalog, when the CLI is missing, logged out or too old.
+ */
+export async function listKiroCliModels(
+  provider: AiProvider,
+  spawnFn: KiroCliSpawner = spawnKiroCli,
+): Promise<string[]> {
+  const live = await listKiroCliModelsFromCli(provider, spawnFn).catch(() => []);
+  if (live.length) return withAuto(live);
+  const saved = provider.models.filter((id) => id.trim());
+  return saved.length ? [...saved] : [...KIRO_CLI_MODELS];
+}
+
+function withAuto(ids: string[]): string[] {
+  return ["auto", ...ids.filter((id) => id !== "auto")];
+}
+
+async function listKiroCliModelsFromCli(
+  provider: AiProvider,
+  spawnFn: KiroCliSpawner,
+): Promise<string[]> {
+  const { command, prefixArgs } = resolveKiroCliCommand(provider);
+  const apiKey = provider.apiKey?.trim();
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    NO_COLOR: "1",
+    FORCE_COLOR: "0",
+    ...(apiKey && !apiKey.includes("•") ? { KIRO_API_KEY: apiKey } : {}),
+  };
+  const attempts = [
+    [...prefixArgs, "chat", "--list-models", "--format", "json"],
+    [...prefixArgs, "chat", "--list-models"],
+  ];
+  for (const args of attempts) {
+    const probe = await runKiroProbe(spawnFn, { command, args, cwd: process.cwd(), env });
+    if (probe.code !== 0) continue;
+    const ids = parseKiroCliModelIds(probe.stdout);
+    if (ids.length) return ids;
+  }
+  return [];
+}
+
+const KIRO_MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]*$/;
+
+function kiroModelIdOf(row: unknown): string | undefined {
+  if (typeof row === "string") return row.trim() || undefined;
+  if (!row || typeof row !== "object") return undefined;
+  const obj = row as Record<string, unknown>;
+  for (const key of ["model_id", "modelId", "id", "model_name", "modelName", "name"]) {
+    const value = obj[key];
+    if (typeof value === "string" && KIRO_MODEL_ID_RE.test(value.trim())) return value.trim();
+  }
+  return undefined;
+}
+
+function kiroModelIdsFromJson(json: unknown): string[] {
+  if (Array.isArray(json)) {
+    return [...new Set(json.map(kiroModelIdOf).filter((id): id is string => Boolean(id)))];
+  }
+  if (!json || typeof json !== "object") return [];
+  const obj = json as Record<string, unknown>;
+  for (const key of ["models", "available_models", "availableModels", "data", "items"]) {
+    const ids = kiroModelIdsFromJson(obj[key]);
+    if (ids.length) return ids;
+  }
+  return [];
+}
+
+/** Parse `kiro-cli chat --list-models` output (JSON or plain text). */
+export function parseKiroCliModelIds(text: string): string[] {
+  // eslint-disable-next-line no-control-regex
+  const trimmed = text.replace(/\u001b\[[0-9;]*[A-Za-z]/g, "").trim();
+  if (!trimmed) return [];
+  try {
+    const ids = kiroModelIdsFromJson(JSON.parse(trimmed));
+    if (ids.length) return ids;
+  } catch {
+    /* plain text below */
+  }
+  const ids: string[] = [];
+  for (const line of trimmed.split(/\r?\n/)) {
+    const raw = line.replace(/^[\s*>•\-✓✔]+/, "").trim();
+    if (!raw || /^(available|tip|usage|note)\b/i.test(raw) || raw.endsWith(":")) continue;
+    const token = raw.split(/\s+/)[0] ?? "";
+    if (!KIRO_MODEL_ID_RE.test(token) || !/[\d.-]/.test(token)) {
+      if (token !== "auto") continue;
+    }
+    if (!ids.includes(token)) ids.push(token);
+  }
+  return ids;
 }
 
 export async function checkKiroCli(
