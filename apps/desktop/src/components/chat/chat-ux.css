@@ -1,0 +1,342 @@
+/*
+ * Chat view polish: code-block header, composer footer, header toolbar, reply chips.
+ * Imported by chat components, which load before index.css — selectors here carry the
+ * extra specificity needed to win over the base rules.
+ */
+
+/* ---- Code blocks: language label + Copy share one header bar ---- */
+.md-code-wrap > .md-code-head {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2, 8px);
+  min-height: 28px;
+  padding: 2px 4px 2px 12px;
+  border: 1px solid var(--line);
+  border-bottom: 0;
+  border-radius: var(--radius) var(--radius) 0 0;
+  background: var(--bg-1);
+  font-size: var(--type-xs);
+  line-height: 1;
+}
+.md-code-wrap > .md-code-head .md-code-lang {
+  margin-right: auto;
+  color: var(--muted);
+  font-family: var(--mono, ui-monospace, monospace);
+  font-weight: var(--weight-semibold);
+  text-transform: lowercase;
+}
+.md-code-wrap > .md-code-head .md-copy {
+  position: static;
+  padding: 2px var(--space-2, 8px);
+  border-color: transparent;
+  background: transparent;
+}
+.md-code-wrap > .md-code-head .md-copy:is(:hover, :focus-visible) {
+  border-color: var(--line);
+  background: var(--bg-2);
+}
+.md-code-wrap > .md-code-head + .md-code {
+  margin-top: 0;
+  padding-top: 10px;
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+/* The chat pane frames the whole block; the header is its top strip. */
+#chat-pane .msg .md-code-wrap:has(> .md-code-head) {
+  padding-top: 0;
+  overflow: hidden;
+}
+#chat-pane .msg .md-code-wrap > .md-code-head {
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+}
+#chat-pane .msg .md-code-wrap > .md-code-head + .md-code {
+  border: 0;
+}
+/* The language now lives in the header; no extra line inside the block. */
+#chat-pane .msg .md-code-wrap > .md-code-head + .md-code[data-lang]::before {
+  content: none;
+  display: none;
+}
+
+/* ---- Reply chips: files and snippets mentioned in an assistant reply ---- */
+.chat-row.chat-response-refs {
+  align-items: center;
+  gap: var(--space-1, 4px);
+}
+.chat-row.chat-response-refs .chat-response-file {
+  font-family: var(--mono, ui-monospace, monospace);
+}
+
+/* ---- Composer ---- */
+#chat-pane .composer-shell .composer-head:empty {
+  display: none;
+}
+.composer-bar .btn.composer-dictate {
+  display: inline-grid;
+  place-items: center;
+  padding-inline: 6px;
+}
+.composer-bar .btn.composer-dictate[aria-pressed="true"] {
+  color: var(--danger, #c0392b);
+}
+
+/* ---- Chat header toolbar ---- */
+.desk-head .desk-head-sep {
+  flex: none;
+  width: 1px;
+  height: 18px;
+  margin-inline: 4px;
+  background: var(--line);
+}
+.desk-head > .ui-tooltip {
+  display: inline-flex;
+  flex: none;
+}
+.topbar-chat-slot .desk-head .desk-title .desk-branch {
+  max-width: 22ch;
+  white-space: nowrap;
+}
+/* Narrow docked header: the branch collapses to its icon; the name stays in the tooltip. */
+.topbar-chat-slot .desk-head[data-narrow] .desk-title:has(svg) .desk-branch {
+  display: none;
+}
+
+/* Keep the chat header on one row at laptop widths: Replay and Compare are also in the
+   ⋯ Agent menu, so their buttons give way to the docked chat toolbar. */
+@media (max-width: 1180px) {
+  .topbar .topbar-actions .topbar-replay,
+  .topbar .topbar-actions .topbar-compare {
+    display: none;
+  }
+}
+
+/* ---- Host workspace: the agent terminal replaces the editor, so the bottom shell bar
+   (a second "Terminal") steps aside while it is open. ---- */
+.vm-pane.host-workspace .docker-desktop.has-agent-term > .host-term,
+.vm-pane.host-workspace .docker-desktop.has-agent-term > .term-gutter {
+  display: none;
+}
+
+.chat-catchup,
+.chat-verification {
+  font-size: var(--type-xs);
+  overflow-wrap: anywhere;
+  padding: 6px 10px;
+  line-height: 1.55;
+  min-width: 0;
+}
+.chat-catchup {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  background: var(--bg-1);
+  border-bottom: 1px solid var(--line);
+  flex: none;
+  max-height: 24vh;
+  overflow: auto;
+}
+.chat-catchup details {
+  min-width: 0;
+  flex: 1;
+}
+.chat-catchup button {
+  white-space: normal;
+  max-width: 100%;
+}
+.chat-catchup summary,
+.chat-verification summary {
+  cursor: pointer;
+}
+.chat-verification pre {
+  max-height: 22vh;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+.chat-verification details {
+  padding-left: 8px;
+}
+#chat-pane .thread :is(pre, table) {
+  overflow-anchor: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .chat-progress-details > div,
+  .chat-verification[open] > details,
+  .chat-catchup p {
+    animation: chat-activity-in 160ms ease-out;
+  }
+}
+@keyframes chat-activity-in {
+  from {
+    opacity: 0.4;
+    transform: translateY(2px);
+  }
+}
+.chat-chapters pre,
+.desk-agent details pre {
+  max-height: 24vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.chat-chapters summary {
+  cursor: pointer;
+  overflow-wrap: anywhere;
+  padding-block: 4px;
+}
+.chat-draft-hints {
+  max-height: 12vh;
+  overflow: auto;
+}
+.chat-draft-hints .btn {
+  text-align: left;
+}
+
+#chat-pane .msg .md-code-wrap:has(> .md-code-head) {
+  overflow: clip;
+}
+#chat-pane .msg .md-code-wrap > .md-code-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+.chat .md-bubble .md-table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+}
+.chat .md-bubble {
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.chat .thread-row:has(.msg.user:not(.continued)):not(:first-child) {
+  padding-top: 12px;
+}
+.chat .msg.assistant:has(.tool-activity) .md-bubble {
+  color: var(--muted);
+}
+.chat .reply-actions,
+.chat .draft-options {
+  min-width: 0;
+  color: var(--muted);
+  font-size: var(--type-xs);
+}
+.chat :is(.reply-actions, .draft-options) summary {
+  cursor: pointer;
+  padding-block: 4px;
+}
+.chat :is(.reply-actions, .draft-options) summary:hover {
+  color: var(--fg);
+}
+.chat .draft-options[open] {
+  flex-basis: 100%;
+}
+.chat .draft-options > div {
+  display: grid;
+  gap: 8px;
+  max-height: 24vh;
+  overflow: auto;
+  background: var(--bg-2);
+  border: 1px solid var(--line);
+  padding: 10px;
+  border-radius: var(--radius);
+  overflow-wrap: anywhere;
+}
+.chat .draft-options label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.chat .draft-options details button {
+  display: block;
+  white-space: normal;
+  text-align: left;
+}
+.chat .capture-compare {
+  position: relative;
+  display: grid;
+  background: var(--bg-2);
+}
+.chat .capture-compare img {
+  grid-area: 1/1;
+  object-fit: contain;
+  width: 100%;
+  height: 100%;
+  max-height: 50vh;
+}
+.chat .capture-compare i {
+  position: absolute;
+  inset-block: 0;
+  border-left: 2px solid var(--accent);
+}
+.chat .capture-compare + input {
+  width: 100%;
+}
+.chat .chat-browser {
+  height: 45vh;
+  position: relative;
+  overflow: auto;
+}
+.chat .inspector-pages button[aria-pressed="true"] {
+  background: var(--bg-2);
+  box-shadow: inset 0 -2px var(--accent);
+}
+.chat .selection-actions {
+  flex-wrap: wrap;
+}
+.chat .msg:focus-within .msg-actions {
+  opacity: 1;
+  visibility: visible;
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat .thread,
+  .chat .thread * {
+    scroll-behavior: auto;
+    animation-duration: 0s;
+    transition-duration: 0s;
+  }
+}
+.chat .desk-tabs button span {
+  pointer-events: none;
+}
+.md-table-expand {
+  display: none;
+}
+.chat .msg .md-bubble .md-table-expand {
+  display: inline-block;
+  font-size: var(--type-xs);
+  color: var(--muted);
+  background: none;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 4px 8px;
+  cursor: pointer;
+}
+.chat .msg .md-table-wrap.is-expanded .md-table {
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+.chat .discussion-report {
+  font-size: var(--type-sm);
+  width: 100%;
+  max-height: 32vh;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.chat .discussion-report summary {
+  cursor: pointer;
+  padding: 5px 0;
+}
+.chat .discussion-report pre,
+.chat .understanding {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+  line-height: 1.55;
+}
+.chat .turn-outcome-tests.outdated {
+  color: var(--warning, var(--text));
+  background: var(--bg-2);
+}

@@ -16,6 +16,9 @@ import {
 } from "./cursorCli.js";
 import { ProviderError, readTokenUsage, type TokenUsageEvent } from "./types.js";
 import { reapCliProcess, streamCliLines } from "./cliStream.js";
+import { readdir, readFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
 
 export type CodexCliEvent =
   | { type: "session"; sessionId: string }
@@ -29,17 +32,28 @@ export type CodexCliEvent =
       arguments: Record<string, unknown>;
       result?: string;
     }
-  | ({ type: "usage" } & TokenUsageEvent)
+  | ({ type: "usage" } & CodexUsage)
   | {
       type: "result";
       status: string;
       text?: string;
-      usage?: TokenUsageEvent;
+      usage?: CodexUsage;
     }
   | { type: "error"; message: string; terminal?: boolean }
   | { type: "done" };
 
 export type CodexCliSpawner = CursorCliSpawner;
+
+/**
+ * `turn.completed` usage sums every model call in the turn, so it cannot say how full the
+ * context is. `contextTokens` / `window` come from Codex's rollout log (the last call's prompt
+ * and `model_context_window`); `promptIsTotal` marks usage that has neither.
+ */
+export type CodexUsage = TokenUsageEvent & {
+  window?: number;
+  contextTokens?: number;
+  promptIsTotal?: boolean;
+};
 export type CodexCliSpawnRequest = CursorCliSpawnRequest;
 export type CodexCliSpawnHandle = CursorCliSpawnHandle;
 
@@ -79,7 +93,7 @@ export const CODEX_REVIEW_MCP_TOOLS = [
 export function codexMcpEnabledTools(kind: CodexMcpKind = "git"): string[] {
   if (kind === "canvas") return ["playwright", ...CODEX_GIT_MCP_TOOLS];
   if (kind === "review") return [...CODEX_REVIEW_MCP_TOOLS];
-  return [...CODEX_GIT_MCP_TOOLS];
+  return ["git_clone", ...CODEX_GIT_MCP_TOOLS];
 }
 
 export type CodexCliHealth = {
@@ -177,7 +191,8 @@ export function buildCodexCliArgv(input: {
     cwd: input.workspace,
     env: {
       ...env,
-      ...(apiKey && !apiKey.includes("•") ? { OPENAI_API_KEY: apiKey } : {}),
+      // Codex 0.17x `exec` reads CODEX_API_KEY; older releases read OPENAI_API_KEY.
+      ...(apiKey && !apiKey.includes("•") ? { OPENAI_API_KEY: apiKey, CODEX_API_KEY: apiKey } : {}),
       // GPT-5.6 Codex CLI releases can omit dynamically registered MCP tools
       // from the callable namespace. The prompt uses this turn-scoped URL as
       // a JSON-RPC transport fallback while Locus still enforces every gate.
@@ -270,11 +285,13 @@ export function parseCodexCliEvents(line: string): CodexCliEvent[] {
     const sessionId = stringValue(row.thread_id) ?? stringValue(row.threadId);
     return sessionId ? [{ type: "session", sessionId }] : [];
   }
+  if (type === "error" && isCodexRetryNotice(row)) return [];
   if (type === "turn.failed" || type === "error") {
     return [{ type: "error", message: errorMessage(row, "Codex CLI failed"), terminal: true }];
   }
   if (type === "turn.completed") {
-    const usage = readTokenUsage(row.usage);
+    const read = readTokenUsage(row.usage);
+    const usage: CodexUsage | undefined = read ? { ...read, promptIsTotal: true } : undefined;
     return [
       ...(usage ? [{ type: "usage" as const, ...usage }] : []),
       { type: "result", status: "FINISHED", ...(usage ? { usage } : {}) },
@@ -410,6 +427,14 @@ function itemText(item: Record<string, unknown>): string {
   return "";
 }
 
+/**
+ * Codex reports each stream retry as a top-level `error` line ("Reconnecting... 1/5 (...)")
+ * and keeps going; only `turn.failed` or a final error ends the turn.
+ */
+function isCodexRetryNotice(row: Record<string, unknown>): boolean {
+  return /^Reconnecting\.\.\.\s*\d+\/\d+/i.test(errorMessage(row, ""));
+}
+
 function errorMessage(row: Record<string, unknown>, fallback: string): string {
   const error = asRecord(row.error);
   return stringValue(error?.message) ?? stringValue(row.message) ?? fallback;
@@ -447,6 +472,28 @@ function stringify(value: unknown): string {
   }
 }
 
+/**
+ * Codex retries a silent model stream itself (5 minutes each, with a `Reconnecting...` line
+ * per retry), so ten quiet minutes with no tool running means it is stuck, not thinking.
+ */
+export const CODEX_IDLE_TIMEOUT_MS = 10 * 60_000;
+/** Above the 900 s Locus Git tool timeout (the push/PR test gate) passed to Codex. */
+export const CODEX_TOOL_IDLE_TIMEOUT_MS = 20 * 60_000;
+
+function codexIdleMessage(ms: number, stderr: string): string {
+  const minutes = Math.round(ms / 60_000);
+  const tail = stderr
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line && !/^Reading additional input from stdin/i.test(line))
+    .slice(-6)
+    .join("\n");
+  return [
+    `Codex CLI stopped: it wrote nothing for ${minutes} minute${minutes === 1 ? "" : "s"} and was ended.`,
+    tail ? `Last Codex output:\n${tail}` : "Codex printed nothing to stderr either.",
+  ].join("\n");
+}
+
 export async function* streamCodexCli(input: {
   provider: AiProvider;
   prompt: string;
@@ -463,6 +510,12 @@ export async function* streamCodexCli(input: {
   env?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
   spawnFn?: CodexCliSpawner;
+  /** Silence on stdout, with no tool running, before Codex is stopped as wedged. */
+  idleTimeoutMs?: number;
+  /** Silence on stdout while a Codex tool call is running. */
+  toolIdleTimeoutMs?: number;
+  /** Read the last call's prompt size and window for a thread; defaults to Codex's rollout log. */
+  readRolloutContext?: (threadId: string) => Promise<CodexRolloutContext | undefined>;
 }): AsyncGenerator<CodexCliEvent> {
   const argv = buildCodexCliArgv(input);
   const spawnFn = input.spawnFn ?? spawnCodexCli;
@@ -478,39 +531,301 @@ export async function* streamCodexCli(input: {
   } catch (err) {
     throw rewriteCodexSpawnError(err, argv.command);
   }
-  yield* streamCliLines({
-    command: argv.command,
-    handle,
-    signal: input.signal,
-    rewriteError: rewriteCodexSpawnError,
-    onLine: (line) => {
-      const events: CodexCliEvent[] = [];
-      let stop = false;
-      for (const event of parseCodexCliEvents(line)) {
-        if (event.type === "result" || (event.type === "error" && event.terminal)) stop = true;
-        events.push(event);
+  const runningTools = new Set<string>();
+  const idleMs = input.idleTimeoutMs ?? CODEX_IDLE_TIMEOUT_MS;
+  const toolIdleMs = input.toolIdleTimeoutMs ?? CODEX_TOOL_IDLE_TIMEOUT_MS;
+  const readRollout = input.readRolloutContext ?? defaultReadRolloutContext(argv.env);
+  let threadId = input.resume;
+  let rollout: CodexRolloutContext | undefined;
+  let rolloutRead = false;
+  for await (const event of codexLines()) {
+    if (event.type === "session") threadId = event.sessionId;
+    if ((event.type === "usage" || event.type === "result") && threadId) {
+      if (!rolloutRead) {
+        rolloutRead = true;
+        rollout = await readRollout(threadId).catch(() => undefined);
       }
-      return { events, stop };
-    },
-    reap: () => reapCliProcess(handle, 5_000, "Codex CLI did not exit"),
-    failedExit: (done) =>
-      done.code !== 0
-        ? {
-            type: "error" as const,
-            message: `Codex CLI failed: ${done.stderr.trim() || `exit ${done.code}`}`,
+      if (event.type === "usage") {
+        yield withRolloutContext(event, rollout);
+        continue;
+      }
+      if (event.usage) {
+        yield { ...event, usage: withRolloutContext(event.usage, rollout) };
+        continue;
+      }
+    }
+    yield event;
+  }
+
+  function codexLines() {
+    return streamCliLines<CodexCliEvent>({
+      command: argv.command,
+      handle,
+      signal: input.signal,
+      rewriteError: rewriteCodexSpawnError,
+      idleTimeoutMs: () => (runningTools.size ? toolIdleMs : idleMs),
+      idleEvent: (ms, done) => ({
+        type: "error",
+        message: codexIdleMessage(ms, done.stderr),
+      }),
+      onLine: (line) => {
+        const events: CodexCliEvent[] = [];
+        let stop = false;
+        for (const event of parseCodexCliEvents(line)) {
+          if (event.type === "result" || (event.type === "error" && event.terminal)) stop = true;
+          if (event.type === "tool_call") {
+            if (event.status === "running") runningTools.add(event.id);
+            else runningTools.delete(event.id);
           }
-        : undefined,
-    doneEvent: { type: "done" },
-  });
+          events.push(event);
+        }
+        return { events, stop };
+      },
+      reap: () => reapCliProcess(handle, 5_000, "Codex CLI did not exit"),
+      failedExit: (done) =>
+        done.code !== 0
+          ? {
+              type: "error" as const,
+              message: `Codex CLI failed: ${done.stderr.trim() || `exit ${done.code}`}`,
+            }
+          : undefined,
+      doneEvent: { type: "done" },
+    });
+  }
+}
+
+export type CodexRolloutContext = { contextTokens?: number; window?: number };
+
+function withRolloutContext<T extends CodexUsage>(usage: T, rollout?: CodexRolloutContext): T {
+  if (!rollout?.contextTokens && !rollout?.window) return usage;
+  const next: T = { ...usage };
+  if (rollout.window) next.window = rollout.window;
+  if (rollout.contextTokens) {
+    next.contextTokens = rollout.contextTokens;
+    delete next.promptIsTotal;
+  }
+  return next;
+}
+
+/**
+ * Last `token_count` event in a Codex rollout log: the last call's prompt size
+ * (`info.last_token_usage.input_tokens`) and the model's window (`info.model_context_window`).
+ */
+export function parseCodexRolloutContext(text: string): CodexRolloutContext | undefined {
+  const lines = text.split(/\r?\n/);
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const line = lines[i];
+    if (!line || !line.includes("token_count")) continue;
+    let row: Record<string, unknown> | undefined;
+    try {
+      row = asRecord(JSON.parse(line) as unknown);
+    } catch {
+      continue;
+    }
+    const payload = asRecord(row?.payload) ?? row;
+    if (payload?.type !== "token_count") continue;
+    const info = asRecord(payload.info);
+    if (!info) continue;
+    const last = asRecord(info.last_token_usage);
+    const input = last ? readTokenUsage(last)?.inputTokens : undefined;
+    const window = finiteNumber(info.model_context_window);
+    if (!input && !window) continue;
+    return {
+      ...(input && input > 0 ? { contextTokens: input } : {}),
+      ...(window && window > 0 ? { window } : {}),
+    };
+  }
+  return undefined;
+}
+
+function finiteNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+/** Find `rollout-*-<threadId>.jsonl` under `$CODEX_HOME/sessions/YYYY/MM/DD`, newest days first. */
+export function defaultReadRolloutContext(
+  env: NodeJS.ProcessEnv,
+): (threadId: string) => Promise<CodexRolloutContext | undefined> {
+  return async (threadId) => {
+    if (!/^[\w-]+$/.test(threadId)) return undefined;
+    const home = env.CODEX_HOME?.trim() || join(env.HOME?.trim() || homedir(), ".codex");
+    const root = join(home, "sessions");
+    const desc = async (dir: string) =>
+      (await readdir(dir).catch(() => [] as string[])).sort().reverse();
+    let scannedDays = 0;
+    for (const year of await desc(root)) {
+      for (const month of await desc(join(root, year))) {
+        for (const day of await desc(join(root, year, month))) {
+          if (++scannedDays > 14) return undefined;
+          const dir = join(root, year, month, day);
+          const file = (await desc(dir)).find(
+            (name) => name.endsWith(`${threadId}.jsonl`) && name.startsWith("rollout-"),
+          );
+          if (!file) continue;
+          const text = await readFile(join(dir, file), "utf8").catch(() => "");
+          return text ? parseCodexRolloutContext(text) : undefined;
+        }
+      }
+    }
+    return undefined;
+  };
 }
 
 export function spawnCodexCli(req: CodexCliSpawnRequest): CodexCliSpawnHandle {
   return spawnCursorCli(req);
 }
 
-export async function listCodexCliModels(provider: AiProvider): Promise<string[]> {
+const CODEX_MODEL_LIST_TIMEOUT_MS = 15_000;
+const CODEX_MODEL_LIST_MAX_PAGES = 10;
+
+/**
+ * Ask the installed Codex CLI which models this login can use, via the
+ * `codex app-server` JSON-RPC `model/list` method. Falls back to the saved
+ * catalog (or the pinned defaults) when the CLI is missing, too old to have
+ * an app server, or does not answer.
+ */
+export async function listCodexCliModels(
+  provider: AiProvider,
+  spawnFn: CodexCliSpawner = spawnCodexCli,
+): Promise<string[]> {
+  try {
+    const live = await queryCodexCliModels(provider, spawnFn);
+    if (live.length) return live;
+  } catch {
+    /* fall back to the saved catalog */
+  }
   const models = provider.models.filter((id) => id.trim());
   return models.length ? [...models] : [...CODEX_CLI_MODELS];
+}
+
+/** Query `codex app-server` for `model/list`. Throws when the CLI cannot answer. */
+export async function queryCodexCliModels(
+  provider: Pick<AiProvider, "baseUrl" | "apiKey">,
+  spawnFn: CodexCliSpawner = spawnCodexCli,
+): Promise<string[]> {
+  const { command, prefixArgs } = resolveCodexCliCommand(provider);
+  const apiKey = provider.apiKey?.trim();
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  delete env.OPENAI_API_KEY;
+  if (apiKey && !apiKey.includes("•")) {
+    env.OPENAI_API_KEY = apiKey;
+    env.CODEX_API_KEY = apiKey;
+  }
+  let handle: CodexCliSpawnHandle;
+  try {
+    handle = spawnFn({
+      command,
+      args: [...prefixArgs, "app-server"],
+      cwd: process.cwd(),
+      env,
+      interactive: true,
+    });
+  } catch (err) {
+    throw rewriteCodexSpawnError(err, command);
+  }
+  const write = handle.write;
+  if (!write) {
+    handle.kill?.();
+    throw new ProviderError("Codex CLI app-server needs an interactive spawner.");
+  }
+  const send = (message: Record<string, unknown>) => write(`${JSON.stringify(message)}\n`);
+  let nextId = 0;
+  const listRequest = (cursor?: string) => {
+    nextId += 1;
+    send({
+      method: "model/list",
+      id: nextId,
+      params: { includeHidden: false, ...(cursor ? { cursor } : {}) },
+    });
+    return nextId;
+  };
+  const work = (async () => {
+    send({
+      method: "initialize",
+      id: 0,
+      params: { clientInfo: { name: "locus", title: "Locus", version: "1.0.0" } },
+    });
+    const models: string[] = [];
+    let pending: number | undefined;
+    let pages = 0;
+    for await (const line of handle.lines) {
+      let msg: Record<string, unknown>;
+      try {
+        msg = JSON.parse(line) as Record<string, unknown>;
+      } catch {
+        continue;
+      }
+      if (msg.id === undefined || msg.method !== undefined) continue;
+      if (msg.error) {
+        const error = msg.error as { message?: unknown };
+        throw new ProviderError(
+          `Codex CLI app-server error: ${typeof error.message === "string" ? error.message : "unknown"}`,
+        );
+      }
+      if (msg.id === 0) {
+        send({ method: "initialized" });
+        pending = listRequest();
+        continue;
+      }
+      if (msg.id !== pending) continue;
+      const page = parseCodexModelListResult(msg.result);
+      for (const id of page.models) if (!models.includes(id)) models.push(id);
+      pages += 1;
+      if (page.nextCursor && pages < CODEX_MODEL_LIST_MAX_PAGES) {
+        pending = listRequest(page.nextCursor);
+        continue;
+      }
+      return models;
+    }
+    throw new ProviderError("Codex CLI app-server exited before listing models.");
+  })();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new ProviderError("Codex CLI model listing timed out.")),
+          CODEX_MODEL_LIST_TIMEOUT_MS,
+        );
+      }),
+    ]);
+  } catch (err) {
+    throw rewriteCodexSpawnError(err, command);
+  } finally {
+    if (timer) clearTimeout(timer);
+    handle.endInput?.();
+    handle.kill?.();
+    work.catch(() => undefined);
+  }
+}
+
+/** Read model ids from a `model/list` result: `{ data: [{ id | model, hidden? }], nextCursor? }`. */
+export function parseCodexModelListResult(result: unknown): {
+  models: string[];
+  nextCursor?: string;
+} {
+  if (!result || typeof result !== "object") return { models: [] };
+  const record = result as Record<string, unknown>;
+  const list = Array.isArray(record.data)
+    ? record.data
+    : Array.isArray(record.models)
+      ? record.models
+      : Array.isArray(result)
+        ? (result as unknown[])
+        : [];
+  const models: string[] = [];
+  for (const item of list) {
+    let id: unknown = item;
+    if (item && typeof item === "object") {
+      const entry = item as Record<string, unknown>;
+      if (entry.hidden === true) continue;
+      id = entry.model ?? entry.id ?? entry.slug;
+    }
+    if (typeof id === "string" && id.trim() && !models.includes(id.trim())) models.push(id.trim());
+  }
+  const cursor = record.nextCursor ?? record.next_cursor;
+  return { models, ...(typeof cursor === "string" && cursor ? { nextCursor: cursor } : {}) };
 }
 
 async function runCodexProbe(

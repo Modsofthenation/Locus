@@ -1,6 +1,5 @@
+import { rankedCommands } from "@/lib/chatReview";
 import {
-  matchSlashMenu,
-  sessionRuntime,
   skillSlashName,
   type AgentSession,
   type AgentSkill,
@@ -14,7 +13,7 @@ export function SlashMenu(props: {
   activeIndex: number;
   onPick: (item: SlashMenuItem) => void;
 }) {
-  const items = matchSlashMenu(props.query, sessionRuntime(props.session), props.skills);
+  const items = rankedCommands(props.query, props.session, props.skills);
   if (!items.length) return null;
   return (
     <div className="slash-menu" role="listbox" aria-label="Slash commands" data-testid="slash-menu">

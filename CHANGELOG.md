@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+## 0.39.0 — 2026-12-21
+
+A richer desktop chat, Slack reviewers woken by forge webhooks, races that start and compare without stalling, context windows that match the model, and games judged by playing them. Settings → About is **0.39.0**.
+
+**Chat.** Open the inspector for outline, changes, context and agents. Filter conversations, recover drafts, and ask several models in a roundtable. Returning to an unread chat shows catch-up. Steer updates the running turn; queue, hold or pause follow-ups. Consecutive edits to the same file group into one row. The context meter uses the window the provider reports, and Compact at can fold earlier turns before the window fills. Explore a reply with another model, quote a selection, or branch from a message. Setup finds a local model server or signed-in CLI and preselects one that needs no key.
+
+**Race and Home.** Race three agents opens the first attempt instead of an idle parent chat. Compare is one dialog with Pick, Diff and Open. Attempts sit under their race in the sidebar. Home's Today turns green only when something passed its checks. Hive and Race are tabs; other swarm views sit under More. Live swarm also has Race comparison, Network, Workspace, Timeline and Team.
+
+**Slack reviewers.** Point a forge webhook at the reviewer so a PR opened, pushed to or commented on wakes it at once. `/review` in Slack and the bot's App Home request a review from anywhere. Precision is a range that counts unacknowledged findings, with optional spot checks. Reviews can upload findings to GitHub code scanning, and `/api/metrics` serves Prometheus stats. A review that cannot parse one part still posts what the other parts found.
+
+**Also.** Link a repository from chat. Kiro subagent work shows as cards you can open. Settings → Providers → Run self-test sends a real turn to every enabled provider. Codex CLI models come from your login, and a silent Codex turn is stopped instead of hanging. Locus MCP needs the operator token. Games are judged by playing them: runtime errors, frozen loops, genre criteria and the GDD. IDE file search is faster, and workspace switches no longer hang the editor.
+
 ## 0.37.0 — 2026-12-12
 
 Parallel read-only sub-agents, a smoother streaming chat, connect an integration from the conversation, a richer live swarm, and Slack reviewers with coverage, licences, CI, Azure DevOps and more. Settings → About is **0.37.0**.

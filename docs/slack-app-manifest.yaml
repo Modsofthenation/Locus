@@ -3,12 +3,19 @@ display_information:
   description: Local agents that act as you in Slack. Locus stays on your laptop.
   background_color: "#161410"
 features:
+  app_home:
+    home_tab_enabled: true
+    messages_tab_enabled: false
   bot_user:
     display_name: Locus
     always_online: false
   slash_commands:
     - command: /locus
       description: Ask Locus to work from this thread, or stop a running bound run
+      should_escape: false
+    - command: /review
+      description: Ask a Slack PR reviewer to review a pull request
+      usage_hint: "<pull request link> [include nits]"
       should_escape: false
   shortcuts:
     - name: Run with Locus
@@ -41,6 +48,9 @@ oauth_config:
       - reactions:write
       - search:read
 settings:
+  event_subscriptions:
+    bot_events:
+      - app_home_opened
   socket_mode_enabled: true
   interactivity:
     is_enabled: true

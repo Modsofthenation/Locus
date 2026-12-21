@@ -371,7 +371,7 @@ export function exploreGameLoopsPrompt(hasCanvas: boolean): string {
     "- /workspace/.locus-variants/direction-1.html",
     "- /workspace/.locus-variants/direction-2.html",
     "- /workspace/.locus-variants/direction-3.html",
-    "Each loop should change controls or difficulty, not just the palette. Keep a playable loop, score or win/lose, and restart. Honor feel CSS vars, data-controls, localStorage key locus-game, and window.__locusGame. Put rooms in rooms.json, waves in waves.json, and cards in deck.json — do not hardcode a second level in index.html. Use file_write for each complete HTML document. Do not write /workspace/index.html until all three files exist. Then copy the strongest to /workspace/index.html. The three files are playable builds the operator can pin and play without another turn.",
+    "Each loop should change controls or difficulty, not just the palette. Keep a playable loop, score or win/lose, and restart. Honor feel CSS vars, data-controls, localStorage key locus-game, and window.__locusGame. Put rooms in rooms.json, waves in waves.json, and cards in deck.json — do not hardcode a second level in index.html. Use file_write for each complete HTML document. Do not write /workspace/index.html until all three files exist. The third write returns a ranking of all three (playable, juice, genre checks, art); copy the strongest to /workspace/index.html and say which you picked. The three files are playable builds the operator can pin and play without another turn.",
   ].join("\n");
 }
 

@@ -126,7 +126,11 @@ export function isBrainMcpToolName(name: string): boolean {
   return (BRAIN_MCP_TOOL_NAMES as readonly string[]).includes(name);
 }
 
-export function sessionOffersBrain(session: { kind?: string }): boolean {
+export function sessionOffersBrain(session: {
+  kind?: string;
+  chatLibrary?: { temporary?: boolean };
+}): boolean {
+  if (session.chatLibrary?.temporary) return false;
   return (
     session.kind !== "design" &&
     session.kind !== "game" &&

@@ -56,7 +56,7 @@ function sequenceSvg(source: string): string | undefined {
       addParticipant(participant[1]!, (participant[2] ?? participant[1])!.trim());
       continue;
     }
-    const message = line.match(/^(\S+)\s*(-+>>?|-->>)\s*(\S+)\s*:\s*(.*)$/);
+    const message = line.match(/^(\S+?)\s*(-+>>?)\s*(\S+)\s*:\s*(.*)$/);
     if (message) {
       addParticipant(message[1]!);
       addParticipant(message[3]!);

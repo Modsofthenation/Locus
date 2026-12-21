@@ -5,6 +5,8 @@ import {
   checkCodexCli,
   listCodexCliModels,
   parseCodexCliEvents,
+  parseCodexModelListResult,
+  parseCodexRolloutContext,
   streamCodexCli,
   type CodexCliSpawner,
 } from "./codexCli.js";
@@ -47,7 +49,7 @@ describe("codex cli adapter", () => {
       expect(args).toContain('mcp_servers.locus_git.default_tools_approval_mode="approve"');
       expect(args).toContain("mcp_servers.locus_git.required=true");
       expect(args).toContain(
-        'mcp_servers.locus_git.enabled_tools=["git_status","git_diff","git_log","git_branch","git_commit","git_fetch","git_push","git_pr"]',
+        'mcp_servers.locus_git.enabled_tools=["git_clone","git_status","git_diff","git_log","git_branch","git_commit","git_fetch","git_push","git_pr"]',
       );
       expect(args.join(" ")).not.toContain("playwright");
       expect(args).toContain("mcp_servers.locus_git.tool_timeout_sec=900");
@@ -130,6 +132,8 @@ describe("codex cli adapter", () => {
       "Inspect the project",
     ]);
     expect(argv.env.OPENAI_API_KEY).toBe("sk-test");
+    // Codex 0.17x `exec` only accepts CODEX_API_KEY.
+    expect(argv.env.CODEX_API_KEY).toBe("sk-test");
   });
 
   it("uses exec resume and a read-only sandbox for plan turns", () => {
@@ -180,6 +184,25 @@ describe("codex cli adapter", () => {
       reasoningEffort: "ultra",
     });
     expect(unsupported.args).not.toContain('model_reasoning_effort="ultra"');
+
+    const discovered = buildCodexCliArgv({
+      provider,
+      prompt: "Reason carefully",
+      workspace: "/workspace",
+      model: "gpt-6.1-nova",
+      reasoningEffort: "xhigh",
+    });
+    expect(discovered.args).toEqual(
+      expect.arrayContaining(["--config", 'model_reasoning_effort="xhigh"']),
+    );
+    const discoveredMax = buildCodexCliArgv({
+      provider,
+      prompt: "Reason carefully",
+      workspace: "/workspace",
+      model: "gpt-6.1-nova",
+      reasoningEffort: "max",
+    });
+    expect(discoveredMax.args).not.toContain('model_reasoning_effort="max"');
   });
 
   it("maps legacy Codex model ids before invoking the CLI", () => {
@@ -271,11 +294,17 @@ describe("codex cli adapter", () => {
         '{"type":"turn.completed","usage":{"input_tokens":12,"cached_input_tokens":4,"output_tokens":7}}',
       ),
     ).toEqual([
-      { type: "usage", inputTokens: 12, outputTokens: 7, cachedInputTokens: 4 },
+      {
+        type: "usage",
+        inputTokens: 12,
+        outputTokens: 7,
+        cachedInputTokens: 4,
+        promptIsTotal: true,
+      },
       {
         type: "result",
         status: "FINISHED",
-        usage: { inputTokens: 12, outputTokens: 7, cachedInputTokens: 4 },
+        usage: { inputTokens: 12, outputTokens: 7, cachedInputTokens: 4, promptIsTotal: true },
       },
     ]);
     expect(
@@ -313,6 +342,177 @@ describe("codex cli adapter", () => {
       { type: "error", message: "model is unavailable", terminal: true },
       { type: "done" },
     ]);
+  });
+
+  it("reads the last call's prompt size and window from the Codex rollout log", () => {
+    const log = [
+      '{"type":"session_meta","payload":{"id":"thread-1"}}',
+      '{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":90000},"last_token_usage":{"input_tokens":20000,"cached_input_tokens":15000},"model_context_window":272000}}}',
+      '{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":130000},"last_token_usage":{"input_tokens":41000,"cached_input_tokens":30000},"model_context_window":272000}}}',
+      '{"type":"event_msg","payload":{"type":"token_count","info":null,"rate_limits":{}}}',
+    ].join("\n");
+    expect(parseCodexRolloutContext(log)).toEqual({ contextTokens: 41_000, window: 272_000 });
+    expect(parseCodexRolloutContext("not json\n")).toBeUndefined();
+  });
+
+  it("replaces the turn total with the rollout's last call when the log is readable", async () => {
+    const lines = [
+      '{"type":"thread.started","thread_id":"thread-9"}',
+      '{"type":"turn.completed","usage":{"input_tokens":300000,"cached_input_tokens":250000,"output_tokens":900}}',
+    ];
+    const asked: string[] = [];
+    const events = [];
+    for await (const event of streamCodexCli({
+      provider,
+      prompt: "hello",
+      workspace: "/workspace",
+      spawnFn: spawner(lines, 0),
+      readRolloutContext: async (thread) => {
+        asked.push(thread);
+        return { contextTokens: 52_000, window: 272_000 };
+      },
+    })) {
+      events.push(event);
+    }
+    expect(asked).toEqual(["thread-9"]);
+    expect(events).toContainEqual({
+      type: "usage",
+      inputTokens: 300_000,
+      outputTokens: 900,
+      cachedInputTokens: 250_000,
+      contextTokens: 52_000,
+      window: 272_000,
+    });
+    const result = events.find((event) => event.type === "result");
+    expect(result).toMatchObject({ usage: { contextTokens: 52_000, window: 272_000 } });
+    expect(JSON.stringify(result)).not.toMatch(/promptIsTotal/);
+  });
+
+  it("keeps the run total flagged when there is no rollout log", async () => {
+    const events = [];
+    for await (const event of streamCodexCli({
+      provider,
+      prompt: "hello",
+      workspace: "/workspace",
+      spawnFn: spawner(
+        [
+          '{"type":"thread.started","thread_id":"thread-9"}',
+          '{"type":"turn.completed","usage":{"input_tokens":300000,"output_tokens":900}}',
+        ],
+        0,
+      ),
+      readRolloutContext: async () => undefined,
+    })) {
+      events.push(event);
+    }
+    expect(events).toContainEqual({
+      type: "usage",
+      inputTokens: 300_000,
+      outputTokens: 900,
+      promptIsTotal: true,
+    });
+  });
+
+  it("keeps reading after a Codex reconnect notice", async () => {
+    const events = [];
+    for await (const event of streamCodexCli({
+      provider,
+      prompt: "hello",
+      workspace: "/workspace",
+      spawnFn: spawner([
+        '{"type":"thread.started","thread_id":"thread-1"}',
+        '{"type":"turn.started"}',
+        '{"type":"error","message":"Reconnecting... 1/5 (stream disconnected before completion: idle timeout waiting for SSE)"}',
+        '{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"hello"}}',
+        '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}',
+      ]),
+    })) {
+      events.push(event);
+    }
+    expect(events.map((event) => event.type)).toEqual([
+      "session",
+      "text",
+      "usage",
+      "result",
+      "done",
+    ]);
+  });
+
+  function silentSpawner(lines: string[], stderr: string) {
+    let killed = false;
+    let wake: (() => void) | undefined;
+    const spawnFn: CodexCliSpawner = () => ({
+      lines: (async function* () {
+        for (const line of lines) yield line;
+        // Silent until killed, like a wedged CLI that never exits.
+        await new Promise<void>((resolve) => {
+          wake = resolve;
+          if (killed) resolve();
+        });
+      })(),
+      wait: async () => {
+        await new Promise<void>((resolve) => {
+          const tick = () => (killed ? resolve() : setTimeout(tick, 1));
+          tick();
+        });
+        return { code: 143, stderr };
+      },
+      kill: () => {
+        killed = true;
+        wake?.();
+      },
+    });
+    return { spawnFn, killed: () => killed };
+  }
+
+  it("stops a Codex CLI that goes silent and reports its stderr", async () => {
+    const cli = silentSpawner(
+      ['{"type":"thread.started","thread_id":"thread-1"}'],
+      "Reading additional input from stdin. Close stdin to start the turn.\nWARN stuck on something\n",
+    );
+    const events = [];
+    for await (const event of streamCodexCli({
+      provider,
+      prompt: "hello",
+      workspace: "/workspace",
+      spawnFn: cli.spawnFn,
+      idleTimeoutMs: 20,
+      toolIdleTimeoutMs: 10_000,
+    })) {
+      events.push(event);
+    }
+    expect(cli.killed()).toBe(true);
+    expect(events[0]).toEqual({ type: "session", sessionId: "thread-1" });
+    expect(events[1]).toMatchObject({ type: "error" });
+    const message = (events[1] as { message: string }).message;
+    expect(message).toContain("wrote nothing");
+    expect(message).toContain("WARN stuck on something");
+    expect(message).not.toContain("Reading additional input");
+    expect(events[2]).toEqual({ type: "done" });
+  });
+
+  it("allows a running Codex tool the longer idle limit", async () => {
+    const cli = silentSpawner(
+      [
+        '{"type":"thread.started","thread_id":"thread-1"}',
+        '{"type":"item.started","item":{"id":"cmd-1","type":"command_execution","command":"npm test"}}',
+      ],
+      "",
+    );
+    const started = Date.now();
+    const events = [];
+    for await (const event of streamCodexCli({
+      provider,
+      prompt: "hello",
+      workspace: "/workspace",
+      spawnFn: cli.spawnFn,
+      idleTimeoutMs: 5,
+      toolIdleTimeoutMs: 120,
+    })) {
+      events.push(event);
+    }
+    expect(Date.now() - started).toBeGreaterThanOrEqual(100);
+    expect(events.map((event) => event.type)).toEqual(["session", "tool_call", "error", "done"]);
   });
 
   it("checks the installed CLI and ChatGPT login without exposing probe output", async () => {
@@ -383,14 +583,101 @@ describe("codex cli adapter", () => {
     expect(health.authMode).toBe("missing");
   });
 
-  it("uses the stored model catalog", async () => {
-    await expect(listCodexCliModels(provider)).resolves.toEqual(CODEX_CLI_MODELS);
-    await expect(listCodexCliModels({ ...provider, models: [] })).resolves.toEqual([
+  it("falls back to the stored model catalog when the CLI cannot list models", async () => {
+    const missing: CodexCliSpawner = () => {
+      throw Object.assign(new Error("spawn codex ENOENT"), { code: "ENOENT" });
+    };
+    await expect(listCodexCliModels(provider, missing)).resolves.toEqual(CODEX_CLI_MODELS);
+    await expect(listCodexCliModels({ ...provider, models: [] }, missing)).resolves.toEqual([
       "gpt-6-astra",
       "gpt-5.6-sol",
       "gpt-5.6-terra",
       "gpt-5.6-luna",
       "gpt-5.5",
     ]);
+  });
+
+  it("queries codex app-server model/list and follows pagination", async () => {
+    const sent: Record<string, unknown>[] = [];
+    let args: string[] = [];
+    const appServer: CodexCliSpawner = (req) => {
+      args = req.args;
+      expect(req.interactive).toBe(true);
+      const queue: string[] = [];
+      let wake: (() => void) | undefined;
+      let closed = false;
+      const push = (msg: unknown) => {
+        queue.push(JSON.stringify(msg));
+        wake?.();
+      };
+      return {
+        write: (data: string) => {
+          for (const line of data.split("\n").filter(Boolean)) {
+            const msg = JSON.parse(line) as Record<string, unknown>;
+            sent.push(msg);
+            if (msg.method === "initialize") {
+              push({ id: msg.id, result: { userAgent: "codex/0.200.0" } });
+            } else if (msg.method === "model/list") {
+              const params = msg.params as { cursor?: string };
+              push({ method: "account/updated", params: {} });
+              push(
+                params.cursor
+                  ? { id: msg.id, result: { data: [{ id: "x", model: "gpt-6.1-nova" }] } }
+                  : {
+                      id: msg.id,
+                      result: {
+                        data: [
+                          { id: "a", model: "gpt-6-astra", isDefault: true },
+                          { id: "h", model: "secret-model", hidden: true },
+                          { id: "b", model: "gpt-5.6-sol" },
+                        ],
+                        nextCursor: "page-2",
+                      },
+                    },
+              );
+            }
+          }
+        },
+        endInput: () => {
+          closed = true;
+          wake?.();
+        },
+        kill: () => {
+          closed = true;
+          wake?.();
+        },
+        lines: (async function* () {
+          while (true) {
+            if (queue.length) {
+              yield queue.shift()!;
+              continue;
+            }
+            if (closed) return;
+            await new Promise<void>((resolve) => (wake = resolve));
+          }
+        })(),
+        wait: async () => ({ code: 0, stderr: "" }),
+      };
+    };
+    await expect(listCodexCliModels({ ...provider, models: [] }, appServer)).resolves.toEqual([
+      "gpt-6-astra",
+      "gpt-5.6-sol",
+      "gpt-6.1-nova",
+    ]);
+    expect(args).toEqual(["app-server"]);
+    expect(sent.map((msg) => msg.method)).toEqual([
+      "initialize",
+      "initialized",
+      "model/list",
+      "model/list",
+    ]);
+    expect(sent[3]?.params).toEqual({ includeHidden: false, cursor: "page-2" });
+  });
+
+  it("parses model/list result shapes", () => {
+    expect(parseCodexModelListResult({ data: [{ id: "only-id" }], nextCursor: null })).toEqual({
+      models: ["only-id"],
+    });
+    expect(parseCodexModelListResult(undefined)).toEqual({ models: [] });
   });
 });

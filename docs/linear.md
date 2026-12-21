@@ -13,7 +13,7 @@ Tokens stay in `~/.locus/secrets.enc`, never in the guest or the prompt.
 
 ## Cursor CLI
 
-Cursor CLI is a separate agent process. It does not receive Locus host tools in its native catalog. When Linear (or Grafana / Slack / Jira) is configured in Settings → Integrations, Locus writes a project MCP server (`locus`) that points at the control plane and starts `agent` with `--approve-mcps`. The global URL is `http://127.0.0.1:7420/mcp`. The MCP server runs those first-party tools on the host with the vaulted token. Tokens are never written into `.cursor/mcp.json`.
+Cursor CLI is a separate agent process. It does not receive Locus host tools in its native catalog. When Linear (or Grafana / Slack / Jira) is configured in Settings → Integrations, Locus writes a project MCP server (`locus`) that points at the control plane and starts `agent` with `--approve-mcps`. The URL is a per-turn session URL on the CLI MCP gateway (`http://127.0.0.1:<port>/mcp/sessions/<sessionId>/<token>`), revoked when the turn ends; the control plane's own `/mcp` routes need the operator token (see [cli-agent-sandbox.md](cli-agent-sandbox.md)). The MCP server runs those first-party tools on the host with the vaulted token. Tokens are never written into `.cursor/mcp.json`.
 
 Cursor Cloud still cannot call Locus host tools; use Cursor CLI or a Locus-native provider.
 
@@ -37,4 +37,4 @@ On webhook jobs, list `linear_search` (and any other `linear_*` names) in **Allo
 
 ## Slack PR reviewer
 
-A Slack PR reviewer with **Read the Jira or Linear tickets the PR names** on (`ticketContext`, the default) reads tickets like `WEB-88` from the PR title, branch or description with this account, and checks the change against them. Jira is tried first when both are set up. See [slack-pr-reviewer.md](slack-pr-reviewer.md#review-context).
+A Slack PR reviewer with **Read the Jira or Linear tickets the PR names** on (`ticketContext`, the default) reads tickets like `WEB-88` from the PR title, branch or description with this account, and checks the change against them. Jira is tried first when both are set up. See [slack-pr-reviewer.md](slack-pr-reviewer/what-it-checks.md#review-context).

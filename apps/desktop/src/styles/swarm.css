@@ -300,10 +300,12 @@
   max-width: none;
   margin: var(--space-2-5) 0 var(--space-3);
 }
+/* The chat desk caps .msg at its column width; auto margins keep that column centred
+   over the composer, as in developer mode. */
 .desktop-shell[data-product-mode="swarm"] .chat .msg {
   max-width: none;
   width: 100%;
-  margin: 0 0 var(--space-2-5);
+  margin: 0 auto var(--space-2-5);
   display: flex;
   flex-direction: column;
 }
@@ -318,11 +320,18 @@
 .desktop-shell[data-product-mode="swarm"] .chat .msg .who {
   margin: 0 var(--space-1) var(--space-1);
 }
+/* Tool activity, edit runs and approval cards keep the reply's full width; only
+   the bubbles shrink to their text. */
+.desktop-shell[data-product-mode="swarm"] .chat .msg > .tool-activity-group {
+  align-self: stretch;
+}
 .desktop-shell[data-product-mode="swarm"] .chat .msg.user .who {
   width: 100%;
   justify-content: flex-end;
 }
-.desktop-shell[data-product-mode="swarm"] .chat .msg .bubble {
+/* :is(.chat, #chat-pane) matches the chat desk's #chat-pane bubble rules in weight, so
+   Swarm keeps its messenger bubbles there instead of the desk's plain reply column. */
+.desktop-shell[data-product-mode="swarm"] :is(.chat, #chat-pane) .msg .bubble {
   max-width: min(78%, 540px);
   padding: var(--space-2-5) var(--space-3-5);
   border: 0;
@@ -330,7 +339,7 @@
   white-space: pre-wrap;
   word-break: break-word;
 }
-.desktop-shell[data-product-mode="swarm"] .chat .msg .bubble.working {
+.desktop-shell[data-product-mode="swarm"] :is(.chat, #chat-pane) .msg .bubble.working {
   display: inline-flex;
   width: auto;
 }
@@ -344,18 +353,18 @@
 }
 /* Your bubble takes the theme's accent (with its paired ink, as on primary
    buttons) instead of a fixed iOS blue that clashed with warm themes. */
-.desktop-shell[data-product-mode="swarm"] .chat .msg.user .bubble {
+.desktop-shell[data-product-mode="swarm"] :is(.chat, #chat-pane) .msg.user .bubble {
   background: var(--accent);
   color: var(--accent-ink);
   border-radius: var(--radius-xl) var(--radius-xl) var(--radius-xs) var(--radius-xl);
 }
-.desktop-shell[data-product-mode="swarm"] .chat .msg.user .bubble,
-.desktop-shell[data-product-mode="swarm"] .chat .msg.user .bubble * {
+.desktop-shell[data-product-mode="swarm"] :is(.chat, #chat-pane) .msg.user .bubble,
+.desktop-shell[data-product-mode="swarm"] :is(.chat, #chat-pane) .msg.user .bubble * {
   color: var(--accent-ink) !important;
   --text: var(--accent-ink);
   --muted: color-mix(in srgb, var(--accent-ink) 72%, transparent);
 }
-.desktop-shell[data-product-mode="swarm"] .chat .msg.user .bubble a {
+.desktop-shell[data-product-mode="swarm"] :is(.chat, #chat-pane) .msg.user .bubble a {
   color: var(--accent-ink) !important;
   text-decoration: underline;
 }
@@ -363,27 +372,27 @@
   color: var(--accent-ink);
   border-color: color-mix(in srgb, var(--accent-ink) 35%, transparent);
 }
-.desktop-shell[data-product-mode="swarm"] .chat .msg.assistant .bubble {
+.desktop-shell[data-product-mode="swarm"] :is(.chat, #chat-pane) .msg.assistant .bubble {
   background: color-mix(in srgb, var(--text) 12%, var(--bg-1));
   color: var(--text);
   border-radius: var(--radius-xl) var(--radius-xl) var(--radius-xl) var(--radius-xs);
 }
-.desktop-shell[data-product-mode="swarm"] .chat .msg.assistant .bubble em {
+.desktop-shell[data-product-mode="swarm"] :is(.chat, #chat-pane) .msg.assistant .bubble em {
   color: var(--accent);
 }
-.desktop-shell[data-product-mode="swarm"] .chat .msg.assistant .bubble strong {
+.desktop-shell[data-product-mode="swarm"] :is(.chat, #chat-pane) .msg.assistant .bubble strong {
   color: var(--text);
 }
 .desktop-shell[data-product-mode="swarm"] .chat .msg.continued {
   margin-top: -4px;
 }
-.desktop-shell[data-product-mode="swarm"] .chat .msg.continued .bubble {
+.desktop-shell[data-product-mode="swarm"] :is(.chat, #chat-pane) .msg.continued .bubble {
   border-radius: var(--radius-xl);
 }
-.desktop-shell[data-product-mode="swarm"] .chat .msg.user.continued .bubble {
+.desktop-shell[data-product-mode="swarm"] :is(.chat, #chat-pane) .msg.user.continued .bubble {
   border-radius: var(--radius-xl) var(--radius-xs) var(--radius-xs) var(--radius-xl);
 }
-.desktop-shell[data-product-mode="swarm"] .chat .msg.assistant.continued .bubble {
+.desktop-shell[data-product-mode="swarm"] :is(.chat, #chat-pane) .msg.assistant.continued .bubble {
   border-radius: var(--radius-xs) var(--radius-xl) var(--radius-xl) var(--radius-xs);
 }
 .desktop-shell[data-product-mode="swarm"] .chat .msg .who {
@@ -400,7 +409,7 @@
 .desktop-shell[data-product-mode="swarm"] .chat .msg:focus-within .msg-actions {
   opacity: 1;
 }
-.desktop-shell[data-product-mode="swarm"] .chat .msg.team-event .bubble {
+.desktop-shell[data-product-mode="swarm"] :is(.chat, #chat-pane) .msg.team-event .bubble {
   background: transparent;
   border: 0;
   color: var(--muted);
@@ -952,4 +961,716 @@ button.linkish {
 .desktop-shell[data-product-mode="swarm"] .side-rail-nav .rail-label {
   letter-spacing: -0.04em;
   text-overflow: clip;
+}
+.swarm-console {
+  font-size: var(--type-xs);
+  min-width: 0;
+  margin-block: 8px;
+  color: var(--muted);
+}
+.swarm-tools,
+.swarm-entry {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 0;
+}
+.swarm-console :is(button, select, input) {
+  background: var(--bg-2);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 5px 8px;
+  font: inherit;
+  max-width: 100%;
+  min-width: 0;
+}
+.swarm-console button:enabled {
+  cursor: pointer;
+}
+.swarm-console button:is(:hover, [aria-pressed="true"]) {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.swarm-console button:disabled {
+  opacity: 0.7;
+}
+.swarm-console select {
+  max-width: min(220px, 100%);
+}
+.swarm-console input[type="number"] {
+  width: 65px;
+}
+.swarm-console input[aria-label="Shared findings"] {
+  width: 100%;
+}
+.swarm-inspector {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.swarm-entry {
+  border-top: 1px solid var(--line);
+  gap: 10px;
+}
+.swarm-entry time {
+  font-variant-numeric: tabular-nums;
+}
+.swarm-columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr));
+  gap: 8px;
+}
+.swarm-columns article {
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  line-height: 1.7;
+  min-width: 0;
+}
+.swarm-columns pre {
+  overflow: auto;
+}
+.swarm-fault {
+  color: var(--danger);
+}
+.swarm-roster > li {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 88px;
+}
+.swarm-graph {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(80px, 2fr) minmax(0, 1fr);
+  margin: 6px 0;
+}
+.swarm-graph > div {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-around;
+  min-width: 0;
+}
+.swarm-graph :is(button, span) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: center;
+}
+.swarm-graph svg {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .swarm-graph path {
+    animation: swarm-packets 0.9s linear infinite;
+  }
+}
+@keyframes swarm-packets {
+  to {
+    stroke-dashoffset: -20;
+  }
+}
+.swarm-roster:has(> li:nth-child(41)) {
+  max-height: 65vh;
+  overflow: auto;
+}
+.swarm-track {
+  position: relative;
+  height: 20px;
+  margin: 4px 10px;
+  background: var(--bg-2);
+  border-radius: 4px;
+}
+.swarm-console .swarm-track button {
+  position: absolute;
+  padding: 0;
+  width: 6px;
+  top: 3px;
+  height: 14px;
+  transform: translateX(-50%);
+  border: 0;
+}
+.swarm-track i {
+  position: absolute;
+  pointer-events: none;
+  border-left: 2px solid var(--text);
+  height: 100%;
+}
+.swarm-console button.swarm-fault {
+  color: var(--danger);
+}
+
+/* The selected view owns the workspace. Only its long lists scroll. */
+.agent-swarm.is-full {
+  overflow-y: auto;
+}
+.agent-swarm.is-full > .swarm-layout {
+  min-height: min(360px, 70vh);
+}
+.swarm-console {
+  container: swarm-panel / inline-size;
+  line-height: 1.5;
+  font-size: var(--type-sm);
+}
+.swarm-console[hidden] {
+  display: none;
+}
+/* Hive and Race as tabs, the rest behind "More views". */
+.swarm-views {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  width: fit-content;
+  max-width: 100%;
+  padding: 4px;
+  background: var(--bg-2);
+  border-radius: 10px;
+}
+.swarm-console .swarm-views button {
+  background: transparent;
+  color: var(--muted);
+  border-color: transparent;
+  min-height: 32px;
+  padding-inline: 14px;
+}
+.swarm-console .swarm-views .swarm-views-more {
+  color: var(--muted);
+}
+.swarm-console .swarm-views .swarm-views-more::after {
+  content: " ▾";
+  font-size: 0.85em;
+}
+.swarm-views-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  min-width: 160px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--bg-1);
+  box-shadow: var(--shadow-md, 0 8px 24px rgb(0 0 0 / 0.18));
+}
+.swarm-console .swarm-views-menu button {
+  justify-content: flex-start;
+  text-align: left;
+  min-height: 30px;
+  padding-inline: 10px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--text);
+}
+.swarm-console .swarm-views-menu button:is(:hover, :focus-visible) {
+  background: var(--hover);
+  color: var(--text);
+  border-color: transparent;
+}
+.swarm-console .swarm-views button[aria-pressed="true"] {
+  background: var(--bg-1);
+  color: var(--accent);
+  border-color: var(--line-strong);
+  font-weight: var(--weight-semibold);
+}
+.swarm-console .swarm-views button:hover {
+  color: var(--text);
+  background: var(--bg-1);
+}
+.swarm-view-tools {
+  padding: 10px 2px;
+  gap: 6px;
+}
+.swarm-view-tools > span {
+  margin-right: auto;
+  flex: 1 1 260px;
+}
+.swarm-console select {
+  text-overflow: ellipsis;
+}
+.swarm-inspector > p,
+.swarm-map > p {
+  margin: 4px 0;
+  padding: 16px;
+  border-radius: 8px;
+  background: var(--bg-2);
+  text-align: center;
+}
+.swarm-map {
+  max-height: min(65vh, 650px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding-inline: 4px;
+  margin-top: 0;
+  overflow-wrap: anywhere;
+}
+.swarm-console .swarm-graph {
+  grid-template-columns: minmax(0, 1fr) minmax(44px, 0.8fr) minmax(0, 1fr);
+}
+.swarm-graph > div > * {
+  min-width: 0;
+}
+.swarm-edge {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+}
+.swarm-edge button,
+.swarm-file button {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.swarm-file > strong {
+  flex-basis: 100%;
+  font-weight: var(--weight-medium);
+}
+.swarm-file > span {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.swarm-console select[aria-label="Follow run"],
+.swarm-console select[aria-label="Race group"] {
+  width: 100%;
+  max-width: 100%;
+  margin-bottom: 8px;
+}
+.swarm-columns {
+  grid-template-columns: repeat(auto-fit, minmax(min(245px, 100%), 1fr));
+  margin-top: 8px;
+}
+.swarm-columns article {
+  color: var(--text);
+  background: var(--bg-2);
+  padding: 14px;
+}
+.swarm-columns article > button {
+  text-align: left;
+  font-weight: var(--weight-semibold);
+  margin-bottom: 6px;
+}
+.swarm-columns article > div {
+  color: var(--muted);
+}
+.swarm-columns article > .swarm-fault {
+  color: var(--danger);
+}
+.swarm-team .swarm-tools {
+  gap: 10px;
+  padding-block: 10px;
+}
+.swarm-team form input {
+  flex: 1 1 150px;
+}
+.swarm-team .swarm-entry {
+  padding-block: 10px;
+}
+.swarm-review {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+}
+.swarm-event-filters,
+.swarm-playback {
+  gap: 8px;
+  padding: 10px 12px;
+}
+.swarm-event-filters > span {
+  margin-right: auto;
+  font-variant-numeric: tabular-nums;
+}
+.swarm-playback {
+  border-top: 1px solid var(--line);
+}
+.swarm-playback time {
+  margin-left: auto;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.swarm-playback button:first-child {
+  color: var(--accent);
+  min-width: 62px;
+  border-color: var(--accent);
+}
+.swarm-review > p {
+  text-align: center;
+  padding: 20px;
+}
+.swarm-scrubber {
+  padding: 0 18px 12px;
+}
+.swarm-scrubber .swarm-track {
+  margin: 0 7px;
+}
+.swarm-console .swarm-scrubber input {
+  display: block;
+  width: 100%;
+  padding: 0;
+  margin: 3px 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.swarm-scale {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  font-size: var(--type-xs);
+}
+.swarm-scale time:last-child {
+  text-align: right;
+}
+.swarm-events {
+  border-top: 1px solid var(--line);
+  max-height: clamp(220px, 48vh, 620px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  padding: 0 12px;
+}
+.swarm-event {
+  display: grid;
+  grid-template-columns: 7.5em 11em minmax(0, 1.4fr) minmax(0, 1fr);
+  align-items: center;
+  gap: 4px 12px;
+  padding: 8px 0;
+  font-variant-numeric: tabular-nums;
+}
+.swarm-event + .swarm-event {
+  border-top: 1px solid var(--line);
+}
+.swarm-console .swarm-event button {
+  background: none;
+  border: 0;
+  text-align: left;
+  padding: 3px 0;
+}
+.swarm-console .swarm-event .swarm-stamp {
+  color: var(--muted);
+}
+.swarm-console .swarm-event button:hover {
+  text-decoration: underline;
+  color: var(--accent);
+}
+.swarm-event-session,
+.swarm-event-detail {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.swarm-event-kind {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  text-transform: capitalize;
+}
+.swarm-event-kind:before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.swarm-event[data-state="failed"] .swarm-event-kind {
+  color: var(--danger);
+}
+.swarm-event[data-state="waiting"] .swarm-event-kind {
+  color: var(--warn);
+}
+.swarm-event[data-state="start"] .swarm-event-kind {
+  color: var(--accent);
+}
+@container swarm-panel (max-width: 730px) {
+  .swarm-view-tools > span {
+    flex-basis: 100%;
+  }
+  .swarm-event {
+    grid-template-columns: 7.5em minmax(0, 1fr);
+    gap: 1px 8px;
+  }
+  .swarm-event-session,
+  .swarm-event-detail {
+    grid-column: 1/-1;
+  }
+  .swarm-event-filters > label {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .swarm-playback time {
+    margin-left: 0;
+  }
+}
+@container swarm-panel (max-width: 440px) {
+  .swarm-views {
+    font-size: var(--type-xs);
+  }
+  .swarm-event-filters select[aria-label="Event session"] {
+    max-width: 100%;
+    width: 100%;
+  }
+  .swarm-console .swarm-views button {
+    padding: 3px 8px;
+  }
+  .swarm-view-tools select[aria-label="Filter live runs"] {
+    flex-basis: 100%;
+    max-width: 100%;
+  }
+  .swarm-playback {
+    gap: 6px;
+  }
+  .swarm-team form {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .swarm-team form > :is(input, button) {
+    grid-column: 1/-1;
+  }
+  .swarm-team form select {
+    max-width: 100%;
+  }
+}
+
+.agent-swarm {
+  container: swarm / inline-size;
+}
+.agent-swarm > .dash-panel-head,
+.agent-swarm .swarm-head-actions {
+  flex-wrap: wrap;
+}
+.agent-swarm .swarm-head-actions {
+  min-width: 0;
+}
+.agent-swarm .dash-panel-head h3,
+.agent-swarm .swarm-head-actions > button {
+  white-space: nowrap;
+}
+.swarm-file small {
+  display: block;
+  color: var(--muted);
+  font-size: var(--type-xs);
+}
+.swarm-map .swarm-file {
+  gap: 6px;
+  padding: 10px 0;
+}
+.swarm-columns article > button {
+  background: var(--bg-1);
+}
+.agent-swarm.is-full .swarm-console {
+  flex-shrink: 0;
+}
+@container swarm (max-width: 940px) {
+  .agent-swarm:not(.is-wall) .swarm-stats {
+    display: flex;
+    overflow-x: auto;
+    scrollbar-width: thin;
+    scroll-snap-type: x proximity;
+    padding-bottom: 4px;
+  }
+  .swarm-stats > .swarm-stat {
+    flex: 1 0 144px;
+    scroll-snap-align: start;
+  }
+}
+@container swarm (max-width: 640px) {
+  .agent-swarm .swarm-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .agent-swarm .swarm-head-actions {
+    gap: 4px;
+  }
+  .agent-swarm .dash-panel-head {
+    padding: 4px;
+  }
+  .agent-swarm .swarm-head-actions > button {
+    padding-inline: 6px;
+  }
+  .agent-swarm .swarm-map {
+    max-height: 45vh;
+  }
+  .agent-swarm .swarm-map .swarm-graph {
+    grid-template-columns: minmax(0, 1fr) 50px minmax(0, 1fr);
+  }
+}
+@container swarm (min-width: 941px) {
+  .agent-swarm.is-full .swarm-stats {
+    grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
+  }
+}
+
+/* Header: Full screen plus one ⋯ menu for the less-used controls. */
+.swarm-options {
+  position: relative;
+}
+.swarm-options-btn {
+  min-width: 32px;
+  font-size: var(--type-md, 1rem);
+  line-height: 1;
+}
+.swarm-options-btn.has-alerts {
+  border-color: color-mix(in oklch, var(--warn) 50%, var(--line));
+}
+.swarm-options-pop {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 260px;
+  max-height: min(70vh, 520px);
+  overflow-y: auto;
+  padding: var(--space-1-5);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--bg-1);
+  box-shadow: var(--shadow-md, 0 8px 24px rgb(0 0 0 / 0.18));
+  font-size: var(--type-sm);
+}
+.swarm-options-view {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  padding: var(--space-1) var(--space-1-5) var(--space-2);
+  margin-bottom: var(--space-1);
+  border-bottom: 1px solid var(--line);
+}
+.swarm-options-field {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+.swarm-options-field > span {
+  margin-right: auto;
+  color: var(--muted);
+}
+.swarm-options-field :is(button, select) {
+  min-height: 26px;
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg-2);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+.swarm-zoom button[aria-label="Reset zoom and pan"] {
+  min-width: 52px;
+  font-variant-numeric: tabular-nums;
+}
+.swarm-options-item {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 30px;
+  padding: 4px var(--space-1-5);
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.swarm-options-item:is(:hover, :focus-visible),
+.swarm-options-item[aria-expanded="true"] {
+  background: var(--hover);
+}
+.swarm-options-alerts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2-5);
+  padding: var(--space-1-5) var(--space-1-5) var(--space-2);
+}
+.swarm-options-alerts label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.swarm-options-alerts small {
+  color: var(--muted);
+  font-size: var(--type-xs);
+}
+.swarm-options-alerts .swarm-alerts-check {
+  flex-direction: row;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+
+/* A roster card: the run, its details button and its quick actions inside one border. */
+.swarm-roster-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  grid-column: 1 / -1;
+  min-width: 0;
+  border-radius: var(--radius-md);
+}
+.swarm-roster-card:has(> .swarm-actions) {
+  border: 1px solid var(--line);
+  background: color-mix(in oklch, var(--bg-1) 60%, transparent);
+}
+.swarm-roster-card.phase-needs-you:has(> .swarm-actions) {
+  border-color: color-mix(in oklch, var(--warn) 35%, transparent);
+  background: linear-gradient(
+    90deg,
+    color-mix(in oklch, var(--warn) 12%, transparent),
+    color-mix(in oklch, var(--warn) 3%, transparent)
+  );
+}
+.swarm-roster-card:has(> .swarm-actions) > .swarm-roster-row {
+  border-color: transparent;
+  background: none;
+}
+.swarm-roster-card.is-pinned:has(> .swarm-actions) {
+  border-color: color-mix(in oklch, var(--accent) 45%, transparent);
+}
+/* The card's footer: Approve / Deny line up with the run's text, inside the border. */
+.swarm-roster-item .swarm-roster-card > .swarm-actions {
+  grid-column: 1 / -1;
+  margin: 0;
+  padding: var(--space-1-5) var(--space-2-5) var(--space-2)
+    calc(var(--space-2-5) + 10px + var(--space-2-5));
+  border-top: 1px solid color-mix(in oklch, var(--line) 70%, transparent);
+}
+.swarm-roster-head {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+}
+.swarm-roster-head > .swarm-roster-title {
+  min-width: 0;
+}
+.swarm-roster-model {
+  flex: none;
+  max-width: 45%;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--type-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Today's tile: green only with evidence (tests passed or a job succeeded). */
+.swarm-stat.is-good {
+  border-color: color-mix(in oklch, var(--ok) 45%, var(--line));
+}
+/* Outcomes read as a sentence; let it wrap to two lines rather than cut "missed the fix". */
+.swarm-stat-today .swarm-stat-sub {
+  display: -webkit-box;
+  white-space: normal;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.swarm-stat-stalled {
+  color: var(--warn);
+}
+.swarm-stat-mixline {
+  color: var(--muted);
 }

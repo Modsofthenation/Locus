@@ -645,7 +645,24 @@ export function EmptyState() {
 
         <section className="launch" aria-label={hubMode ? "New teammate" : "New chat"}>
           {firstTaskPending ? (
-            <div className="first-task-card" data-testid="first-task-card">
+            <div
+              className="first-task-card"
+              data-testid="first-task-card"
+              style={{
+                position: "relative",
+                paddingRight: "calc(var(--space-8) + var(--space-4))",
+              }}
+            >
+              <button
+                type="button"
+                className="btn small ghost icon first-task-dismiss"
+                style={{ position: "absolute", top: "var(--space-2)", right: "var(--space-2)" }}
+                aria-label={t("onboarding.skip")}
+                title={t("onboarding.skip")}
+                onClick={() => void skipFirstTask()}
+              >
+                ×
+              </button>
               {firstTaskTarget && firstTaskTarget.kind !== "private" ? (
                 <>
                   <h3>Try a first task on {firstTaskTarget.name}</h3>
@@ -680,30 +697,21 @@ export function EmptyState() {
                       {task.title}
                     </button>
                   ))
-                ) : (
+                ) : offerSampleTask ? (
+                  // Two choices only: the race, or one agent on the same sample.
                   <>
-                    {offerSampleTask ? (
-                      <>
-                        <SampleTaskButton className="btn small primary" />
-                        <SampleTaskButton className="btn small ghost" race={false} />
-                      </>
-                    ) : null}
-                    <button
-                      type="button"
-                      className={offerSampleTask ? "btn small" : "btn small primary"}
-                      onClick={() => applyFirstTask(firstTasks[0] ?? FIRST_TASKS[0]!)}
-                    >
-                      {t("empty.firstTask.cta")}
-                    </button>
+                    <SampleTaskButton className="btn small primary" />
+                    <SampleTaskButton className="btn small" race={false} />
                   </>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn small primary"
+                    onClick={() => applyFirstTask(firstTasks[0] ?? FIRST_TASKS[0]!)}
+                  >
+                    Use this task
+                  </button>
                 )}
-                <button
-                  type="button"
-                  className="btn small ghost"
-                  onClick={() => void skipFirstTask()}
-                >
-                  {t("onboarding.skip")}
-                </button>
               </div>
             </div>
           ) : null}

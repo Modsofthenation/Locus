@@ -1,0 +1,31 @@
+/* Compare attempts modal: the parts the shared workers-board / workers-compare rules lack. */
+.workers-compare-col.is-empty {
+  opacity: 0.85;
+}
+.workers-compare-col .workers-board-actions {
+  align-items: center;
+  margin-top: auto;
+}
+.workers-compare-col .workers-board-branch {
+  align-self: flex-start;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.workers-no-fix {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  margin-bottom: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid color-mix(in srgb, var(--danger, #c0392b) 35%, transparent);
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--danger, #c0392b) 6%, transparent);
+}
+.workers-no-fix p {
+  margin: 0;
+}
+.workers-no-fix-title {
+  font-weight: var(--weight-semibold);
+}

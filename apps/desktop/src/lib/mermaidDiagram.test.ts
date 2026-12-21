@@ -12,6 +12,7 @@ describe("mermaidSvg", () => {
     expect(mermaidKindFromSource("sequenceDiagram\n  A->>B: x")).toBe("sequence");
     expect(sequence).toMatch(/<svg/);
     expect(sequence).toMatch(/Client/);
+    expect(sequence).not.toContain("API-");
     expect(mermaidSvg("stateDiagram-v2\n  [*] --> draft\n  draft --> open")).toMatch(/draft/);
     expect(mermaidSvg("erDiagram\n  Invoice ||--o{ InvoiceLine : has")).toMatch(/Invoice/);
     expect(mermaidSvg("flowchart LR\n  A-->B")).toBeUndefined();

@@ -75,11 +75,16 @@ export function quietMs(row: SwarmRun, now = Date.now()): number {
 }
 
 /**
- * A live run is stalled once it has been quiet for the stall threshold. A run inside a tool
- * call is not: that call has its own "slow" chip. Waiting on you is not either.
+ * A live run is stalled once it has been quiet for the stall threshold. Only slow tools without recent activity qualify.
  */
 export function isStalled(row: SwarmRun, settings: SwarmAlertSettings, now = Date.now()): boolean {
-  if (!settings.stallMin || !isLive(row) || row.phase === "needs-you" || row.lane) return false;
+  if (
+    !settings.stallMin ||
+    !isLive(row) ||
+    row.phase === "needs-you" ||
+    (row.lane && !row.stats?.slow)
+  )
+    return false;
   return quietMs(row, now) >= settings.stallMin * 60_000;
 }
 
@@ -119,7 +124,7 @@ export function runAlerts(
     out.push({
       kind: "stall",
       level: ms >= settings.stallMin * 2 * 60_000 ? "danger" : "warn",
-      text: `Quiet for ${formatDuration(ms)}`,
+      text: `${row.lane ? "No tool progress" : "Quiet"} for ${formatDuration(ms)}`,
     });
   }
   return out.sort((a, b) => (a.level === b.level ? 0 : a.level === "danger" ? -1 : 1));

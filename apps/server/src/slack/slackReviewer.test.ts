@@ -706,6 +706,26 @@ describe("SlackReviewerService", () => {
     expect(h.reviews).toHaveLength(0);
   });
 
+  it("asks once more for the JSON object when the first reply has none", async () => {
+    const h = await harness({});
+    h.rounds = [
+      [{ type: "text", text: "Looks mostly fine, one bug in src/a.ts line 2." }],
+      [
+        {
+          type: "text",
+          text: '{"verdict":"comment","summary":"One bug.","comments":[{"path":"src/a.ts","line":2,"severity":"major","body":"B is wrong"}]}',
+        },
+      ],
+    ];
+    const run = await h.service.reviewNow("r1", "https://github.com/acme/api/pull/7");
+    expect(h.requests).toHaveLength(2);
+    const retry = h.requests[1]!.messages[0]!.content;
+    expect(retry).toContain("Reviewer reply had no JSON object");
+    expect(retry).toContain("Looks mostly fine, one bug in src/a.ts line 2.");
+    expect(run.outcome).toBe("commented");
+    expect(run.findings?.map((row) => row.body)).toEqual(["B is wrong"]);
+  });
+
   it("posts as the user when configured and supports manual reviews", async () => {
     const h = await harness({ postAs: "user" });
     const run = await h.service.reviewNow("r1", "https://github.com/acme/api/pull/9", "555.0");
@@ -2935,6 +2955,57 @@ describe("reliability and learning", () => {
     expect(after.byCategory.bug).toMatchObject({ up: 0, down: 1 });
   });
 
+  it("counts findings nobody rated as unacknowledged when the PR merges, and spot-check votes", async () => {
+    const h = await harness({}, { pullStatePollMs: 0 });
+    await prime(h);
+    h.reply.text = JSON.stringify({
+      verdict: "comment",
+      summary: "Two.",
+      comments: [
+        { path: "src/a.ts", line: 2, severity: "major", category: "bug", body: "B is wrong" },
+        { path: "src/a.ts", line: 3, severity: "minor", category: "style", body: "Name it c" },
+      ],
+    });
+    h.history.push(post("101.0", "https://github.com/acme/api/pull/7"));
+    await h.service.tick();
+    await h.service.idle();
+    // Mark #1 as asked about in a digest, as `postSlackDigest` does.
+    const service = h.service as unknown as {
+      state?: {
+        reviewers: Record<
+          string,
+          { reviewed: Record<string, { spotCheck?: unknown; findingsSha?: string; sha: string }> }
+        >;
+      };
+    };
+    const entry = service.state!.reviewers["r1"]!.reviewed["github.com/acme/api#7"]!;
+    entry.spotCheck = { sha: entry.findingsSha ?? entry.sha, ids: [1], at: "2026-01-01T00:00:00Z" };
+    h.replies.push(post("600.0", "#1 👎", { threadTs: "101.0", userId: "U2" }));
+    await h.service.tick();
+    await h.service.idle();
+    let stats = await h.service.reviewerStats("r1", 30);
+    expect(stats.spotChecks).toBeUndefined(); // None asked in the ledger: the digest counts asks.
+    expect(stats.unacknowledgedTotal).toBe(0);
+
+    Object.assign(h.pull, { state: "merged" });
+    await h.service.tick();
+    await h.service.idle();
+    stats = await h.service.reviewerStats("r1", 30);
+    // #1 was rated; #2 never was.
+    expect(stats.unacknowledged).toEqual({ minor: 1 });
+    expect(stats.byCategory.style).toMatchObject({ unacknowledged: 1 });
+    expect(stats.precisionAll).toBe(1);
+    expect(stats.precisionFloor).toBe(0.5);
+    const ledger = (
+      service.state as unknown as {
+        reviewers: Record<string, { stats: Array<{ spotChecks?: unknown }> }>;
+      }
+    ).reviewers["r1"]!.stats;
+    expect(
+      ledger.some((day) => JSON.stringify(day.spotChecks) === JSON.stringify({ down: 1 })),
+    ).toBe(true);
+  });
+
   it("splits a CLI review in parts even with No token limits, since the command line caps it", async () => {
     const big = (name: string) =>
       ["@@ -1,1 +1,300 @@", ...Array.from({ length: 300 }, (_, i) => `+${name} ${i}`)].join("\n");
@@ -3023,6 +3094,50 @@ describe("reliability and learning", () => {
     plain.pull.files = h.pull.files;
     await plain.service.reviewNow("r1", "https://github.com/acme/api/pull/7");
     expect(plain.requests).toHaveLength(1);
+  });
+
+  it("keeps the parts that answered when one part never gives JSON", async () => {
+    const big = (name: string) =>
+      ["@@ -1,1 +1,200 @@", ...Array.from({ length: 200 }, (_, i) => `+${name} ${i}`)].join("\n");
+    const h = await harness({ splitLargePrs: true, maxDiffChars: 2_500, maxFileChars: 2_400 });
+    h.pull.files = [
+      { path: "src/a.ts", status: "added", patch: big("a") },
+      { path: "src/b.ts", status: "added", patch: big("b") },
+    ];
+    h.rounds = [
+      [
+        {
+          type: "text",
+          text: JSON.stringify({
+            verdict: "comment",
+            summary: "A part.",
+            comments: [{ path: "src/a.ts", line: 3, severity: "minor", body: "a3 is odd" }],
+          }),
+        },
+      ],
+      // Part 2 answers in prose, and again after the reminder.
+      [{ type: "text", text: "Part 2 looks fine to me." }],
+      [{ type: "text", text: "Still fine." }],
+    ];
+    await prime(h);
+    h.history.push(post("101.0", "https://github.com/acme/api/pull/7"));
+    await h.service.tick();
+    await h.service.idle();
+    expect(h.requests).toHaveLength(3);
+    const texts = h.posts.map((row) => row.text);
+    expect(
+      texts.some((text) => text.includes("part 1 of 2 done: 1 file, 1 comment. A part.")),
+    ).toBe(true);
+    expect(
+      texts.some(
+        (text) =>
+          text.includes("part 2 of 2 done") && text.includes("Couldn't read this part's reply"),
+      ),
+    ).toBe(true);
+    expect(texts.at(-1)).toContain("Part 2 of 2: not reviewed, its reply couldn't be read.");
+    expect(texts.at(-1)).toContain("part 2 of 2 not reviewed: reply couldn't be read");
+    expect(h.reviews).toHaveLength(1);
+    expect(h.service.recentRuns()[0]!.outcome).not.toBe("failed");
   });
 
   it("traces a CLI agent's thinking and tool calls", async () => {
@@ -3243,6 +3358,59 @@ describe("triggers beyond a Slack post, and parallel reviews", () => {
     await h.service.idle();
     expect(h.posts[before]!.text).toContain("New PR <https://github.com/acme/api/pull/2|");
     expect(h.requests).toHaveLength(2);
+  });
+
+  it("serves Prometheus metrics: runs since start, duration and the 30-day ledger", async () => {
+    const h = await harness();
+    h.reply.text = JSON.stringify({
+      verdict: "comment",
+      summary: "One.",
+      comments: [{ path: "src/a.ts", line: 2, severity: "major", category: "bug", body: "B" }],
+    });
+    await h.service.reviewNow("r1", "https://github.com/acme/api/pull/7");
+    await h.service.idle();
+    const text = await h.service.metricsText();
+    expect(text).toContain('locus_reviewer_runs_total{reviewer="r1",outcome="commented"} 1');
+    expect(text).toContain('locus_reviewer_findings_total{reviewer="r1",severity="major"} 1');
+    expect(text).toContain('locus_reviewer_review_duration_seconds_count{reviewer="r1"} 1');
+    expect(text).toContain('locus_reviewer_jobs{reviewer="r1",state="running"} 0');
+    expect(text).toContain('locus_reviewer_unacknowledged_findings_30d{reviewer="r1"} 0');
+
+    // Dry runs stay out of the counters.
+    await h.service.reviewNow("r1", "https://github.com/acme/api/pull/7", undefined, {
+      dryRun: true,
+    });
+    expect(await h.service.metricsText()).toContain(
+      'locus_reviewer_runs_total{reviewer="r1",outcome="commented"} 1',
+    );
+  });
+
+  it("a forge webhook reads the repo at once, then polling slows to a fallback", async () => {
+    const h = await harness({ autoReview: true, repos: ["acme/api"] });
+    let clock = 1_000_000;
+    h.deps.now = () => clock;
+    h.deps.autoReviewPollMs = 300_000;
+    h.service = new SlackReviewerService(h.store, h.deps);
+    h.openPulls = [openPull(1)];
+    await prime(h);
+    await h.service.idle();
+
+    // A new PR, a minute later: not due for a poll yet, so nothing happens on a plain tick.
+    h.openPulls.push(openPull(12));
+    clock += 60_000;
+    await h.service.tick();
+    await h.service.idle();
+    expect(h.requests).toHaveLength(0);
+
+    expect(await h.service.wakeFromWebhook("beta/api")).toEqual([]);
+    expect(await h.service.wakeFromWebhook("ACME/api")).toEqual(["r1"]);
+    await h.service.idle();
+    expect(h.requests).toHaveLength(1);
+    expect(h.posts[0]!.text).toContain("acme/api/pull/12");
+
+    const status = (await h.service.pollStatus())["r1"]!;
+    expect(status.webhooks).toBe(true);
+    expect(status.autoReviewMs).toBe(15 * 60_000);
   });
 
   it("doesn't auto review a PR someone posted and it reviewed at the same head", async () => {
@@ -3986,6 +4154,64 @@ describe("learn from misses", () => {
 
     expect(await h.service.forgetRepoMisses("r1", "github.com/acme/api", 0)).toBe(1);
     expect(await h.service.repoMisses("r1")).toEqual({});
+  });
+});
+
+describe("/review and the App Home tab", () => {
+  it("queues a /review in the reviewer's channel and answers only the person who typed it", async () => {
+    const h = await harness({ authorSlackIds: { alice: "U0123ABCD" } });
+    Object.assign(h.pull, { author: "alice", title: "Add B" });
+    const said: string[] = [];
+    const answer = await h.service.handleSlash({
+      text: "https://github.com/acme/api/pull/7 include nits",
+      userId: "U0123ABCD",
+      channelId: "D99",
+      respond: async (text) => void said.push(text),
+    });
+    expect(answer).toBe("Queued acme/api#7. The review will be in <#C1>.");
+    expect(said).toEqual([answer]);
+    expect(h.posts[0]).toMatchObject({ channel: "C1", threadTs: undefined });
+    expect(h.posts[0]!.text).toContain("<@U0123ABCD> asked for a review of");
+    await h.service.idle();
+    expect(h.requests).toHaveLength(1);
+    expect(h.requests[0]!.messages[0]!.content).toBeTruthy();
+
+    const home = await h.service.homeView("U0123ABCD");
+    const text = JSON.stringify(home.blocks);
+    expect(text).toContain("acme/api#7>: Add B");
+    // Mine and latest both list it.
+    expect(text.match(/acme\/api#7>: Add B/g)).toHaveLength(2);
+    const stranger = JSON.stringify((await h.service.homeView("U2")).blocks);
+    expect(stranger).toContain("PR authors in Slack");
+  });
+
+  it("refuses a /review from someone the reviewer's Who can ask leaves out", async () => {
+    const h = await harness({ allowedRequesters: ["U0123ABCD"] });
+    const answer = await h.service.handleSlash({
+      text: "https://github.com/acme/api/pull/7",
+      userId: "U0999ZZZZ",
+      channelId: "C1",
+    });
+    expect(answer).toMatch(/only takes requests from/);
+    expect(h.posts).toHaveLength(0);
+  });
+
+  it("explains itself for help, a missing link or an uncovered repo", async () => {
+    const h = await harness({ repos: ["beta/*"] });
+    expect(await h.service.handleSlash({ text: "", userId: "U1", channelId: "C1" })).toMatch(
+      /^Usage: `\/review/,
+    );
+    expect(
+      await h.service.handleSlash({ text: "look at this", userId: "U1", channelId: "C1" }),
+    ).toMatch(/^I couldn't find a pull request link/);
+    expect(
+      await h.service.handleSlash({
+        text: "https://github.com/acme/api/pull/7",
+        userId: "U1",
+        channelId: "C1",
+      }),
+    ).toMatch(/^No enabled reviewer covers acme\/api#7/);
+    expect(h.posts).toHaveLength(0);
   });
 });
 

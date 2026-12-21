@@ -227,6 +227,69 @@ describe("ToolActivity slack_post draft", () => {
     expect(api.resolveApproval).toHaveBeenCalledWith("s1", "t-gate", "approved", "test-gate:defer");
   });
 
+  function edit(id: string, dir = "src"): ToolCall {
+    const path = `/home/demo/.locus/docker-workspaces/session/${dir}/app.ts`;
+    return {
+      id,
+      name: "apply_patch",
+      arguments: { path, patch: `*** Add File: ${path}\n+change${id}` },
+      startedAt: "2020-01-01T00:00:00Z",
+      finishedAt: "2020-01-01T00:00:01Z",
+    };
+  }
+
+  it("groups edits by full path and lets the reader inspect each patch in order", async () => {
+    const calls = [edit("1"), edit("2", "tests"), edit("3")];
+    const container = document.createElement("div");
+    host = container;
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(<ToolActivity sessionId="s1" calls={calls} tools={[]} />);
+    });
+    expect(container.querySelector(".tool-activity-label")?.textContent).toBe(
+      "3 edits across 2 files",
+    );
+    expect([...container.querySelectorAll(".patch-path-dir")].map((el) => el.textContent)).toEqual([
+      "src",
+      "tests",
+    ]);
+    expect(container.querySelector(".patch-stats")?.textContent).toBe("+2");
+    await act(async () => container.querySelector<HTMLButtonElement>(".patch-path-open")!.click());
+    expect(api.revealWorkspace).toHaveBeenCalledWith("s1", calls[0]!.arguments.path);
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>(".patch-file-toggle")!.click(),
+    );
+    expect(container.querySelector(".patch-hunk-wrap")?.textContent).toContain("change1");
+    const picker = container.querySelector("select")!;
+    await act(async () => {
+      picker.value = "1";
+      picker.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(container.querySelector(".patch-hunk-wrap")?.textContent).toContain("change3");
+  });
+
+  it("keeps failed and pending patches outside successful edit runs", async () => {
+    const calls: ToolCall[] = [
+      edit("1"),
+      edit("2"),
+      { ...edit("3"), error: "failed" },
+      edit("4"),
+      { ...edit("5"), finishedAt: undefined, approval: "needed" },
+      edit("6"),
+    ];
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => {
+      root!.render(<ToolActivity sessionId="s1" calls={calls} tools={[]} />);
+    });
+    expect(host.querySelectorAll(".edit-run")).toHaveLength(1);
+    expect(host.querySelectorAll(".tool-activity")).toHaveLength(5);
+    expect(host.querySelector('.tool-activity[data-state="failed"]')).toBeTruthy();
+    expect(host.querySelector('.tool-activity[data-state="approval"][open]')).toBeTruthy();
+  });
+
   it("renders ADD/edit cards next to the matching activity row", async () => {
     const patchA = [
       "--- /dev/null",
@@ -576,4 +639,104 @@ describe("ToolActivity images", () => {
     act(() => root.unmount());
     host.remove();
   });
+});
+
+it("opens separate Kiro assignments while leaving unattributed commands in the parent", () => {
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const onOpen = vi.fn();
+  const calls: ToolCall[] = ["A", "B"].map((id) => ({
+    id,
+    name: "general-task-execution",
+    startedAt: new Date().toISOString(),
+    arguments: {
+      prompt: "Check " + id,
+      explanation: "Review " + id,
+      contextFiles: [{ path: "brief.md" }],
+    },
+  }));
+  calls.push({
+    id: "cmd",
+    name: "exec",
+    arguments: { command: "pwd" },
+    startedAt: new Date().toISOString(),
+  });
+  try {
+    act(() =>
+      root.render(
+        <ToolActivity
+          sessionId="s"
+          replyId="r"
+          active
+          calls={calls}
+          tools={[]}
+          onOpenSubagent={onOpen}
+        />,
+      ),
+    );
+    const cards = host.querySelectorAll<HTMLButtonElement>(".subagent-card");
+    expect(cards).toHaveLength(2);
+    expect(cards[1]!.textContent).toContain("Review B");
+    expect(host.querySelector(".tool-activity")).toBeTruthy();
+    act(() => cards[1]!.click());
+    const agent = onOpen.mock.calls[0]![0];
+    expect(agent).toMatchObject({ id: "B", status: "running" });
+    expect(agent.messages[0].content).toContain("Check B");
+    expect(agent.messages[0].content).toContain("brief.md");
+    expect(JSON.stringify(agent.messages)).not.toContain("pwd");
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it("shows quiet periods without declaring failure and resets on a linked command", () => {
+  vi.useFakeTimers();
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const startedAt = new Date().toISOString();
+  const call: ToolCall = {
+    id: "a",
+    name: "context-gatherer",
+    arguments: { prompt: "review" },
+    startedAt,
+  };
+  const render = (calls: ToolCall[]) =>
+    act(() =>
+      root.render(
+        <ToolActivity
+          sessionId="s"
+          replyId="r"
+          active
+          calls={calls}
+          tools={[]}
+          onOpenSubagent={vi.fn()}
+        />,
+      ),
+    );
+  try {
+    render([call]);
+    act(() => {
+      vi.advanceTimersByTime(61000);
+    });
+    expect(host.textContent).toContain("Quiet");
+    act(() => {
+      vi.advanceTimersByTime(240000);
+    });
+    expect(host.textContent).toContain("Possibly stalled");
+    render([
+      call,
+      {
+        id: "cmd",
+        name: "exec",
+        parentToolCallId: "a",
+        arguments: { command: "pwd" },
+        startedAt: new Date().toISOString(),
+      },
+    ]);
+    expect(host.textContent).toContain("Running");
+    expect(host.querySelector(".tool-activity")).toBeNull();
+  } finally {
+    act(() => root.unmount());
+    vi.useRealTimers();
+  }
 });

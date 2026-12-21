@@ -1,5 +1,8 @@
 import {
   canonicalToolName,
+  commandOf,
+  toolLane,
+  type ToolLane,
   clipFact,
   estimateUsd,
   sessionDisplayName,
@@ -13,6 +16,7 @@ import {
   type ToolCall,
   type UsageRates,
 } from "@locus/shared";
+import { isRaceAttempt, raceTaskTitle } from "@/components/layout/sidebar/raceGroups";
 import { agentActivity, agentRuntimeLabel, isActiveSession, sessionOutcome } from "./dashboard";
 
 /**
@@ -20,9 +24,7 @@ import { agentActivity, agentRuntimeLabel, isActiveSession, sessionOutcome } fro
  * around the Locus hive. Pure model here; `swarmSim` moves it and `AgentSwarm` draws it.
  */
 
-/** What kind of work a tool call is, coloured on foragers and the roster trail. */
-export type ToolLane = "read" | "search" | "edit" | "shell" | "test" | "web" | "agent" | "other";
-
+export { toolLane, type ToolLane } from "@locus/shared";
 export type SwarmKind = "agent" | "design" | "review" | "slack-review" | "job";
 
 export type SwarmPhase =
@@ -161,37 +163,8 @@ export const PHASE_LABEL: Record<SwarmPhase, string> = {
   done: "Done",
 };
 
-const TEST_RE = /\b(test|tests|pytest|vitest|jest|mocha|playwright|cargo test|go test|rspec)\b/i;
-
-function commandOf(args: Record<string, unknown>): string {
-  const pick = (value: unknown) => (typeof value === "string" ? value : "");
-  const cmds = Array.isArray(args.commands) ? args.commands.map(pick).join(" ") : "";
-  return pick(args.command) || pick(args.cmd) || cmds;
-}
-
-export function toolLane(name: string, args: Record<string, unknown> = {}): ToolLane {
-  const canon = canonicalToolName(name);
-  if (canon === "exec" || canon === "powershell" || canon === "start_process") {
-    return TEST_RE.test(commandOf(args)) ? "test" : "shell";
-  }
-  if (canon === "file_read" || canon === "file_list" || canon === "canvas_read") return "read";
-  if (canon === "grep" || canon === "glob" || /search|find|lookup/i.test(canon)) return "search";
-  if (
-    canon === "file_write" ||
-    canon === "apply_patch" ||
-    canon === "canvas_write" ||
-    /write|patch|edit|rename|delete/i.test(canon)
-  ) {
-    return "edit";
-  }
-  if (/test/i.test(canon)) return "test";
-  if (/browser|chrome|playwright|web|fetch|navigate|screenshot|click/i.test(canon)) return "web";
-  if (/agent|subagent|delegate/i.test(canon)) return "agent";
-  return "other";
-}
-
 /** Tool calls since the operator's last message, oldest first. */
-function turnToolCalls(session: AgentSession): ToolCall[] {
+export function turnToolCalls(session: AgentSession): ToolCall[] {
   const calls: ToolCall[] = [];
   for (let index = session.messages.length - 1; index >= 0; index--) {
     const message = session.messages[index]!;
@@ -245,7 +218,7 @@ function sessionPhase(
   return kind === "review" ? "reviewing" : "thinking";
 }
 
-function pathsIn(call: ToolCall): string[] {
+export function pathsIn(call: ToolCall): string[] {
   const args = call.arguments;
   const out: string[] = [];
   for (const key of ["path", "file_path", "filePath", "target"]) {
@@ -330,7 +303,29 @@ export function sessionStats(
   }
   if (open) {
     const ms = now - (Date.parse(open.startedAt) || now);
-    if (ms >= SLOW_CALL_MS && open.approval !== "needed") {
+    const lane = toolLane(open.name, open.arguments);
+    const samples = calls
+      .filter(
+        (c) =>
+          c.name === open.name &&
+          c.finishedAt &&
+          !c.error &&
+          toolLane(c.name, c.arguments) === lane,
+      )
+      .map((c) => Date.parse(c.finishedAt!) - Date.parse(c.startedAt))
+      .filter((t) => t > 0)
+      .sort((a, b) => a - b);
+    const baseline =
+      lane === "test" || lane === "agent"
+        ? 120000
+        : lane === "read" || lane === "search"
+          ? 20000
+          : SLOW_CALL_MS;
+    const limit =
+      samples.length >= 3
+        ? Math.max(baseline, Math.min(600000, 3 * samples[Math.floor(samples.length / 2)]!))
+        : baseline;
+    if (ms >= limit && open.approval !== "needed") {
       stats.slow = { label: beadLabel(open), ms };
     }
   }
@@ -349,7 +344,7 @@ export function sessionStats(
   const read = new Set<string>();
   const edited = new Set<string>();
   for (const call of calls) {
-    if (call.error) continue;
+    if (call.error || call.approval === "denied") continue;
     const lane = toolLane(call.name, call.arguments);
     if (lane !== "read" && lane !== "edit") continue;
     for (const path of pathsIn(call)) (lane === "edit" ? edited : read).add(path);
@@ -377,7 +372,12 @@ export function sessionStats(
     last = Math.max(last, Date.parse(message.createdAt) || 0);
   }
   for (const call of calls) {
-    last = Math.max(last, Date.parse(call.startedAt) || 0, Date.parse(call.finishedAt ?? "") || 0);
+    last = Math.max(
+      last,
+      Date.parse(call.lastActivityAt ?? "") || 0,
+      Date.parse(call.startedAt) || 0,
+      Date.parse(call.finishedAt ?? "") || 0,
+    );
   }
   if (last) stats.lastActivityAt = new Date(last).toISOString();
 
@@ -428,7 +428,8 @@ export function swarmFromSession(
     key: `session:${session.id}`,
     kind,
     range,
-    title: sessionDisplayName(session),
+    // An attempt's title ends in " · 2 Ollama"; the tag already says "#2 · model".
+    title: isRaceAttempt(session) ? raceTaskTitle(session) : sessionDisplayName(session),
     ...(session.compare?.parentId && session.compare.role
       ? { tag: `#${session.compare.role} · ${session.model}` }
       : {}),

@@ -319,7 +319,7 @@ export const TOOL_SCHEMAS: Record<ComputerUseToolName, JsonSchema> = {
       dest: {
         type: "string",
         description:
-          "Guest directory. Defaults to the workspace root. In a multi-repo workspace use that repo's dest from the attached-repos prompt.",
+          "Guest directory. Omit to use the workspace root for the first repo or a separate directory for an additional repo.",
       },
       ref: {
         type: "string",

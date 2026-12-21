@@ -234,6 +234,7 @@ export async function sessionMemoryPrompt(
   svc: SessionInternals,
   session: AgentSession,
 ): Promise<string> {
+  if (session.chatLibrary?.temporary) return "";
   const workspace = await loadWorkspaceMemories(svc.repoContextRoot(session), session.repo?.url);
   if (session.persistMemory && session.automationId) {
     const item = (await svc.store.loadAutomations()).find((row) => row.id === session.automationId);

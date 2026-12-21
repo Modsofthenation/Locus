@@ -49,6 +49,11 @@ function linesSpawner(
   };
 }
 
+/** A per-turn CLI MCP gateway URL for this session: session id plus a 256-bit token. */
+function gatewayUrl(sessionId: string): RegExp {
+  return new RegExp(`^http://127\\.0\\.0\\.1:\\d+/mcp/sessions/${sessionId}/[A-Za-z0-9_-]{43}$`);
+}
+
 describe("kiro cli chat loop", () => {
   it("does not run the CLI when its Docker container fails to start", async () => {
     const dir = await mkdtemp(join(tmpdir(), "locus-kiro-cli-docker-fail-"));
@@ -183,7 +188,7 @@ describe("kiro cli chat loop", () => {
     expect(captured[0]?.args.at(-1)).toContain("git_pr");
     expect(captured[0]?.args.at(-1)).toMatch(/git stash/);
     expect(captured[0]?.args.at(-1)).toContain("git_branch");
-    expect(captured[0]?.env?.LOCUS_GIT_MCP_URL).toMatch(new RegExp(`/mcp/sessions/${created.id}$`));
+    expect(captured[0]?.env?.LOCUS_GIT_MCP_URL).toMatch(gatewayUrl(created.id));
     expect(captured[0]?.args).not.toContain("--require-mcp-startup");
     expect(captured[0]?.args).not.toContain("--resume-id");
     expect(captured[0]?.args).not.toContain("--model");
@@ -192,9 +197,7 @@ describe("kiro cli chat loop", () => {
     ) as {
       mcpServers: { locus?: { url?: string; autoApprove?: string[] } };
     };
-    expect(mcp.mcpServers.locus?.url).toMatch(
-      new RegExp(`^http://127\\.0\\.0\\.1:\\d+/mcp/sessions/${created.id}$`),
-    );
+    expect(mcp.mcpServers.locus?.url).toMatch(gatewayUrl(created.id));
     expect(mcp.mcpServers.locus?.autoApprove).toEqual(["*"]);
     expect(JSON.stringify(mcp)).not.toMatch(/secret|glsa_|token/i);
 
@@ -613,4 +616,108 @@ describe("kiro cli chat loop", () => {
     expect(created.runtime).toBe("vm");
     expect(created.providerId).toBe(kiro.id);
   });
+});
+
+it("persists Kiro child ownership and progress across reload and traces only safe diagnostics", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "locus-kiro-children-"));
+  cleanup.push(dir);
+  const store = new JsonStore(dir);
+  await store.init();
+  const config = await store.loadConfig();
+  const kiro = config.providers.find((p) => p.kind === "kiro-cli")!;
+  kiro.enabled = true;
+  await store.saveConfig(config);
+  const sessions = new SessionService(store, new MockHypervisor(dir), new Hub());
+  const events = ["a", "b"].flatMap((id) => [
+    {
+      type: "tool_call",
+      toolCallId: id,
+      status: "pending",
+      rawInput: { name: "general-task-execution", prompt: "Inspect " + id },
+    },
+    {
+      type: "sessionUpdate",
+      data: {
+        parentToolCallId: id,
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "cmd-" + id,
+          status: "pending",
+          rawInput: { command: "pwd" },
+        },
+      },
+    },
+  ]);
+  sessions.kiroCliSpawner = linesSpawner(
+    [],
+    [
+      ...events,
+      {
+        type: "agent_message_chunk",
+        parentToolCallId: "a",
+        content: { type: "text", text: "Checking files" },
+      },
+      {
+        type: "tool_call_update",
+        toolCallId: "b",
+        status: "in_progress",
+        content: "Reading directory",
+      },
+      ...["b", "a"].flatMap((id) => [
+        {
+          type: "tool_call_update",
+          toolCallId: "cmd-" + id,
+          status: "completed",
+          rawOutput: "output " + id,
+        },
+        {
+          type: "tool_call_update",
+          toolCallId: id,
+          status: "completed",
+          content: [],
+          rawOutput: { summary: "summary " + id, opaque: "secret-marker" },
+          _meta: { private: "secret-marker" },
+        },
+      ]),
+      { type: "runFinished", data: { status: "success", finalText: "All done" } },
+    ].map((event) => JSON.stringify(event)),
+  );
+  const created = await sessions.create({
+    os: "ubuntu",
+    templateId: config.templates[0]!.id,
+    runtime: "host",
+    providerId: kiro.id,
+    model: "auto",
+    startVm: false,
+  });
+  await sessions.sendChat(created.id, "inspect both");
+  await waitFor(
+    sessions,
+    created.id,
+    (s) => s.status !== "running" && s.messages.some((m) => m.role === "assistant"),
+  );
+  const reloaded = new JsonStore(dir);
+  await reloaded.init();
+  const session = await reloaded.getSession(created.id);
+  const reply = session?.messages.find((m) => m.role === "assistant");
+  expect(reply?.content).not.toContain("Checking files");
+  expect(reply?.toolCalls).toHaveLength(4);
+  for (const id of ["a", "b"]) {
+    expect(reply?.toolCalls?.find((c) => c.id === id)).toMatchObject({
+      result: "summary " + id,
+      lastActivityAt: expect.any(String),
+    });
+    expect(reply?.toolCalls?.find((c) => c.id === "cmd-" + id)).toMatchObject({
+      parentToolCallId: id,
+      result: "output " + id,
+    });
+  }
+  expect(reply?.toolCalls?.find((call) => call.id === "b")?.subagentProgress).toBe(
+    "Reading directory",
+  );
+  expect(reply?.toolCalls?.[0]?.subagentProgress).toBe("Checking files");
+  const trace = await readFile(join(dir, "traces", created.id + ".jsonl"), "utf8");
+  expect(trace).not.toContain("secret-marker");
+  expect(trace).toContain('"parentToolCallId":"b"');
+  expect(trace).toContain('"selected":"rawOutput"');
 });

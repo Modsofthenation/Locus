@@ -1,22 +1,16 @@
+import { useContext } from "react";
+import { ActivityContext, ConversationContext } from "./ConversationControls";
+import { parentChatCalls, isChatSubagent, chatSubagent } from "@/lib/chatSubagents";
 import type { ReactNode } from "react";
-import {
-  memo,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import {
   isTaskListToolName,
   isHiddenCursorPlanTool,
-  isSpawnAgentToolName,
-  matchSubagent,
-  parseSubagentKind,
   patchFilesFromTool,
   slackPostDraftText,
   toolActivityGroups,
+  toolKind,
+  type PatchFile,
   toolActivityOpen,
   toolActivityStatus,
   toolActivitySummary,
@@ -29,7 +23,6 @@ import {
   toolActivityBadges,
   tokenizeJson,
   stripExitTrailer,
-  SLOW_TOOL_CALL_MS,
   type ToolChipMeta,
   toolBrand,
   isAskUserToolName,
@@ -60,15 +53,66 @@ import { showNotice } from "@/lib/notice";
 import { askPrompt } from "@/lib/dialog";
 import { IconClose } from "@/components/layout/Icons";
 import { BusyButton, InlineError } from "@/components/layout/Skeleton";
-import { ToolPatch } from "./PatchCard";
+import { EditRun, ToolPatch } from "./PatchCard";
 import { SubagentCard } from "./SubagentCard";
 import { IntegrationSetupCard } from "./IntegrationSetupCard";
 import { ToolBrandIcon } from "./ToolBrandIcon";
 import { ToolKindBadge, ToolKindIcon, ToolStateMark } from "./ToolKindIcon";
-import { clockNow, subscribeClock, toolCallTiming } from "@/lib/toolTiming";
+import { ToolTiming } from "./ToolTiming";
+
+// Keep tool order in the transcript. Only adjacent, successful single-file
+// edits share a preview. Multi-file patches keep their own review controls.
+const editCache = new WeakMap<ToolCall, PatchFile | null>();
+function completedEdit(call: ToolCall) {
+  if (
+    !call.finishedAt ||
+    call.approval === "denied" ||
+    call.images?.length ||
+    toolCallState(call) !== "done"
+  )
+    return null;
+  const kind = toolKind(call.name);
+  if (kind !== "edit" && kind !== "write") return null;
+  if (!editCache.has(call)) {
+    const files = patchFilesFromTool(call.name, call.arguments);
+    editCache.set(call, files.length === 1 ? files[0]! : null);
+  }
+  return editCache.get(call);
+}
+
+function activityRows(calls: ToolCall[]) {
+  const groups: ToolCall[][] = [];
+  const previews = new Map<ToolCall, Map<string, PatchFile[]>>();
+  const grouped = new Set<ToolCall>();
+  let run: ToolCall[] = [];
+  let files = new Map<string, PatchFile[]>();
+  for (const group of toolActivityGroups(calls)) {
+    const call = group[0]!;
+    const file = group.length === 1 && completedEdit(call);
+    if (!file) {
+      groups.push(group);
+      run = [];
+      continue;
+    }
+    if (!run.length) {
+      files = new Map();
+      groups.push(run);
+    }
+    run.push(call);
+    if (!files.has(file.path)) files.set(file.path, []);
+    files.get(file.path)!.push(file);
+    if (run.length > 1) {
+      previews.set(run[0]!, files);
+      grouped.add(call);
+    }
+  }
+  return { groups, previews, grouped };
+}
 
 export const ToolActivity = memo(function ToolActivity({
   sessionId,
+  replyId = "",
+  active = false,
   calls,
   tools,
   subagents,
@@ -76,49 +120,48 @@ export const ToolActivity = memo(function ToolActivity({
   onOpenSubagent,
 }: {
   sessionId: string;
+  replyId?: string;
+  active?: boolean;
   calls: ToolCall[];
   tools: ChatMessage[];
   subagents?: SubagentLive[];
   onOpenPath?: (path: string, line?: number) => void;
   onOpenSubagent?: (agent: SubagentLive) => void;
 }) {
+  const mode = useContext(ActivityContext);
   const byId = new Map(tools.filter((row) => row.toolCallId).map((row) => [row.toolCallId!, row]));
+  const shown = onOpenSubagent ? parentChatCalls(calls) : calls;
+  const completed =
+    mode === "Clean" &&
+    shown.every((call) => toolCallState(call) === "done" && !isChatSubagent(call));
+  const { groups: rows, previews, grouped } = activityRows(shown);
+  const groups = completed && shown.length ? [shown] : rows;
   return (
     <>
-      {toolActivityGroups(calls).map((group) => {
+      {groups.map((group) => {
         const visible = group.filter(
           (call) => !isTaskListToolName(call.name) && !isHiddenCursorPlanTool(call.name),
         );
         if (!visible.length) return null;
-        const spawnCalls = onOpenSubagent
-          ? visible.filter((call) => isSpawnAgentToolName(call.name))
-          : [];
-        const rest = onOpenSubagent
-          ? visible.filter((call) => !isSpawnAgentToolName(call.name))
-          : visible;
+        const spawnCalls = onOpenSubagent ? visible.filter((call) => isChatSubagent(call)) : [];
+        const rest = onOpenSubagent ? visible.filter((call) => !isChatSubagent(call)) : visible;
+        const edits = !completed && previews.get(group[0]!);
         const status = toolActivityStatus(rest.length ? rest : visible);
-        const needsOpen = toolActivityOpen(rest.length ? rest : visible);
+        const needsOpen =
+          mode === "Detailed" ||
+          rest.some((call) => toolCallState(call) === "failed") ||
+          toolActivityOpen(rest.length ? rest : visible);
         const groupState = toolActivityState(rest.length ? rest : visible);
         const badges = toolActivityBadges(rest);
         return (
           // Key on the first call: a call joining the group must not remount (and collapse) it.
-          <div key={group[0]!.id}>
+          <div key={group[0]!.id} className="tool-activity-group">
             {spawnCalls.map((call) => {
               const tool =
                 byId.get(call.id) ??
                 tools.find((row) => row.toolCalls?.some((item) => item.id === call.id));
               const result = call.result ?? tool?.content;
-              const agent = matchSubagent(subagents, call) ?? {
-                id: call.id,
-                task:
-                  typeof call.arguments.task === "string" && call.arguments.task.trim()
-                    ? call.arguments.task.trim()
-                    : "Subagent",
-                status: call.finishedAt ? (call.error ? "error" : "done") : "running",
-                lastLine: result,
-                kind: parseSubagentKind(call.arguments.kind),
-                toolCallId: call.id,
-              };
+              const agent = chatSubagent(call, replyId, active, subagents, result, calls);
               return <SubagentCard key={call.id} agent={agent} onOpen={onOpenSubagent!} />;
             })}
             {rest.length ? (
@@ -132,7 +175,7 @@ export const ToolActivity = memo(function ToolActivity({
                   <ToolStateMark state={groupState} />
                   {badges.length ? (
                     <span className="tool-activity-badges">
-                      {badges.length === 1 && badges[0]!.count === 1 ? (
+                      {badges.length === 1 && (edits || badges[0]!.count === 1) ? (
                         <ToolKindIcon kind={badges[0]!.kind} />
                       ) : (
                         badges.map((badge) => (
@@ -141,7 +184,11 @@ export const ToolActivity = memo(function ToolActivity({
                       )}
                     </span>
                   ) : null}
-                  <span className="tool-activity-label">{toolActivitySummary(rest)}</span>
+                  <span className="tool-activity-label">
+                    {edits
+                      ? `${rest.length} edits across ${edits.size} ${edits.size === 1 ? "file" : "files"}`
+                      : toolActivitySummary(rest)}
+                  </span>
                   {status ? <span className="tool-activity-status">{status}</span> : null}
                 </summary>
                 <div className="tool-activity-body">
@@ -157,15 +204,28 @@ export const ToolActivity = memo(function ToolActivity({
                 </div>
               </details>
             ) : null}
-            {rest.map((call) => (
-              <ToolFollowup
-                key={`${call.id}-followup`}
-                sessionId={sessionId}
-                call={call}
-                result={toolCallResult(call, byId, tools)}
-                onOpenPath={onOpenPath}
-              />
-            ))}
+            {rest.map((call) => {
+              if (grouped.has(call)) return null;
+              const files = previews.get(call);
+              if (files)
+                return (
+                  <EditRun
+                    key={call.id}
+                    files={files}
+                    sessionId={sessionId}
+                    onOpenPath={onOpenPath}
+                  />
+                );
+              return (
+                <ToolFollowup
+                  key={`${call.id}-followup`}
+                  sessionId={sessionId}
+                  call={call}
+                  result={toolCallResult(call, byId, tools)}
+                  onOpenPath={onOpenPath}
+                />
+              );
+            })}
           </div>
         );
       })}
@@ -214,6 +274,7 @@ function JsonPre({ value }: { value: unknown }) {
 
 /** Shell output framed as a terminal: the command, its exit code, then its output. */
 function TerminalOutput({ meta, text }: { meta: ToolChipMeta; text: string }) {
+  const controls = useContext(ConversationContext);
   return (
     <div className="tool-terminal" data-testid="tool-terminal">
       {meta.commands?.length ? (
@@ -231,6 +292,30 @@ function TerminalOutput({ meta, text }: { meta: ToolChipMeta; text: string }) {
           {meta.exitCode != null ? <ExitBadge code={meta.exitCode} /> : null}
         </div>
       ) : null}
+      {controls && (
+        <div className="chat-row">
+          <button
+            className="btn small"
+            onClick={() =>
+              void navigator.clipboard
+                .writeText(text)
+                .catch(() => showNotice("Clipboard unavailable"))
+            }
+          >
+            Copy output
+          </button>
+          <button
+            className="btn small"
+            onClick={() =>
+              controls.insert(
+                "Explain this terminal output.\n" + (meta.commands ?? []).join("\n") + "\n" + text,
+              )
+            }
+          >
+            Explain output
+          </button>
+        </div>
+      )}
       {text ? <ToolOutput text={meta.exitCode != null ? stripExitTrailer(text) : text} /> : null}
     </div>
   );
@@ -296,36 +381,6 @@ function WebIcon({ host }: { host?: string }) {
   );
 }
 
-/** Live elapsed time while a call runs (shared 1s clock), its duration once done. */
-function ToolTiming({ call }: { call: ToolCall }) {
-  const running = !call.finishedAt;
-  const now = useSyncExternalStore(
-    useCallback(
-      (notify: () => void) => (running ? subscribeClock(notify) : () => undefined),
-      [running],
-    ),
-    clockNow,
-  );
-  const text = toolCallTiming(call, now);
-  if (!text) return null;
-  const start = Date.parse(call.startedAt);
-  const end = call.finishedAt ? Date.parse(call.finishedAt) : now;
-  // A call waiting on the operator is not slow; the wait is theirs.
-  const waiting = call.approval === "needed" && !call.finishedAt;
-  const slow =
-    !waiting && Number.isFinite(start) && Number.isFinite(end) && end - start >= SLOW_TOOL_CALL_MS;
-  return (
-    <span
-      className={`tool-chip-time${slow ? " slow" : ""}`}
-      data-testid="tool-chip-time"
-      title={slow ? "Slow call" : undefined}
-    >
-      {" · "}
-      {text}
-    </span>
-  );
-}
-
 /** One call in a tool activity group. Its body (args, output) only mounts while open. */
 function ToolChip({
   sessionId,
@@ -341,10 +396,13 @@ function ToolChip({
   const error = call.error;
   const chipOpen = call.approval === "needed" && !call.finishedAt;
   const askPending = isAskUserToolName(call.name) && chipOpen;
-  const [open, setOpen] = useState(chipOpen);
+  const mode = useContext(ActivityContext);
+  const expanded =
+    mode === "Detailed" || chipOpen || toolCallState({ ...call, result, error }) === "failed";
+  const [open, setOpen] = useState(expanded);
   useEffect(() => {
-    if (chipOpen) setOpen(true);
-  }, [chipOpen]);
+    setOpen(expanded);
+  }, [expanded]);
   const brand = toolBrand(call.name, call.arguments, result);
   const meta = useMemo(
     () => toolChipMeta(call.name, call.arguments, result, error),

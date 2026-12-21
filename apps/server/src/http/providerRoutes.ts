@@ -1,6 +1,14 @@
 import type { Hono } from "hono";
 import { isMaskedSecret, type AiProvider, type ProviderUsage } from "@locus/shared";
-import { isUsageCapableProvider, testProvider } from "@locus/providers";
+import {
+  isUsageCapableProvider,
+  selfTestProvider,
+  spawnCursorCli,
+  testProvider,
+  type CursorCliSpawner,
+  type ProviderSelfTest,
+} from "@locus/providers";
+import { scrubCliEnv } from "@locus/shared/cliSandbox";
 import {
   persistCursorCliModels,
   type ListProviderModelsFn,
@@ -11,6 +19,29 @@ import type { JsonStore } from "../core/store.js";
 import { errorMessage } from "./sessionJson.js";
 
 const USAGE_CACHE_MS = 60_000;
+/** Self-tests run real turns; a few at once keeps a machine with many CLIs responsive. */
+const SELF_TEST_CONCURRENCY = 3;
+
+/** Host chat turns run CLIs with Locus' own secrets removed from the environment; so does the self-test. */
+const selfTestSpawner: CursorCliSpawner = (req) =>
+  spawnCursorCli(req.env ? { ...req, env: scrubCliEnv(req.env) } : req);
+
+async function mapLimit<T, R>(
+  items: T[],
+  limit: number,
+  fn: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const out: R[] = new Array(items.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const index = next++;
+      out[index] = await fn(items[index]!);
+    }
+  });
+  await Promise.all(workers);
+  return out;
+}
 
 async function resolveProvider(
   store: JsonStore,
@@ -37,6 +68,8 @@ export function registerProviderRoutes(
     store: JsonStore;
     listModels: ListProviderModelsFn;
     readUsage?: (provider: AiProvider) => Promise<ProviderUsage>;
+    /** Tests: replace the real self-test. */
+    selfTest?: (provider: AiProvider) => Promise<ProviderSelfTest>;
   },
 ): void {
   const usageCache = new Map<string, { at: number; usage: ProviderUsage }>();
@@ -116,5 +149,32 @@ export function registerProviderRoutes(
       const notFound = err instanceof Error && err.message === "Provider not found";
       return c.json({ error: errorMessage(err) }, notFound ? 404 : 400);
     }
+  });
+
+  /**
+   * Provider self-test: for each chosen provider (default: every enabled one), the health
+   * check plus one real turn through the chat stream path, with a diagnosis of any failure
+   * (the desktop builds the Markdown report from it). Uses saved settings, not unsaved edits.
+   */
+  app.post("/api/providers/self-test", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      ids?: unknown;
+      healthOnly?: unknown;
+    };
+    const config = await opts.store.loadConfig();
+    const ids = Array.isArray(body.ids)
+      ? body.ids.filter((id): id is string => typeof id === "string")
+      : undefined;
+    const rows = ids
+      ? config.providers.filter((p) => ids.includes(p.id))
+      : config.providers.filter((p) => p.enabled);
+    if (!rows.length) return c.json({ error: "No providers to test" }, 400);
+    const healthOnly = body.healthOnly === true;
+    const run =
+      opts.selfTest ??
+      ((provider: AiProvider) =>
+        selfTestProvider(provider, { spawnFn: selfTestSpawner, healthOnly }));
+    const results = await mapLimit(rows, SELF_TEST_CONCURRENCY, run);
+    return c.json({ results, platform: `${process.platform} ${process.arch}` });
   });
 }

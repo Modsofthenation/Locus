@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import {
   guestLabel,
   isLocusAgentImage,
@@ -39,6 +39,14 @@ import { askConfirm, askPrompt } from "@/lib/dialog";
 import { archiveOne, deleteSessionWithUndo } from "@/lib/sessionUndo";
 import { useStore } from "@/state/store";
 import { SessionBackendBadge, sessionBackend, type SessionBackend } from "./SessionBackendBadge";
+import {
+  nestRaceAttempts,
+  raceAttemptLabel,
+  raceAttemptStatus,
+  raceParentMeta,
+  raceTaskTitle,
+} from "./raceGroups";
+import "./raceGroups.css";
 
 export function agentRuntimeMeta(s: AgentSession): string {
   const where =
@@ -90,7 +98,23 @@ export function sessionRowClass(
     .join(" ");
 }
 
-function SessionTitle(props: { session: AgentSession; unread: boolean; backend: SessionBackend }) {
+/** What a row's status dot means: the warn colour is Needs you, not the session status. */
+export function sessionDotLabel(session: AgentSession): string {
+  return sessionHasNeedsYou(session) ? "Needs you" : sessionStatusLabel(session.status);
+}
+
+function StatusDot({ session }: { session: AgentSession }) {
+  const label = sessionDotLabel(session);
+  return <span className={`dot ${session.status}`} role="img" aria-label={label} title={label} />;
+}
+
+function SessionTitle(props: {
+  session: AgentSession;
+  unread: boolean;
+  backend: SessionBackend;
+  /** Replaces the chat title (a race attempt reads "#2 · mistral"). */
+  label?: string;
+}) {
   return (
     <div className="title">
       {props.session.pinned ? (
@@ -98,9 +122,16 @@ function SessionTitle(props: { session: AgentSession; unread: boolean; backend: 
           ★
         </span>
       ) : null}
-      <span className="title-text">{sessionDisplayName(props.session)}</span>
+      <span className="title-text">{props.label ?? sessionDisplayName(props.session)}</span>
       <SessionBackendBadge backend={props.backend} />
-      {props.unread ? <span className="unread-dot" aria-label="Unread" /> : null}
+      {props.unread ? (
+        <span
+          className="unread-dot"
+          role="img"
+          aria-label="Unread"
+          title="Unread: new activity since you last opened it"
+        />
+      ) : null}
     </div>
   );
 }
@@ -147,6 +178,84 @@ export function SessionGroupBlocks(props: {
   groupBy?: SidebarGroupBy;
 }) {
   const groupBy = props.groupBy ?? "day";
+  const { state } = useStore();
+  const [collapsedRaces, setCollapsedRaces] = useState<string[]>([]);
+  // Race attempts sit under their parent (one collapsible group per race), not as look-alike rows.
+  const nested = props.hub ? [] : nestRaceAttempts(props.sessions);
+  const attemptsOf = new Map(nested.map((row) => [row.session.id, row.attempts]));
+  const nestedIds = new Set(nested.flatMap((row) => row.attempts.map((attempt) => attempt.id)));
+  const sessions = nestedIds.size
+    ? props.sessions.filter((row) => !nestedIds.has(row.id))
+    : props.sessions;
+
+  function rowFor(s: AgentSession, opts: { attempt?: boolean; meta?: string } = {}) {
+    const label = props.hub ? undefined : raceAttemptLabel(s);
+    return (
+      <SessionRow
+        key={s.id}
+        session={s}
+        selected={props.selectedId === s.id}
+        unread={props.unreadIds.includes(s.id)}
+        meta={
+          opts.meta ??
+          (label
+            ? opts.attempt
+              ? raceAttemptStatus(s)
+              : `${raceTaskTitle(s)} · ${raceAttemptStatus(s)}`
+            : props.metaFor(s))
+        }
+        attemptLabel={label}
+        nested={opts.attempt}
+        preview={props.previewFor?.(s)}
+        trust={props.trust}
+        hub={props.hub}
+        rosterPrefs={props.rosterPrefs}
+        onRosterPrefs={props.onRosterPrefs}
+        onSelect={props.onSelect}
+      />
+    );
+  }
+
+  function renderSession(s: AgentSession) {
+    const attempts = attemptsOf.get(s.id) ?? [];
+    if (!attempts.length) return rowFor(s);
+    const collapsed = collapsedRaces.includes(s.id);
+    const listId = `race-attempts-${s.id}`;
+    return (
+      <div key={s.id} className="session-race" data-testid="session-race">
+        {rowFor(s, {
+          // Count every attempt, including ones listed elsewhere (the Needs you block).
+          meta: raceParentMeta(
+            state.sessions.filter((row) => !row.archived && row.compare?.parentId === s.id),
+          ),
+        })}
+        <button
+          type="button"
+          className="session-race-toggle"
+          aria-expanded={!collapsed}
+          aria-controls={listId}
+          onClick={() =>
+            setCollapsedRaces((ids) =>
+              collapsed ? ids.filter((id) => id !== s.id) : [...ids, s.id],
+            )
+          }
+        >
+          <span aria-hidden="true">{collapsed ? "▸" : "▾"}</span>{" "}
+          {collapsed ? `Show ${attempts.length} attempts` : "Hide attempts"}
+        </button>
+        {collapsed ? null : (
+          <div
+            id={listId}
+            className="session-race-attempts"
+            role="group"
+            aria-label={`Attempts of ${sessionDisplayName(s)}`}
+          >
+            {attempts.map((attempt) => rowFor(attempt, { attempt: true }))}
+          </div>
+        )}
+      </div>
+    );
+  }
 
   function renderRows(rows: AgentSession[]) {
     return clusterSessionsByRepo(rows, sessionRepoKey, (session) =>
@@ -156,21 +265,7 @@ export function SessionGroupBlocks(props: {
         {cluster.label && !props.hub && groupBy !== "repo" ? (
           <p className="session-repo-label">{cluster.label}</p>
         ) : null}
-        {cluster.items.map((s) => (
-          <SessionRow
-            key={s.id}
-            session={s}
-            selected={props.selectedId === s.id}
-            unread={props.unreadIds.includes(s.id)}
-            meta={props.metaFor(s)}
-            preview={props.previewFor?.(s)}
-            trust={props.trust}
-            hub={props.hub}
-            rosterPrefs={props.rosterPrefs}
-            onRosterPrefs={props.onRosterPrefs}
-            onSelect={props.onSelect}
-          />
-        ))}
+        {cluster.items.map(renderSession)}
       </div>
     ));
   }
@@ -178,26 +273,12 @@ export function SessionGroupBlocks(props: {
   if (groupBy === "repo") {
     return (
       <>
-        {clusterSessionsByRepo(props.sessions, sessionRepoKey, (session) =>
+        {clusterSessionsByRepo(sessions, sessionRepoKey, (session) =>
           sessionRepoLabel(session, props.repos),
         ).map((cluster) => (
           <div key={cluster.key} className="session-group">
             {props.hub ? null : <p className="session-group-label">{cluster.label ?? "No repo"}</p>}
-            {cluster.items.map((s) => (
-              <SessionRow
-                key={s.id}
-                session={s}
-                selected={props.selectedId === s.id}
-                unread={props.unreadIds.includes(s.id)}
-                meta={props.metaFor(s)}
-                preview={props.previewFor?.(s)}
-                trust={props.trust}
-                hub={props.hub}
-                rosterPrefs={props.rosterPrefs}
-                onRosterPrefs={props.onRosterPrefs}
-                onSelect={props.onSelect}
-              />
-            ))}
+            {cluster.items.map(renderSession)}
           </div>
         ))}
       </>
@@ -207,7 +288,7 @@ export function SessionGroupBlocks(props: {
   if (groupBy === "status") {
     const buckets = new Map<string, { label: string; warn?: boolean; items: AgentSession[] }>();
     const order = ["needs", "running", "error", "idle", "archived"];
-    for (const session of props.sessions) {
+    for (const session of sessions) {
       const group = sessionStatusGroup(session);
       const bucket = buckets.get(group.id) ?? { label: group.label, warn: group.warn, items: [] };
       bucket.items.push(session);
@@ -233,7 +314,7 @@ export function SessionGroupBlocks(props: {
 
   return (
     <>
-      {groupSessionsByDay(props.sessions).map((group) => (
+      {groupSessionsByDay(sessions).map((group) => (
         <div key={group.id} className="session-group">
           {props.hub ? null : <p className="session-group-label">{group.label}</p>}
           {renderRows(group.items)}
@@ -248,6 +329,10 @@ export function SessionRow(props: {
   selected: boolean;
   unread: boolean;
   meta: string;
+  /** Title override for a race attempt ("#2 · mistral"); its branch is left out as noise. */
+  attemptLabel?: string;
+  /** Indented under its race's parent. */
+  nested?: boolean;
   preview?: ReactNode;
   onSelect: (id: string) => void;
   trust?: boolean;
@@ -257,8 +342,10 @@ export function SessionRow(props: {
 }) {
   const s = props.session;
   const { state, dispatch } = useStore();
-  const branch = sessionGitBranch(s);
-  const rowTitle = sessionRowTitle(s);
+  const branch = props.attemptLabel ? undefined : sessionGitBranch(s);
+  const rowTitle = props.attemptLabel
+    ? `${props.attemptLabel} · ${sessionRowTitle(s)}`
+    : sessionRowTitle(s);
   const stamp = props.hub ? formatSwarmListWhen(sessionListStamp(s)) : "";
   const rosterPrefs = props.rosterPrefs;
   const hidden = Boolean(rosterPrefs?.hiddenSessionIds.includes(s.id));
@@ -374,7 +461,12 @@ export function SessionRow(props: {
   const copy = (
     <>
       <div className="session-row-main">
-        <SessionTitle session={s} unread={props.unread} backend={sessionBackend(s, state.config)} />
+        <SessionTitle
+          session={s}
+          unread={props.unread}
+          backend={sessionBackend(s, state.config)}
+          label={props.attemptLabel}
+        />
         {stamp ? <span className="session-stamp">{stamp}</span> : null}
       </div>
       <div className="meta">
@@ -396,7 +488,7 @@ export function SessionRow(props: {
       >
         <div className="design-thumb-hit" onClick={() => props.onSelect(s.id)}>
           {props.preview}
-          <span className={`dot ${s.status}`} title={sessionStatusLabel(s.status)} />
+          <StatusDot session={s} />
         </div>
         <button
           type="button"
@@ -423,7 +515,7 @@ export function SessionRow(props: {
           title={rowTitle}
           onClick={() => props.onSelect(s.id)}
         >
-          <span className={`dot ${s.status}`} title={sessionStatusLabel(s.status)} />
+          <StatusDot session={s} />
           <span>{copy}</span>
         </button>
         {trust}
@@ -437,7 +529,12 @@ export function SessionRow(props: {
         s,
         props.selected,
         props.unread,
-        props.hub ? "has-menu hub-session-item" : "has-menu",
+        [
+          props.hub ? "has-menu hub-session-item" : "has-menu",
+          props.nested ? "session-attempt" : "",
+        ]
+          .filter(Boolean)
+          .join(" "),
       )}
       title={rowTitle}
     >
@@ -457,7 +554,7 @@ export function SessionRow(props: {
             title={sessionDisplayName(s)}
           />
         ) : null}
-        <span className={`dot ${s.status}`} title={sessionStatusLabel(s.status)} />
+        <StatusDot session={s} />
         <span className={props.hub ? "session-item-copy" : undefined}>{copy}</span>
       </button>
       {menu}

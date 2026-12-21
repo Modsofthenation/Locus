@@ -91,6 +91,7 @@ export function linuxCommand(req: ToolRequest, _os: GuestOs = "ubuntu"): string 
       return linuxApplyPatch(req);
     case "git_clone":
       return gitCloneCommand({
+        fresh: req.args.fresh === true,
         url: str(req.args, "url"),
         dest: str(req.args, "dest", "/home/locus/workspace"),
         ref: str(req.args, "ref") || undefined,
@@ -215,6 +216,7 @@ export function windowsCommand(req: ToolRequest): string {
       return windowsApplyPatch(req);
     case "git_clone":
       return gitCloneCommand({
+        fresh: req.args.fresh === true,
         url: str(req.args, "url"),
         dest: str(req.args, "dest", "C:\\Users\\locus\\workspace"),
         ref: str(req.args, "ref") || undefined,

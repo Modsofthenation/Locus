@@ -5,6 +5,7 @@ import { inboxRowLabel, type InboxRow } from "@/lib/inboxList";
 import { isBatchableApproval } from "@/lib/needsYou";
 import { showErrorNotice } from "@/lib/notice";
 import { EmptyListNote } from "../EmptyHero";
+import { raceAttemptLabel, raceTaskTitle } from "./raceGroups";
 import { useStore } from "@/state/store";
 
 function pendingCall(session: AgentSession | undefined, callId?: string) {
@@ -55,6 +56,9 @@ export function InboxList(props: {
         const canDecide = Boolean(call && isBatchableApproval(call.name));
         const kind = inboxRowLabel(row, canDecide, props.mode);
         const focused = props.focusKey === row.key;
+        // Three attempts of one race otherwise read as three identical rows.
+        const attempt = session ? raceAttemptLabel(session) : undefined;
+        const title = attempt && session ? `${attempt} · ${raceTaskTitle(session)}` : row.title;
         return (
           <div
             key={row.key}
@@ -64,13 +68,13 @@ export function InboxList(props: {
               type="button"
               className="session-item-open"
               aria-current={focused ? "true" : undefined}
-              title={`${kind} · ${row.title} · ${row.detail}`}
+              title={`${kind} · ${title} · ${row.detail}`}
               onClick={() => props.onOpen(row)}
             >
-              <span className="dot needs-you" aria-hidden="true" />
+              <span className="dot needs-you" role="img" aria-label="Needs you" title="Needs you" />
               <span>
                 <div className="title">
-                  <span className="title-text">{row.title}</span>
+                  <span className="title-text">{title}</span>
                   <span className="inbox-kind">{kind}</span>
                 </div>
                 <div className="meta">{row.detail}</div>

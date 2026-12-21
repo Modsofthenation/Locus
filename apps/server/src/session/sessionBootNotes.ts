@@ -16,6 +16,7 @@ import {
   SELF_CORRECT_CORS_NUDGE,
   SELF_CORRECT_MISSING_NUDGE,
   SELF_CORRECT_NUDGE,
+  LEGACY_SELF_CORRECT_NUDGE,
   SELF_CORRECT_PATCH_NUDGE,
   SELF_CORRECT_TEST_NUDGE,
   VERIFY_NUDGE,
@@ -88,6 +89,7 @@ export function isStartPromptResumeTail(message: ChatMessage): boolean {
     message.content === OPS_ROUTING_NUDGE ||
     message.content === REVIEW_ROUTING_NUDGE ||
     message.content === SELF_CORRECT_NUDGE ||
+    message.content === LEGACY_SELF_CORRECT_NUDGE ||
     message.content === SELF_CORRECT_PATCH_NUDGE ||
     message.content === SELF_CORRECT_TEST_NUDGE ||
     message.content === SELF_CORRECT_MISSING_NUDGE ||

@@ -12,8 +12,15 @@
  * which categories belong in `skipCategories` and what `minConfidence` to set.
  *
  * Precision is estimated as 1 − false-positive dismissals ÷ findings posted, per severity. It is an
- * upper bound: a wrong finding nobody dismissed still counts as right. Dismissals and resolutions
- * are counted on the day they happen, which may be a later day than the finding was posted.
+ * upper bound: a wrong finding nobody dismissed still counts as right. Two more numbers bracket it:
+ *
+ * - `precisionFloor` also counts findings still open when their PR merged or closed with no
+ *   dismissal, fix or vote (`unacknowledged`) as wrong: a lower bound.
+ * - `spotChecks` asks people in the digest to rate a few findings chosen at random, so their 👍 /
+ *   👎 is an unbiased sample rather than the findings people felt strongly about.
+ *
+ * Dismissals and resolutions are counted on the day they happen, which may be a later day than the
+ * finding was posted.
  */
 import type {
   SlackDismissReason,
@@ -25,6 +32,7 @@ import type {
   SlackReviewSeverity,
 } from "./slackReviewer.js";
 import type { SlackReviewTuning } from "./slackReviewTune.js";
+import type { SlackReviewerRecommendation, SlackReviewSignal } from "./slackReviewerRecommend.js";
 
 /** Days of buckets kept per reviewer. */
 export const SLACK_REVIEW_STATS_DAYS = 90;
@@ -34,7 +42,8 @@ export const SLACK_REVIEW_STATS_DEFAULT_DAYS = 30;
 export type SlackReviewSeverityCounts = Partial<Record<SlackReviewSeverity, number>>;
 
 /** What happened to findings of one category or confidence. Zero fields are left out. */
-export type SlackReviewFindingEvent = "posted" | "resolved" | "up" | "down" | SlackDismissReason;
+export type SlackReviewFindingEvent =
+  "posted" | "resolved" | "up" | "down" | "unacknowledged" | SlackDismissReason;
 export type SlackReviewFindingCounts = Partial<Record<SlackReviewFindingEvent, number>>;
 /** Category key for findings without one. */
 export const SLACK_REVIEW_NO_CATEGORY = "none";
@@ -55,6 +64,15 @@ export interface SlackReviewStatsDay {
   dismissed?: Partial<Record<SlackDismissReason, SlackReviewSeverityCounts>>;
   /** Earlier findings a follow-up review found fixed. */
   resolved?: number;
+  /**
+   * Findings still open when their PR merged or closed, with no dismissal, fix or vote: nobody
+   * said whether they were right. By severity, counted on the day the PR finished.
+   */
+  unacknowledged?: SlackReviewSeverityCounts;
+  /** Digest spot checks: findings asked about, and 👍 / 👎 on exactly those findings. */
+  spotChecks?: { asked?: number; up?: number; down?: number };
+  /** Reviews that saw each signal (`slackReviewSignals`), for feature tips. */
+  signals?: Partial<Record<SlackReviewSignal, number>>;
   /** Human inline comments on reviewed PRs that no finding matched (`learnFromMisses`). */
   missed?: number;
   /**
@@ -107,6 +125,21 @@ export interface SlackReviewerStats {
   resolved: number;
   /** Resolved ÷ posted (0–1); undefined with nothing posted. */
   resolveRate?: number;
+  /** Findings open at merge or close with no feedback at all, by severity and in all. */
+  unacknowledged?: SlackReviewSeverityCounts;
+  unacknowledgedTotal?: number;
+  /**
+   * Lower bound: 1 − (false positives + unacknowledged) ÷ posted (0–1). The true precision is
+   * between this and `precisionAll`. Undefined with nothing posted.
+   */
+  precisionFloor?: number;
+  /**
+   * Digest spot checks in the window: asked, rated 👍 / 👎, and 👍 ÷ rated as a sampled estimate
+   * (undefined until something is rated). Left out when none were asked.
+   */
+  spotChecks?: { asked: number; up: number; down: number; precision?: number };
+  /** Reviews that saw each signal in the window; left out when none did. */
+  signals?: Partial<Record<SlackReviewSignal, number>>;
   /** Human inline comments on reviewed PRs no finding matched; left out when none. */
   missed?: number;
   /** Bugs that showed up after merge (`outcomeWatch`), caught or missed by the review; left out when none. */
@@ -132,6 +165,8 @@ export interface SlackReviewerStats {
   usdPerWeek?: number;
   /** `GET /api/slack/reviewers/:id/stats` only: auto-tune mode, open hints and change log. */
   tuning?: SlackReviewTuning;
+  /** `GET /api/slack/reviewers/:id/stats` only: features worth turning on, from `signals`. */
+  recommendations?: SlackReviewerRecommendation[];
 }
 
 /** One category's or confidence's totals over the window, with derived rates. */
@@ -143,8 +178,12 @@ export interface SlackReviewFindingSummary {
   /** Per-finding 👍 / 👎. */
   up: number;
   down: number;
+  /** Open at merge or close with no dismissal, fix or vote. */
+  unacknowledged?: number;
   /** Upper bound, as per severity: 1 − false positives ÷ posted. Undefined with nothing posted. */
   precision?: number;
+  /** Lower bound: 1 − (false positives + unacknowledged) ÷ posted. Undefined with nothing posted. */
+  precisionFloor?: number;
   /** Resolved ÷ posted (0–1). Undefined with nothing posted. */
   fixRate?: number;
 }
@@ -262,6 +301,8 @@ export function slackReviewStatsFromRun(run: SlackReviewRun): SlackReviewStatsDe
     if (Object.keys(posted).length) delta.posted = posted;
     Object.assign(delta, slackReviewFindingStats(run.findings ?? [], "posted"));
     if (run.resolved) delta.resolved = run.resolved;
+    const signals = Object.keys(run.signals ?? {}) as SlackReviewSignal[];
+    if (signals.length) delta.signals = Object.fromEntries(signals.map((key) => [key, 1]));
     if (run.verification) {
       delta.verified = run.verification.checked;
       delta.rejected = { ...run.verification.rejected };
@@ -301,9 +342,11 @@ function summarizeFindingCounts(counts: SlackReviewFindingCounts): SlackReviewFi
     resolved,
     up: counts.up ?? 0,
     down: counts.down ?? 0,
+    unacknowledged: counts.unacknowledged ?? 0,
   };
   if (posted > 0) {
     out.precision = clamp01(1 - falsePositives / posted);
+    out.precisionFloor = clamp01(1 - (falsePositives + (out.unacknowledged ?? 0)) / posted);
     out.fixRate = clamp01(resolved / posted);
   }
   return out;
@@ -485,6 +528,8 @@ export function summarizeSlackReviewStats(
     falsePositives,
     precision,
     resolved,
+    unacknowledged: { ...(total.unacknowledged ?? {}) },
+    unacknowledgedTotal: sumSeverities(total.unacknowledged),
     verified: total.verified ?? 0,
     rejected: sumSeverities(total.rejected),
     downgraded: total.downgraded ?? 0,
@@ -505,6 +550,18 @@ export function summarizeSlackReviewStats(
   if (postedTotal > 0) {
     out.precisionAll = clamp01(1 - fpTotal / postedTotal);
     out.resolveRate = clamp01(resolved / postedTotal);
+    out.precisionFloor = clamp01(1 - (fpTotal + (out.unacknowledgedTotal ?? 0)) / postedTotal);
+  }
+  if (total.signals && Object.keys(total.signals).length) out.signals = { ...total.signals };
+  if (total.spotChecks?.asked) {
+    const up = Math.max(0, total.spotChecks.up ?? 0);
+    const down = Math.max(0, total.spotChecks.down ?? 0);
+    out.spotChecks = {
+      asked: total.spotChecks.asked,
+      up,
+      down,
+      ...(up + down > 0 ? { precision: clamp01(up / (up + down)) } : {}),
+    };
   }
   if (rows.some((row) => row.usd !== undefined)) {
     const usd = total.usd ?? 0;

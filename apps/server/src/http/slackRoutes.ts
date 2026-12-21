@@ -16,6 +16,7 @@ import { registerSlackBenchmarkRoutes } from "./slackBenchmarkRoutes.js";
 import { registerSlackLocalReviewRoutes } from "./slackLocalReviewRoutes.js";
 import { registerSlackReviewerOpsRoutes } from "./slackReviewerOpsRoutes.js";
 import { registerSlackReviewerHostingRoutes } from "./slackReviewerHostingRoutes.js";
+import { registerSlackReviewerWebhookRoutes } from "./slackReviewerWebhookRoutes.js";
 import { registerSlackTuneRoutes } from "./slackTuneRoutes.js";
 
 export function registerSlackRoutes(
@@ -121,7 +122,38 @@ export function registerSlackRoutes(
     const id = c.req.param("id");
     const stats = await reviewers.reviewerStats(id, days);
     const tuning = await reviewers.tuner.tuning(id).catch(() => undefined);
-    return c.json(tuning ? { ...stats, tuning } : stats);
+    const recommendations = await reviewers.recommendations(id, stats).catch(() => []);
+    return c.json({
+      ...stats,
+      ...(tuning ? { tuning } : {}),
+      ...(recommendations.length ? { recommendations } : {}),
+    });
+  });
+
+  /**
+   * Prometheus metrics for the Slack reviewers (text format 0.0.4). Needs the operator token like
+   * every /api route: scrape with `authorization: { credentials_file: ... }` (sent as Bearer).
+   */
+  app.get("/api/metrics", async (c) => {
+    if (!reviewers) return c.text("", 200, { "content-type": "text/plain; version=0.0.4" });
+    return c.text(await reviewers.metricsText(), 200, {
+      "content-type": "text/plain; version=0.0.4; charset=utf-8",
+    });
+  });
+
+  /**
+   * Open findings as a SARIF 2.1.0 download (`?pr=<url>` for one PR, else every PR reviewed in the
+   * last 30 days), for code scanning tools and CI.
+   */
+  app.get("/api/slack/reviewers/:id/sarif", async (c) => {
+    if (!reviewers) return c.json({ error: "Slack reviewers are not running" }, 503);
+    const pr = c.req.query("pr");
+    const sarif = await reviewers.sarif(c.req.param("id"), pr || undefined);
+    if (!sarif) {
+      return c.json({ error: pr ? "No review of that PR" : "No such reviewer" }, 404);
+    }
+    c.header("content-disposition", 'attachment; filename="locus-review.sarif"');
+    return c.json(sarif);
   });
 
   /** Messages that tagged a reviewer and what it did with each, newest first. */
@@ -196,6 +228,7 @@ export function registerSlackRoutes(
   registerSlackReviewerOpsRoutes(app, reviewers);
   registerSlackTuneRoutes(app, reviewers);
   registerSlackReviewerHostingRoutes(app, store);
+  registerSlackReviewerWebhookRoutes(app, reviewers, () => store.loadConfig());
 
   app.post("/api/slack/oauth/start", async (c) => {
     try {

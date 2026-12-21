@@ -256,7 +256,9 @@ describe("accuracy by category and confidence", () => {
       resolved: 2,
       up: 1,
       down: 0,
+      unacknowledged: 0,
       precision: 1,
+      precisionFloor: 1,
       fixRate: 0.5,
     });
     expect(stats.byCategory.style).toMatchObject({
@@ -318,5 +320,38 @@ describe("accuracy by category and confidence", () => {
       byCategory: { bug: { resolved: 1 } },
       byConfidence: { medium: { resolved: 1 } },
     });
+  });
+});
+
+describe("honest precision", () => {
+  it("brackets precision with unacknowledged findings and reports spot checks", () => {
+    const stats = summarizeSlackReviewStats(
+      [
+        {
+          day: slackReviewStatsDay(NOW),
+          posted: { major: 8, minor: 2 },
+          dismissed: { "false-positive": { minor: 1 } },
+          unacknowledged: { major: 3, minor: 1 },
+          byCategory: { bug: { posted: 10, "false-positive": 1, unacknowledged: 4 } },
+          spotChecks: { asked: 4, up: 2, down: 1 },
+        },
+      ],
+      { now: NOW },
+    );
+    expect(stats.precisionAll).toBeCloseTo(0.9);
+    expect(stats.unacknowledgedTotal).toBe(4);
+    expect(stats.precisionFloor).toBeCloseTo(0.5);
+    expect(stats.byCategory.bug).toMatchObject({ unacknowledged: 4, precisionFloor: 0.5 });
+    expect(stats.spotChecks).toEqual({ asked: 4, up: 2, down: 1, precision: 2 / 3 });
+  });
+
+  it("leaves spot checks out until one is asked", () => {
+    const stats = summarizeSlackReviewStats(
+      [{ day: slackReviewStatsDay(NOW), posted: { major: 1 } }],
+      { now: NOW },
+    );
+    expect(stats.spotChecks).toBeUndefined();
+    expect(stats.precisionFloor).toBe(1);
+    expect(stats.unacknowledgedTotal).toBe(0);
   });
 });

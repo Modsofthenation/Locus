@@ -32,8 +32,8 @@ export function openProviderSettings(dispatch: Dispatch<Action>): void {
 }
 
 /**
- * Start the bundled sample and select it: by default a race of SAMPLE_RACE_SIZE agents whose
- * parent chat opens with the broken receipt in the Files pane's Browser view. `race: false`
+ * Start the bundled sample and select it: by default a race of SAMPLE_RACE_SIZE agents, opened
+ * on the first attempt with the broken receipt in the Files pane's Browser view. `race: false`
  * (Try with another model, Run one agent instead) runs one agent on the picked model.
  */
 export async function runSampleTask(opts: {
@@ -58,12 +58,15 @@ export async function runSampleTask(opts: {
   for (const worker of out.workers ?? []) dispatch({ type: "session", session: worker });
   dispatch({ type: "session", session: out.session });
   dispatch({ type: "section", section: "agents" });
-  dispatch({ type: "select", id: out.session.id });
+  // A race opens on its first attempt, where the work and the racing bar are; the parent
+  // only holds the base checkout until a pick merges into it.
+  const landing = out.workers?.[0] ?? out.session;
+  dispatch({ type: "select", id: landing.id });
   // Show the broken page beside the chat: the fix lands on screen, not only in a test log.
   dispatch({ type: "showVmPane" });
   dispatch({
     type: "openWorkspace",
-    open: { sessionId: out.session.id, path: SAMPLE_PAGE, view: "browser", at: Date.now() },
+    open: { sessionId: landing.id, path: SAMPLE_PAGE, view: "browser", at: Date.now() },
   });
   if (out.raceError) showNotice(t("sample.raced", { reason: out.raceError }));
   if (config?.setupFirstTask === "pending") {

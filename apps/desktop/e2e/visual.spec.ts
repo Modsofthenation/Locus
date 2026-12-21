@@ -406,3 +406,474 @@ test.describe("visual phone", () => {
     });
   }
 });
+
+for (const theme of THEMES) {
+  test(`chat workspace controls ${theme}`, async ({ page }, testInfo) => {
+    let sends = 0;
+    await page.route("**/api/**", (route) => {
+      if (route.request().url().endsWith("/chat")) sends++;
+      return route.fulfill({ json: [] });
+    });
+    if (theme === "paper") await page.setViewportSize({ width: 390, height: 800 });
+    await openScreen(page, "chat-workspace", theme);
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    await button("Conversation inbox").click();
+    const nav = page.getByRole("navigation", { name: "Inspector views" });
+    await expect(nav).toBeVisible();
+    await testInfo.attach("inbox", { body: await page.screenshot(), contentType: "image/png" });
+    await nav.getByRole("button", { name: "Context" }).click();
+    await page
+      .getByRole("navigation", { name: "Related views" })
+      .getByRole("button", { name: "Trust" })
+      .click();
+    await expect(page.getByText("Objective", { exact: true })).toBeVisible();
+    const audit = await new AxeBuilder({ page })
+      .include(".desk-side")
+      .withTags(["wcag2a", "wcag21a"])
+      .analyze();
+    expect(audit.violations.map((v) => v.id)).toEqual([]);
+    await nav.getByRole("button", { name: "Settings" }).click();
+    await page.getByRole("slider", { name: /Send delay/ }).press("End");
+    await button("Close inspector").click();
+    const input = page.locator(".composer textarea").first();
+    await input.fill("Review this change");
+    const frame = page.locator("#chat-pane .composer");
+    await expect(input).toBeFocused();
+    await expect(input).toHaveCSS("outline-style", "none");
+    await expect(frame).toHaveCSS("outline-style", "none");
+    await expect(frame).toHaveCSS("box-shadow", /0px 0px 0px 3px/);
+    await input.press("Tab");
+    await expect(frame.locator("button:focus-visible")).toHaveCSS("outline-style", "solid");
+    await expect(frame).not.toHaveCSS("box-shadow", /0px 0px 0px 3px/);
+    await input.focus();
+    await input.press("Enter");
+    await button("Undo send").click();
+    await expect(input).toHaveValue("Review this change");
+    expect(sends).toBe(0);
+  });
+}
+
+for (const width of [1000, 390]) {
+  test(`roundtable keeps CLI choices and stable controls at ${width}px`, async ({ page }) => {
+    const calls: string[] = [];
+    await page.route("**/api/**", (route) => {
+      if (route.request().url().endsWith("/discussion")) {
+        calls.push(route.request().postDataJSON().providerId);
+        return route.fulfill({ json: { text: "A long answer. ".repeat(120), usd: 0.01 } });
+      }
+      return route.fulfill({ json: [] });
+    });
+    await page.setViewportSize({ width, height: 800 });
+    await openScreen(page, "chat-workspace", "ember");
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    await page.getByRole("button", { name: /^Context usage/ }).click();
+    const estimate = page.locator(".context-estimate");
+    await expect(estimate).toContainText("187,728");
+    expect(await estimate.evaluate((el) => parseFloat(getComputedStyle(el).fontSize))).toBeLessThan(
+      await page
+        .locator(".context-meter-pop-head")
+        .evaluate((el) => parseFloat(getComputedStyle(el).fontSize)),
+    );
+    await button("Close context breakdown").click();
+    await button("Roundtable").click();
+    const dialog = page.getByRole("dialog", { name: "Roundtable" });
+    await expect(dialog).toContainText("Kiro CLI · claude-opus-5.5");
+    await expect(dialog).not.toContainText("No provider");
+    const question = dialog.getByLabel("Roundtable question");
+    await question.fill("Suggest a test");
+    const box = await dialog.boundingBox(),
+      anchor = await question.boundingBox(),
+      bottom = await dialog.getByText("Close", { exact: true }).boundingBox();
+    expect(box!.x + box!.width).toBeLessThanOrEqual(width);
+    for (const name of ["Solo", "Race", "Review", "Debate", "Team", "Consensus", "Add agent"]) {
+      await dialog.getByRole("button", { name, exact: true }).click();
+      expect(await dialog.boundingBox()).toEqual(box);
+      expect(await question.boundingBox()).toEqual(anchor);
+    }
+    await expect(dialog).toContainText("Codex CLI");
+    await expect(dialog).toContainText("Claude Code");
+    await button("Start discussion").click();
+    await expect(dialog.getByText(/Estimated spend/)).toBeVisible();
+    await expect(button("Answers (4)")).toBeVisible();
+    expect(calls).toHaveLength(4);
+    expect(new Set(calls)).toEqual(new Set(["kiro-cli", "claude-code", "codex-cli"]));
+    expect(calls[3]).toBe("kiro-cli");
+    expect(await dialog.boundingBox()).toEqual(box);
+    expect(await dialog.getByText("Close", { exact: true }).boundingBox()).toEqual(bottom);
+    expect(
+      await dialog.locator(".chat-studio-body").evaluate((el) => el.scrollWidth <= el.clientWidth),
+    ).toBe(true);
+  });
+}
+
+test("Compose and Conversations keep header and footer anchored while switching views", async ({
+  page,
+}) => {
+  await page.route("**/api/**", (route) => route.fulfill({ json: [] }));
+  await openScreen(page, "chat-workspace", "ember");
+  for (const [opener, tabs] of [
+    [page.getByRole("button", { name: "Expand", exact: true }), ["Markdown", "HTML", "Edit"]],
+    [page.locator(".desk-title"), ["All chats", "Branches", "Organise", "Outline"]],
+  ] as const) {
+    await opener.click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toBeVisible();
+    const title = dialog.getByRole("heading").first();
+    const top = await title.boundingBox();
+    const actions = dialog.locator(".modal-actions");
+    const bottom = await actions.boundingBox();
+    for (const name of tabs) {
+      await dialog.getByRole("button", { name, exact: true }).click();
+      expect(await title.boundingBox()).toEqual(top);
+      expect(await actions.boundingBox()).toEqual(bottom);
+    }
+    await page.keyboard.press("Escape");
+    await expect(dialog).not.toBeVisible();
+  }
+});
+
+test("chat inspector keeps its title and views in place when commands scroll", async ({ page }) => {
+  await page.route("**/api/**", (route) => route.fulfill({ json: [] }));
+  await page.setViewportSize({ width: 1000, height: 640 });
+  await openScreen(page, "chat-workspace", "ember");
+  await page.locator(".desk-head").getByRole("button", { name: "Commands", exact: true }).click();
+  const rail = page.getByRole("navigation", { name: "Inspector views" });
+  const close = page.getByRole("button", { name: "Close inspector" });
+  const panel = page.locator(".desk-pane-content");
+  const before = [await rail.boundingBox(), await close.boundingBox()];
+  expect(
+    await panel.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+      return el.scrollTop;
+    }),
+  ).toBeGreaterThan(0);
+  expect([await rail.boundingBox(), await close.boundingBox()]).toEqual(before);
+  await rail.getByRole("button", { name: "Settings" }).click();
+  await expect(panel.getByRole("slider", { name: /Send delay/ })).toBeVisible();
+  expect(await panel.evaluate((el) => el.scrollTop)).toBe(0);
+});
+
+test("history summary uses a separate model and supports cancellation and retry", async ({
+  page,
+}) => {
+  const calls: { providerId: string; model: string }[] = [];
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route("**/api/**", async (route) => {
+    if (!route.request().url().endsWith("/discussion")) return route.fulfill({ json: [] });
+    calls.push(route.request().postDataJSON());
+    if (calls.length === 1) await pending;
+    await route.fulfill({ json: { text: "Check refresh retries." } });
+  });
+  await openScreen(page, "chat-workspace", "ember");
+  await page.locator(".desk-head").getByRole("button", { name: "Commands", exact: true }).click();
+  await page
+    .locator(".desk-side .chat-result")
+    .filter({ hasText: /^Context$/ })
+    .click();
+  const dialog = page.getByRole("dialog", { name: "Chat context" });
+  await dialog.getByRole("button", { name: /Provider: Kiro CLI/ }).click();
+  await page.getByRole("menuitem", { name: "Codex CLI", exact: true }).click();
+  await dialog.getByRole("button", { name: /Model:/ }).click();
+  const other = page.getByRole("menuitem").last();
+  const model = await other.getAttribute("data-value");
+  await other.click();
+  const start = dialog.getByRole("button", { name: "Summarise history" });
+  await start.click();
+  await expect(dialog.getByRole("progressbar", { name: "Generating summary" })).toBeVisible();
+  await page.clock.setFixedTime(new Date("2026-03-01T08:00:04.000Z"));
+  await expect(dialog.getByRole("timer")).toHaveText("4s");
+  await dialog.getByRole("button", { name: "Cancel summary" }).click();
+  await expect(start).toBeEnabled();
+  release();
+  await start.click();
+  await expect(page.getByLabel("Draft for destination")).toHaveValue("Check refresh retries.");
+  expect(calls).toHaveLength(2);
+  for (const call of calls) expect(call).toMatchObject({ providerId: "codex-cli", model });
+  await expect(page.locator(".composer .model-picker-combined-label")).toContainText("Kiro CLI");
+});
+
+for (const width of [320, 1100]) {
+  test(`inspector views explain their purpose and fit at ${width}px`, async ({ page }) => {
+    const path = "src/authentication/" + "long-directory-".repeat(6) + "/refresh.ts";
+    await page.route("**/api/**", (route) => {
+      const url = new URL(route.request().url());
+      if (url.pathname.endsWith("/workspace/git"))
+        return route.fulfill({ json: { branch: "main", files: [{ path }] } });
+      if (url.pathname.endsWith("/workspace/git/hunks"))
+        return route.fulfill({
+          json: { items: url.searchParams.get("path") === path ? [{ patch: "+new line" }] : [] },
+        });
+      return route.fulfill({ json: [] });
+    });
+    await page.setViewportSize({ width, height: 720 });
+    await openScreen(page, "chat-workspace", "ember");
+    await page.locator(".desk-head").getByRole("button", { name: "Commands" }).click();
+    const inspector = page.getByLabel("Chat inspector");
+    const content = inspector.locator(".desk-pane-content");
+    const check = async (name: string) => {
+      await expect(content).toHaveAttribute("data-view", name);
+      await expect(content.locator(".desk-help")).toBeVisible();
+      expect(
+        await content.evaluate((el) => el.scrollWidth - el.clientWidth),
+        name,
+      ).toBeLessThanOrEqual(1);
+    };
+    await check("Commands");
+    const rail = inspector.getByRole("navigation", { name: "Inspector views" });
+    const go = async (name: string) => {
+      const groups: Record<string, string> = {
+        Inbox: "Chat",
+        Outline: "Chat",
+        Review: "Changes",
+        Files: "Changes",
+        Artefacts: "Changes",
+        Trust: "Context",
+        Memory: "Context",
+        Plan: "Agents",
+      };
+      await rail.getByRole("button", { name: groups[name] ?? name, exact: true }).click();
+      if (groups[name])
+        await inspector
+          .getByRole("navigation", { name: "Related views" })
+          .getByRole("button", { name, exact: true })
+          .click();
+    };
+    for (const name of [
+      "Inbox",
+      "Outline",
+      "Context",
+      "Trust",
+      "Review",
+      "Artefacts",
+      "Agents",
+      "Plan",
+      "Memory",
+      "Settings",
+      "Files",
+    ]) {
+      await go(name);
+      await check(name);
+    }
+    const file = inspector.locator(".desk-file");
+    await expect(file.locator("strong")).toHaveText("refresh.ts");
+    await expect(file.locator("small")).toHaveText(path.slice(0, path.lastIndexOf("/") + 1));
+    if (width > 320) {
+      await inspector.getByRole("button", { name: "Expand panel" }).click();
+      await check("Files");
+      await go("Outline");
+      await expect(inspector.getByRole("button", { name: "Narrow" })).toBeVisible();
+      await go("Files");
+    }
+    await file.getByRole("button", { name: "Diff", exact: true }).click();
+    await expect(file.locator("pre")).toHaveText("+new line");
+    await check("Files");
+    await file.getByRole("button", { name: "Mention" }).click();
+    await expect(inspector).toBeHidden();
+    await expect(page.locator(".composer textarea").first()).toHaveValue("@" + path);
+  });
+}
+
+test("session header shares chat tools and keeps a standalone title in focus mode", async ({
+  page,
+}) => {
+  await page.route("**/api/**", (route) => route.fulfill({ json: [] }));
+  await page.setViewportSize({ width: 1122, height: 760 });
+  await openScreen(page, "chat-header", "ember");
+  const tools = page.getByRole("group", { name: "Chat tools" });
+  const title = page.getByLabel("Session title");
+  const top = page.locator(".topbar");
+  const inspector = page.getByLabel("Chat inspector");
+  await expect(top.locator(".desk-head")).toBeVisible();
+  await expect(top.getByRole("button", { name: "Replay", exact: true })).toBeVisible();
+  await expect(title).toHaveValue(/Investigate the session/);
+  await expect(top.locator(".topbar-meta")).toContainText("claude-opus-5.5");
+  await expect(tools).toContainText("fix/session-refresh");
+  await expect(tools).not.toContainText(/Investigate the session|claude-opus/);
+  await expect(page.locator(".desk-host")).toHaveCSS("height", "0px");
+  await tools.getByRole("button", { name: "Inspector" }).click();
+  await expect(inspector).toBeVisible();
+  expect((await inspector.boundingBox())!.y).toBe((await top.boundingBox())!.height);
+  await page.setViewportSize({ width: 390, height: 760 });
+  await expect(page.locator("#chat-pane .desk-head")).toBeVisible();
+  await expect(tools).not.toContainText(/Investigate the session|claude-opus/);
+  expect(await tools.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  await page.getByRole("button", { name: "Close inspector" }).click();
+  await page.setViewportSize({ width: 1122, height: 760 });
+  await expect(top.locator(".desk-head")).toBeVisible();
+  const focus = tools.getByRole("button", { name: "Toggle focus mode" });
+  await tools.getByRole("button", { name: "Commands", exact: true }).click();
+  await inspector.getByRole("button", { name: "Focus mode", exact: true }).click();
+  await expect(tools).toContainText("Investigate the session");
+  await expect(tools).toContainText("claude-opus-5.5");
+  await focus.click();
+  await expect(top.locator(".desk-head")).toBeVisible();
+  await tools.locator(".desk-title").click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+});
+
+test("chat protects Compose edits and restores focus after closing tools", async ({ page }) => {
+  await page.route("**/api/**", (route) => route.fulfill({ json: [] }));
+  await openScreen(page, "chat-workspace", "ember");
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await button("Expand").click();
+  const editor = page.getByLabel("Expanded draft");
+  await expect(editor).toBeFocused();
+  await editor.fill("Review the refresh logic");
+  await editor.press("Control+f");
+  await expect(page.getByLabel("Find in chat")).toHaveCount(0);
+  await editor.press("Escape");
+  await expect(button("Keep editing")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(editor).toBeFocused();
+  await expect(editor).toHaveValue("Review the refresh logic");
+  await button("Use draft").click();
+  await expect(page.locator(".composer textarea").first()).toHaveValue("Review the refresh logic");
+  await button("Expand").click();
+  await editor.fill("Discard this change");
+  await button("Cancel").click();
+  await button("Discard changes").click();
+  await expect(page.locator(".composer textarea").first()).toHaveValue("Review the refresh logic");
+  const inbox = button("Conversation inbox");
+  await inbox.click();
+  await expect(button("Chat")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(inbox).toBeFocused();
+  await page.locator(".desk-title").click();
+  await button("Failure").click();
+  await expect(page.getByText("No matching entries in this chat.")).toBeVisible();
+  await button("All chats").click();
+  await page.getByLabel("Search all chats").fill("missing conversation");
+  await expect(page.getByText(/No chats found/)).toBeVisible();
+  await button("Clear filters").click();
+  await expect(page.locator(".chat-result").first()).toBeVisible();
+});
+
+test("chat queue keeps turn controls reachable in short and narrow windows", async ({ page }) => {
+  await page.route("**/api/**", (route) => route.fulfill({ json: [] }));
+  await openScreen(page, "chat-queue", "ember");
+  for (const [width, height] of [
+    [768, 440],
+    [320, 730],
+  ]) {
+    await page.setViewportSize({ width, height });
+    await expect(page.locator(".prompt-queue-item")).toHaveCount(2);
+    for (const name of [/^Steer now/, /^Stop$/, /^Queue$/]) {
+      await expect(page.getByRole("button", { name })).toBeInViewport({ ratio: 1 });
+    }
+    await page.getByRole("button", { name: "Edit queued prompt" }).last().focus();
+    await expect(page.locator(".composer-send")).toBeInViewport({ ratio: 1 });
+    expect(
+      await page.locator(".composer-extras").evaluate((el) => el.scrollWidth - el.clientWidth),
+    ).toBeLessThanOrEqual(1);
+  }
+});
+
+test("handover warning follows the composer column at wide and narrow widths", async ({ page }) => {
+  await page.route("**/api/**", (route) => route.fulfill({ json: [] }));
+  await openScreen(page, "chat-header", "ember");
+  const warning = page.getByRole("button", { name: /Context nearly full/ });
+  const composer = page.locator("#chat-pane .composer");
+  for (const width of [1240, 740, 320]) {
+    await page.setViewportSize({ width, height: 760 });
+    await expect(warning).toBeVisible();
+    const frame = (await composer.boundingBox())!;
+    const notice = (await warning.boundingBox())!;
+    expect(Math.abs(notice.x - frame.x)).toBeLessThanOrEqual(1);
+    expect(notice.x + notice.width).toBeLessThanOrEqual(frame.x + frame.width + 1);
+    expect(notice.y + notice.height).toBeLessThanOrEqual(
+      (await page.locator(".desk-composer-actions").boundingBox())!.y,
+    );
+  }
+  await warning.click();
+  await expect(page.getByRole("dialog", { name: "Handover" })).toBeVisible();
+});
+
+test("selection and side questions preserve the main draft", async ({ page }) => {
+  await page.route("**/api/**", (route) => route.fulfill({ json: [] }));
+  await openScreen(page, "chat-workspace", "ember");
+  const input = page.locator(".composer textarea").first();
+  await input.fill("Keep this draft");
+  await page
+    .locator(".msg.assistant .md-bubble")
+    .first()
+    .evaluate((node) => {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      window.getSelection()?.removeAllRanges();
+      window.getSelection()?.addRange(range);
+    });
+  await page.getByRole("button", { name: "Ask separately" }).click();
+  await expect(page.getByLabel("Roundtable question")).toHaveValue(/retry test/);
+  await expect(input).toHaveValue("Keep this draft");
+  await expect(page.getByRole("button", { name: "Solo", exact: true })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+});
+
+test("reply exploration prepares a two-specialist review without sending", async ({ page }) => {
+  let calls = 0;
+  await page.route("**/api/**", (route) => {
+    if (route.request().url().endsWith("/discussion")) calls++;
+    return route.fulfill({ json: [] });
+  });
+  await openScreen(page, "chat-workspace", "ember");
+  await page.getByText("Explore reply").first().click();
+  await page.locator(".reply-actions").getByRole("button", { name: "Review", exact: true }).click();
+  await expect(page.getByLabel("Roundtable question")).toHaveValue(/retry test/);
+  await expect(page.getByLabel("Assignment 1")).toHaveValue("Security");
+  await expect(page.getByLabel("Assignment 2")).toHaveValue("Performance");
+  expect(calls).toBe(0);
+});
+
+test("answer style previews what will be appended to the next prompt", async ({ page }) => {
+  await page.route("**/api/**", (route) => route.fulfill({ json: [] }));
+  await openScreen(page, "chat-workspace", "paper");
+  await page.getByText("Answer style", { exact: true }).click();
+  await page.getByLabel("Next answer").selectOption("Concise");
+  await page.getByText("Preview attached context").click();
+  await expect(page.getByText("Answer style: Concise.", { exact: true })).toBeVisible();
+});
+
+test("reply exploration keeps a synthesis beside the unsent draft", async ({ page }) => {
+  let calls = 0;
+  await page.route("**/api/**", (route) => {
+    if (route.request().url().endsWith("/discussion"))
+      return route.fulfill({ json: { text: "Report " + ++calls, usd: 0, estimated: true } });
+    return route.fulfill({ json: [] });
+  });
+  await openScreen(page, "chat-workspace", "ember");
+  const input = page.locator(".composer textarea").first();
+  await input.fill("Original draft");
+  await page.getByText("Explore reply").first().click();
+  await page.locator(".reply-actions").getByRole("button", { name: "Review", exact: true }).click();
+  await page.getByRole("button", { name: "Start discussion" }).click();
+  await page.getByRole("button", { name: "Keep beside draft" }).click();
+  await expect(input).toHaveValue("Original draft");
+  expect(calls).toBe(3);
+  await page.locator(".discussion-report > summary").click();
+  await page.getByRole("button", { name: "Draft fixes", exact: true }).click();
+  await expect(input).toHaveValue(/Original draft[\s\S]*Report 3/);
+});
+
+test("answer style and symbol mentions stay editable", async ({ page }) => {
+  await page.route("**/api/**", (route) =>
+    route.fulfill({
+      json: route.request().url().endsWith("/workspace/symbols")
+        ? {
+            items: [
+              { kind: "symbol", symbol: "refreshToken", path: "src/auth.ts", line: 13, score: 1 },
+            ],
+          }
+        : [],
+    }),
+  );
+  await openScreen(page, "chat-workspace", "ember");
+  const input = page.locator(".composer textarea").first();
+  await input.fill("Check @symbol:refresh");
+  await page.getByRole("option", { name: /refreshToken/ }).click();
+  await expect(input).toHaveValue("Check @src/auth.ts (refreshToken at line 13) ");
+});

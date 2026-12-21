@@ -166,7 +166,9 @@ export function SlackReviewerPollingSettings(props: {
                 ? `threads every ${formatSlackPollInterval(row.threadsMs)}`
                 : undefined,
               row.autoReviewMs !== undefined
-                ? `repos every ${formatSlackPollInterval(row.autoReviewMs)}`
+                ? `repos every ${formatSlackPollInterval(row.autoReviewMs)}${
+                    row.webhooks ? " (forge webhooks live)" : ""
+                  }`
                 : undefined,
             ].filter(Boolean);
             const why = row.events

@@ -71,7 +71,10 @@ function PatchPath({
   onOpenPath?: (path: string, line?: number) => void;
   onRevealFolder?: (path: string) => void;
 }) {
-  const label = patchPathLabel(path);
+  // Keep the original path for reveal, copy and tooltips.
+  const label = patchPathLabel(
+    path.replace(/^.*[\\/]\.locus[\\/]docker-workspaces[\\/][^\\/]+[\\/]/, ""),
+  );
   const clickable = Boolean(onRevealFolder || onOpenPath);
   const title = onRevealFolder
     ? `Show ${label.name || path} in ${folderAppName()}`
@@ -184,7 +187,8 @@ const PatchHunkBody = memo(function PatchHunkBody({
 });
 
 const PatchFileBlock = memo(function PatchFileBlock({
-  file,
+  file: first,
+  history,
   hidden,
   selected,
   layout,
@@ -197,6 +201,7 @@ const PatchFileBlock = memo(function PatchFileBlock({
   onToggleViewed,
 }: {
   file: PatchFile;
+  history?: PatchFile[];
   hidden: boolean;
   selected?: DiffLineRef | null;
   layout: DiffLayout;
@@ -208,8 +213,13 @@ const PatchFileBlock = memo(function PatchFileBlock({
   onRevealFolder?: (path: string) => void;
   onToggleViewed?: (path: string, viewed: boolean) => void;
 }) {
+  const [index, setIndex] = useState(0);
+  const file = history?.[index] ?? first;
   const [full, setFull] = useState(false);
-  const stats = useMemo(() => fileDiffStats(file), [file]);
+  const stats = useMemo(
+    () => (history ? diffStats(history) : fileDiffStats(file)),
+    [history, file],
+  );
   const lang = languageFromPath(file.path);
   const totalRows = fileRowCount(file);
   const limited = useMemo(
@@ -233,10 +243,16 @@ const PatchFileBlock = memo(function PatchFileBlock({
             type="button"
             className="patch-file-toggle"
             aria-expanded={!hidden}
-            aria-label={`${file.kind} ${file.path}`}
+            aria-label={
+              history ? `${history.length} edits to ${file.path}` : `${file.kind} ${file.path}`
+            }
           >
             <IconChevron expanded={!hidden} />
-            <span className={`patch-kind ${file.kind}`}>{file.kind}</span>
+            {history ? (
+              <span className="patch-kind">{history.length} edits</span>
+            ) : (
+              <span className={`patch-kind ${file.kind}`}>{file.kind}</span>
+            )}
           </button>
           <PatchPath
             path={file.path}
@@ -244,7 +260,13 @@ const PatchFileBlock = memo(function PatchFileBlock({
             onOpenPath={onOpenPath}
             onRevealFolder={onRevealFolder}
           />
-          <Stats additions={stats.additions} deletions={stats.deletions} />
+          {history ? (
+            <span title="Lines across all reported edits, including repeated changes">
+              <Stats {...stats} />
+            </span>
+          ) : (
+            <Stats {...stats} />
+          )}
         </div>
         <button
           type="button"
@@ -266,6 +288,23 @@ const PatchFileBlock = memo(function PatchFileBlock({
           </label>
         ) : null}
       </div>
+      {!hidden && history ? (
+        <div className="patch-history">
+          <select
+            aria-label={`View edit to ${file.path}`}
+            value={index}
+            onChange={(event) => setIndex(Number(event.target.value))}
+          >
+            {history.map((entry, i) => (
+              <option key={i} value={i}>
+                Edit {i + 1} of {history.length}
+                {entry.kind === "delete" ? " · deleted" : ""}
+              </option>
+            ))}
+          </select>
+          <Stats {...fileDiffStats(file)} />
+        </div>
+      ) : null}
       {hidden ? null : file.hunks.length === 0 && file.kind === "delete" ? (
         <div className="patch-empty">File deleted</div>
       ) : file.hunks.length === 0 ? (
@@ -412,6 +451,42 @@ export const PatchCard = memo(function PatchCard({
     </div>
   );
 });
+
+export function EditRun({
+  files,
+  sessionId,
+  onOpenPath,
+}: {
+  files: Map<string, PatchFile[]>;
+  sessionId: string;
+  onOpenPath?: (path: string, line?: number) => void;
+}) {
+  const [expanded, setExpanded] = useState(new Set<string>());
+  return (
+    <div className="tool-followup patch-card chat edit-run" data-testid="edit-run">
+      {Array.from(files, ([path, edits]) => (
+        <PatchFileBlock
+          key={path}
+          file={edits[0]!}
+          history={edits.length > 1 ? edits : undefined}
+          layout="unified"
+          hidden={!expanded.has(path)}
+          onToggle={() =>
+            setExpanded((prev) => {
+              const next = new Set(prev);
+              if (!next.delete(path)) next.add(path);
+              return next;
+            })
+          }
+          onOpenPath={onOpenPath}
+          onRevealFolder={(file) =>
+            void api.revealWorkspace(sessionId, file).catch(() => undefined)
+          }
+        />
+      ))}
+    </div>
+  );
+}
 
 export function ToolPatch(props: {
   name: string;

@@ -168,4 +168,19 @@ describe("needsYou", () => {
     expect(needsYouCount([], [], { inboxCount: 2 })).toBe(2);
     expect(needsYouCount([], [], { inboxCount: 0 })).toBe(0);
   });
+
+  it("keeps each chat's gate when parallel attempts wait on the same call id", () => {
+    const attempt = (id: string) =>
+      session({
+        id,
+        messages: [
+          { id: "m1", role: "assistant", content: "", createdAt: "t", toolCalls: [call()] },
+        ],
+      });
+    const rows = needsYouItems([attempt("a1"), attempt("a2"), attempt("a3")]);
+    expect(rows.map((row) => row.sessionId)).toEqual(["a1", "a2", "a3"]);
+    expect(new Set(rows.map((row) => row.key)).size).toBe(3);
+    expect(rows.every((row) => row.callId === "c1")).toBe(true);
+    expect(needsYouSessions([attempt("a1"), attempt("a2"), attempt("a3")])).toHaveLength(3);
+  });
 });

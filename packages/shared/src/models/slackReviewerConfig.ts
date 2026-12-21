@@ -294,6 +294,17 @@ export interface SlackReviewer {
    */
   splitLargePrs: boolean;
   /**
+   * Feature suggestions (`slackReviewerRecommendations`) the operator hid, by id. Hidden tips are
+   * never shown again in Settings or the digest. Default none.
+   */
+  hiddenTips?: string[];
+  /**
+   * Upload each finished review's open findings to GitHub code scanning as SARIF, so they stay
+   * listed on the PR and the Security tab. GitHub only; the token needs `security_events`. Each
+   * upload replaces the PR's last one, closing fixed and dismissed findings. Default false.
+   */
+  codeScanning: boolean;
+  /**
    * Poll the open PRs of the repos in `repos` (exact `owner/repo`, or a `*` in the repo name when
    * the forge can list the owner's repos) and review each newly opened or newly ready PR, posting
    * it to the channel first. Needs a non-empty `repos`. Default false.
@@ -1716,6 +1727,20 @@ export function parseSlackReviewer(raw: unknown, index = 0): SlackReviewer | und
     learnFromDismissals: value.learnFromDismissals !== false,
     learnFromFixes: value.learnFromFixes !== false,
     splitLargePrs: value.splitLargePrs === true,
+    ...(Array.isArray(value.hiddenTips) &&
+    value.hiddenTips.some((row) => typeof row === "string" && row.trim())
+      ? {
+          hiddenTips: [
+            ...new Set(
+              value.hiddenTips
+                .filter((row): row is string => typeof row === "string")
+                .map((row) => row.trim())
+                .filter(Boolean),
+            ),
+          ].slice(0, 20),
+        }
+      : {}),
+    codeScanning: value.codeScanning === true,
     autoReview: value.autoReview === true,
     reviewOnPrComment: value.reviewOnPrComment === true,
     reviewOnMention: value.reviewOnMention !== false,

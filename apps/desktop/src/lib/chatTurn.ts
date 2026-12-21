@@ -2,6 +2,7 @@ import {
   BUILTIN_SLASH_NAMES,
   formatSkillPrompt,
   lastUserMessage,
+  isHiddenChatMessage,
   parseFixLocusCommand,
   parsePlanCommand,
   parseSkillCommand,
@@ -202,4 +203,28 @@ export function turnAnnouncement(args: {
   if (args.turning) return args.approval ? "Waiting for approval" : "Working";
   if (args.wasTurning) return args.stopped ? "Stopped" : "Done";
   return args.previous;
+}
+
+// A CLI can send reasoning and complete several tools before its first text delta.
+export function turnProgress(messages: ChatMessage[], liveThought?: string) {
+  let start = messages.length - 1;
+  while (start > 0) {
+    const row = messages[start]!;
+    if (row.role === "user" && !row.steer && !isHiddenChatMessage(row)) break;
+    start--;
+  }
+  const turn = messages.slice(Math.max(0, start)).filter((m) => !isHiddenChatMessage(m));
+  const replies = turn.filter((m) => m.role === "assistant");
+  const latest = replies.at(-1);
+  const calls = [...new Map(turn.flatMap((m) => m.toolCalls ?? []).map((c) => [c.id, c])).values()];
+  const first = replies.find((m) => m.firstTokenAt);
+  function phase() {
+    if (liveThought?.trim()) return "Thinking";
+    if (latest?.content.trim() && !latest.toolCalls?.length) return "Generating response";
+    if (calls.length) return "Working";
+    if (replies.some((m) => m.thinking?.trim())) return "Thinking";
+    if (first || replies.some((m) => m.content.trim() || m.usage?.outputTokens)) return "Working";
+    return "Waiting for agent";
+  }
+  return { turn, latest, calls, first, phase: phase(), liveThought };
 }

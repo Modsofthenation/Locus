@@ -51,3 +51,8 @@ describe("formatRepoMap", () => {
     );
   });
 });
+
+it("accepts Windows separators when searching indexed paths", () => {
+  const map = sampleMap();
+  expect(searchRepoMap(map, "src\\workspaceGrep.ts")[0]?.path).toBe("src/workspaceGrep.ts");
+});

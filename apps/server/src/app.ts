@@ -186,6 +186,7 @@ export function createApp(opts: {
   );
 
   registerMcpRoutes(app, {
+    operatorToken: opts.operatorToken,
     store: opts.store,
     sessions: opts.sessions,
     brain,

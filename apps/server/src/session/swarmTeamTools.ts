@@ -72,6 +72,7 @@ export async function executeSwarmTeamTool(
   name: string,
   args: Record<string, unknown>,
 ): Promise<ToolResult> {
+  if (session.compare) return { ok: false, output: "Competitive attempts cannot use team tools." };
   if (parseSessionSurface(session.surface) !== "swarm") {
     return { ok: false, output: "Team tools are only available in Locus Swarm." };
   }
@@ -88,6 +89,7 @@ export async function executeSwarmTeamTool(
     (row) =>
       parseSessionSurface(row.surface) === "swarm" &&
       !row.archived &&
+      !row.compare &&
       sessionKind(row) !== "board" &&
       sessionKind(row) !== "design" &&
       (!groupMemberIds || groupMemberIds.has(row.id)),

@@ -43,7 +43,7 @@ Do not curl IAM or STS from `exec`. Do not paste keys into chat.
 
 ## Cursor CLI
 
-When AWS IAM is configured, the same tools appear on the loopback locus MCP server (`POST /mcp`), next to Grafana / Slack / Jira. Tokens are never written into `.cursor/mcp.json`.
+When AWS IAM is configured, the same tools appear on the session's locus MCP server (the per-turn gateway URL), next to Grafana / Slack / Jira. Tokens are never written into `.cursor/mcp.json`.
 
 ## Automations
 

@@ -347,7 +347,7 @@ export const OPERATOR_TOKEN_FILE = "operator.token";
 
 /**
  * Loopback requests that do not need the operator token: anything outside
- * `/api` and `/ws` (UI assets, `/mcp`, `/play` carry their own checks), health,
+ * `/api` and `/ws` (UI assets; `/mcp` checks the operator token in its route, `/play` has its own check), health,
  * webhooks (secret- or HMAC-signed), and the OAuth redirect the system browser
  * lands on (state-checked). Canvas files are exempt only on the canvas preview
  * host, whose iframe cannot carry the 127.0.0.1 cookie.

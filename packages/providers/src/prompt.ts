@@ -22,6 +22,7 @@ import type {
 } from "@locus/shared";
 import {
   BRAIN_HINT,
+  LINK_REPO_INSTRUCTIONS,
   formatAttachedReposPrompt,
   formatDesignSystemPrompt,
   formatAssetStylePrompt,
@@ -165,6 +166,7 @@ export function buildSystemPromptParts(input: SystemPromptInput): SystemPromptPa
           : docker || host
             ? "No repository is attached. /workspace starts empty. Call git_clone with the project URL to check out the code; a successful clone attaches the repo so git_pr_list, git_issue_list, git_push, and git_pr work. Do not call git_pr_list or git_issue_list until a repo is attached."
             : "No repository is attached."),
+    input.tools.some((tool) => tool.name === "git_clone") ? LINK_REPO_INSTRUCTIONS : "",
     input.instructions ? `Operator instructions:\n${input.instructions}` : "",
     input.rules ? `Repository rules:\n${input.rules}` : "",
     input.playbook ? `Playbook:\n${input.playbook}` : "",

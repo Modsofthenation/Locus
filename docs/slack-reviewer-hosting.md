@@ -24,7 +24,7 @@ This writes every reviewer to `reviewers.json` (name them to pick some: `locus r
 
 ```bash
 git clone https://github.com/Modsofthenation/Locus.git locus && cd locus
-git checkout v0.37.0                      # the version your desktop runs
+git checkout v0.39.0                      # the version your desktop runs
 cp deploy/locus.env.example deploy/locus.env
 chmod 600 deploy/locus.env
 ```
@@ -115,7 +115,7 @@ Run it under systemd or another supervisor with `Restart=always`. Use the CLI on
 ## Upgrading
 
 ```bash
-git fetch --tags && git checkout v0.37.0
+git fetch --tags && git checkout v0.39.0
 docker compose -f deploy/docker-compose.yml up -d --build
 ```
 
@@ -152,5 +152,5 @@ docker compose -f deploy/docker-compose.yml cp locus:/tmp/locus.locusbak .
 - `deploy/locus.env` holds live tokens. Keep it `chmod 600`. `.gitignore` and `.dockerignore` leave it out of commits and build contexts. `docker inspect` shows the container's environment to anyone with Docker access.
 - Removing a variable doesn't delete the stored value. To retire a token, revoke it in Slack, the forge or the provider.
 - The container runs as the `node` user with all capabilities dropped and `no-new-privileges`.
-- [Proving findings](slack-pr-reviewer.md#proving-findings) needs Docker, which the image doesn't have, so `proveFindings` doesn't run there. Don't mount the host's Docker socket to get it: that gives the container root on the host.
+- [Proving findings](slack-pr-reviewer/trusting-findings.md#proving-findings) needs Docker, which the image doesn't have, so `proveFindings` doesn't run there. Don't mount the host's Docker socket to get it: that gives the container root on the host.
 - Prefer posting as the bot. A user token posts under a person's name.

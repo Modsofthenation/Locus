@@ -27,6 +27,17 @@ function jsonResponse(body: unknown, status = 200): Response {
   } as Response;
 }
 
+it("bounds stalled workspace tree requests so polling can resume", async () => {
+  const timeout = vi.spyOn(AbortSignal, "timeout");
+  const fetchTree = vi.fn(async (_url: string, _options: RequestInit) =>
+    jsonResponse({ entries: [] }),
+  );
+  vi.stubGlobal("fetch", fetchTree);
+  await api.workspaceTree("next", "", 1);
+  expect(timeout).toHaveBeenCalledWith(8000);
+  expect(fetchTree.mock.calls[0]?.[1].signal).toBe(timeout.mock.results[0]?.value);
+});
+
 class MockSocket {
   static instances: MockSocket[] = [];
   onopen: (() => void) | null = null;

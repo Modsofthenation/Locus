@@ -66,3 +66,33 @@ export function structuredToolFailure(value: unknown, depth = 0): boolean {
   }
   return false;
 }
+
+/** The typed `category` a failed CLI tool result carries (an MCP structuredContent envelope). */
+export function structuredFailureCategory(result: string | undefined): string | undefined {
+  if (!result?.trim()) return undefined;
+  let value: unknown;
+  try {
+    value = JSON.parse(result);
+  } catch {
+    return undefined;
+  }
+  return findCategory(value, 0);
+}
+
+function findCategory(value: unknown, depth: number): string | undefined {
+  if (depth > 5 || value == null || typeof value !== "object") return undefined;
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const found = findCategory(item, depth + 1);
+      if (found) return found;
+    }
+    return undefined;
+  }
+  const row = value as Record<string, unknown>;
+  if (typeof row.category === "string" && row.category.trim()) return row.category.trim();
+  for (const key of ["structuredContent", "structured_content", "result", "content"]) {
+    const found = findCategory(row[key], depth + 1);
+    if (found) return found;
+  }
+  return undefined;
+}

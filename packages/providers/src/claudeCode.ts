@@ -213,7 +213,9 @@ export function parseClaudeCodeEventsRaw(line: string): ParsedClaudeCodeEvent[] 
         ? text?.trim() || "Claude Code failed"
         : undefined;
     if (error) return [{ type: "error", message: error }];
-    const usage = readUsage(row);
+    const read = readUsage(row);
+    const window = claudeCodeResultWindow(row);
+    const usage = read && window ? { ...read, window } : read;
     return [
       {
         type: "result",
@@ -562,6 +564,28 @@ export function claudeCodeCallPromptTokens(line: string): number | undefined {
         : undefined;
   const usage = readTokenUsage(message?.usage);
   return usage && usage.inputTokens > 0 ? usage.inputTokens : undefined;
+}
+
+/**
+ * The model's context window from a Claude Code `result` row: `modelUsage[model].contextWindow`.
+ * With several models in one run (a Haiku helper beside the main model), take the one that read
+ * the most input tokens.
+ */
+export function claudeCodeResultWindow(row: Record<string, unknown>): number | undefined {
+  const models = asRecord(row.modelUsage);
+  if (!models) return undefined;
+  let best: { window: number; input: number } | undefined;
+  for (const value of Object.values(models)) {
+    const entry = asRecord(value);
+    const window = num(entry?.contextWindow);
+    if (!entry || !window || window <= 0) continue;
+    const input =
+      (num(entry.inputTokens) ?? 0) +
+      (num(entry.cacheReadInputTokens) ?? 0) +
+      (num(entry.cacheCreationInputTokens) ?? 0);
+    if (!best || input > best.input) best = { window, input };
+  }
+  return best?.window;
 }
 
 function readUsage(row: Record<string, unknown>): TokenUsageEvent | undefined {

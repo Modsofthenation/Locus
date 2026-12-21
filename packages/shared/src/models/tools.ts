@@ -8,7 +8,7 @@ import {
   type IntegrationAccount,
 } from "./integration.js";
 import { AGENT_CANVAS_TOOLS, isAgentCanvasToolName } from "./agentCanvas.js";
-import { execCommandsAreReadOnly } from "../planExec.js";
+import { execCommandsAreReadOnly, execIsCheckoutReadOrTest } from "../planExec.js";
 import { BOARD_TOOL_NAMES } from "./board.js";
 import { PROJECT_TOOL_NAMES } from "./project.js";
 import { isRuntimeToolName } from "./workingState.js";
@@ -400,7 +400,7 @@ export const COMPUTER_USE_TOOLS: ToolSpec[] = [
   {
     name: "git_clone",
     description:
-      "Clone a GitHub, GitLab, or Bitbucket repository into the guest over HTTPS using the forge token (no SSH key required). Optional dest (defaults to the workspace root, or a per-repo dest when several repos are attached). Optional ref fetches that remote branch or tag. Optional pull / pull_number fetches the forge PR/MR head when the branch is on a fork. Skip this if the workspace is already a checkout.",
+      "Clone a GitHub, GitLab, or Bitbucket repository into the guest over HTTPS using the forge token (no SSH key required). Optional dest (defaults to the workspace root, or a per-repo dest when several repos are attached). Optional ref fetches that remote branch or tag. Optional pull / pull_number fetches the forge PR/MR head when the branch is on a fork. Use this to link a repo to the current session. Omit dest for automatic placement. Additional repos keep the primary checkout intact. Skip only if this URL is already checked out.",
     os: [...ALL_TOOL_OS],
   },
   {
@@ -1769,6 +1769,9 @@ export function toolNeedsApproval(
   policy?: ApprovalPolicy,
   args?: Record<string, unknown>,
 ): boolean {
+  if (policy?.autoAllowCheckoutReads && name === "exec" && execIsCheckoutReadOrTest(args)) {
+    return false;
+  }
   if (policyToolNeedsApproval(name, policy, args)) return true;
   if (policy?.autoAllow?.includes("install")) return false;
   if (

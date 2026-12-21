@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Modal } from "@/components/layout/Modal";
 import type { AiProvider, LocusConfig } from "@locus/shared";
 import { DEFAULT_DOCKER_IMAGE, hasUsableKey, isLocalOpenAiBase, t } from "@locus/shared";
@@ -6,11 +6,9 @@ import { api } from "@/lib/api";
 import { loadLastAgent, pickProvider, saveLastAgent } from "@/lib/lastAgent";
 import { useStore } from "@/state/store";
 import { Mascot } from "@/components/layout/Mascot";
-import { PRODUCT_MODE_LABELS } from "@/lib/productMode";
 import { Select } from "@/components/layout/Select";
 import { QemuInstallStatus } from "./SettingsCards";
 import { SampleTaskButton } from "./SampleTaskButton";
-import { SetupPhoneStep } from "./SetupPhoneStep";
 import { sampleTaskReady } from "@/lib/sampleTask";
 
 export function SetupWizard() {
@@ -22,13 +20,48 @@ export function SetupWizard() {
   const [busy, setBusy] = useState<"image" | "save" | "qemu" | "check" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [restartNote, setRestartNote] = useState<string | null>(null);
-  const [productMode, setProductMode] = useState<"developer" | "swarm">("developer");
   /** Result of the test call after saving: what answered, or why it didn't. */
   const [verified, setVerified] = useState<{ ok: boolean; text: string } | null>(null);
+  /** No-key providers found on this machine (running local model server, signed-in CLI). */
+  const [detected, setDetected] = useState<DetectedProvider[]>([]);
+  /** Keyless providers hide the key field; this reveals it (e.g. a proxied local server). */
+  const [showKey, setShowKey] = useState(false);
+  /** Once the person picks a provider, detection no longer changes the selection. */
+  const userPicked = useRef(false);
+  /** The config just saved in this click; render-time `config` is stale until the next render. */
+  const savedConfig = useRef<LocusConfig | null>(null);
+  const needsDetect = Boolean(state.setupOpen && setup && config && !setup.hasProvider);
+
+  useEffect(() => {
+    if (!needsDetect) return;
+    let cancelled = false;
+    // Wrapped so an api without the route (older server, test mocks) is just "nothing found".
+    Promise.resolve()
+      .then(() => api.detectSetupProviders())
+      .then((res) => {
+        if (cancelled) return;
+        const found = Array.isArray(res?.detected) ? res.detected : [];
+        setDetected(found);
+        const best =
+          found.find((row) => row.source !== "local-server" || row.models?.length) ?? found[0];
+        if (best && !userPicked.current) {
+          setProviderId(best.id);
+          setApiKey("");
+          setShowKey(false);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [needsDetect]);
 
   if (!state.setupOpen || !setup || !config) return null;
   const current = config;
   const dockerFound = setup.dockerFound;
+  // Swarm is a Labs workspace (docs/product-focus.md); first run keeps the saved mode or
+  // Developer, and Settings is where to switch.
+  const productMode = current.productMode ?? "developer";
   const provider =
     current.providers.find((p) => p.id === providerId) ??
     pickProvider(current.providers) ??
@@ -42,6 +75,7 @@ export function SetupWizard() {
 
   async function persist(next: LocusConfig) {
     const saved = await api.saveConfig(next);
+    savedConfig.current = saved;
     dispatch({ type: "config", config: saved });
     return refresh();
   }
@@ -81,8 +115,9 @@ export function SetupWizard() {
     }
   }
 
-  async function saveProvider() {
-    if (!provider) return;
+  /** Save and enable the chosen provider, then check it answers. True when it is ready to use. */
+  async function saveProvider(): Promise<boolean> {
+    if (!provider) return false;
     setBusy("save");
     setError(null);
     setVerified(null);
@@ -120,7 +155,7 @@ export function SetupWizard() {
           ok: false,
           text: `${provider.name} is running but has no models yet. Pull one (for example \`ollama pull llama3.2\`), then pick it in the composer.`,
         });
-        return;
+        return false;
       }
       const started = performance.now();
       try {
@@ -131,6 +166,7 @@ export function SetupWizard() {
             ? { ok: true, text: `${provider.name} · ${defaultModel} · responded in ${ms} ms` }
             : { ok: false, text: `${provider.name} saved, but the test call failed.` },
         );
+        return Boolean(result.ok);
       } catch (err) {
         setVerified({
           ok: false,
@@ -138,9 +174,11 @@ export function SetupWizard() {
             err instanceof Error ? err.message : "no response"
           }`,
         });
+        return false;
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not save provider");
+      return false;
     } finally {
       setBusy(null);
     }
@@ -163,11 +201,12 @@ export function SetupWizard() {
     setBusy("save");
     setError(null);
     try {
+      const base = savedConfig.current ?? current;
       await persist({
-        ...current,
+        ...base,
         setupCompleted: true,
         productMode,
-        setupFirstTask: current.setupFirstTask ?? "pending",
+        setupFirstTask: base.setupFirstTask ?? "pending",
       });
       dispatch({ type: "setupOpen", open: false });
       if (complete) {
@@ -192,13 +231,31 @@ export function SetupWizard() {
     }
   }
 
+  /**
+   * The one primary action. With no provider ready yet it saves and checks the chosen one
+   * first (keyless providers need nothing else); a failed check keeps the wizard open with
+   * the reason, and pressing it again goes on with the saved provider.
+   */
+  async function onContinue(runtime?: "docker" | "host") {
+    if (!setup?.hasProvider) {
+      const ok = await saveProvider();
+      if (!ok) return;
+    }
+    await finish(true, runtime);
+  }
+
   /** Try a sample task: save setup like Continue, then hand the saved config to the sample run. */
   async function finishForSample(): Promise<LocusConfig | null> {
+    // Same as Continue: a chosen provider that isn't saved yet is saved and enabled first.
+    if (!setup?.hasProvider && canSaveProvider) {
+      const ok = await saveProvider();
+      if (!ok) return null;
+    }
     setBusy("save");
     setError(null);
     try {
       const saved = await api.saveConfig({
-        ...current,
+        ...(savedConfig.current ?? current),
         setupCompleted: true,
         productMode,
         setupFirstTask: "done",
@@ -219,6 +276,19 @@ export function SetupWizard() {
   const hostLabel = setup.hostOs?.label;
   const keyOptional = hasUsableKey("", provider?.baseUrl, provider?.kind);
   const enabledProvider = current.providers.find((p) => p.enabled);
+  // Ready, or a provider Continue can save: keyless, or with a key typed in.
+  const canSaveProvider = Boolean(provider && (keyOptional || apiKey.trim()));
+  const canContinue = setup.ready || canSaveProvider;
+  const found = provider ? detected.find((row) => row.id === provider.id) : undefined;
+  const detectedNote = !found
+    ? null
+    : found.source === "cli"
+      ? `${found.name} is installed and signed in on this machine. No key needed.`
+      : found.models?.length
+        ? `Found ${found.name} running on this machine with ${found.models.length} ${
+            found.models.length === 1 ? "model" : "models"
+          }. No key needed.`
+        : `${found.name} is running but has no models yet. Pull one (for example \`ollama pull llama3.2\`).`;
   // Order: free tier, then no-key local servers and CLIs, then cloud keys; the
   // hint says what each needs instead of one flat list of 18 names.
   const providerOptions = [...current.providers]
@@ -265,82 +335,47 @@ export function SetupWizard() {
                 value={provider?.id ?? ""}
                 options={providerOptions}
                 onChange={(id) => {
+                  userPicked.current = true;
                   setProviderId(id);
                   setApiKey("");
+                  setShowKey(false);
+                  setVerified(null);
                 }}
               />
-              <input
-                type="password"
-                aria-label={keyOptional ? "Optional API key" : "API key"}
-                placeholder={
-                  provider?.kind === "cursor-cli"
-                    ? "optional — uses agent login"
-                    : provider?.kind === "claude-code"
-                      ? "optional — uses claude login"
-                      : provider?.kind === "codex-cli"
-                        ? "optional — uses codex login"
-                        : provider?.kind === "kiro-cli"
-                          ? "optional — uses kiro-cli login"
-                          : provider?.kind === "cli-agent"
-                            ? "optional — uses the CLI's own login"
-                            : isLocalOpenAiBase(provider?.baseUrl)
-                              ? "Optional for localhost"
-                              : "API key"
-                }
-                value={apiKey}
-                onChange={(e) => setApiKey(e.target.value)}
-              />
-              <button
-                className="btn small primary"
-                disabled={busy !== null || (!apiKey.trim() && !keyOptional)}
-                onClick={() => void saveProvider()}
-              >
-                {busy === "save"
-                  ? "Checking…"
-                  : keyOptional
-                    ? `Use ${provider?.name ?? "provider"}`
-                    : "Save key"}
-              </button>
+              {keyOptional && !showKey ? (
+                <button
+                  type="button"
+                  className="linkish setup-key-toggle"
+                  onClick={() => setShowKey(true)}
+                >
+                  Use an API key
+                </button>
+              ) : (
+                <input
+                  type="password"
+                  aria-label={keyOptional ? "Optional API key" : "API key"}
+                  placeholder={keyPlaceholder(provider)}
+                  value={apiKey}
+                  onChange={(e) => {
+                    userPicked.current = true;
+                    setApiKey(e.target.value);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && canContinue && busy === null) {
+                      e.preventDefault();
+                      void onContinue(dockerFound ? undefined : "host");
+                    }
+                  }}
+                />
+              )}
+              {detectedNote ? (
+                <span className="hint setup-detected" data-testid="setup-detected">
+                  {detectedNote}
+                </span>
+              ) : null}
             </div>
           )}
         </li>
-      </ol>
-      <ol className="setup-list">
-        <li>
-          <strong>Choose a workspace</strong>
-          <span>
-            Choose {PRODUCT_MODE_LABELS.swarm} for Teammates, Teams, and Routines or{" "}
-            {PRODUCT_MODE_LABELS.developer} for Agents, Codebase, and Reviews. You can switch in
-            Settings.
-          </span>
-          <div
-            className="runtime-toggle setup-mode-toggle"
-            role="radiogroup"
-            aria-label="Product mode"
-          >
-            <button
-              type="button"
-              className={productMode === "swarm" ? "active" : ""}
-              role="radio"
-              aria-checked={productMode === "swarm"}
-              data-testid="setup-mode-swarm"
-              onClick={() => setProductMode("swarm")}
-            >
-              {PRODUCT_MODE_LABELS.swarm}
-            </button>
-            <button
-              type="button"
-              className={productMode === "developer" ? "active" : ""}
-              role="radio"
-              aria-checked={productMode === "developer"}
-              data-testid="setup-mode-developer"
-              onClick={() => setProductMode("developer")}
-            >
-              {PRODUCT_MODE_LABELS.developer}
-            </button>
-          </div>
-        </li>
-        <SetupPhoneStep />
       </ol>
       <details className="setup-later">
         <summary>Optional runtime setup</summary>
@@ -430,18 +465,18 @@ export function SetupWizard() {
         {setup.dockerFound ? (
           <button
             className="btn primary"
-            disabled={busy !== null || !setup.ready}
-            onClick={() => void finish(true)}
+            disabled={busy !== null || !canContinue}
+            onClick={() => void onContinue()}
           >
-            Continue
+            {busy === "save" && !setup.hasProvider ? "Checking…" : "Continue"}
           </button>
         ) : (
           <button
             className="btn primary"
-            disabled={busy !== null || !setup.ready}
-            onClick={() => void finish(true, "host")}
+            disabled={busy !== null || !canContinue}
+            onClick={() => void onContinue("host")}
           >
-            Use Host instead
+            {busy === "save" && !setup.hasProvider ? "Checking…" : "Use Host instead"}
           </button>
         )}
       </div>
@@ -455,4 +490,28 @@ function providerGroup(p: AiProvider): { rank: number; hint: string } {
   if (p.kind === "claude-code") return { rank: 2, hint: "CLI login · no key" };
   if (isLocalOpenAiBase(p.baseUrl)) return { rank: 1, hint: "Local · no key" };
   return { rank: 3, hint: "API key" };
+}
+
+type DetectedProvider = {
+  id: string;
+  name: string;
+  source: "local-server" | "cli";
+  models?: string[];
+};
+
+function keyPlaceholder(provider?: AiProvider): string {
+  switch (provider?.kind) {
+    case "cursor-cli":
+      return "optional — uses agent login";
+    case "claude-code":
+      return "optional — uses claude login";
+    case "codex-cli":
+      return "optional — uses codex login";
+    case "kiro-cli":
+      return "optional — uses kiro-cli login";
+    case "cli-agent":
+      return "optional — uses the CLI's own login";
+    default:
+      return isLocalOpenAiBase(provider?.baseUrl) ? "Optional for localhost" : "API key";
+  }
 }

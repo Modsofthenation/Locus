@@ -68,5 +68,9 @@ describe("Posting → merge gate", () => {
     expect(reviewer.mergeGate.failOnError).toBe(true);
     act(() => q('[data-testid="slack-reviewer-merge-gate-pending-r1"]').click());
     expect(reviewer.mergeGate.pendingWhileReviewing).toBe(false);
+
+    expect(reviewer.codeScanning).toBe(false);
+    act(() => q('[data-testid="slack-reviewer-code-scanning-r1"]').click());
+    expect(reviewer.codeScanning).toBe(true);
   });
 });

@@ -60,6 +60,42 @@ export interface SlackReviewerHealthDeps {
   chromeBin?: () => string | undefined;
   /** The last merge gate status the forge refused (`mergeGate`). */
   gateError?: { at: string; pr: string; message: string };
+  /** The last code scanning upload GitHub refused (`codeScanning`). */
+  codeScanningError?: { at: string; pr: string; message: string };
+}
+
+/** With `codeScanning` on: a GitHub account to upload to, and no refused upload since. */
+function codeScanningChecks(reviewer: SlackReviewer, deps: SlackReviewerHealthDeps): Check[] {
+  if (!reviewer.codeScanning) return [];
+  const github = (deps.config.forges ?? []).some((row) => row.kind === "github");
+  if (!github) {
+    return [
+      check(
+        "code-scanning",
+        "warn",
+        "Code scanning has no GitHub account",
+        "Findings go to GitHub code scanning, which only GitHub has, and no GitHub account is set up, so nothing is uploaded.",
+        "Add a GitHub account in Settings → Integrations, or turn code scanning off.",
+      ),
+    ];
+  }
+  const err = deps.codeScanningError;
+  return [
+    err
+      ? check(
+          "code-scanning",
+          "warn",
+          "GitHub refused a code scanning upload",
+          `${err.pr} at ${err.at}: ${err.message}`,
+          "The token needs the security_events scope (classic) or Code scanning alerts: write (fine-grained), and private repos need GitHub Advanced Security. The next upload clears this.",
+        )
+      : check(
+          "code-scanning",
+          "ok",
+          "Code scanning",
+          "Each finished review's open findings go to GitHub code scanning on GitHub repos.",
+        ),
+  ];
 }
 
 /** With `visualCheck` on: a browser to screenshot with, and a model that can see the images. */
@@ -728,6 +764,7 @@ export async function runSlackReviewerHealth(
       cliModel: Boolean(pickReviewProvider(deps.config, reviewer)?.cli),
     }).map((row) => check(row.id, row.status, row.title, row.detail, row.fix)),
     ...(await visualCheckHealth(reviewer, deps)),
+    ...codeScanningChecks(reviewer, deps),
     ...slackMergeGateHealth(reviewer, {
       forgeKinds: (deps.config.forges ?? []).map((row) => row.kind),
       ...(deps.gateError ? { lastError: deps.gateError } : {}),

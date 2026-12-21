@@ -352,7 +352,31 @@ export function shouldNudgeRedVerify(obs: {
   );
 }
 
+// Research often takes several reads. Only interrupt it to request a patch when
+// the operator actually asked for implementation. Verification is independent.
+function requestsEdit(prompt: string): boolean {
+  const text = prompt.trim().replaceAll("’", "'");
+  if (/\b(?:read[- ]only|no (?:code |file )?(?:changes|edits)|ideas only)\b/i.test(text))
+    return false;
+  if (
+    /\b(?:do not|don't|without) (?:make|write|edit|modify|change|implement|editing|changing|modifying)\b/i.test(
+      text,
+    )
+  )
+    return false;
+
+  // Match an instruction at a clause boundary, not a verb inside "what could we add?".
+  const preface =
+    /^(?:(?:please|(?:can|could|would|will) (?:you|we)|let's|go ahead and|also|now|just|i want you to)\s+)+/i;
+  const edit =
+    /^(?:add|apply|build|change|clean up|create|delete|edit|enable|extend|fix|implement|improve|install|integrate|make|migrate|modify|move|optimi[sz]e|patch|refactor|remove|rename|replace|resolve|restore|revert|rewrite|set up|support|update|upgrade|wire|write)\b/i;
+  return text
+    .split(/[.!?;]\s+|\bthen\s+/i)
+    .some((clause) => edit.test(clause.trim().replace(preface, "")));
+}
+
 export function shouldNudgeSearchWander(obs: {
+  prompt?: string;
   isCoding?: boolean;
   mutated?: boolean;
   namedOps?: boolean;
@@ -371,6 +395,7 @@ export function shouldNudgeSearchWander(obs: {
     !obs.planTurn &&
     !obs.stopped &&
     stillSearching &&
+    (obs.prompt === undefined || requestsEdit(obs.prompt)) &&
     obs.nudges < MAX_CODING_WANDER_NUDGES
   );
 }

@@ -12,15 +12,24 @@ import {
   resolveUsageRates,
   retargetCursorModel,
   isCodexCliProvider,
+  isLocalAgentCliProvider,
+  isLocalOpenAiBase,
   normalizeCodexCliModel,
   usesCursorModelIds,
   type CodexReasoningEffort,
   type AiProvider,
 } from "@locus/shared";
-import { Fragment, useContext } from "react";
+import { Fragment, useContext, useState, type KeyboardEvent } from "react";
 import { modelsForProvider } from "@/lib/lastAgent";
 import { ProviderUsageMeter, useProviderUsageLabels } from "./ProviderUsageMeter";
-import { MenuItem, MenuLabel, MenuSep, OverflowMenu } from "@/components/layout/OverflowMenu";
+import {
+  MenuItem,
+  MenuLabel,
+  MenuSep,
+  OverflowMenu,
+  menuItemButtons,
+  useMenuClose,
+} from "@/components/layout/OverflowMenu";
 import { Select } from "@/components/layout/Select";
 import { Store, openSettings } from "@/state/store";
 
@@ -48,7 +57,62 @@ export function composerModelLabel(
   return { label: `${name} · ${value || "No model"}`, off: !provider.enabled };
 }
 
+export type ModelMenuGroupId = "agents" | "cloud" | "local";
+
+export const MODEL_MENU_GROUP_LABELS: Record<ModelMenuGroupId, string> = {
+  agents: "Coding agents",
+  cloud: "Cloud APIs",
+  local: "Local models",
+};
+
+export function modelMenuGroupOf(provider: AiProvider): ModelMenuGroupId {
+  if (isLocalAgentCliProvider(provider)) return "agents";
+  if (isLocalOpenAiBase(provider.baseUrl)) return "local";
+  return "cloud";
+}
+
+export type ModelMenuGroup = {
+  id: ModelMenuGroupId;
+  label: string;
+  providers: { provider: AiProvider; models: string[] }[];
+};
+
+/**
+ * Group the composer's providers into Coding agents / Cloud APIs / Local models and
+ * filter by a search query. Every word of the query must appear in the provider name
+ * or the model id; a provider whose name matches keeps all its models.
+ */
+export function groupModelMenu(
+  rows: { provider: AiProvider; models: string[] }[],
+  query: string,
+): ModelMenuGroup[] {
+  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const groups: ModelMenuGroup[] = (["agents", "cloud", "local"] as const).map((id) => ({
+    id,
+    label: MODEL_MENU_GROUP_LABELS[id],
+    providers: [],
+  }));
+  for (const row of rows) {
+    const name = (row.provider.name ?? row.provider.id ?? "").toLowerCase();
+    const models = words.length
+      ? row.models.filter((model) => {
+          const hay = `${name} ${model.toLowerCase()}`;
+          return words.every((word) => hay.includes(word));
+        })
+      : row.models;
+    if (words.length && !models.length) continue;
+    groups
+      .find((g) => g.id === modelMenuGroupOf(row.provider))!
+      .providers.push({
+        provider: row.provider,
+        models,
+      });
+  }
+  return groups.filter((g) => g.providers.length);
+}
+
 export function ModelPicker(props: {
+  draftEstimate?: string;
   providers: AiProvider[];
   providerId: string;
   model: string;
@@ -62,6 +126,7 @@ export function ModelPicker(props: {
 }) {
   // Optional: the picker also renders outside the app shell (tests, previews).
   const store = useContext(Store);
+  const [menuQuery, setMenuQuery] = useState("");
   const provider = props.providers.find((p) => p.id === props.providerId);
   const selectedModel =
     provider && isCodexCliProvider(provider) ? normalizeCodexCliModel(props.model) : props.model;
@@ -152,7 +217,28 @@ export function ModelPicker(props: {
     ) : null;
   const modelControls = cursorControls || codexControls;
 
+  const pick = (row: AiProvider, m: string) =>
+    props.onChange({
+      providerId: row.id,
+      model: usesCursorModelIds(row)
+        ? retargetCursorModel(row.id === props.providerId ? props.model : row.defaultModel || m, m)
+        : m,
+    });
+
   if (props.compact) {
+    const menuGroups = groupModelMenu(
+      listedProviders.map((row) => {
+        const listed = modelsForProvider(
+          row,
+          row.id === props.providerId ? selectedModel : row.defaultModel,
+        );
+        return {
+          provider: row,
+          models: usesCursorModelIds(row) ? cursorModelPickerIds(listed) : listed,
+        };
+      }),
+      menuQuery,
+    );
     const combined = composerModelLabel(props.providers, props.providerId, props.model);
     return (
       <div className="model-picker-wrap">
@@ -160,13 +246,19 @@ export function ModelPicker(props: {
           <OverflowMenu
             className={`model-picker-combined${provider?.enabled ? " on" : ""}${combined.off ? " off" : ""}`}
             title="Model"
+            ariaLabel={"Model: " + combined.label}
             align="left"
             prefer="up"
             wide
             disabled={props.disabled}
+            onOpen={() => setMenuQuery("")}
+            initialFocus=".model-picker-search input"
             toggleClassName="btn small ghost model-picker-combined-toggle"
             label={<span className="model-picker-combined-label">{combined.label}</span>}
           >
+            {props.draftEstimate && (
+              <small className="model-picker-usage">{props.draftEstimate}</small>
+            )}
             {combined.off && store ? (
               <>
                 <MenuItem onClick={() => openSettings(store.dispatch, "providers")}>
@@ -176,50 +268,58 @@ export function ModelPicker(props: {
               </>
             ) : null}
             {listedProviders.length ? (
-              listedProviders.map((row) => {
-                const listed = modelsForProvider(
-                  row,
-                  row.id === props.providerId ? selectedModel : row.defaultModel,
-                );
-                const ids = usesCursorModelIds(row) ? cursorModelPickerIds(listed) : listed;
-                return (
-                  <Fragment key={row.id}>
-                    <MenuLabel>
-                      {row.name}
-                      {row.enabled ? "" : " (off)"}
-                      {usageLabel(row.id) ? (
-                        <span className="model-picker-usage"> · {usageLabel(row.id)}</span>
+              <>
+                <ModelMenuSearch
+                  value={menuQuery}
+                  onChange={setMenuQuery}
+                  disabled={props.disabled}
+                />
+                {menuGroups.length ? (
+                  menuGroups.map((group, index) => (
+                    <Fragment key={group.id}>
+                      {index > 0 ? <MenuSep /> : null}
+                      {menuGroups.length > 1 || !menuQuery.trim() ? (
+                        <MenuLabel>{group.label}</MenuLabel>
                       ) : null}
-                    </MenuLabel>
-                    {ids.length ? (
-                      ids.map((m) => (
-                        <MenuItem
-                          key={`${row.id}:${m}`}
-                          active={row.id === props.providerId && m === modelValue}
-                          disabled={props.disabled}
-                          onClick={() =>
-                            props.onChange({
-                              providerId: row.id,
-                              model: usesCursorModelIds(row)
-                                ? retargetCursorModel(
-                                    row.id === props.providerId
-                                      ? props.model
-                                      : row.defaultModel || m,
-                                    m,
-                                  )
-                                : m,
-                            })
-                          }
+                      {group.providers.map(({ provider: row, models: ids }) => (
+                        <div
+                          className="model-menu-provider"
+                          role="group"
+                          aria-label={row.name || row.id}
+                          key={row.id}
                         >
-                          {m}
-                        </MenuItem>
-                      ))
-                    ) : (
-                      <MenuItem disabled>No model</MenuItem>
-                    )}
-                  </Fragment>
-                );
-              })
+                          <div className="model-menu-provider-name" role="presentation">
+                            <span>{row.name}</span>
+                            {row.enabled ? null : <span className="model-picker-off">off</span>}
+                            {usageLabel(row.id) ? (
+                              <span className="model-picker-usage">{usageLabel(row.id)}</span>
+                            ) : null}
+                          </div>
+                          {ids.length ? (
+                            ids.map((m) => (
+                              <MenuItem
+                                key={`${row.id}:${m}`}
+                                value={`${row.id}:${m}`}
+                                active={row.id === props.providerId && m === modelValue}
+                                disabled={props.disabled}
+                                onClick={() => pick(row, m)}
+                              >
+                                {m}
+                              </MenuItem>
+                            ))
+                          ) : (
+                            <MenuItem disabled>No model</MenuItem>
+                          )}
+                        </div>
+                      ))}
+                    </Fragment>
+                  ))
+                ) : (
+                  <p className="model-picker-empty" role="status">
+                    No providers or models match “{menuQuery.trim()}”.
+                  </p>
+                )}
+              </>
             ) : (
               <MenuItem disabled>No provider</MenuItem>
             )}
@@ -495,4 +595,46 @@ function CostCompare({ costs }: { costs: ReturnType<typeof projectedModelCosts> 
 function rateCell(amount: number | undefined, unknown: boolean): string {
   if (unknown || amount == null) return "—";
   return formatUsdPerMillion(amount);
+}
+
+/** Search box at the top of the composer model menu; Enter picks the first match. */
+function ModelMenuSearch(props: {
+  value: string;
+  onChange: (value: string) => void;
+  disabled?: boolean;
+}) {
+  const close = useMenuClose();
+  function onKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+    const pop = event.currentTarget.closest(".menu-pop");
+    const items = menuItemButtons(pop);
+    if (event.key === "ArrowDown" || (event.key === "Enter" && items.length)) {
+      event.preventDefault();
+      const first = items[0];
+      if (event.key === "Enter") first?.click();
+      else first?.focus({ preventScroll: true });
+      return;
+    }
+    if (event.key === "Escape") {
+      // First Escape clears the search; the next one closes the menu.
+      event.preventDefault();
+      event.stopPropagation();
+      if (props.value) props.onChange("");
+      else close?.();
+    }
+  }
+  return (
+    <div className="model-picker-search">
+      <input
+        type="search"
+        value={props.value}
+        placeholder="Search providers and models…"
+        aria-label="Search providers and models"
+        disabled={props.disabled}
+        autoComplete="off"
+        spellCheck={false}
+        onChange={(event) => props.onChange(event.target.value)}
+        onKeyDown={onKeyDown}
+      />
+    </div>
+  );
 }

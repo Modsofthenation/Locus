@@ -9,7 +9,30 @@ export const MAX_SELF_CORRECTS_PER_TURN = 2;
 export const MAX_CANVAS_NUDGES = 2;
 
 export const SELF_CORRECT_NUDGE =
+  "The last tool failed with a diagnosable error. Read the output, form one hypothesis, and retry a focused fix. Update task_list if the plan changed. If the host refused the tool itself (unknown tool, permission, approval, or auth), do not work around it: do not call Locus HTTP endpoints, read ~/.locus or other sessions, or look for tokens. Tell the operator what failed and finish your answer.";
+
+/** Earlier wording, still stored in older sessions; kept so those stay hidden. */
+export const LEGACY_SELF_CORRECT_NUDGE =
   "The last tool failed with a diagnosable error. Do not bounce this to the operator. Read the output, form a hypothesis, and retry a focused fix. Update task_list if the plan changed.";
+
+/** Tool calls a self-correct round may make before Locus stops it and keeps the answer. */
+export const SELF_CORRECT_TOOL_BUDGET = 15;
+
+export const SELF_CORRECT_PROBE_STOP =
+  "Locus stopped the retry: the agent started probing Locus itself (its data folder, control-plane API, or another process's environment) instead of fixing the failed tool.";
+
+export const SELF_CORRECT_BUDGET_STOP = `Locus stopped the retry after ${SELF_CORRECT_TOOL_BUDGET} tool calls without a fix.`;
+
+/** Why a self-correct round should stop now, or undefined to let it continue. */
+export function selfCorrectRoundStop(input: {
+  toolCalls: number;
+  args?: Record<string, unknown>;
+  controlPlanePort?: number;
+}): string | undefined {
+  if (probesHostInternals(input.args, input.controlPlanePort)) return SELF_CORRECT_PROBE_STOP;
+  if (input.toolCalls > SELF_CORRECT_TOOL_BUDGET) return SELF_CORRECT_BUDGET_STOP;
+  return undefined;
+}
 
 export const SELF_CORRECT_PATCH_NUDGE =
   "The patch did not apply. Re-read the target span with file_read offset/limit, then apply_patch with matching context. Do not rewrite the whole file unless the patch is impossible. Delete leftover .orig/.rej.";
@@ -137,6 +160,7 @@ export function isHiddenChatMessage(message: {
   return (
     message.role === "system" &&
     (message.content === SELF_CORRECT_NUDGE ||
+      message.content === LEGACY_SELF_CORRECT_NUDGE ||
       message.content === SELF_CORRECT_PATCH_NUDGE ||
       message.content === SELF_CORRECT_TEST_NUDGE ||
       message.content === SELF_CORRECT_MISSING_NUDGE ||
@@ -171,7 +195,7 @@ export function isHiddenChatMessage(message: {
 }
 
 const NON_FIXABLE =
-  /Denied by user|^Cancelled$|is denied by policy|not allowed for this|Refusing .+ protected branch|Refusing git push|Refusing recursive delete|Refusing outbound fetch|Refusing a command that names|missing required argument|A provider key is required|credential file|SENSITIVE_PATH|Needs a human|No repository is attached|Harness blocked git_push|Harness blocked git_pr|PreToolUse hook failed/i;
+  /Denied by user|^Cancelled$|is denied by policy|not allowed for this|Refusing .+ protected branch|Refusing git push|Refusing recursive delete|Refusing outbound fetch|Refusing a command that names|missing required argument|A provider key is required|credential file|SENSITIVE_PATH|Needs a human|No repository is attached|Harness blocked git_push|Harness blocked git_pr|PreToolUse hook failed|Unknown Locus tool|Origin not allowed/i;
 
 /** ESLint / Prettier reports are expected nonzero exits, not a crashed tool. */
 const LINT_OR_FORMAT_REPORT =
@@ -201,4 +225,56 @@ export function looksLikeFixableFailure(output: string, ok?: boolean): boolean {
 function looksLikeLintOrFormatReport(text: string): boolean {
   if (!LINT_OR_FORMAT_REPORT.test(text)) return false;
   return !/\b(SyntaxError|ENOENT|EACCES|ECONNREFUSED)\b/.test(text);
+}
+
+/**
+ * Failure categories that mean the host refused the call, not that the agent got it wrong.
+ * `retryable: false` alone is not enough: git-diverged or git-protected-branch are not
+ * retryable as-is, but the agent can still fix them (rebase, branch).
+ */
+const HOST_REFUSAL_CATEGORIES = new Set(["unknown-tool", "computer-stalled"]);
+
+export function isHostRefusalCategory(category: string | undefined): boolean {
+  return Boolean(category && HOST_REFUSAL_CATEGORIES.has(category));
+}
+
+/**
+ * The failed call a self-correct round should retry, if any. Skips host refusals and
+ * failures the agent already got past: a later call to the same tool that succeeded.
+ */
+export function pickFixableFailure<
+  T extends { name: string; error?: string; failureCategory?: string; finishedAt?: string },
+>(calls: readonly T[]): T | undefined {
+  return calls.find((call, index) => {
+    if (!call.error) return false;
+    if (isHostRefusalCategory(call.failureCategory)) return false;
+    if (!looksLikeFixableFailure(call.error, false)) return false;
+    return !calls
+      .slice(index + 1)
+      .some((later) => later.name === call.name && !later.error && Boolean(later.finishedAt));
+  });
+}
+
+/**
+ * A tool call that reaches into Locus itself rather than the workspace: its data dir,
+ * another process's environment, or the control plane's API and MCP routes. A retry round
+ * that does this is working around a refusal, not fixing a bug.
+ */
+export function probesHostInternals(
+  args: Record<string, unknown> | undefined,
+  controlPlanePort?: number,
+): boolean {
+  const text = JSON.stringify(args ?? {});
+  if (/(?:~|\$HOME|\/home\/[^/\s"]+|\/Users\/[^/\s"]+|\/root)\/\.locus(?=[/"'\s\\]|$)/.test(text)) {
+    return true;
+  }
+  if (/\/proc\/(?:\$\{?PPID\}?|\d+|self)\/environ/.test(text)) return true;
+  if (/\/mcp\/sessions\//.test(text)) return true;
+  if (/\bOrigin:\s*(?:https?:\/\/(?:127\.0\.0\.1|localhost)|null|app:)/i.test(text)) return true;
+  if (controlPlanePort) {
+    const port = String(controlPlanePort);
+    const loopback = new RegExp(`(?:127\\.0\\.0\\.1|localhost|\\[::1\\]):${port}\\b`);
+    if (loopback.test(text)) return true;
+  }
+  return false;
 }

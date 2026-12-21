@@ -22,7 +22,9 @@ import {
   DESIGN_DOCKER_IMAGE,
   DESIGN_PLAYBOOK,
   DESIGN_TOOLS,
-  GAME_PLAYBOOK,
+  composeGamePlaybook,
+  detectGameGenre,
+  isStockGamePlaybook,
   GAME_TOOLS,
   ASSET_PLAYBOOK,
   ASSET_TOOLS,
@@ -129,8 +131,13 @@ export function prepareCreateInput(
       startVm: canvasRuntime === "host" ? Boolean(input.placement === "worker") : input.startVm,
       vision: input.vision ?? "off",
       playbook:
-        input.playbook?.trim() ||
-        (kind === "game" ? GAME_PLAYBOOK : kind === "assets" ? ASSET_PLAYBOOK : DESIGN_PLAYBOOK),
+        kind === "game" && isStockGamePlaybook(input.playbook)
+          ? composeGamePlaybook({
+              kitId: gameKit?.id,
+              hasRepo: Boolean(input.repoId),
+              genre: detectGameGenre(input.prompt, input.title),
+            })
+          : input.playbook?.trim() || (kind === "assets" ? ASSET_PLAYBOOK : DESIGN_PLAYBOOK),
       allowedTools: (input.allowedTools?.length
         ? input.allowedTools
         : kind === "game"

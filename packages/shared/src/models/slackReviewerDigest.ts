@@ -9,6 +9,18 @@
  */
 import type { SlackReviewOutcome } from "./slackReviewer.js";
 
+/** Spot checks per digest (`digest.spotChecks`): 0 (off) to 5. */
+export const SLACK_SPOT_CHECK_LIMITS = [0, 5] as const;
+export const DEFAULT_SLACK_SPOT_CHECKS = 2;
+
+/** Clamp a configured spot-check count. */
+export function parseSlackSpotCheckCount(raw: unknown): number {
+  const value = typeof raw === "string" && raw.trim() ? Number(raw.trim()) : raw;
+  if (typeof value !== "number" || !Number.isFinite(value)) return DEFAULT_SLACK_SPOT_CHECKS;
+  const [min, max] = SLACK_SPOT_CHECK_LIMITS;
+  return Math.min(max, Math.max(min, Math.round(value)));
+}
+
 export interface SlackReviewerDigest {
   /** Post the digest once a day. Default false. */
   enabled: boolean;
@@ -16,6 +28,11 @@ export interface SlackReviewerDigest {
   time: string;
   /** Skip Saturday and Sunday. Default true. */
   weekdaysOnly: boolean;
+  /**
+   * Findings picked at random for people to rate 👍 / 👎, for an unbiased accuracy sample. 0 (off)
+   * to 5, default 2. See `slackReviewSpotCheck.ts`.
+   */
+  spotChecks: number;
 }
 
 export interface SlackReviewerStaleNudge {
@@ -52,6 +69,7 @@ export const DEFAULT_SLACK_REVIEWER_DIGEST: SlackReviewerDigest = {
   enabled: false,
   time: "09:00",
   weekdaysOnly: true,
+  spotChecks: DEFAULT_SLACK_SPOT_CHECKS,
 };
 
 export const DEFAULT_SLACK_REVIEWER_STALE_NUDGE: SlackReviewerStaleNudge = {
@@ -99,6 +117,7 @@ export function parseSlackReviewerDigest(raw: unknown): SlackReviewerDigest {
     enabled: value.enabled === true,
     time: parseSlackDigestTime(value.time) ?? DEFAULT_SLACK_REVIEWER_DIGEST.time,
     weekdaysOnly: value.weekdaysOnly !== false,
+    spotChecks: parseSlackSpotCheckCount(value.spotChecks),
   };
 }
 

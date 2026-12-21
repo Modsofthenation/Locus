@@ -307,4 +307,55 @@ describe("runDesignPlaywright", () => {
     expect(missing.output).toMatch(/stats missing/);
     expect(missing.screenshotBase64).toBe("abc123");
   });
+  it("reports runtime errors, stats before the drive, and seeded balance runs", async () => {
+    const gameBrowser = (errors: string[]): CanvasBrowser => {
+      const base = mockBrowser({ gameTime: 3 });
+      let gotos = 0;
+      return {
+        ...base,
+        async goto() {
+          gotos += 1;
+        },
+        async evaluate<T>(expression: string): Promise<T> {
+          if (expression.includes('pick("score")')) {
+            return { score: gotos * 10, deaths: 0, time: 4 } as T;
+          }
+          return base.evaluate<T>(expression);
+        },
+        async errors() {
+          return errors;
+        },
+      };
+    };
+    const clean = await runDesignPlaywright({
+      html: HTML,
+      url: "http://127.0.0.1:9/api/sessions/s1/canvas-files/",
+      args: { steps: ["press ArrowRight"] },
+      gameDrive: true,
+      driveWaitMs: 0,
+      balanceSeeds: [1, 2],
+      balanceSteps: ["press Space"],
+      browser: gameBrowser([]),
+    });
+    expect(clean.ok).toBe(true);
+    expect(clean.output).toMatch(/stats before /);
+    expect(clean.output).toMatch(/balance seed=1/);
+    expect(clean.output).toMatch(/balance seed=2/);
+    expect(clean.output).not.toMatch(/runtime errors:/);
+
+    const broken = await runDesignPlaywright({
+      html: HTML,
+      url: "http://127.0.0.1:9/api/sessions/s1/canvas-files/",
+      args: { steps: ["press ArrowRight"] },
+      gameDrive: true,
+      driveWaitMs: 0,
+      balanceSeeds: [1],
+      balanceSteps: ["press Space"],
+      browser: gameBrowser(["TypeError: player is undefined"]),
+    });
+    expect(broken.ok).toBe(false);
+    expect(broken.output).toMatch(/runtime errors:/);
+    expect(broken.output).toMatch(/player is undefined/);
+    expect(broken.output).not.toMatch(/balance seed=/);
+  });
 });

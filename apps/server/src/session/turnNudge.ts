@@ -32,6 +32,8 @@ export type TurnNudgePromptCtx = {
   selfCorrectError?: string;
   selfCorrectName?: string;
   adherenceDetail?: string;
+  /** Formatted game review (runtime, balance, genre, art, GDD) for `gameReviewNudge`. */
+  gameReviewDetail?: string;
   /** Nudges switched off for an ablation run. Default: `LOCUS_NUDGES_OFF`. */
   nudgesOff?: ReadonlySet<string>;
 };
@@ -96,6 +98,10 @@ export function turnNudgePrompt(
     return { prompt: canvasQualityNudge(Boolean(ctx.hostFallback)), name: "design_quality" };
   }
   if (kind === "gameJuiceNudge") return { prompt: GAME_JUICE_NUDGE, name: "game_juice" };
+  if (kind === "gameReviewNudge") {
+    if (!ctx.gameReviewDetail) return undefined;
+    return { prompt: ctx.gameReviewDetail, name: "game_review" };
+  }
   if (kind === "assetSculptNudge") return { prompt: ASSET_SCULPT_NUDGE, name: "asset_sculpt" };
   if (kind === "adherenceNudge") {
     return {
@@ -143,6 +149,7 @@ export type TurnNudgeCounts = {
   designQualityNudges: number;
   unusedLinkedAssetNudges: number;
   gameJuiceNudges: number;
+  gameReviewNudges: number;
   assetSculptNudges: number;
   adherenceNudges: number;
   searchWanderNudges: number;
@@ -166,6 +173,7 @@ export function emptyTurnNudgeCounts(): TurnNudgeCounts {
     designQualityNudges: 0,
     unusedLinkedAssetNudges: 0,
     gameJuiceNudges: 0,
+    gameReviewNudges: 0,
     assetSculptNudges: 0,
     adherenceNudges: 0,
     searchWanderNudges: 0,
@@ -274,6 +282,13 @@ function planModelNudgeRaw(
         dropBlank: drop,
         refund: "decrement",
       });
+    case "gameReviewNudge":
+      return withPrompt(decision.kind, ctx, {
+        loop: "continue",
+        bump: "gameReviewNudges",
+        dropBlank: drop,
+        refund: "decrement",
+      });
     case "assetSculptNudge":
       return withPrompt(decision.kind, ctx, {
         loop: "continue",
@@ -376,6 +391,12 @@ function planToolNudgeRaw(
       return withPrompt(decision.kind, ctx, {
         loop: "continue",
         bump: "gameJuiceNudges",
+        refund: "slot",
+      });
+    case "gameReviewNudge":
+      return withPrompt(decision.kind, ctx, {
+        loop: "continue",
+        bump: "gameReviewNudges",
         refund: "slot",
       });
     case "assetSculptNudge":

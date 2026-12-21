@@ -1,9 +1,9 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { act, type ReactNode } from "react";
+import { act, lazy, Suspense, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { STACKED_WORKSPACE_QUERY } from "@/lib/useStackedWorkspace";
 import {
   CHAT_SPLIT_DEFAULT,
@@ -78,6 +78,72 @@ describe("WorkspaceBody", () => {
       next.render(node);
     });
   }
+
+  it("keeps the new IDE editor usable while chat is still loading", async () => {
+    const Chat = lazy(() => new Promise<{ default: () => null }>(() => {}));
+    render(<div>Previous workspace</div>);
+    await act(async () => {
+      root!.render(
+        <Suspense fallback="Loading workspace…">
+          <WorkspaceBody
+            variant="ide"
+            collapsed={false}
+            preview={<div>New editor</div>}
+            chat={<Chat />}
+          />
+        </Suspense>,
+      );
+    });
+    expect(host.querySelector("#files-pane")?.textContent).toBe("New editor");
+    expect(host.textContent).toContain("Loading chat");
+  });
+
+  it("keeps chat available and removes the recovery action when a slow editor arrives", async () => {
+    vi.useFakeTimers();
+    try {
+      let resolve!: (module: { default: () => string }) => void;
+      const Editor = lazy(
+        () =>
+          new Promise<{ default: () => string }>((done) => {
+            resolve = done;
+          }),
+      );
+      render(
+        <WorkspaceBody variant="ide" collapsed={false} chat="Ready chat" preview={<Editor />} />,
+      );
+      expect(host.textContent).toContain("Ready chat");
+      expect(host.textContent).not.toContain("Reload app");
+      act(() => {
+        vi.advanceTimersByTime(15000);
+      });
+      expect(host.textContent).toContain("Reload app");
+      await act(async () => {
+        resolve({ default: () => "Ready editor" });
+      });
+      expect(host.textContent).toContain("Ready editor");
+      expect(host.textContent).not.toContain("Reload app");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("contains a failed dynamic import in the affected IDE pane", async () => {
+    const Chat = lazy(async () => {
+      throw new TypeError("Failed to fetch dynamically imported module: /assets/IdeChat-old.js");
+    });
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      await act(async () => {
+        render(
+          <WorkspaceBody variant="ide" collapsed={false} preview="Ready editor" chat={<Chat />} />,
+        );
+      });
+      expect(host.querySelector("#files-pane")?.textContent).toBe("Ready editor");
+      expect(host.querySelector('[role="alert"] button')?.textContent).toBe("Reload app");
+    } finally {
+      log.mockRestore();
+    }
+  });
 
   function bodyEl(): HTMLElement {
     const body = host.querySelector(".body") as HTMLElement;

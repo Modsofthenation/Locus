@@ -10,8 +10,8 @@ android {
         applicationId = "app.locus.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 51
-        versionName = "0.37.0"
+        versionCode = 53
+        versionName = "0.39.0"
     }
     buildTypes {
         release {

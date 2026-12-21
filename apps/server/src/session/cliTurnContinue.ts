@@ -14,7 +14,7 @@ import {
   lastUserMessage,
   looksGenericDesign,
   looksHostFallbackCanvas,
-  looksLikeFixableFailure,
+  pickFixableFailure,
   looksLikeOpsPrompt,
   looksLikeUnusedLinkedAssets,
   looksPlayableGame,
@@ -85,6 +85,13 @@ export type CliTurnContinuePorts = {
     session: AgentSession,
     html: string | null,
   ) => Promise<string | undefined>;
+  /** index.html plus the local scripts it boots (game.js). Defaults to the canvas alone. */
+  gameSource?: (sessionId: string, html: string | null) => Promise<string | null>;
+  /** Game review of the live canvas and this turn's latest playtest. */
+  studioGameReview?: (
+    session: AgentSession,
+    html: string | null,
+  ) => Promise<{ detail: string; review: { blocking: string[] } } | undefined>;
   studioIterateUnchanged: (input: {
     isGame: boolean;
     isAsset: boolean;
@@ -140,6 +147,7 @@ export async function continueAfterCliRound(
     gameJuiceNudges: input.gameJuiceNudges,
     assetSculptNudges: input.assetSculptNudges,
     adherenceNudges: input.adherenceNudges,
+    gameReviewNudges: input.gameReviewNudges ?? 0,
   };
   if (await ports.hasSteerAfter(input.sessionId, input.replyId)) {
     const index = input.messages.findIndex((message) => message.id === input.replyId);
@@ -165,6 +173,14 @@ export async function continueAfterCliRound(
     canvasEmpty = input.designing && !input.planTurn && !canvasHtml?.trim();
   }
   const canvasIncomplete = input.designing && !input.planTurn && canvasHtmlIncomplete(canvasHtml);
+  const gameHtml =
+    isGame && ports.gameSource
+      ? await ports.gameSource(input.sessionId, canvasHtml).catch(() => canvasHtml)
+      : canvasHtml;
+  const gameReview =
+    isGame && !input.planTurn && ports.studioGameReview
+      ? await ports.studioGameReview(live, canvasHtml).catch(() => undefined)
+      : undefined;
   const reply = input.messages.find((message) => message.id === input.replyId);
   const toolCalls = reply?.toolCalls ?? [];
   const wroteCanvas = wroteLiveCanvas(toolCalls) || recoveredCanvas;
@@ -174,7 +190,7 @@ export async function continueAfterCliRound(
     !(isAsset && calledFakeAssetPlaytest(toolCalls)) &&
     !(isGame && calledHudOnlyGamePlaytest(toolCalls));
   const user = lastUserMessage(live.messages);
-  const failed = toolCalls.find((call) => call.error && looksLikeFixableFailure(call.error, false));
+  const failed = pickFixableFailure(toolCalls);
   const adherenceDetail =
     input.designing && !isGame && !isAsset
       ? await ports.leftoverAdherenceNudge(live, canvasHtml)
@@ -202,7 +218,7 @@ export async function continueAfterCliRound(
     isGame,
     isAsset,
     wroteCanvas: input.wroteCanvasThisTurn || wroteCanvas,
-    gameUnplayable: isGame && !looksPlayableGame(canvasHtml),
+    gameUnplayable: isGame && !looksPlayableGame(gameHtml),
     assetUnwired: isAsset && looksUnwiredAsset(canvasHtml),
     calledPlaywright: input.calledPlaywrightThisTurn || calledLivePlaywright,
     playwrightFailed: isAsset && assetPlaywrightFailed(toolCalls),
@@ -230,7 +246,7 @@ export async function continueAfterCliRound(
     gamePlaywrightNudges: input.gamePlaywrightNudges,
     designMutateNudges: input.designMutateNudges,
     unusedLinkedAssets: looksLikeUnusedLinkedAssets(
-      canvasHtml,
+      isGame ? gameHtml : canvasHtml,
       (live.assetRefs ?? []).map((row) => row.slug),
     ),
     unusedLinkedAssetNudges: input.unusedLinkedAssetNudges,
@@ -244,6 +260,7 @@ export async function continueAfterCliRound(
     forgeUnavailable: sawNoRepoAttached(toolCalls),
     // A CLI round is a whole agent run with many tool calls, so count its search calls rather
     // than search-only rounds as the model loop does.
+    searchPrompt: turnUserPrompt(live.messages) ?? user?.content ?? "",
     searchRounds: wroteAgentCanvas(toolCalls)
       ? 0
       : toolCalls.filter((call) => isWorkspaceSearchTool(call.name, call.arguments)).length,
@@ -264,8 +281,11 @@ export async function continueAfterCliRound(
     genericDesign: input.designing && !isGame && !isAsset && looksGenericDesign(canvasHtml),
     hostFallback: input.designing && looksHostFallbackCanvas(canvasHtml),
     designQualityNudges: input.designQualityNudges,
-    dryGame: isGame && looksDryGame(canvasHtml),
+    dryGame: isGame && looksDryGame(gameHtml),
     gameJuiceNudges: input.gameJuiceNudges,
+    gameReviewIssues: Boolean(gameReview),
+    gameReviewBlocking: Boolean(gameReview?.review.blocking.length),
+    gameReviewNudges: input.gameReviewNudges ?? 0,
     placeholderAsset: isAsset && looksPlaceholderAsset(canvasHtml),
     assetSculptNudges: input.assetSculptNudges,
     adherenceIssues: Boolean(adherenceDetail),
@@ -284,6 +304,7 @@ export async function continueAfterCliRound(
     hostFallback: looksHostFallbackCanvas(canvasHtml),
     unusedSlugs: (live.assetRefs ?? []).map((row) => row.slug),
     adherenceDetail,
+    gameReviewDetail: gameReview?.detail,
   };
   if (decision.kind === "gameWipeRestore" && !turnNudgeKindOff(decision.kind, nudgeCtx)) {
     await ports.restoreWipedCanvas(input.sessionId);

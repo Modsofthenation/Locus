@@ -21,6 +21,7 @@ import type {
   TeamEventKind,
   VisionMode,
   VmInstance,
+  ContextWindowSource,
 } from "@locus/shared";
 import {
   defaultAgentTerminalPresetId,
@@ -80,6 +81,8 @@ import {
   parseBackgroundPoll,
   PROCESS_DONE_NUDGE,
   chatInputError,
+  isHiddenChatMessage,
+  operatorVisibleText,
   normalizePromptQueue,
   dropLandedQueueItems,
   pendingPromptQueue,
@@ -220,6 +223,17 @@ import { SessionPreview } from "./sessionPreview.js";
 import { ParallelWorkers } from "./parallelWorkers.js";
 import { continueAfterCliRound, type CliTurnContinuePorts } from "./cliTurnContinue.js";
 import {
+  gameBalanceSeeds,
+  gameBalanceSteps,
+  gameVariantRankNote,
+  readGameSource,
+  sessionGameGenre,
+  studioGameReview,
+  wantsGameBalance,
+  type GameReadPort,
+  type StudioGameReview,
+} from "./gameReview.js";
+import {
   mapCliSpawnControl,
   runHostCliTurn,
   type HostCliKind,
@@ -240,6 +254,7 @@ import { SessionWorkspace } from "../workspace/sessionWorkspace.js";
 import type { AgentTerminalResolution } from "../workspace/agentTerminals.js";
 import { DockerInventory } from "../runtime/dockerInventory.js";
 import { hostSessionMentionNote } from "./hostSessionsExec.js";
+import { isSampleCheckoutSession } from "./sampleTask.js";
 import { loadRepoSkills, loadWorkspaceMemoryRows } from "../workspace/workspaceMeta.js";
 import { DesignCanvas, EMPTY_CANVAS_NOTE } from "../design/designCanvas.js";
 import { AgentCanvases } from "./agentCanvases.js";
@@ -268,6 +283,8 @@ import {
   firstImageBase64,
   landAssetSourceImage,
   materializeStoredAttachments,
+  attachmentDest,
+  storedAttachmentsDir,
   type WorkspaceAttachmentWriter,
   persistChatAttachments,
   storedImageBase64,
@@ -408,6 +425,7 @@ import {
   stopForDailyBudget,
   reportBudgetStop,
   contextBudgetFor,
+  type ContextBudget,
   recordPromptContext,
   applyUsage,
   appendDelta,
@@ -523,6 +541,9 @@ export class SessionService {
       parts: { id: string; label: string; chars: number }[];
       window: number;
       reserved: number;
+      windowSource?: ContextWindowSource;
+      providerKind?: string;
+      cli?: boolean;
     }
   >();
   private turnSubagents = new Map<string, number>();
@@ -1237,7 +1258,7 @@ export class SessionService {
     this.aborts.set(sessionId, abort);
     try {
       await this.snapshotTurn(sessionId);
-      await this.patch(sessionId, { status: "running" });
+      await this.patch(sessionId, { status: "running", pauseAfterRound: undefined });
       void this.runAgentLoop(sessionId, userText, abort, epoch, false);
     } catch (err) {
       if (this.aborts.get(sessionId) === abort) this.aborts.delete(sessionId);
@@ -1595,7 +1616,7 @@ export class SessionService {
           wakeRequester: opts?.wakeRequester !== false,
         });
       }
-      await this.patch(sessionId, { status: "running" });
+      await this.patch(sessionId, { status: "running", pauseAfterRound: undefined });
       await this.snapshotTurn(sessionId, rewindAt);
       void this.runAgentLoop(sessionId, body, abort, epoch, Boolean(opts?.plan), opts?.focusPath);
     } catch (err) {
@@ -1879,6 +1900,8 @@ export class SessionService {
       restoreWipedCanvas: (id) => this.restoreWipedCanvas(id),
       rememberGoodStudioCanvas: (id, html) => this.rememberGoodStudioCanvas(id, html),
       leftoverAdherenceNudge: (session, html) => this.leftoverAdherenceNudge(session, html),
+      gameSource: (id, html) => this.gameSource(id, html),
+      studioGameReview: (session, html) => this.studioGameReview(session, html),
       studioIterateUnchanged: (input) =>
         this.studioIterateUnchanged(
           input.isGame,
@@ -2059,6 +2082,59 @@ export class SessionService {
     this.llmStreamAborts.get(sessionId)?.abort();
     this.llmStreamAborts.delete(sessionId);
     this.cancelApprovals(sessionId);
+  }
+
+  async changeQueuedPrompt(
+    sessionId: string,
+    itemId: string,
+    action: unknown,
+    text?: unknown,
+    paused?: unknown,
+  ) {
+    const updated = await this.store.mutateSession(sessionId, (current) => {
+      const queue = current.queue ?? [];
+      const index = queue.findIndex((item) => item.id === itemId);
+      const item = queue[index];
+      if (!item) throw new Error("Queued prompt not found");
+      if (action === "edit") {
+        if (typeof text !== "string" || (!text.trim() && !item.attachments?.length))
+          throw new Error("Enter a prompt");
+        const error = chatInputError(text, item.attachments?.length);
+        if (error) throw new Error(error);
+        if (
+          text.trim() &&
+          !item.attachments?.length &&
+          text.trim() === lastUserMessage(current.messages)?.content.trim()
+        )
+          throw new Error("That prompt already ran. Edit it or use Send now.");
+        item.text = text.trim();
+        if (typeof paused === "boolean") item.paused = paused || undefined;
+      } else if (action === "up" || action === "down") {
+        const target = index + (action === "up" ? -1 : 1);
+        if (queue[target]) {
+          queue.splice(index, 1);
+          queue.splice(target, 0, item);
+        }
+      } else if (action === "remove") {
+        queue.splice(index, 1);
+        if (!queue.length) {
+          current.queue = undefined;
+          current.queuePaused = undefined;
+        }
+      } else throw new Error("Unknown queue action");
+    });
+    if (!updated) throw new Error("Session not found");
+    this.hub.broadcast({ type: "session.updated", session: updated });
+    if (
+      action === "edit" &&
+      paused === false &&
+      !updated.queuePaused &&
+      updated.status !== "running"
+    ) {
+      await this.drainQueue(sessionId);
+      return this.require(sessionId);
+    }
+    return updated;
   }
 
   async sendQueuedNow(sessionId: string, itemId: string): Promise<AgentSession> {
@@ -2279,24 +2355,24 @@ export class SessionService {
         session.status === "running"
       )
         return;
-      const landed = lastUserMessage(session.messages)?.content;
-      const pending = pendingPromptQueue(session.queue, landed);
-      if (pending.length !== (session.queue?.length ?? 0) && !pending.length) {
-        const cleared = await this.store.mutateSession(sessionId, (current) => {
-          current.queue = undefined;
-          current.queuePaused = undefined;
-        });
-        if (cleared) this.hub.broadcast({ type: "session.updated", session: cleared });
+      if (!session.queue?.length) return;
+      // Read and pop under the same lock as edits, moves and pauses.
+      const updated = await this.store.mutateSession(sessionId, (current) => {
+        if (current.queuePaused || isHumanDriving(current) || current.status === "running") return;
+        const pending = pendingPromptQueue(
+          current.queue,
+          lastUserMessage(current.messages)?.content,
+        );
+        const index = pending.findIndex((item) => !item.paused);
+        if (index >= 0) popped = pending.splice(index, 1)[0];
+        current.queue = pending.length ? pending : undefined;
+        if (!pending.length) current.queuePaused = undefined;
+      });
+      const next = popped;
+      if (!next) {
+        if (updated) this.hub.broadcast({ type: "session.updated", session: updated });
         return;
       }
-      const next = pending[0];
-      if (!next) return;
-      const rest = pending.slice(1);
-      popped = next;
-      await this.store.mutateSession(sessionId, (current) => {
-        current.queue = rest.length ? rest : undefined;
-        if (!rest.length) current.queuePaused = undefined;
-      });
       await this.sendChat(sessionId, next.text, {
         plan: next.plan,
         skill: next.skill,
@@ -2625,8 +2701,45 @@ export class SessionService {
     });
   }
 
-  async fork(sessionId: string): Promise<AgentSession> {
+  async fork(
+    sessionId: string,
+    through?: string,
+    options: { isolated?: boolean; attachments?: boolean; before?: boolean } = {},
+  ): Promise<AgentSession> {
     const session = await this.require(sessionId);
+    if (
+      options.isolated &&
+      (sessionRuntime(session) !== "host" ||
+        this.isWorkerSession(session) ||
+        isCanvasSession(session))
+    )
+      throw new Error("Select a local Host checkout for an isolated worktree.");
+    // Only copy the visible dialogue. Tool IDs, approvals, usage and media belong to the source.
+    let history: ChatMessage[] | undefined;
+    if (through !== undefined) {
+      const end = session.messages.findIndex(
+        (row) =>
+          row.id === through &&
+          !isHiddenChatMessage(row) &&
+          (row.role === "user" || row.role === "assistant"),
+      );
+      if (end < 0) throw new Error("Branch message not found");
+      history = session.messages
+        .slice(0, options.before ? end : end + 1)
+        .filter(
+          (row) => !isHiddenChatMessage(row) && (row.role === "user" || row.role === "assistant"),
+        )
+        .map((row) => ({
+          id: randomUUID(),
+          role: row.role,
+          createdAt: row.createdAt,
+          content: operatorVisibleText(row.role, row.content),
+          replyModel: row.replyModel,
+          replyProviderId: row.replyProviderId,
+          attachments: options.attachments ? row.attachments : undefined,
+        }))
+        .filter((row) => row.content.trim() || row.attachments?.length);
+    }
     const runtime = sessionRuntime(session);
     let imageId = session.imageId;
     if (runtime === "docker" || session.vmId) {
@@ -2645,7 +2758,9 @@ export class SessionService {
         }
       : undefined;
     const forkWorktree =
-      runtime === "host" && Boolean(session.worktree) && !this.isWorkerSession(session);
+      runtime === "host" &&
+      (options.isolated || Boolean(session.worktree)) &&
+      !this.isWorkerSession(session);
     const shareHostDir =
       runtime === "host" &&
       Boolean(session.hostDir?.trim()) &&
@@ -2700,6 +2815,10 @@ export class SessionService {
       projectId: parseSessionSurface(session.surface) === "swarm" ? session.projectId : undefined,
       startVm: false,
     });
+    if (session.chatLibrary?.temporary) {
+      forked.chatLibrary = { temporary: true };
+      await this.patch(forked.id, { chatLibrary: forked.chatLibrary });
+    }
     await this.copyForkWorkspace(session, forked);
     if (session.agentCanvases?.length) {
       await this.agentCanvases.copy(session.id, forked.id);
@@ -2718,13 +2837,32 @@ export class SessionService {
       >
     > = {};
     if (session.assetAppliedBuild) extras.assetAppliedBuild = session.assetAppliedBuild;
-    if (session.plan) extras.plan = session.plan;
+    if (!history && session.plan) extras.plan = session.plan;
     if (isSubagentKind(session.defaultSubagent)) extras.defaultSubagent = session.defaultSubagent;
     if (session.designTune) extras.designTune = session.designTune;
     if (session.designVariants?.length) extras.designVariants = session.designVariants;
     if (session.activeVariantId) extras.activeVariantId = session.activeVariantId;
     if (session.designPins?.length) extras.designPins = session.designPins;
     if (session.agentCanvases?.length) extras.agentCanvases = session.agentCanvases;
+    if (history) {
+      if (options.attachments) {
+        await mkdir(storedAttachmentsDir(this.store.dataDir, forked.id), { recursive: true });
+        for (const name of new Set(
+          history.flatMap((m) => m.attachments?.map((a) => a.storedName) ?? []),
+        )) {
+          await cp(
+            attachmentDest(this.store.dataDir, session.id, name),
+            attachmentDest(this.store.dataDir, forked.id, name),
+          );
+        }
+      }
+      const branch = await this.store.mutateSession(forked.id, (current) => {
+        current.branchedFrom = { sessionId, messageId: through! };
+        current.messages = history;
+      });
+      if (!branch) throw new Error("Branch not found");
+      this.hub.broadcast({ type: "session.updated", session: branch });
+    }
     if (Object.keys(extras).length) return this.patch(forked.id, extras);
     return this.require(forked.id);
   }
@@ -3953,10 +4091,17 @@ export class SessionService {
   }
 
   private contextBudgetFor(
-    session: { model: string },
-    provider?: { kind?: string; baseUrl?: string },
-  ): { window: number; reserved: number; budget: number } {
-    return contextBudgetFor(this.internals, session, provider);
+    session: { model: string; providerId?: string },
+    provider?: {
+      id?: string;
+      kind?: string;
+      baseUrl?: string;
+      name?: string;
+      contextWindows?: Record<string, number>;
+    },
+    opts?: { compactAt?: string },
+  ): ContextBudget {
+    return contextBudgetFor(this.internals, session, provider, opts);
   }
 
   private async recordCursorCliContext(sessionId: string, promptText: string): Promise<void> {
@@ -3974,6 +4119,7 @@ export class SessionService {
       estimated?: boolean;
       window?: number;
       contextTokens?: number;
+      promptIsTotal?: boolean;
     },
   ): Promise<void> {
     return applyCursorCliUsage(this.internals, sessionId, messageId, ev);
@@ -3996,6 +4142,8 @@ export class SessionService {
       skillsChars: number;
       conversationChars: number;
       nativeToolSchemas?: boolean;
+      windowSource?: ContextWindowSource;
+      providerKind?: string;
     },
   ): Promise<NonNullable<AgentSession["context"]>> {
     return recordPromptContext(this.internals, sessionId, assembled, opts);
@@ -4242,7 +4390,6 @@ export class SessionService {
     if (!parsed) return;
     const dest =
       typeof req.args.dest === "string" && req.args.dest.trim() ? req.args.dest.trim() : undefined;
-    const session = await this.get(sessionId);
     const repos = await this.store.loadRepos();
     const match = matchLinkedRepo(repos, parsed.url);
     const ref =
@@ -4254,35 +4401,25 @@ export class SessionService {
       dest,
       accountId: match?.checkout.accountId,
     };
-    if (session?.repo?.url) {
-      const key = parsed.url;
-      const already = sessionRepoCheckouts(session).some(
-        (row) =>
-          row.url.replace(/\.git$/i, "").toLowerCase() === key.replace(/\.git$/i, "").toLowerCase(),
-      );
-      if (already) return;
-      const updated = await this.store.mutateSession(sessionId, (current) => {
+    let primary: boolean | undefined;
+    const updated = await this.store.mutateSession(sessionId, (current) => {
+      const key = normalizeRepoUrl(checkout.url);
+      if (sessionRepoCheckouts(current).some((row) => normalizeRepoUrl(row.url) === key)) return;
+      primary = !current.repo?.url;
+      if (primary) {
+        current.repo = checkout;
+        if (match) current.repoId = current.repoId ?? match.id;
+      } else {
         current.extraRepos = [...(current.extraRepos ?? []), checkout];
         if (match) {
           current.extraRepoIds = [...new Set([...(current.extraRepoIds ?? []), match.id])];
         }
-      });
-      if (updated) {
-        this.hub.broadcast({ type: "session.updated", session: updated });
-        await this.noteRepoBound(sessionId, checkout, { primary: false, source: "clone" });
       }
-      return;
-    }
-    let bound = false;
-    const updated = await this.store.mutateSession(sessionId, (current) => {
-      if (current.repo?.url) return;
-      current.repo = checkout;
-      if (match) current.repoId = current.repoId ?? match.id;
-      bound = true;
     });
-    if (updated) this.hub.broadcast({ type: "session.updated", session: updated });
-    if (updated && bound) {
-      await this.noteRepoBound(sessionId, checkout, { primary: true, source: "clone" });
+    if (updated && primary !== undefined) {
+      if (primary) this.cloned.add(sessionId);
+      this.hub.broadcast({ type: "session.updated", session: updated });
+      await this.noteRepoBound(sessionId, checkout, { primary, source: "clone" });
     }
   }
 
@@ -4410,6 +4547,12 @@ export class SessionService {
       requireHtml: design,
       assetStats: isAssetSession(session),
       gameDrive: isGameSession(session),
+      ...(isGameSession(session) && wantsGameBalance(session.messages)
+        ? {
+            balanceSeeds: gameBalanceSeeds(session.designTune?.seed ?? 0),
+            balanceSteps: gameBalanceSteps(sessionGameGenre(session)),
+          }
+        : {}),
       launch: (viewport) =>
         launchCdpCanvasBrowser({
           profileDir: hostChromeProfileDir(this.store.dataDir, `${session.id}-pw`),
@@ -4545,6 +4688,36 @@ export class SessionService {
     html?: string | null,
   ): Promise<string | undefined> {
     return leftoverAdherenceNudge(this.internals, session, html);
+  }
+
+  /** Workspace reads for the game review (missing files read as undefined). */
+  private gameRead(sessionId: string): GameReadPort {
+    return async (rel) => {
+      try {
+        return (await this.workspace.readWorkspace(sessionId, rel)).content;
+      } catch {
+        return undefined;
+      }
+    };
+  }
+
+  /** index.html plus the local scripts it boots (game.js), for game checks. */
+  private async gameSource(sessionId: string, html?: string | null): Promise<string | null> {
+    if (!html?.trim()) return html ?? null;
+    return readGameSource(this.gameRead(sessionId), html).catch(() => html);
+  }
+
+  private async studioGameReview(
+    session: AgentSession,
+    html?: string | null,
+  ): Promise<StudioGameReview | undefined> {
+    if (!isGameSession(session)) return undefined;
+    return studioGameReview(this.gameRead(session.id), session, html).catch(() => undefined);
+  }
+
+  private async gameVariantRankNote(session: AgentSession): Promise<string | undefined> {
+    if (!isGameSession(session)) return undefined;
+    return gameVariantRankNote(this.gameRead(session.id), session).catch(() => undefined);
   }
 
   private async appendDesignAdherence(
@@ -4686,6 +4859,10 @@ export class SessionService {
       confirmComputerActions: sessionLiveChrome(session) || policy.confirmComputerActions,
       autoAllow,
       alwaysAsk: alwaysAskMinusSticky(alwaysAsk, session.autoAllow),
+      // Sample attempts read their throwaway checkout and run its tests without stalling the race.
+      ...(tier !== "supervised" && isSampleCheckoutSession(session, this.store.dataDir)
+        ? { autoAllowCheckoutReads: true }
+        : {}),
     };
   }
 
@@ -4855,7 +5032,9 @@ export class SessionService {
         | "assetAppliedBuild"
         | "plan"
         | "queue"
+        | "pauseAfterRound"
         | "queuePaused"
+        | "chatLibrary"
         | "compare"
         | "designPins"
         | "agentCanvases"

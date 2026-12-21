@@ -59,6 +59,16 @@ describe("kiro cli adapter", () => {
     expect(argv.args).not.toContain("--require-mcp-startup");
   });
 
+  it("does not auto-approve tools for plan and single-prompt requests", () => {
+    const argv = buildKiroCliArgv({
+      provider,
+      workspace: "/tmp/scratch",
+      mode: "plan",
+      prompt: "Review",
+    });
+    expect(argv.args).not.toContain("--trust-all-tools");
+  });
+
   it("resumes with --resume-id and maps a pasted key onto KIRO_API_KEY", () => {
     const argv = buildKiroCliArgv({
       provider: { ...provider, apiKey: "kiro-secret" },
@@ -136,6 +146,7 @@ describe("kiro cli adapter", () => {
         id: "t1",
         name: "tool",
         status: "completed",
+        kiroTool: { fields: ["content"], selected: "content", hasMetadata: false },
         arguments: {},
         result: "const x = 1",
       },
@@ -223,6 +234,7 @@ describe("kiro cli adapter", () => {
         id: "tu1",
         name: "tool",
         status: "completed",
+        kiroTool: { fields: ["content"], selected: "content", hasMetadata: false },
         arguments: {},
         result: "# app",
       },
@@ -350,6 +362,7 @@ describe("kiro cli adapter", () => {
         type: "tool_call",
         id: "g1",
         name: "context-gatherer",
+        kiroTool: { fields: [], hasMetadata: false },
         status: "running",
         arguments: { name: "context-gatherer", prompt: "Find the lookup helpers" },
       },
@@ -794,6 +807,7 @@ describe("kiro cli adapter", () => {
         id: "r1",
         name: "file_read",
         status: "completed",
+        kiroTool: { fields: ["content"], selected: "content", hasMetadata: false },
         arguments: { path: "src/app.ts", offset: 10 },
         result: "Output:\nexport const x = 1\n\nExit Code: 0",
       },
@@ -827,6 +841,7 @@ describe("kiro cli adapter", () => {
         id: "p1",
         name: "apply_patch",
         status: "completed",
+        kiroTool: { fields: ["content"], selected: "content", hasMetadata: false },
         arguments: { path: "/tmp/app/src/store.py", oldStr: "a", newStr: "b" },
         result: "updated /tmp/app/src/store.py",
       },
@@ -852,6 +867,7 @@ describe("kiro cli adapter", () => {
         id: "f1",
         name: "exec",
         status: "completed",
+        kiroTool: { fields: ["content"], selected: "content", hasMetadata: false },
         arguments: { command: "npx tsc --noEmit" },
         result: JSON.stringify({ isError: true, output: "error TS2322" }),
       },
@@ -1061,5 +1077,61 @@ describe("kiro cli adapter", () => {
         "Available models:\n* auto\n  claude-opus-4.6   2.2x credits\n  qwen3-coder-480b  0.5x credits\n",
       ),
     ).toEqual(["auto", "claude-opus-4.6", "qwen3-coder-480b"]);
+  });
+});
+
+it("falls back to Kiro raw output without exposing opaque metadata", () => {
+  for (const content of [undefined, "", [], [{ type: "text", text: " " }]]) {
+    const [event] = parseKiroCliEvents(
+      JSON.stringify({
+        type: "tool_call_update",
+        toolCallId: "child",
+        status: "completed",
+        content,
+        _meta: { kiro: { parent_tool_call_id: "owner", private: "secret-marker" } },
+        rawOutput: {
+          result: { content: [{ type: "text", text: "Final report" }] },
+          private: "secret-marker",
+        },
+      }),
+    );
+    expect(event).toMatchObject({
+      parentToolCallId: "owner",
+      result: "Final report",
+      kiroTool: { selected: "rawOutput", hasMetadata: true },
+    });
+    expect(JSON.stringify(event)).not.toContain("secret-marker");
+  }
+});
+
+it("handles empty completions, live updates and explicit output precedence", () => {
+  const parse = (extra: Record<string, unknown>) =>
+    parseKiroCliEvents(
+      JSON.stringify({
+        type: "tool_call_update",
+        toolCallId: "agent",
+        status: "completed",
+        ...extra,
+      }),
+    )[0];
+  expect(parse({ rawOutput: { private: "secret-marker" } })).toMatchObject({
+    result: undefined,
+    kiroTool: { fields: ["rawOutput"] },
+  });
+  expect(parse({ content: "primary", rawOutput: "backup" })).toMatchObject({ result: "primary" });
+  expect(
+    parse({
+      status: "in_progress",
+      content: "starting",
+      rawInput: { name: "general-task-execution", prompt: "inspect" },
+      kind: "other",
+    }),
+  ).toMatchObject({
+    status: "running",
+    subagentProgress: "starting",
+    name: "general-task-execution",
+  });
+  expect(parse({ status: "failed", raw_output: "permission denied" })).toMatchObject({
+    result: JSON.stringify({ isError: true, output: "permission denied" }),
   });
 });

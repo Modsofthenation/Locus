@@ -23,7 +23,9 @@ export function sessionBackend(
   return "local";
 }
 
+/** Badge for chats off this machine (Cloud, Remote). Local is the default, so it shows nothing. */
 export function SessionBackendBadge({ backend }: { backend: SessionBackend }) {
+  if (backend === "local") return null;
   return (
     <span className="session-backend-badge" data-backend={backend}>
       {labels[backend]}

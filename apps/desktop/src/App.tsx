@@ -1,3 +1,4 @@
+import { pref as chatPreference } from "@/lib/chatWorkspace";
 import { lazy, Suspense, useCallback, useEffect, useReducer, useRef, useState } from "react";
 import {
   desktopNotifyAllowed,
@@ -38,6 +39,8 @@ import { GodotProjectPanel } from "@/components/game/GodotProjectPanel";
 import { UnrealProjectPanel } from "@/components/game/UnrealProjectPanel";
 import { AssetEmpty } from "@/components/assets/AssetEmpty";
 import { BlenderProjectPanel } from "@/components/assets/BlenderProjectPanel";
+// Load the host editor with the shell. Its hashed chunk may disappear during an update.
+import { HostWorkspace } from "@/components/workspace/HostWorkspace";
 import { IdeEmpty } from "@/components/workspace/IdeEmpty";
 import { EmptyState } from "@/components/layout/EmptyState";
 import { SessionSwitcher } from "@/components/layout/SessionSwitcher";
@@ -48,7 +51,7 @@ import { PlanUsageModal } from "@/components/settings/PlanUsageModal";
 import { InboxPane } from "@/components/layout/InboxPane";
 import { Sidebar } from "@/components/layout/Sidebar";
 import { Topbar } from "@/components/layout/Topbar";
-import { WorkspaceBody } from "@/components/workspace/WorkspaceBody";
+import { WorkspaceBody, WorkspaceLoading } from "@/components/workspace/WorkspaceBody";
 import { WorkspaceStage } from "@/components/workspace/WorkspaceStage";
 import { SwarmComputerPanel } from "@/components/layout/SwarmComputerPanel";
 import { api, connectEvents, retryEvents } from "@/lib/api";
@@ -82,6 +85,7 @@ import {
 } from "@/lib/theme";
 import { resolveUiShell, setUiShell, type UiShell } from "@/lib/mobileShell";
 import { needsYouCount, needsYouKeys } from "@/lib/needsYou";
+
 import { ambientCounts, needsYouNotice, runAmbientAction, showNeedsYouNotice } from "@/lib/ambient";
 import { desktopBridge } from "@/lib/closeGuard";
 import { startQuickChat } from "@/lib/hostAgent";
@@ -90,6 +94,8 @@ import { phoneToken } from "@/lib/phoneAuth";
 import { useBackgroundUpdateCheck } from "@/lib/appUpdate";
 import { loadInterfaceMode } from "@/lib/interfaceMode";
 import { Store, initialState, isIdeSession, reducer, sectionEnter } from "@/state/store";
+
+const seenGateKey = (sessionId: string, key: string) => `${sessionId}|${key}`;
 
 const AutomationsPane = lazy(async () => ({
   default: (await import("@/components/automations/Automations")).AutomationsPane,
@@ -154,9 +160,6 @@ const SetupWizard = lazy(async () => ({
 const VmWorkspace = lazy(async () => ({
   default: (await import("@/components/guest/VmWorkspace")).VmWorkspace,
 }));
-const HostWorkspace = lazy(async () => ({
-  default: (await import("@/components/workspace/HostWorkspace")).HostWorkspace,
-}));
 const IdeChat = lazy(async () => ({
   default: (await import("@/components/workspace/IdeChat")).IdeChat,
 }));
@@ -174,6 +177,7 @@ export function App() {
     enabled: Boolean(state.config) && shell !== "mobile" && !phoneToken(),
     checkForUpdates: state.config?.checkForUpdates,
   });
+  const [chatSlot, setChatSlot] = useState<HTMLDivElement | null>(null);
   const [shellReady, setShellReady] = useState(false);
   const [readyForShell, setReadyForShell] = useState(shell);
   const [slackToasts, setSlackToasts] = useState<SlackActivityItem[]>([]);
@@ -320,7 +324,11 @@ export function App() {
         dockerReady: health.docker === "docker" && health.dockerReady !== false,
         setup: setup ?? undefined,
       });
-      seenGatesRef.current = new Set(sessions.flatMap((session) => needsYouKeys(session)));
+      seenGatesRef.current = new Set(
+        sessions.flatMap((session) =>
+          needsYouKeys(session).map((key) => seenGateKey(session.id, key)),
+        ),
+      );
       dispatch({ type: "error", error: null });
       void api
         .refreshCursorCli()
@@ -410,9 +418,13 @@ export function App() {
         switch (event.type) {
           case "session.updated": {
             const prev = seenGatesRef.current;
-            if (!event.session.needsHuman?.trim()) prev.delete(`h:${event.session.id}`);
-            const fresh = needsYouKeys(event.session).filter((key) => !prev.has(key));
-            for (const key of needsYouKeys(event.session)) prev.add(key);
+            const sid = event.session.id;
+            if (!event.session.needsHuman?.trim()) prev.delete(seenGateKey(sid, `h:${sid}`));
+            // Call ids repeat across parallel attempts (`call_0`), so remember gates per chat.
+            const fresh = needsYouKeys(event.session).filter(
+              (key) => !prev.has(seenGateKey(sid, key)),
+            );
+            for (const key of needsYouKeys(event.session)) prev.add(seenGateKey(sid, key));
             dispatch({ type: "session", session: event.session });
             if (
               fresh.length &&
@@ -425,7 +437,8 @@ export function App() {
               const sessionId = event.session.id;
               showNeedsYouNotice(
                 needsYouNotice(event.session, fresh),
-                desktopNotifyAllowed(configRef.current, "needsYou"),
+                !chatPreference<string[]>("muted", []).includes(event.session.id) &&
+                  desktopNotifyAllowed(configRef.current, "needsYou"),
                 () => {
                   dispatch({ type: "select", id: sessionId });
                   dispatch({ type: "inbox", open: false });
@@ -569,7 +582,8 @@ export function App() {
               notifyTurnDone(
                 title,
                 "Turn finished",
-                desktopNotifyAllowed(configRef.current, "agents"),
+                !chatPreference<string[]>("muted", []).includes(event.sessionId) &&
+                  desktopNotifyAllowed(configRef.current, "agents"),
                 () => dispatch({ type: "select", id: doneId }),
               );
             }
@@ -867,13 +881,30 @@ export function App() {
       );
       return;
     }
-    applyTheme(appliedTheme, state.config?.customThemes ?? []);
+    const system = window.matchMedia?.("(prefers-color-scheme: dark)");
+    const sync = () =>
+      applyTheme(
+        chatPreference("desk", { followTheme: false }).followTheme
+          ? system?.matches
+            ? "ember"
+            : "daybreak"
+          : appliedTheme,
+        state.config?.customThemes ?? [],
+      );
+    sync();
+    system?.addEventListener?.("change", sync);
+    window.addEventListener("locus-chat-settings", sync);
+
     applyChatDensity(state.config?.chatDensity);
     applyEditorPrefs(
       state.config?.editorFontSize,
       state.config?.formatOnSave !== false,
       state.config?.showMinimap !== false,
     );
+    return () => {
+      system?.removeEventListener?.("change", sync);
+      window.removeEventListener("locus-chat-settings", sync);
+    };
   }, [
     appliedTheme,
     state.config?.customThemes,
@@ -1015,15 +1046,9 @@ export function App() {
                 {state.section === "settings" ||
                 state.section === "reviews" ||
                 state.inboxOpen ? null : (
-                  <Topbar />
+                  <Topbar chatSlotRef={setChatSlot} />
                 )}
-                <Suspense
-                  fallback={
-                    <p className="workspace-loading" role="status">
-                      Loading workspace…
-                    </p>
-                  }
-                >
+                <Suspense fallback={<WorkspaceLoading />}>
                   <BootReveal onReady={markShellReady}>
                     {state.inboxOpen ? (
                       <InboxPane />
@@ -1054,7 +1079,7 @@ export function App() {
                             variant="design"
                             collapsed={state.vmCollapsed}
                             topbarToggle
-                            chat={<ChatPane />}
+                            chat={<ChatPane chatSlot={chatSlot} />}
                             preview={<DesignCanvas />}
                           />
                           <ArtifactDrawer session={designSelected} />
@@ -1069,7 +1094,7 @@ export function App() {
                             variant="design"
                             collapsed={state.vmCollapsed}
                             topbarToggle
-                            chat={<ChatPane />}
+                            chat={<ChatPane chatSlot={chatSlot} />}
                             preview={
                               isGodotProjectSession(gameSelected) ? (
                                 <GodotProjectPanel sessionId={gameSelected.id} />
@@ -1098,7 +1123,7 @@ export function App() {
                             variant="design"
                             collapsed={state.vmCollapsed}
                             topbarToggle
-                            chat={<ChatPane />}
+                            chat={<ChatPane chatSlot={chatSlot} />}
                             preview={
                               isBlenderProjectSession(assetSelected) ? (
                                 <BlenderProjectPanel sessionId={assetSelected.id} />
@@ -1120,7 +1145,7 @@ export function App() {
                           <WorkspaceBody
                             variant="ide"
                             collapsed={state.vmCollapsed}
-                            chat={<IdeChat />}
+                            chat={<IdeChat chatSlot={chatSlot} />}
                             preview={<HostWorkspace />}
                           />
                           <ArtifactDrawer session={ideSelected} />
@@ -1134,7 +1159,7 @@ export function App() {
                           variant="agent"
                           collapsed={state.vmCollapsed}
                           topbarToggle
-                          chat={<ChatPane />}
+                          chat={<ChatPane chatSlot={chatSlot} />}
                           preview={
                             productMode === "swarm" ? (
                               <SwarmComputerPanel

@@ -984,6 +984,16 @@ describe("message mapping", () => {
     );
   });
 
+  it("explains how to link another repository in an existing session", () => {
+    const parts = buildSystemPromptParts({
+      os: "ubuntu",
+      runtime: "host",
+      repoUrl: "https://github.com/acme/app.git",
+      tools: toolsForOs("ubuntu"),
+    });
+    expect(parts.stable).toContain("call git_clone with its URL and omit dest");
+  });
+
   it("keeps guest status out of the cached system prefix", () => {
     const ready = buildSystemPromptParts({
       os: "ubuntu",

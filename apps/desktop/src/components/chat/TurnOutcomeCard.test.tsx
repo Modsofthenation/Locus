@@ -33,6 +33,29 @@ afterEach(() => {
 });
 
 describe("TurnOutcomeCard", () => {
+  it("opens failed checks, links their recorded output and identifies missing verification", () => {
+    const el = render(
+      <TurnOutcomeCard
+        sessionId="s1"
+        outcome={{
+          ...outcome,
+          checks: [
+            {
+              category: "Lint",
+              command: "npm run lint",
+              passed: false,
+              output: "Unexpected token",
+            },
+          ],
+        }}
+        onContinue={vi.fn()}
+        onOpenPath={vi.fn()}
+      />,
+    );
+    expect(el.querySelector(".chat-verification[open]")?.textContent).toContain("1 failed");
+    expect(el.querySelector(".chat-verification pre")?.textContent).toBe("Unexpected token");
+    expect(el.textContent).toContain("Build · Not verified");
+  });
   it("shows spend over $0 and keeps tokens and time as hover detail", () => {
     const el = render(
       <TurnOutcomeCard
@@ -44,8 +67,10 @@ describe("TurnOutcomeCard", () => {
       />,
     );
     const usage = el.querySelector("[data-testid=turn-outcome-usage]") as HTMLElement;
-    expect(usage.getAttribute("title")).toBe("2,200 in · 80 out · $0.01 · 1m 15s");
-    expect(el.querySelector("[data-testid=turn-outcome-cost]")?.textContent).toBe("$0.01");
+    expect(usage.getAttribute("title")).toBe("This turn: 2,200 in · 80 out · $0.01 · 1m 15s");
+    expect(el.querySelector("[data-testid=turn-outcome-cost]")?.textContent).toBe(
+      "This turn $0.01",
+    );
     const detail = el.querySelector("[data-testid=turn-outcome-usage-detail]") as HTMLElement;
     expect(detail.classList.contains("usage-quiet")).toBe(true);
     expect(detail.textContent).toBe(" · 2,200 in · 80 out · 1m 15s");
@@ -64,7 +89,8 @@ describe("TurnOutcomeCard", () => {
     expect(el.querySelector("[data-testid=turn-outcome-cost]")).toBeNull();
     const detail = el.querySelector("[data-testid=turn-outcome-usage-detail]") as HTMLElement;
     expect(detail.classList.contains("usage-quiet")).toBe(true);
-    expect(detail.textContent).toBe("76,111 in · 285 out · $0 · 1m 15s");
+    // Labelled so it can't be confused with the composer's last-request usage.
+    expect(detail.textContent).toBe("This turn · 76,111 in · 285 out · $0 · 1m 15s");
     // The headline stays visible outside the quiet span.
     expect(el.querySelector(".turn-outcome-title")?.closest(".usage-quiet")).toBeNull();
   });

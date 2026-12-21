@@ -7,7 +7,7 @@ import {
   BOARD_PLAYBOOK,
   DESIGN_PLAYBOOK,
   DESIGN_TOOLS,
-  GAME_PLAYBOOK,
+  composeGamePlaybook,
   GAME_TOOLS,
   ASSET_PLAYBOOK,
   ASSET_TOOLS,
@@ -72,7 +72,7 @@ describe("prepareCreateInput", () => {
     const prep = prepareCreateInput({ ...input, kind: "game" }, rest);
     expect(prep.runtime).toBe("docker");
     expect(prep.input.kind).toBe("game");
-    expect(prep.input.playbook).toBe(GAME_PLAYBOOK);
+    expect(prep.input.playbook).toBe(composeGamePlaybook({ hasRepo: false }));
     expect(prep.input.allowedTools).toEqual(GAME_TOOLS);
     expect(prep.input.vision).toBe("off");
     expect(() => prepareCreateInput({ ...input, kind: "game", runtime: "vm" }, rest)).toThrow(

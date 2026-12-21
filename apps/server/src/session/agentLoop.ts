@@ -56,6 +56,8 @@ import {
   agentRoundLimit,
   DEFAULT_CHARS_PER_TOKEN,
   estimateTokensFromChars,
+  toolSchemaChars,
+  isLocalOpenAiBase,
   isMcpToolName,
   isMcpMetaToolName,
   isAskUserToolName,
@@ -106,6 +108,7 @@ import { mockAssistantReply, EMPTY_MODEL_REPLY, mockChunks } from "./sessionMock
 import { compactLoopWallNotes } from "./sessionBootNotes.js";
 import {
   llmResponseDetail,
+  llmResponseText,
   parkedStatus,
   reviewTurnEndArgs,
   sessionRulesChars,
@@ -166,7 +169,7 @@ import {
   isTestGatePromptMessage,
   parseTestGateAnswer,
   type TestGateChoice,
-  looksLikeFixableFailure,
+  pickFixableFailure,
   looksHostFallbackCanvas,
   looksGenericDesign,
   firedNudgeCounts,
@@ -193,6 +196,7 @@ import {
 } from "../projects/offlineProject.js";
 import { now, type SessionInternals } from "./sessionInternals.js";
 import { providerRetryNote, showTurnStatus } from "./turnUsage.js";
+import { reportedWindows } from "./reportedWindows.js";
 
 export async function runAgentLoop(
   svc: SessionInternals,
@@ -403,7 +407,18 @@ export async function runAgentLoop(
     for (let round = 0; MAX_ROUNDS == null || round < MAX_ROUNDS; round++) {
       if (stop()) break;
       if (!planTurn) await svc.pollBackgroundProcesses(sessionId);
-      const session = await svc.require(sessionId);
+      let session = await svc.require(sessionId);
+      // Finish the current tool batch before pausing. Stop and turn replacement still cancel the wait.
+      if (session.pauseAfterRound) {
+        showTurnStatus(svc, sessionId, "Paused between model rounds");
+        while (!stop() && session.pauseAfterRound) {
+          await new Promise<void>((resolve) => setTimeout(resolve, 500));
+          if (!stop()) session = await svc.require(sessionId);
+        }
+        if (stop()) break;
+        svc.clearThinking(sessionId);
+      }
+
       const vm = session.vmId ? svc.getMachine(session.vmId) : undefined;
       const config = await svc.store.loadConfig();
       const provider = session.offline
@@ -425,7 +440,7 @@ export async function runAgentLoop(
             return (PROJECT_MEMBER_TOOLS as readonly string[]).includes(t.name);
           }
           if (isSwarmTeamToolName(t.name)) {
-            if (parseSessionSurface(session.surface) !== "swarm") return false;
+            if (session.compare || parseSessionSurface(session.surface) !== "swarm") return false;
             if (t.name === "team_add_teammate") {
               return isCoordinatorHubRole(session.persona?.hubRole) || isProjectSession(session);
             }
@@ -577,7 +592,9 @@ export async function runAgentLoop(
         defaultSubagent: session.defaultSubagent,
         linkedAssets: await svc.linkedAssetsPrompt(session),
       });
-      const system = promptParts.stable;
+      const system =
+        promptParts.stable +
+        "\nFor a user choice you may offer a fenced locus-form JSON block with a question string and an options array of strings, or a steps array of strings for a checklist. Never request secrets or treat a form as tool approval.";
 
       const replyId = randomUUID();
       lastReplyId = replyId;
@@ -586,6 +603,8 @@ export async function runAgentLoop(
       await svc.appendMessage(sessionId, {
         id: replyId,
         role: "assistant",
+        replyModel: session.model,
+        replyProviderId: session.providerId,
         content: "",
         createdAt: now(),
       });
@@ -623,9 +642,27 @@ export async function runAgentLoop(
         ? undefined
         : await (turnRepoMap ??= svc.repoMapPrefix(session, userText, repoFocus));
       const charsPerToken = session.charsPerToken ?? DEFAULT_CHARS_PER_TOKEN;
-      const { window, reserved, budget } = svc.contextBudgetFor(session, provider);
+      if (provider && (!session.offline || isLocalOpenAiBase(provider.baseUrl))) {
+        // Ollama / LM Studio / OpenRouter say how large the window really is (cached per model).
+        await reportedWindows.refresh(
+          provider,
+          session.model,
+          (input, init) => svc.fetchFn(input, init),
+          isLocalOpenAiBase(provider.baseUrl),
+        );
+      }
+      const { window, reserved, budget, windowSource } = svc.contextBudgetFor(session, provider, {
+        compactAt: config.advanced.compactAt,
+      });
+      // Everything that rides in front of the conversation: system text, repo map, native tool
+      // schemas, working state, and the volatile prompt section. Leaving the schemas out let the
+      // conversation take tokens the tools already used, and the fold triggered a round late.
       const prefixTokens = estimateTokensFromChars(
-        system.length + (repoMap?.length ?? 0),
+        system.length +
+          (repoMap?.length ?? 0) +
+          toolSchemaChars([...tools, ...extraTools]) +
+          workingText.length +
+          (promptParts.volatile?.length ?? 0),
         charsPerToken,
       );
       const folded = foldOldTurns(compacted, budget, {
@@ -762,6 +799,8 @@ export async function runAgentLoop(
         nativeToolSchemas: true,
         window,
         reserved,
+        windowSource,
+        providerKind: provider?.kind,
         charsPerToken,
         tools: [...tools, ...extraTools],
         rulesChars: sessionRulesChars({
@@ -789,6 +828,12 @@ export async function runAgentLoop(
         detail: assembled.system.slice(0, 200),
       });
       const canvasHtml = isCanvasSession(session) && guestReady ? await readRoundCanvas() : null;
+      // Game checks read index.html plus the scripts it boots, so a loop in game.js still counts.
+      const gameHtml = isGameSession(session) ? await svc.gameSource(sessionId, canvasHtml) : null;
+      const roundReview =
+        isGameSession(session) && guestReady && !planTurn
+          ? await svc.studioGameReview(session, canvasHtml)
+          : undefined;
       const canvasEmpty = isCanvasSession(session) && guestReady && !canvasHtml?.trim();
       const canvasIncomplete =
         isCanvasSession(session) && guestReady && canvasHtmlIncomplete(canvasHtml);
@@ -853,8 +898,10 @@ export async function runAgentLoop(
                   designQualityNudges: nudges.designQualityNudges,
                   isGame: isGameSession(session),
                   isAsset: isAssetSession(session),
-                  dryGame: isGameSession(session) && looksDryGame(canvasHtml),
+                  dryGame: isGameSession(session) && looksDryGame(gameHtml),
                   gameJuiceNudges: nudges.gameJuiceNudges,
+                  gameReviewIssues: Boolean(roundReview),
+                  gameReviewNudges: nudges.gameReviewNudges,
                   placeholderAsset: isAssetSession(session) && looksPlaceholderAsset(canvasHtml),
                   assetSculptNudges: nudges.assetSculptNudges,
                   adherenceIssues: svc.canvasAdherence.has(sessionId),
@@ -862,11 +909,11 @@ export async function runAgentLoop(
                   unusedLinkedAssets:
                     isGameSession(session) &&
                     looksLikeUnusedLinkedAssets(
-                      canvasHtml,
+                      gameHtml,
                       (session.assetRefs ?? []).map((row) => row.slug),
                     ),
                   unusedLinkedAssetNudges: nudges.unusedLinkedAssetNudges,
-                  gameUnplayable: isGameSession(session) && !looksPlayableGame(canvasHtml),
+                  gameUnplayable: isGameSession(session) && !looksPlayableGame(gameHtml),
                   assetUnwired: isAssetSession(session) && looksUnwiredAsset(canvasHtml),
                   gameUnplayableNudges: nudges.gameUnplayableNudges,
                   isReview: isReviewSession(session),
@@ -975,6 +1022,10 @@ export async function runAgentLoop(
         }
       }
       const liveAfterModel = await svc.require(sessionId);
+      const modelReview =
+        isGameSession(session) && guestReady && !planTurn
+          ? await svc.studioGameReview(liveAfterModel, canvasHtml)
+          : undefined;
       let replyNow = liveAfterModel.messages.find((m) => m.id === replyId);
       const impliedCalls = impliedToolCallsFromReply({
         planTurn,
@@ -1013,6 +1064,7 @@ export async function runAgentLoop(
         inputTokens: replyUsage?.inputTokens,
         outputTokens: replyUsage?.outputTokens,
         detail: llmResponseDetail(replyNow, toolCalls),
+        ...llmResponseText(replyNow),
       });
       const afterModel = decideAfterModelRound({
         toolCallCount: toolCalls.length,
@@ -1044,6 +1096,7 @@ export async function runAgentLoop(
         verifyFailedThisTurn,
         redVerifyNudges: nudges.redVerifyNudges,
         namedOps,
+        searchPrompt: turnUserPrompt(liveAfterModel.messages) ?? userText,
         searchRounds,
         searchWanderNudges: nudges.searchWanderNudges,
         calledPlaywrightThisTurn,
@@ -1055,8 +1108,11 @@ export async function runAgentLoop(
           looksGenericDesign(canvasHtml),
         hostFallback: isCanvasSession(session) && looksHostFallbackCanvas(canvasHtml),
         designQualityNudges: nudges.designQualityNudges,
-        dryGame: isGameSession(session) && looksDryGame(canvasHtml),
+        dryGame: isGameSession(session) && looksDryGame(gameHtml),
         gameJuiceNudges: nudges.gameJuiceNudges,
+        gameReviewIssues: Boolean(modelReview),
+        gameReviewBlocking: Boolean(modelReview?.review.blocking.length),
+        gameReviewNudges: nudges.gameReviewNudges,
         placeholderAsset: isAssetSession(session) && looksPlaceholderAsset(canvasHtml),
         assetSculptNudges: nudges.assetSculptNudges,
         adherenceIssues: svc.canvasAdherence.has(sessionId),
@@ -1064,11 +1120,11 @@ export async function runAgentLoop(
         unusedLinkedAssets:
           isGameSession(session) &&
           looksLikeUnusedLinkedAssets(
-            canvasHtml,
+            gameHtml,
             (session.assetRefs ?? []).map((row) => row.slug),
           ),
         unusedLinkedAssetNudges: nudges.unusedLinkedAssetNudges,
-        gameUnplayable: isGameSession(session) && !looksPlayableGame(canvasHtml),
+        gameUnplayable: isGameSession(session) && !looksPlayableGame(gameHtml),
         assetUnwired: isAssetSession(session) && looksUnwiredAsset(canvasHtml),
         gameUnplayableNudges: nudges.gameUnplayableNudges,
       });
@@ -1078,6 +1134,7 @@ export async function runAgentLoop(
         hostFallback: looksHostFallbackCanvas(canvasHtml),
         unusedSlugs: (session.assetRefs ?? []).map((row) => row.slug),
         adherenceDetail: svc.canvasAdherence.get(sessionId),
+        gameReviewDetail: modelReview?.detail,
       });
       if (modelNudge) {
         await applyPlannedNudge(
@@ -1287,6 +1344,7 @@ export async function runAgentLoop(
             const hooked = { ...result, output };
             call.result = slimToolContent(hooked.output);
             call.error = hooked.ok ? undefined : hooked.output;
+            call.failureCategory = hooked.ok ? undefined : result.category;
             call.finishedAt = now();
             svc.hub.broadcast({ type: "tool.updated", sessionId, toolCall: call });
             await svc.traces.write({
@@ -1327,9 +1385,7 @@ export async function runAgentLoop(
       const afterConfig = await svc.store.loadConfig();
       const afterProvider = afterConfig.providers.find((p) => p.id === afterTools.providerId);
       const afterVerdict = turnBudgetVerdict(afterTools, afterConfig, afterProvider, round);
-      const failed = toolCalls.find(
-        (call) => call.error && looksLikeFixableFailure(call.error, false),
-      );
+      const failed = pickFixableFailure(toolCalls);
       if (toolCalls.some((call) => isOpsProgressTool(call.name))) calledOps = true;
       else if (
         toolCalls.length > 0 &&
@@ -1373,6 +1429,9 @@ export async function runAgentLoop(
         : null;
       const isGame = isGameSession(session);
       const isAsset = isAssetSession(session);
+      const afterGameHtml = isGame ? await svc.gameSource(sessionId, afterCanvasHtml) : null;
+      const toolReview =
+        isGame && !planTurn ? await svc.studioGameReview(afterTools, afterCanvasHtml) : undefined;
       const afterTool = decideAfterToolRound({
         isDesign: isCanvasSession(session),
         isGame,
@@ -1380,7 +1439,7 @@ export async function runAgentLoop(
         wroteCanvas: wroteLiveCanvas(toolCalls),
         canvasIncomplete: canvasHtmlIncomplete(afterCanvasHtml),
         canvasIncompleteNudges: nudges.canvasIncompleteNudges,
-        gameUnplayable: isGame && !looksPlayableGame(afterCanvasHtml),
+        gameUnplayable: isGame && !looksPlayableGame(afterGameHtml),
         gameUnplayableNudges: nudges.gameUnplayableNudges,
         assetUnwired: isAsset && looksUnwiredAsset(afterCanvasHtml),
         calledPlaywright:
@@ -1421,6 +1480,7 @@ export async function runAgentLoop(
         lastRound: MAX_ROUNDS != null && round === MAX_ROUNDS - 1,
         namedOps,
         calledOps,
+        searchPrompt: turnUserPrompt(afterTools.messages) ?? userText,
         searchRounds,
         opsRoutingNudges: nudges.opsRoutingNudges,
         adherenceIssues: svc.canvasAdherence.has(sessionId),
@@ -1433,7 +1493,7 @@ export async function runAgentLoop(
         unusedLinkedAssets:
           isGame &&
           looksLikeUnusedLinkedAssets(
-            afterCanvasHtml,
+            afterGameHtml,
             (afterTools.assetRefs ?? []).map((row) => row.slug),
           ),
         unusedLinkedAssetNudges: nudges.unusedLinkedAssetNudges,
@@ -1446,8 +1506,11 @@ export async function runAgentLoop(
           isCanvasSession(session) && !isGame && !isAsset && looksGenericDesign(afterCanvasHtml),
         hostFallback: isCanvasSession(session) && looksHostFallbackCanvas(afterCanvasHtml),
         designQualityNudges: nudges.designQualityNudges,
-        dryGame: isGame && looksDryGame(afterCanvasHtml),
+        dryGame: isGame && looksDryGame(afterGameHtml),
         gameJuiceNudges: nudges.gameJuiceNudges,
+        gameReviewIssues: Boolean(toolReview),
+        gameReviewBlocking: Boolean(toolReview?.review.blocking.length),
+        gameReviewNudges: nudges.gameReviewNudges,
         placeholderAsset: isAsset && looksPlaceholderAsset(afterCanvasHtml),
         assetSculptNudges: nudges.assetSculptNudges,
       });
@@ -1467,6 +1530,7 @@ export async function runAgentLoop(
         hostFallback: looksHostFallbackCanvas(afterCanvasHtml),
         unusedSlugs: (afterTools.assetRefs ?? []).map((row) => row.slug),
         adherenceDetail: svc.canvasAdherence.get(sessionId),
+        gameReviewDetail: toolReview?.detail,
       });
       if (toolNudge) {
         await applyPlannedNudge(
@@ -1586,6 +1650,7 @@ export async function runAgentLoop(
           await svc.runStopHooks(session);
           const parked = await svc.store.mutateSession(sessionId, (current) => {
             if (current.status === "stopped" || current.status === "error") return;
+            current.pauseAfterRound = undefined;
             current.status = parkedStatus(current);
           });
           if (parked) svc.hub.broadcast({ type: "session.updated", session: parked });

@@ -357,13 +357,11 @@ export function searchRepoMap(
   opts: { limit?: number } = {},
 ): RepoIndexHit[] {
   const limit = Math.max(1, Math.min(opts.limit ?? DEFAULT_REPO_SEARCH_LIMIT, 200));
-  const q = query.trim();
+  const q = query.trim().replace(/\\/g, "/");
   if (!q) {
-    return [...map.files]
-      .sort(
-        (a, b) =>
-          a.path.split("/").length - b.path.split("/").length || a.path.localeCompare(b.path),
-      )
+    return map.files
+      .map(({ path }) => ({ path, depth: path.split("/").length }))
+      .sort((a, b) => a.depth - b.depth || a.path.localeCompare(b.path))
       .slice(0, limit)
       .map((file) => ({ path: file.path, kind: "file" as const, score: 1 }));
   }
@@ -377,14 +375,14 @@ export function searchRepoMap(
   const matchedFiles: RepoMapFile[] = [];
   for (const file of pool) {
     const before = hits.length;
-    const pathScore = fuzzyScore(file.path, q);
-    const baseScore = fuzzyScore(basename(file.path), q);
+    const pathScore = scoreNormalized(file.path, norm);
+    const baseScore = scoreNormalized(basename(file.path), norm);
     const fileScore = Math.max(pathScore, baseScore > 0 ? baseScore + 8 : 0);
     if (fileScore > 0) {
       hits.push({ path: file.path, kind: "file", score: fileScore + searchPathBonus(file.path) });
     }
     for (const symbol of file.symbols) {
-      const symbolScore = fuzzyScore(symbol, q);
+      const symbolScore = scoreNormalized(symbol, norm);
       if (symbolScore <= 0) continue;
       hits.push({
         path: file.path,
@@ -485,17 +483,15 @@ export function wordStarts(text: string): string {
 
 /** Consecutive and path-separator-aware subsequence score; 0 means no match. */
 export function fuzzyScore(text: string, query: string): number {
+  return scoreNormalized(text, query.toLowerCase().replace(/\s+/g, ""));
+}
+
+function scoreNormalized(text: string, q: string): number {
   const t = text.toLowerCase();
-  const q = query.toLowerCase().replace(/\s+/g, "");
   if (!q || !t) return 0;
   if (t === q) return 200;
   if (t.startsWith(q)) return 170;
-  const starts = wordStarts(text);
-  if (q.length >= 2 && starts === q) return 165;
-  if (q.length >= 2 && starts.startsWith(q)) return 155;
-  const idx = t.indexOf(q);
-  if (idx >= 0) return Math.max(40, 140 - idx * 2);
-  if (q.length >= 2 && starts.includes(q)) return 118;
+  // Initials are a subsequence too. Reject misses before extracting word boundaries.
   let ti = 0;
   let score = 0;
   let consecutive = 0;
@@ -508,6 +504,12 @@ export function fuzzyScore(text: string, query: string): number {
     if (found === 0 || prev === "/" || prev === "." || prev === "_" || prev === "-") score += 14;
     ti = found + 1;
   }
+  const starts = q.length >= 2 ? wordStarts(text) : "";
+  if (q.length >= 2 && starts === q) return 165;
+  if (q.length >= 2 && starts.startsWith(q)) return 155;
+  const idx = t.indexOf(q);
+  if (idx >= 0) return Math.max(40, 140 - idx * 2);
+  if (q.length >= 2 && starts.includes(q)) return 118;
   return Math.max(1, Math.round(score - t.length * 0.08));
 }
 

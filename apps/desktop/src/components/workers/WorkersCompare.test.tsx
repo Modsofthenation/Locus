@@ -21,6 +21,7 @@ vi.mock("@/lib/api", () => ({
     rankWorkers: vi.fn(),
     chat: vi.fn(async () => ({})),
     firstRun: vi.fn(async () => ({ totalMs: 150_000, targetMs: 180_000 })),
+    verifyWorkers: vi.fn(async () => []),
   },
 }));
 vi.mock("@/lib/dialog", () => ({ askConfirm: vi.fn(async () => true) }));
@@ -124,16 +125,19 @@ describe("WorkersBoard compare view", () => {
     expect(col("2").textContent).toContain("Tests fail");
     expect(col("3").textContent).toContain("Tests not run");
     expect(col("3").textContent).toContain("Running");
-    expect(button(col("3"), "Pick this one").disabled).toBe(true);
+    // Nothing changed yet: no pick, but the diff and discard stay.
+    expect(button(col("3"), "Pick this one")).toBeUndefined();
+    expect(button(col("3"), "Diff")).toBeTruthy();
+    expect(button(col("3"), "Discard")).toBeTruthy();
   });
 
-  it("switches between board and compare", async () => {
+  it("shows one merged view with card actions, not a Board toggle", async () => {
     await render();
-    await act(async () => button(document, "Board").click());
-    expect(document.querySelector('[aria-label="Agent 1"]')).not.toBeNull();
-    expect(col("1")).toBeNull();
-    await act(async () => button(document, "Compare").click());
-    expect(col("1")).not.toBeNull();
+    expect(button(document, "Board")).toBeUndefined();
+    expect(button(col("1"), "Open")).toBeTruthy();
+    expect(button(col("1"), "Open PR")).toBeTruthy();
+    // Shows the attempt number, not a rank number beside it.
+    expect(col("1").querySelector(".workers-board-role")?.textContent).toBe("#1");
   });
 
   it("picks one: merges it, then discards the others in one confirm", async () => {
@@ -195,7 +199,8 @@ describe("WorkersBoard compare view", () => {
     expect(col("2")!.textContent).toContain("45s");
     expect(col("2")!.textContent).not.toContain("Record");
     expect(api.rankWorkers).toHaveBeenCalledTimes(1);
-    expect(col("2")!.textContent).toContain("#1");
+    expect(col("2")!.querySelector(".workers-compare-rank")?.textContent).toBe("Recommended");
+    expect(columnOrder()).toEqual(["Attempt 2", "Attempt 1"]);
   });
 
   it("keeps the others when discard is declined", async () => {
@@ -228,7 +233,9 @@ describe("WorkersBoard compare view", () => {
     await act(async () => button(document, "Rank").click());
     expect(api.rankWorkers).toHaveBeenCalledWith("p");
     expect(columnOrder()).toEqual(["Attempt 2", "Attempt 1", "Attempt 3"]);
-    expect(col("2").querySelector(".workers-compare-rank")?.textContent).toBe("#1");
+    // Attempt 2 is ranked first but its tests fail, so nothing is recommended or primary.
+    expect(col("2").querySelector(".workers-compare-rank")).toBeNull();
+    expect(button(col("2"), "Pick this one").className).not.toContain("primary");
     expect(col("2").textContent).toContain("Fixes the root cause");
     expect(document.body.textContent).toContain("a model broke ties");
   });
@@ -245,7 +252,10 @@ describe("WorkersBoard compare view", () => {
     await render();
     await act(async () => button(document, "Rank").click());
     expect(document.body.textContent).toContain("Suggested");
-    expect(col("1").querySelector(".workers-compare-rank")?.textContent).toBe("#1");
+    expect(col("1").querySelector(".workers-compare-rank")?.textContent).toBe("Recommended");
+    // Only the recommended card's Pick is primary.
+    expect(button(col("1"), "Pick this one").className).toContain("primary");
+    expect(button(col("2"), "Pick this one").className).not.toContain("primary");
   });
 
   it("shows the diff for one attempt", async () => {
@@ -255,5 +265,45 @@ describe("WorkersBoard compare view", () => {
     await render();
     await act(async () => button(col("1"), "Diff").click());
     expect(col("1").querySelector("pre .is-add")?.textContent).toContain("+added");
+  });
+
+  it("re-runs tests on its own for a finished sample race and shows the result", async () => {
+    vi.mocked(api.workerBoard).mockResolvedValue([
+      row("w1", { worktreePath: "/wt/1" }),
+      row("w2", { worktreePath: "/wt/2" }),
+    ]);
+    vi.mocked(api.rankWorkers).mockResolvedValue({ source: "heuristic", entries: [] });
+    vi.mocked(api.verifyWorkers).mockResolvedValue([
+      { id: "w1", checks: [{ step: "test", status: "passed", command: "npm test" }] },
+      { id: "w2", checks: [{ step: "test", status: "failed", command: "npm test" }] },
+    ]);
+    await render({ ...parent, title: SAMPLE_RACE_TITLE });
+    expect(api.verifyWorkers).toHaveBeenCalledWith("p");
+    expect(col("1").textContent).toContain("Tests pass (re-run)");
+    expect(col("2").textContent).toContain("Tests fail (re-run)");
+  });
+
+  it("leads with Verify, without running it, when untested changes are waiting", async () => {
+    vi.mocked(api.workerBoard).mockResolvedValue([
+      row("w1", { worktreePath: "/wt/1" }),
+      row("w2", { worktreePath: "/wt/2" }),
+    ]);
+    vi.mocked(api.rankWorkers).mockResolvedValue({ source: "heuristic", entries: [] });
+    await render();
+    expect(api.verifyWorkers).not.toHaveBeenCalled();
+    expect(button(document, "Verify all attempts").className).toContain("primary");
+  });
+
+  it("offers other models when no attempt of a sample race fixed it", async () => {
+    vi.mocked(api.workerBoard).mockResolvedValue([
+      row("w1", { stat: { files: 0, insertions: 0, deletions: 0 } }),
+      row("w2", { tests: "fail" }),
+    ]);
+    vi.mocked(api.rankWorkers).mockResolvedValue({ source: "heuristic", entries: [] });
+    await render({ ...parent, title: SAMPLE_RACE_TITLE });
+    const note = document.querySelector('[data-testid="workers-no-fix"]') as HTMLElement;
+    expect(note.textContent).toContain("No attempt fixed it");
+    expect(button(note, "Race again")).toBeTruthy();
+    expect(button(note, "Discard all attempts")).toBeTruthy();
   });
 });

@@ -18,6 +18,7 @@ import { ModelPicker } from "./ModelPicker";
 import { SettingsToggleRow } from "./SettingsBits";
 import { SlackReviewerTuning } from "./SlackReviewerTuning";
 import { SlackReviewerRuleSuggestions } from "./SlackReviewerRuleSuggestions";
+import { SlackReviewerSuggestions } from "./SlackReviewerSuggestions";
 
 type Patch = Partial<SlackReviewer> | ((row: SlackReviewer) => SlackReviewer);
 
@@ -360,6 +361,33 @@ export function SlackReviewerAccuracy(props: {
                 : undefined
             }
           />
+          {stats.precisionAll !== undefined ? (
+            <Tile
+              label="Precision"
+              value={
+                stats.precisionFloor !== undefined &&
+                Math.round(stats.precisionFloor * 100) !== Math.round(stats.precisionAll * 100)
+                  ? `${percent(stats.precisionFloor)}–${percent(stats.precisionAll)}`
+                  : percent(stats.precisionAll)
+              }
+              detail={
+                stats.unacknowledgedTotal
+                  ? `${plural(stats.unacknowledgedTotal, "finding", "findings")} merged with no feedback: somewhere in this range`
+                  : "False-positive dismissals only"
+              }
+            />
+          ) : null}
+          {stats.spotChecks ? (
+            <Tile
+              label="Spot checks"
+              value={
+                stats.spotChecks.precision !== undefined
+                  ? percent(stats.spotChecks.precision)
+                  : "no ratings yet"
+              }
+              detail={`${stats.spotChecks.up + stats.spotChecks.down} of ${stats.spotChecks.asked} rated (👍 ${stats.spotChecks.up} · 👎 ${stats.spotChecks.down}): random findings from the digest`}
+            />
+          ) : null}
           <Tile
             label="Resolve rate"
             value={percent(stats.resolveRate)}
@@ -432,13 +460,24 @@ export function SlackReviewerAccuracy(props: {
           <summary>How these are counted</summary>
           <p className="hint">
             Precision is 1 − false-positive dismissals ÷ findings posted, so a wrong finding nobody
-            dismissed still counts as right: treat it as an upper bound.
+            dismissed still counts as right: treat it as an upper bound. The lower end of the
+            Precision tile also counts findings still open with no dismissal, fix or vote when their
+            PR merged. Spot checks are findings the digest picked at random for people to rate, so
+            they are the least biased estimate once enough are rated.
             {Object.keys(byCategory).length || Object.keys(byConfidence).length
               ? " Fixed is earlier findings a follow-up found resolved, as a share of those posted. Counts by category and confidence start with this version."
               : ""}{" "}
             Precision bars are green from 90%, amber from 60% and red below.
           </p>
         </details>
+        {props.reviewer && props.onPatch ? (
+          <SlackReviewerSuggestions
+            reviewer={props.reviewer}
+            stats={stats}
+            testId={testId}
+            onPatch={props.onPatch}
+          />
+        ) : null}
         {props.reviewer && props.onPatch && props.onPersist
           ? tuning(
               stats.byCategory && stats.byConfidence

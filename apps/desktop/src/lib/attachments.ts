@@ -142,7 +142,9 @@ export function composerFilesFromClipboard(
 /** Read picked files into the base64 attachment payload the API expects. */
 export async function filesToAttachments(
   files: File[],
+  progress?: (n: number, total: number) => void,
 ): Promise<Array<{ name: string; mime?: string; contentBase64: string }>> {
+  let complete = 0;
   return Promise.all(
     files.slice(0, 4).map(
       (file) =>
@@ -153,6 +155,7 @@ export async function filesToAttachments(
             const result = typeof reader.result === "string" ? reader.result : "";
             const comma = result.indexOf(",");
             const contentBase64 = comma >= 0 ? result.slice(comma + 1) : result;
+            progress?.(++complete, files.length);
             resolve({ name: file.name, mime: file.type || undefined, contentBase64 });
           };
           reader.readAsDataURL(file);

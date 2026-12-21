@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { vi, afterEach, describe, expect, it } from "vitest";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import {
@@ -2810,12 +2810,17 @@ describe("docker agents", () => {
         if (idle && html?.includes("Arcade loop")) break;
         await new Promise((r) => setTimeout(r, 20));
       }
-      expect(calls).toBe(5);
+      // Two looks, two juice passes, then two game reviews (programmer art, no difficulty ramp).
+      expect(calls).toBe(7);
       expect(html).toContain("Arcade loop");
       const fresh = await sessions.get(created.id);
       expect(fresh?.status).toBe("idle");
       expect(fresh?.messages.filter((m) => m.content === GAME_PLAYWRIGHT_NUDGE)).toHaveLength(2);
       expect(fresh?.messages.filter((m) => m.content === GAME_JUICE_NUDGE)).toHaveLength(2);
+      const reviews = fresh?.messages.filter((m) => m.nudge === "game_review") ?? [];
+      expect(reviews).toHaveLength(2);
+      expect(reviews[0]?.content).toMatch(/programmer art/);
+      expect(reviews[0]?.content).toMatch(/Arcade: no sign of a difficulty ramp/);
       expect(fresh?.messages.some((m) => m.content === DESIGN_LOOK_NUDGE)).toBe(false);
       expect(fresh?.messages.some((m) => m.content.includes("third thinking round"))).toBe(true);
       expect(fresh?.needsHuman).toMatch(/still dry/);
@@ -6820,7 +6825,7 @@ describe("golden images, media, and abort", () => {
         return new Response("Not Found", { status: 404 });
       }) as typeof fetch,
     });
-    const res = await app.request("/api/updates?current=0.37.0");
+    const res = await app.request("/api/updates?current=0.39.0");
     expect(res.status).toBe(200);
     const body = (await res.json()) as { status: string; message?: string };
     expect(body.status).toBe("unavailable");
@@ -7264,6 +7269,143 @@ describe("golden images, media, and abort", () => {
       ctx.hypervisor.shutdown();
     },
   );
+
+  it("deduplicates concurrent chat deliveries and accepts distinct keys", async () => {
+    const ctx = await setup();
+    cleanup.push(ctx.dir);
+    const source = await createIdleSession(ctx);
+    const send = vi.spyOn(ctx.sessions, "sendChat").mockResolvedValue(undefined);
+    const post = (key: string) =>
+      ctx.app.request(`/api/sessions/${source.id}/chat`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Idempotency-Key": key },
+        body: JSON.stringify({ content: "hello" }),
+      });
+    const replies = await Promise.all([post("first-delivery"), post("first-delivery")]);
+    expect(replies.map((r) => r.status)).toEqual([200, 200]);
+    await post("first-delivery");
+    expect(send).toHaveBeenCalledTimes(1);
+    await post("second-delivery");
+    expect(send).toHaveBeenCalledTimes(2);
+    ctx.hypervisor.shutdown();
+  });
+
+  it("preserves temporary memory settings on forks and validates shared task boards", async () => {
+    const ctx = await setup();
+    cleanup.push(ctx.dir);
+    const source = await createIdleSession(ctx);
+    const teamPlan = JSON.stringify({ parallel: 2, budget: 1, tasks: [] });
+    await ctx.sessions.patchMeta(source.id, { chatLibrary: { temporary: true, teamPlan } });
+    const updated = await ctx.sessions.patchMeta(source.id, { chatLibrary: { folder: "Demo" } });
+    expect(updated.chatLibrary).toEqual({ temporary: true, teamPlan, folder: "Demo" });
+    await expect(
+      ctx.sessions.patchMeta(source.id, { chatLibrary: { teamPlan: "{}" } }),
+    ).rejects.toThrow("Invalid team board");
+    const branch = await ctx.sessions.fork(source.id);
+    expect((await ctx.sessions.get(branch.id))?.chatLibrary).toEqual({ temporary: true });
+    ctx.hypervisor.shutdown();
+  });
+
+  it("branches visible dialogue at a message without copying later state", async () => {
+    const ctx = await setup();
+    cleanup.push(ctx.dir);
+    const source = await createIdleSession(ctx);
+    await ctx.store.mutateSession(source.id, (current) => {
+      const base = { createdAt: source.createdAt };
+      current.messages = [
+        { ...base, id: "u", role: "user", content: "question" },
+        { ...base, id: "hidden", hidden: true, role: "assistant", content: "private" },
+        { ...base, id: "a", role: "assistant", content: "answer", thinking: "private" },
+        { ...base, id: "later", role: "user", content: "later" },
+      ];
+    });
+    const branch = await ctx.app.request(`/api/sessions/${source.id}/fork?through=a`, {
+      method: "POST",
+    });
+    expect(branch.status).toBe(201);
+    const created = (await branch.json()) as AgentSession;
+    expect(created.branchedFrom).toEqual({ sessionId: source.id, messageId: "a" });
+    const redo = await ctx.app.request(`/api/sessions/${source.id}/fork?through=u&before=1`, {
+      method: "POST",
+    });
+    expect(redo.status).toBe(201);
+    const blank = (await redo.json()) as AgentSession;
+    expect(blank.messages).toEqual([]);
+    expect(blank.branchedFrom).toEqual({ sessionId: source.id, messageId: "u" });
+    const updated = await ctx.sessions.patchMeta(created.id, {
+      chatLibrary: {
+        folder: " Work ",
+        tags: ["test", "test", " "],
+        bookmarks: [
+          { id: "missing", label: "bad" },
+          { id: created.messages[0]!.id, label: " Goal " },
+        ],
+      },
+    });
+    expect(updated.chatLibrary).toEqual({
+      folder: "Work",
+      tags: ["test"],
+      bookmarks: [{ id: created.messages[0]!.id, label: "Goal" }],
+    });
+    expect(created.messages.map((m) => m.content)).toEqual(["question", "answer"]);
+    expect(created.messages[1]?.thinking).toBeUndefined();
+    expect(created.messages[1]?.id).not.toBe("a");
+    expect((await ctx.sessions.get(source.id))?.messages).toHaveLength(4);
+    await expect(ctx.sessions.fork(source.id, "hidden")).rejects.toThrow(
+      "Branch message not found",
+    );
+    ctx.hypervisor.shutdown();
+  });
+
+  it("controls model round pauses independently from the prompt queue", async () => {
+    const ctx = await setup();
+    cleanup.push(ctx.dir);
+    const source = await createIdleSession(ctx);
+    await expect(ctx.sessions.patchMeta(source.id, { pauseAfterRound: true })).rejects.toThrow(
+      "finished",
+    );
+    await ctx.store.mutateSession(source.id, (current) => {
+      current.status = "running";
+      current.queuePaused = true;
+    });
+    const paused = await ctx.sessions.patchMeta(source.id, { pauseAfterRound: true });
+    expect(paused.pauseAfterRound).toBe(true);
+    const resumed = await ctx.sessions.patchMeta(source.id, { pauseAfterRound: false });
+    expect(resumed.pauseAfterRound).toBeUndefined();
+    expect(resumed.queuePaused).toBe(true);
+    ctx.hypervisor.shutdown();
+  });
+
+  it("edits and reorders the live queue without replacing unrelated prompts", async () => {
+    const ctx = await setup();
+    cleanup.push(ctx.dir);
+    const source = await createIdleSession(ctx);
+    await ctx.store.mutateSession(source.id, (current) => {
+      current.queuePaused = true;
+      current.queue = [
+        { id: "first", text: "one" },
+        { id: "second", text: "two", plan: true },
+      ];
+    });
+    const edit = await ctx.app.request(`/api/sessions/${source.id}/queue/second/change`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action: "edit", text: "new" }),
+    });
+    expect(edit.status).toBe(200);
+    await ctx.sessions.changeQueuedPrompt(source.id, "second", "edit", "new", true);
+    const moved = await ctx.sessions.changeQueuedPrompt(source.id, "second", "up");
+    expect(moved.queue).toMatchObject([
+      { id: "second", text: "new", plan: true, paused: true },
+      { id: "first", text: "one" },
+    ]);
+    await ctx.sessions.changeQueuedPrompt(source.id, "second", "remove");
+    await expect(
+      ctx.sessions.changeQueuedPrompt(source.id, "second", "edit", "stale"),
+    ).rejects.toThrow("Queued prompt not found");
+    expect((await ctx.sessions.get(source.id))?.queue).toHaveLength(1);
+    ctx.hypervisor.shutdown();
+  });
 
   it("forks a session from the current guest disk", async () => {
     const ctx = await setup();

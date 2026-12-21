@@ -3,7 +3,7 @@ import { useDeferredCollapse } from "@/lib/useDeferredCollapse";
 import { ChatPane } from "@/components/chat/ChatPane";
 import { IconChat, IconPanelRight } from "@/components/layout/Icons";
 
-export function IdeChat() {
+export function IdeChat({ chatSlot }: { chatSlot?: HTMLDivElement | null }) {
   const { dispatch, state } = useStore();
   const showRail = useDeferredCollapse(state.vmCollapsed);
   if (showRail) {
@@ -34,7 +34,7 @@ export function IdeChat() {
           <IconPanelRight />
         </button>
       </div>
-      <ChatPane />
+      <ChatPane chatSlot={chatSlot} />
     </div>
   );
 }

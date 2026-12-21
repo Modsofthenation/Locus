@@ -20,6 +20,7 @@ import type { SlackReviewComment } from "./slackReviewResult.js";
 import type { SlackDependencySummary } from "./slackReviewDeps.js";
 import type { SlackDocsDriftRecord } from "./slackReviewDocsDrift.js";
 import type { SlackCoverageSummary } from "./slackReviewCoverage.js";
+import type { SlackReviewSignals } from "./slackReviewerRecommend.js";
 import {
   SLACK_REVIEWER_MAX_LINKS_PER_MESSAGE,
   type SlackReviewer,
@@ -108,6 +109,8 @@ export interface SlackReviewRun {
   ciFailures?: SlackReviewCiFailuresRecord;
   /** Changed names searched for in the docs and stale mentions reported (`docsDrift`). */
   docsDrift?: SlackDocsDriftRecord;
+  /** Cheap signals this review saw (CI red, diff over budget, …), for feature tips. */
+  signals?: SlackReviewSignals;
 }
 
 /** What the `verifyFindings` check did on one review. */

@@ -40,20 +40,55 @@ export async function* streamCliLines<TEvent>(opts: {
    */
   afterReap?: (done: CliExit, info: { sawTerminal: boolean }) => TEvent[];
   doneEvent: TEvent;
+  /**
+   * Longest silence on stdout before the CLI is treated as wedged and stopped. Read again
+   * after every line, so an adapter can allow more while one of its tools is running.
+   * Without it a CLI that stops writing but never exits holds the Turn open forever.
+   */
+  idleTimeoutMs?: () => number | undefined;
+  /** The event reported after an idle stop, given the silence and the CLI's exit. */
+  idleEvent?: (idleMs: number, done: CliExit) => TEvent;
 }): AsyncGenerator<TEvent> {
   let sawTerminal = false;
+  let idledFor: number | undefined;
+  const iterator = opts.handle.lines[Symbol.asyncIterator]();
   try {
-    for await (const line of opts.handle.lines) {
+    for (;;) {
+      const idleMs = opts.idleTimeoutMs?.();
+      const next = iterator.next();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const step =
+        idleMs && idleMs > 0
+          ? await Promise.race([
+              next,
+              new Promise<"idle">((resolve) => {
+                timer = setTimeout(() => resolve("idle"), idleMs);
+                timer.unref?.();
+              }),
+            ])
+          : await next;
+      if (timer) clearTimeout(timer);
+      if (step === "idle") {
+        idledFor = idleMs;
+        // Killing the CLI closes stdout, which settles the pending read.
+        opts.handle.kill?.();
+        void next.catch(() => undefined);
+        break;
+      }
+      if (step.done) break;
       if (opts.signal?.aborted) break;
-      const { events, stop } = opts.onLine(line);
+      const { events, stop } = opts.onLine(step.value);
       for (const event of events) yield event;
       if (stop) {
         sawTerminal = true;
         break;
       }
     }
+    if (idledFor === undefined) await iterator.return?.();
     const done = await opts.reap();
-    if (!opts.signal?.aborted) {
+    if (idledFor !== undefined && !opts.signal?.aborted) {
+      if (opts.idleEvent) yield opts.idleEvent(idledFor, done);
+    } else if (!opts.signal?.aborted) {
       if (opts.afterReap) {
         for (const event of opts.afterReap(done, { sawTerminal })) yield event;
       } else if (!sawTerminal) {

@@ -221,7 +221,7 @@ describe("EmptyState recipes", () => {
   it("keeps the Home task draft when leaving focused cloud setup", async () => {
     vi.mocked(api.e2bReleaseTemplate).mockResolvedValue({
       release: {
-        version: "0.37.0",
+        version: "0.39.0",
         template: "locus/locus-worker-v0-32-0",
         templateId: "demo",
         rate: { hourlyUsd: 0.6, verifiedOn: new Date().toISOString().slice(0, 10) },
@@ -489,19 +489,22 @@ describe("EmptyState recipes", () => {
     );
   });
 
-  it("shows a guided first-task card after setup until skip or fill", async () => {
+  it("shows a guided first-task card with two choices and a dismiss", async () => {
     render(undefined, { config: { ...config, setupFirstTask: "pending" } });
-    expect(host.querySelector("[data-testid='first-task-card']")).toBeTruthy();
-    const fill = [...host.querySelectorAll("button")].find((btn) =>
-      btn.textContent?.includes("Fill the composer"),
-    );
+    const card = host.querySelector("[data-testid='first-task-card']") as HTMLElement;
+    expect(card).toBeTruthy();
+    // The race, one agent instead, and a small dismiss: no composer jargon, no third button.
+    expect(card.textContent).not.toContain("Fill the composer");
+    expect(card.textContent).not.toContain("Skip for now");
+    const actions = card.querySelector(".first-task-card-actions") as HTMLElement;
+    expect(actions.querySelectorAll("button").length).toBeLessThanOrEqual(2);
+    const dismiss = card.querySelector("button[aria-label='Skip for now']") as HTMLButtonElement;
     await act(async () => {
-      fill!.click();
+      dismiss.click();
       await Promise.resolve();
     });
-    expect((host.querySelector("textarea") as HTMLTextAreaElement).value).toMatch(/hello\.txt/);
     expect(api.saveConfig).toHaveBeenCalledWith(
-      expect.objectContaining({ setupFirstTask: "done" }),
+      expect.objectContaining({ setupFirstTask: "dismissed" }),
     );
   });
 

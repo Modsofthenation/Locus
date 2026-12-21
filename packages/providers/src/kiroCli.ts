@@ -1,4 +1,10 @@
-import { KIRO_CLI_BASE_URL, KIRO_CLI_MODELS, isKiroCliBase, type AiProvider } from "@locus/shared";
+import {
+  KIRO_CLI_BASE_URL,
+  KIRO_CLI_MODELS,
+  isKiroCliBase,
+  type AiProvider,
+  type KiroToolShape,
+} from "@locus/shared";
 import { cursorCliSpawnFailureMessage } from "@locus/shared/windowsCliSpawn";
 import { ProviderError, readTokenUsage, type TokenUsageEvent } from "./types.js";
 import type { CursorCliEvent, CursorCliSpawner } from "./cursorCli.js";
@@ -68,7 +74,12 @@ export type KiroCliHealth = {
   message?: string;
 };
 
-type ParsedKiroCliEvent = KiroCliEvent & { partial?: boolean };
+type ParsedKiroCliEvent = KiroCliEvent & {
+  partial?: boolean;
+  owner?: string;
+  pendingOutput?: string;
+  explicitId?: boolean;
+};
 
 export interface KiroCliArgv {
   command: string;
@@ -103,6 +114,7 @@ export function buildKiroCliArgv(input: {
   provider: Pick<AiProvider, "baseUrl" | "apiKey" | "extraHeaders">;
   prompt: string;
   workspace: string;
+  mode?: "agent" | "plan";
   model?: string;
   resume?: string;
   /** Session-scoped Locus Git bridge; credentials remain in the control plane. */
@@ -120,7 +132,7 @@ export function buildKiroCliArgv(input: {
     "chat",
     "--v3",
     "--no-interactive",
-    "--trust-all-tools",
+    ...(input.mode === "plan" ? [] : ["--trust-all-tools"]),
     "--output-format",
     "stream-json",
   ];
@@ -210,11 +222,11 @@ function parseKiroCliEventsRaw(line: string): ParsedKiroCliEvent[] {
   }
   if (type === "prompt") return sessionEvent;
   if (type === "tooluse") {
-    const tool = parseStandaloneToolUse(asRecord(row.data) ?? row);
+    const tool = parseStandaloneToolUse(standaloneData(row));
     return tool ? [...sessionEvent, tool] : sessionEvent;
   }
   if (type === "toolresult") {
-    const tool = parseStandaloneToolResult(asRecord(row.data) ?? row);
+    const tool = parseStandaloneToolResult(standaloneData(row));
     return tool ? [...sessionEvent, tool] : sessionEvent;
   }
   if (type === "result" || type === "turncomplete" || type === "turncompleted") {
@@ -284,7 +296,11 @@ function parseStreamJsonEnvelope(row: Record<string, unknown>): ParsedKiroCliEve
   if (type === "runstarted") return sessionEvent;
   if (type === "sessionupdate") {
     const update = asRecord(data.update) ?? data;
-    return parseSessionUpdate(update, sessionId);
+    const parentToolCallId = parentCall(update) ?? parentCall(data) ?? parentCall(row);
+    return parseSessionUpdate(
+      parentToolCallId ? { ...update, parentToolCallId } : update,
+      sessionId,
+    );
   }
   if (type === "metadata") {
     const usage = readUsage(data) ?? readUsage(row);
@@ -351,7 +367,8 @@ function parseAcpRow(row: Record<string, unknown>): ParsedKiroCliEvent[] {
   if (method !== "session/update" && method !== "session/notification") return sessionEvent;
   const update = asRecord(params?.update) ?? params;
   if (!update) return sessionEvent;
-  return parseSessionUpdate(update, sessionId);
+  const parentToolCallId = parentCall(update) ?? (params && parentCall(params)) ?? parentCall(row);
+  return parseSessionUpdate(parentToolCallId ? { ...update, parentToolCallId } : update, sessionId);
 }
 
 function parseSessionUpdate(
@@ -372,6 +389,8 @@ function parseSessionUpdate(
   ) {
     if (kind === "usermessagechunk") return sessionEvent;
     const text = textFromUpdate(update);
+    const owner = parentCall(update);
+    if (text && owner) return [...sessionEvent, { type: "text", text, partial: true, owner }];
     return text ? [...sessionEvent, { type: "text", text, partial: true }] : sessionEvent;
   }
   if (kind === "agentthoughtchunk" || kind === "thoughtchunk" || kind === "reasoning") {
@@ -388,11 +407,93 @@ function parseSessionUpdate(
   return sessionEvent;
 }
 
+function parentCall(row: Record<string, unknown>): string | undefined {
+  const meta = asRecord(row._meta);
+  for (const source of [row, meta, asRecord(meta?.kiro), asRecord(row.metadata)]) {
+    if (!source) continue;
+    for (const key of [
+      "parentToolCallId",
+      "parent_tool_call_id",
+      "parentToolUseId",
+      "parent_tool_use_id",
+    ]) {
+      const value = source[key];
+      if (typeof value === "string" && value.trim()) return value.trim();
+    }
+  }
+  return undefined;
+}
+
+// Extract only displayable text from raw output. Opaque objects can include
+// transport metadata that should never become transcript or trace content.
+function rawToolText(value: unknown, depth = 0): string | undefined {
+  if (depth > 8) return undefined;
+  if (typeof value === "string") return value.trim() ? value : undefined;
+  if (Array.isArray(value))
+    return (
+      value
+        .map((part) => rawToolText(part, depth + 1))
+        .filter(Boolean)
+        .join("\n") || undefined
+    );
+  const rec = asRecord(value);
+  if (!rec || ["thinking", "reasoning", "thought"].includes(partKind(rec))) return undefined;
+  for (const key of [
+    "text",
+    "summary",
+    "content",
+    "result",
+    "output",
+    "message",
+    "response",
+    "stdout",
+    "stderr",
+    "error",
+  ]) {
+    const text = rawToolText(rec[key], depth + 1);
+    if (text) return text;
+  }
+  return undefined;
+}
+
+// Never copy opaque provider metadata into the trace. Empty ACP content
+// (including []) can accompany a useful rawOutput.
+function toolOutput(row: Record<string, unknown>) {
+  const fields = ["content", "result", "output", "rawOutput", "raw_output"].filter(
+    (key) => key in row,
+  );
+  const shape: KiroToolShape = { fields, hasMetadata: !!(row._meta || row.metadata) };
+  for (const key of fields) {
+    const value = row[key];
+    if (value == null || (Array.isArray(value) && !value.length)) continue;
+    const rec = asRecord(value);
+    if (rec && !Object.keys(rec).length) continue;
+    const raw = key === "rawOutput" || key === "raw_output";
+    if (
+      key === "content" &&
+      Array.isArray(value) &&
+      value.every((part) => !stringifyResultPart(part).trim()) &&
+      fields.length > 1
+    )
+      continue;
+    const text = raw ? rawToolText(value) : stringifyResult(value);
+    const failed =
+      raw && (rec?.isError === true || rec?.is_error === true || rec?.success === false);
+    const output = failed ? JSON.stringify({ isError: true, output: text ?? "Tool failed" }) : text;
+    if (!output?.trim()) continue;
+    shape.selected = key;
+    return { output, shape };
+  }
+  return { output: undefined, shape };
+}
+
 function parseV3ToolCall(
   update: Record<string, unknown>,
   isUpdate: boolean,
 ): ParsedKiroCliEvent | undefined {
   const statusRaw = typeof update.status === "string" ? update.status.toLowerCase() : "";
+  const { output, shape } = toolOutput(update);
+  const parentToolCallId = parentCall(update);
   const failed =
     statusRaw === "failed" ||
     statusRaw === "error" ||
@@ -404,9 +505,9 @@ function parseV3ToolCall(
     statusRaw === "success" ||
     statusRaw === "done" ||
     (isUpdate &&
-      Boolean(update.content ?? update.result ?? update.output) &&
+      Boolean(output) &&
       statusRaw !== "pending" &&
-      statusRaw !== "inprogress" &&
+      normalizeKind(statusRaw) !== "inprogress" &&
       statusRaw !== "running");
   const name = kiroToolName(update);
   const mappedName = CLI_TOOL_NAMES[name] ?? name;
@@ -418,11 +519,16 @@ function parseV3ToolCall(
     (typeof update.id === "string" && update.id.trim()) ||
     mappedName;
   const args = mapKiroToolArgs(name, asObject(update.rawInput ?? update.input ?? update.arguments));
-  const output = stringifyResult(update.content ?? update.result ?? update.output);
+  const delegation = mappedName === "general-task-execution" || mappedName === "context-gatherer";
   return {
     type: "tool_call",
     id,
     name: mappedName,
+    explicitId: Boolean(update.toolCallId || update.tool_call_id),
+    ...(!completed && output && !delegation ? { pendingOutput: output } : {}),
+    ...(parentToolCallId ? { parentToolCallId } : {}),
+    ...(completed || parentToolCallId || delegation ? { kiroTool: shape } : {}),
+    ...(!completed && delegation && output ? { subagentProgress: output } : {}),
     status: completed ? "completed" : "running",
     arguments: args,
     ...(completed
@@ -436,6 +542,11 @@ function parseV3ToolCall(
 function kiroToolName(update: Record<string, unknown>): string {
   const meta = asRecord(asRecord(update._meta)?.kiro) ?? asRecord(update._meta);
   const raw = asRecord(update.rawInput) ?? asRecord(update.input) ?? asRecord(update.arguments);
+  if (
+    typeof raw?.prompt === "string" &&
+    (raw.name === "general-task-execution" || raw.name === "context-gatherer")
+  )
+    return raw.name;
   const fromMeta = typeof meta?.toolName === "string" ? meta.toolName.trim() : "";
   const fromUpdate =
     (typeof update.name === "string" && update.name.trim()) ||
@@ -511,7 +622,7 @@ function parseAssistantRow(row: Record<string, unknown>): ParsedKiroCliEvent[] {
     if (!rec) continue;
     const kind = partKind(rec);
     if (kind !== "tooluse") continue;
-    const mapped = parseStandaloneToolUse(asRecord(rec.data) ?? rec);
+    const mapped = parseStandaloneToolUse(standaloneData(rec, row));
     if (mapped) events.push(mapped);
   }
   return events;
@@ -530,7 +641,7 @@ function parseUserRow(row: Record<string, unknown>): ParsedKiroCliEvent[] {
     if (!rec) continue;
     const kind = partKind(rec);
     if (kind && kind !== "toolresult") continue;
-    const mapped = parseStandaloneToolResult(asRecord(rec.data) ?? rec);
+    const mapped = parseStandaloneToolResult(standaloneData(rec, row));
     if (mapped) events.push(mapped);
   }
   return events;
@@ -564,6 +675,13 @@ function thinkingFromPart(part: unknown): string {
   return typeof rec.data === "string" ? rec.data : "";
 }
 
+function standaloneData(row: Record<string, unknown>, envelope?: Record<string, unknown>) {
+  const data = asRecord(row.data) ?? row;
+  const parentToolCallId =
+    parentCall(data) ?? parentCall(row) ?? (envelope && parentCall(envelope));
+  return parentToolCallId ? { ...data, parentToolCallId } : data;
+}
+
 function parseStandaloneToolUse(rec: Record<string, unknown>): ParsedKiroCliEvent | undefined {
   const id =
     (typeof rec.id === "string" && rec.id) ||
@@ -574,6 +692,7 @@ function parseStandaloneToolUse(rec: Record<string, unknown>): ParsedKiroCliEven
   return {
     type: "tool_call",
     id: id || name,
+    parentToolCallId: parentCall(rec),
     name: CLI_TOOL_NAMES[name] ?? name,
     status: "running",
     arguments: mapKiroToolArgs(name, asObject(rec.input ?? rec.arguments ?? rec.params)),
@@ -587,13 +706,16 @@ function parseStandaloneToolResult(rec: Record<string, unknown>): ParsedKiroCliE
     (typeof rec.id === "string" && rec.id) ||
     "";
   if (!id) return undefined;
+  const { output, shape } = toolOutput(rec);
   return {
     type: "tool_call",
+    parentToolCallId: parentCall(rec),
+    kiroTool: shape,
     id,
     name: "tool",
     status: "completed",
     arguments: {},
-    result: stringifyResult(rec.content ?? rec.result ?? rec.output),
+    result: output,
   };
 }
 
@@ -626,6 +748,9 @@ function parseStreamEvent(row: Record<string, unknown>): ParsedKiroCliEvent[] {
 function publicKiroCliEvent(event: ParsedKiroCliEvent): KiroCliEvent {
   const rest = { ...event };
   delete rest.partial;
+  delete rest.owner;
+  delete rest.pendingOutput;
+  delete rest.explicitId;
   return rest;
 }
 
@@ -667,15 +792,40 @@ export async function* streamKiroCli(input: {
   let streamedTools = false;
   let sawTerminal = false;
   const toolNames = new Map<string, string>();
+  const parents = new Map<string, string>();
   const toolIdsByFingerprint = new Map<string, string>();
   const publish = (event: ParsedKiroCliEvent): KiroCliEvent | undefined => {
+    if (event.type === "text" && event.owner) {
+      const name = toolNames.get(event.owner);
+      if (name === "general-task-execution" || name === "context-gatherer") {
+        return {
+          type: "tool_call",
+          id: event.owner,
+          name,
+          status: "running",
+          arguments: {},
+          subagentProgress: event.text,
+        };
+      }
+    }
     if (event.type === "tool_call") {
       streamedTools = true;
-      const fingerprint = kiroToolFingerprint(event.arguments);
+      const owner = event.parentToolCallId ?? parents.get(event.id);
+      const rawFingerprint = kiroToolFingerprint(event.arguments);
+      const fingerprint = rawFingerprint && JSON.stringify([owner, rawFingerprint]);
       const known = fingerprint ? toolIdsByFingerprint.get(fingerprint) : undefined;
-      if (known && event.id !== known) {
+      if (!event.explicitId && known && event.id !== known) {
         event.id = known;
         event.name = toolNames.get(known) ?? event.name;
+      }
+      if (owner) {
+        parents.set(event.id, owner);
+        event.parentToolCallId = owner;
+      }
+      const previousName = toolNames.get(event.id);
+      if (previousName === "general-task-execution" || previousName === "context-gatherer") {
+        event.name = previousName;
+        if (event.pendingOutput) event.subagentProgress = event.pendingOutput;
       }
       if (event.id && event.name && event.name !== "tool") {
         toolNames.set(event.id, event.name);

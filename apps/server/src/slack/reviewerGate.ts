@@ -26,8 +26,8 @@ interface GateNote {
   note(text: string): void;
 }
 
-/** Outcomes of a review that ran to the end: the gate follows its findings. */
-const FINISHED: ReadonlySet<SlackReviewRun["outcome"]> = new Set([
+/** Outcomes of a review that ran to the end: the gate (and code scanning) follow its findings. */
+export const FINISHED: ReadonlySet<SlackReviewRun["outcome"]> = new Set([
   "approved",
   "commented",
   "changesRequested",
@@ -35,7 +35,7 @@ const FINISHED: ReadonlySet<SlackReviewRun["outcome"]> = new Set([
 ]);
 
 /** Open findings of the newest finished review: none when it came back clean. */
-function latestFindings(entry: ReviewedEntry | undefined) {
+export function latestFindings(entry: ReviewedEntry | undefined) {
   if (!entry?.findings?.length) return [];
   const at = entry.findingsSha ?? entry.sha;
   return entry.reviewedSha && entry.reviewedSha !== at ? [] : entry.findings;

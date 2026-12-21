@@ -215,6 +215,72 @@ describe("digest", () => {
     expect(again.posted).toBe(false);
   });
 
+  it("asks about a few unrated findings, marks them, and counts them as asked", async () => {
+    const f = fake();
+    const state = stateWith([
+      { n: 1, ago: DAY, findings: ["major", "minor"] },
+      { n: 2, ago: DAY, findings: ["major"] },
+      { n: 3, ago: DAY, findings: ["minor"] },
+    ]);
+    for (const n of [1, 2, 3]) f.pulls[url(n)] = { title: `PR ${n}` };
+    const rs = reviewerStateFor(state, reviewer());
+    // #3's only finding was rated already: not a candidate.
+    rs.reviewed[key(3)]!.feedback = { sha: "aaa", votes: { "1:U9": "up" } };
+    const result = await postSlackDigest(f.ctx, reviewer(), state, config, false);
+    expect(result.text).toContain("*Spot check.*");
+    expect(result.text).toContain("https://slack.com/archives/C1/p1010");
+    expect(result.text).toContain("https://slack.com/archives/C1/p1020");
+    expect(result.text).not.toContain("archives/C1/p1030");
+    expect(rs.reviewed[key(1)]!.spotCheck).toMatchObject({ sha: "aaa" });
+    expect(rs.reviewed[key(2)]!.spotCheck).toEqual({
+      sha: "aaa",
+      ids: [1],
+      at: new Date(START).toISOString(),
+    });
+    expect(rs.stats?.at(-1)?.spotChecks).toEqual({ asked: 2 });
+
+    // The next digest doesn't ask about the same reviews again.
+    const again = await postSlackDigest(f.ctx, reviewer(), state, config, false);
+    expect(again.text).not.toContain("Spot check");
+  });
+
+  it("adds a feature tip once a week when the signals call for one", async () => {
+    const f = fake();
+    const state = stateWith([{ n: 1, ago: DAY }]);
+    f.pulls[url(1)] = { title: "One" };
+    const rs = reviewerStateFor(state, reviewer());
+    rs.stats = [
+      {
+        day: new Date(START).toISOString().slice(0, 10),
+        reviews: 12,
+        signals: { ciFailing: 5 },
+      },
+    ];
+    const first = await postSlackDigest(f.ctx, reviewer(), state, config, false);
+    expect(first.text).toContain("*Tip: turn on Explain why CI failed.*");
+    f.now += DAY;
+    const next = await postSlackDigest(f.ctx, reviewer(), state, config, false);
+    expect(next.text).not.toContain("Tip:");
+    f.now += 7 * DAY;
+    rs.stats[0]!.day = new Date(f.now).toISOString().slice(0, 10);
+    const later = await postSlackDigest(f.ctx, reviewer(), state, config, false);
+    expect(later.text).toContain("Tip:");
+    const hidden = reviewer({ hiddenTips: ["ciFailing"] });
+    f.now += 7 * DAY;
+    rs.stats[0]!.day = new Date(f.now).toISOString().slice(0, 10);
+    const none = await postSlackDigest(f.ctx, hidden, state, config, false);
+    expect(none.text).not.toContain("Tip:");
+  });
+
+  it("asks nothing with spot checks off", async () => {
+    const f = fake();
+    const state = stateWith([{ n: 1, ago: DAY, findings: ["major"] }]);
+    f.pulls[url(1)] = { title: "One" };
+    const r = reviewer({ digest: { enabled: true, time: "09:00", spotChecks: 0 } });
+    const result = await postSlackDigest(f.ctx, r, state, config, false);
+    expect(result.text).not.toContain("Spot check");
+  });
+
   it("lists autoReview repos with one listing and doesn't read their PRs again", async () => {
     const f = fake();
     const state = stateWith([{ n: 9, ago: DAY }]);

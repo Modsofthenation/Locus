@@ -6,6 +6,8 @@ import {
   SLACK_REVIEWER_PRESET_INFO,
   SLACK_REVIEWER_PRESETS,
   SLACK_STALE_NUDGE_LIMITS,
+  DEFAULT_SLACK_SPOT_CHECKS,
+  SLACK_SPOT_CHECK_LIMITS,
   type SlackReviewer,
   type SlackReviewerHealthReport,
   type SlackReviewerHealthStatus,
@@ -276,6 +278,16 @@ export function SlackReviewerDigestFields(props: {
             on={digest.weekdaysOnly}
             onChange={(weekdaysOnly) =>
               onPatch((row) => ({ ...row, digest: { ...row.digest, weekdaysOnly } }))
+            }
+          />
+          <BoundedNumber
+            id="reviewer-digest-spot-checks"
+            label="Spot checks (0 = off)"
+            value={digest.spotChecks ?? DEFAULT_SLACK_SPOT_CHECKS}
+            min={SLACK_SPOT_CHECK_LIMITS[0]}
+            max={SLACK_SPOT_CHECK_LIMITS[1]}
+            onCommit={(spotChecks) =>
+              onPatch((row) => ({ ...row, digest: { ...row.digest, spotChecks } }))
             }
           />
         </div>

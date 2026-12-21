@@ -79,7 +79,7 @@ export async function handleLocusMcpRpc(
     const result = {
       protocolVersion: requested.trim() || "2024-11-05",
       capabilities: { tools: { listChanged: false } },
-      serverInfo: { name: "locus", version: "0.37.0" },
+      serverInfo: { name: "locus", version: "0.39.0" },
       ...(ctx.instructions?.trim() ? { instructions: ctx.instructions.trim() } : {}),
     };
     return {
@@ -96,7 +96,11 @@ export async function handleLocusMcpRpc(
     const params = asRecord(msg.params);
     const name = typeof params.name === "string" ? params.name.trim() : "";
     const args = asRecord(params.arguments);
+    // A tool this server listed is always callable: ctx.call owns the per-session checks.
+    // The name predicates below only cover tools a caller may reach without listing.
+    const listed = ctx.tools.some((tool) => tool.name === name);
     if (
+      !listed &&
       !isIntegrationToolName(name) &&
       !isForgeMcpToolName(name) &&
       !isBrainMcpToolName(name) &&

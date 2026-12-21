@@ -15,6 +15,7 @@ import {
   slackResolvedThreadPicker,
   slackReviewAuthorMention,
   slackReviewOutcomeReaction,
+  slackReviewSignals,
   type SlackReviewOutcome,
   type SlackReviewRun,
   type SlackReviewerStatusTemplates,
@@ -73,7 +74,15 @@ export async function postReviewResult(
 
   const suggested = await suggesting;
   if (suggested.note) run.trace?.note(suggested.note);
+  // Cheap signals from what the review already read, for feature tips. Follow-ups see only the
+  // new commits, so they don't count toward "large PR".
+  const signals = slackReviewSignals({
+    checks: pull.checks,
+    omitted: incremental ? 0 : run.diff.omitted.length,
+    files: pull.files,
+  });
   const checkedRun = {
+    ...(Object.keys(signals).length ? { signals } : {}),
     ...(verification ? { verification } : {}),
     ...(resolvedPrior.length ? { resolved: resolvedPrior.length } : {}),
     ...(triage && reviewer.triage ? { triage } : {}),

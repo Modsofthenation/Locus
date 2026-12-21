@@ -23,6 +23,7 @@ vi.mock("@/lib/api", () => ({
     chat: vi.fn(() => new Promise(() => undefined)),
     abortChat: vi.fn(async () => ({ ok: true })),
     sendQueueNow: vi.fn(),
+    changeQueuedPrompt: vi.fn(),
     patchSession: vi.fn(),
     rewind: vi.fn(),
     clearChat: vi.fn(),
@@ -30,6 +31,7 @@ vi.mock("@/lib/api", () => ({
     takeover: vi.fn(),
     handback: vi.fn(),
     fork: vi.fn(),
+    workerPickSuggestions: vi.fn(async () => []),
     spawnWorkers: vi.fn(),
     cycleRole: vi.fn(),
     sessionSkills: vi.fn(async () => []),
@@ -151,6 +153,8 @@ describe("ChatPane", () => {
     host.remove();
     resetComposerDrafts();
     vi.mocked(api.chat).mockReset();
+    vi.mocked(api.fork).mockReset();
+    vi.mocked(api.changeQueuedPrompt).mockReset();
     vi.mocked(api.patchSession).mockClear();
     vi.mocked(api.sendQueueNow).mockClear();
     vi.mocked(api.rewind).mockClear();
@@ -199,6 +203,72 @@ describe("ChatPane", () => {
     });
   }
 
+  it("keeps one progress row as updates arrive behind the handover dialog", () => {
+    const state = { ...initialState, selectedId: session.id, sessions: [session] };
+    render(state);
+    act(() => host.querySelector<HTMLButtonElement>('.desk-head [aria-label="Commands"]')!.click());
+    const handover = Array.from(
+      host.querySelectorAll<HTMLButtonElement>(".desk-side .chat-result"),
+    ).find((el) => el.textContent === "Handover");
+    act(() => handover!.click());
+    expect(document.querySelector(".conversation-dialog")).toBeTruthy();
+    const progress = host.querySelector(".chat-progress");
+    for (const thought of ["reading", "editing", "checking"]) {
+      rerender({ ...state, thinking: { [session.id]: thought } });
+      expect(host.querySelectorAll(".chat-progress")).toHaveLength(1);
+      expect(host.querySelector(".chat-progress")).toBe(progress);
+    }
+    rerender({ ...state, sessions: [{ ...session, status: "idle" }] });
+    expect(host.querySelector(".chat-progress")).toBeNull();
+  });
+
+  it("tracks CLI reasoning and tool-only progress until the answer arrives", () => {
+    const createdAt = new Date().toISOString();
+    const prompt: ChatMessage = {
+      role: "user",
+      content: "Inspect this project",
+      id: "q",
+      createdAt,
+    };
+    const reply: ChatMessage = { role: "assistant", content: "", id: "a", createdAt };
+    const state: UiState = {
+      ...initialState,
+      selectedId: session.id,
+      sessions: [{ ...session, runtime: "host", messages: [prompt, reply] }],
+    };
+    const summary = () => host.querySelector(".chat-progress summary")?.textContent;
+    render(state);
+    expect(summary()).toContain("Waiting for agent");
+    rerender({ ...state, thinking: { [session.id]: "live thought" } });
+    expect(summary()).toContain("Thinking");
+    const tools: ChatMessage = {
+      ...reply,
+      thinking: "Reasoning",
+      toolCalls: ["read_file", "exec", "exec", "exec"].map((name, i) => ({
+        id: String(i),
+        name,
+        arguments: {},
+        startedAt: createdAt,
+        finishedAt: createdAt,
+        result: "ok",
+      })),
+    };
+    const show = (...rows: ChatMessage[]) =>
+      rerender({
+        ...state,
+        sessions: [{ ...state.sessions[0]!, messages: [prompt, tools, ...rows] }],
+      });
+    show();
+    expect(summary()).toContain("Working · 4 tool calls");
+    show({ ...prompt, id: "steer", steer: true }, { ...reply, id: "blank" });
+    expect(summary()).toContain("Working · 4 tool calls");
+    show({ ...reply, id: "answer", content: "I found" });
+    expect(summary()).toContain("Generating response");
+    show({ ...prompt, id: "next" });
+    expect(summary()).toContain("Waiting for agent");
+    expect(summary()).not.toContain("tool calls");
+  });
+
   it("posts follow-ups to the session queue while a turn is running", async () => {
     vi.mocked(api.chat).mockResolvedValue({ ok: true });
     render({
@@ -210,7 +280,7 @@ describe("ChatPane", () => {
 
     expect(host.textContent).toMatch(/Guest starting · booting · you can still chat/);
     expect(host.textContent).toContain("Queue");
-    expect(host.textContent).toMatch(/Send steers this turn/);
+    expect(host.textContent).toMatch(/Steer now updates this turn/);
 
     const textarea = host.querySelector("textarea") as HTMLTextAreaElement;
     act(() => {
@@ -676,8 +746,225 @@ describe("ChatPane", () => {
     );
   });
 
+  it.each(["send", "queue"])("preserves an oversized draft on %s", (mode) => {
+    render({ ...initialState, selectedId: session.id, sessions: [session], vms: [vm] });
+    const input = host.querySelector("textarea")!;
+    const draft = "a".repeat(120001);
+    act(() => {
+      Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")?.set?.call(
+        input,
+        draft,
+      );
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    act(() => {
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", altKey: mode === "queue", bubbles: true }),
+      );
+    });
+    expect(input.value.length).toBe(draft.length);
+    expect(host.textContent).toContain("Message is too long");
+    expect(api.chat).not.toHaveBeenCalled();
+  });
+
+  function dialogButton(label: string) {
+    return [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(
+      (b) => b.textContent === label,
+    )!;
+  }
+
+  function openEarlierPrompt(index = 0) {
+    const dispatch = vi.fn();
+    render(
+      {
+        ...initialState,
+        selectedId: session.id,
+        sessions: [
+          {
+            ...session,
+            status: "idle",
+            runtime: "host",
+            messages: [
+              { id: "first", role: "user", content: "Earlier task", createdAt: session.createdAt },
+              { id: "reply", role: "assistant", content: "Done", createdAt: session.createdAt },
+              { id: "later", role: "user", content: "Later task", createdAt: session.createdAt },
+            ],
+          },
+        ],
+      },
+      dispatch,
+    );
+    act(() =>
+      host.querySelectorAll<HTMLButtonElement>('[aria-label="Message actions"]')[index]!.click(),
+    );
+    return dispatch;
+  }
+
+  it("regenerates an answer in a branch without duplicating the user prompt", async () => {
+    const dispatch = openEarlierPrompt(1);
+    vi.mocked(api.fork).mockResolvedValue({ ...session, id: "answer" });
+    vi.mocked(api.chat).mockResolvedValue({});
+    act(() => dialogButton("Regenerate with model…").click());
+    await act(async () => dialogButton("Send in new branch").click());
+    expect(api.fork).toHaveBeenCalledWith(session.id, "first", {
+      before: true,
+      isolated: false,
+      attachments: false,
+    });
+    expect(api.chat).toHaveBeenCalledWith("answer", "Earlier task");
+    expect(dispatch).toHaveBeenCalledWith({ type: "select", id: "answer" });
+    expect(api.rewind).not.toHaveBeenCalled();
+  });
+  it("opens an earlier prompt in a new branch for editing without sending", async () => {
+    const dispatch = openEarlierPrompt();
+    vi.mocked(api.fork).mockResolvedValue({ ...session, id: "edited" });
+    act(() => dialogButton("Edit in new branch").click());
+    await act(async () => dialogButton("Open edited draft").click());
+    expect(api.fork).toHaveBeenCalledWith(
+      session.id,
+      "first",
+      expect.objectContaining({ before: true }),
+    );
+    expect(dispatch).toHaveBeenCalledWith({ type: "select", id: "edited" });
+    expect(api.chat).not.toHaveBeenCalled();
+  });
+  it("opens commands from the draft and dismisses the inspector with Escape", () => {
+    render({ ...initialState, selectedId: session.id, sessions: [session] });
+    const target = host.querySelector(".composer textarea")!;
+    act(() => {
+      target.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true }),
+      );
+    });
+    const input = host.querySelector('[placeholder="Search chat commands"]')!;
+    expect(input).toBeTruthy();
+    act(() => {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(host.querySelector(".desk-side")).toBeNull();
+  });
+  it("branches at the selected prompt without sending or rewinding", async () => {
+    const dispatch = openEarlierPrompt();
+    vi.mocked(api.fork).mockResolvedValue({ ...session, id: "branch" });
+    act(() => dialogButton("Branch from here").click());
+    await act(async () => dialogButton("Create branch").click());
+    expect(api.fork).toHaveBeenCalledWith(session.id, "first");
+    expect(dispatch).toHaveBeenCalledWith({ type: "select", id: "branch" });
+    expect(api.rewind).not.toHaveBeenCalled();
+    expect(api.chat).not.toHaveBeenCalled();
+  });
+
+  it("previews the selected prompt in the race dialog", async () => {
+    openEarlierPrompt();
+    await act(async () => dialogButton("Race this prompt").click());
+    expect(document.querySelector(".race-prompt")?.textContent).toBe("Earlier task");
+    expect(api.spawnWorkers).not.toHaveBeenCalled();
+  });
+
+  it("hands over a fresh editable draft without automatically sending", async () => {
+    const dispatch = vi.fn();
+    const next = { ...session, id: "next", status: "idle" as const };
+    vi.mocked(api.fork).mockResolvedValue(next);
+    render(
+      {
+        ...initialState,
+        selectedId: session.id,
+        sessions: [
+          {
+            ...session,
+            status: "idle",
+            messages: [
+              { id: "u", role: "user", content: "Original goal", createdAt: session.createdAt },
+            ],
+          },
+        ],
+      },
+      dispatch,
+    );
+    act(() => host.querySelector<HTMLButtonElement>('[aria-label="Commands"]')!.click());
+    act(() =>
+      [...host.querySelectorAll<HTMLButtonElement>(".desk-side button")]
+        .find((b) => b.textContent === "Context")!
+        .click(),
+    );
+    act(() =>
+      [...host.querySelectorAll<HTMLButtonElement>(".desk-side button")]
+        .find((b) => b.textContent?.includes("Pins,"))!
+        .click(),
+    );
+    act(() => dialogButton("Continue with handover").click());
+    await act(async () => dialogButton("Open draft").click());
+    expect(dispatch).toHaveBeenCalledWith({ type: "select", id: "next" });
+    rerender({ ...initialState, selectedId: "next", sessions: [next] }, dispatch);
+    expect(host.querySelector("textarea")?.value).toContain("Original goal");
+    expect(api.chat).not.toHaveBeenCalled();
+  });
+
+  it("combines fresh answers from selected teammates into a draft", async () => {
+    const team = { ...session, status: "idle" as const, projectId: "project" };
+    const left = { ...team, id: "left", title: "Left" };
+    const right = { ...team, id: "right", title: "Right" };
+    const response = (content: string): ChatMessage => ({
+      role: "assistant",
+      content,
+      createdAt: session.createdAt,
+      id: content,
+    });
+    vi.mocked(api.session)
+      .mockResolvedValueOnce({ ...left, messages: [response("first answer")] })
+      .mockResolvedValueOnce({ ...right, messages: [response("other answer")] });
+    render({ ...initialState, selectedId: session.id, sessions: [team, left, right] });
+    act(() => host.querySelector<HTMLButtonElement>('[aria-label="Commands"]')!.click());
+    act(() =>
+      [...host.querySelectorAll<HTMLButtonElement>(".desk-side button")]
+        .find((b) => b.textContent?.includes("Team activity"))!
+        .click(),
+    );
+    for (const box of document.querySelectorAll<HTMLInputElement>(
+      '[role="dialog"] input[type="checkbox"]',
+    )) {
+      act(() => box.click());
+    }
+    await act(async () => dialogButton("Combine answers").click());
+    const draft = host.querySelector("textarea")!.value;
+    expect(draft).toContain("first answer");
+    expect(draft).toContain("other answer");
+    expect(api.chat).not.toHaveBeenCalled();
+  });
+
+  it("inserts a quoted reply without sending it", () => {
+    render({
+      ...initialState,
+      selectedId: session.id,
+      sessions: [
+        {
+          ...session,
+          status: "idle",
+          messages: [
+            {
+              id: "m",
+              role: "assistant",
+              content: "First line\nSecond line",
+              createdAt: session.createdAt,
+            },
+          ],
+        },
+      ],
+      vms: [vm],
+    });
+    act(() => host.querySelector<HTMLButtonElement>('[aria-label="Message actions"]')!.click());
+    act(() =>
+      [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')]
+        .find((b) => b.textContent === "Reply")!
+        .click(),
+    );
+    expect(host.querySelector(".reply-chip")?.textContent).toContain("> First line\n> Second line");
+    act(() => host.querySelector<HTMLButtonElement>(".reply-chip button")!.click());
+    expect(api.chat).not.toHaveBeenCalled();
+  });
+
   it("renders the persisted queue and removes items through the session", async () => {
-    vi.mocked(api.patchSession).mockResolvedValue({
+    vi.mocked(api.changeQueuedPrompt).mockResolvedValue({
       ...session,
       status: "running",
       queue: undefined,
@@ -698,7 +985,7 @@ describe("ChatPane", () => {
     const queued = host.querySelector("[aria-label='Queued prompts']");
     expect(queued?.textContent).toContain("follow up after this turn");
     expect(queued?.textContent).toMatch(/Plan/);
-    expect(host.textContent).toMatch(/Queue paused after Stop/);
+    expect(host.textContent).toMatch(/Queue paused/);
     expect(host.textContent).toMatch(/1 queued/);
 
     const remove = queued!.querySelector(
@@ -708,7 +995,7 @@ describe("ChatPane", () => {
       remove.click();
       await Promise.resolve();
     });
-    expect(api.patchSession).toHaveBeenCalledWith("s1", { queue: null });
+    expect(api.changeQueuedPrompt).toHaveBeenCalledWith("s1", "q1", "remove");
   });
 
   it("does not keep a landed design follow-up in the composer queue", () => {
@@ -1053,10 +1340,16 @@ describe("ChatPane", () => {
     Object.defineProperty(pane, "scrollHeight", { configurable: true, value: 1000 });
     Object.defineProperty(pane, "clientHeight", { configurable: true, value: 80 });
     Object.defineProperty(pane, "scrollTop", { configurable: true, writable: true, value: 920 });
+    const jump = () => host.querySelector("[data-testid='jump-latest']");
     act(() => {
       pane.dispatchEvent(new WheelEvent("wheel", { deltaY: -10 }));
     });
-    const jump = () => host.querySelector("[data-testid='jump-latest']");
+    // Intent alone, still at the bottom: no button until the thread moves.
+    expect(jump()).toBeNull();
+    act(() => {
+      pane.scrollTop = 600;
+      pane.dispatchEvent(new Event("scroll", { bubbles: true }));
+    });
     expect(jump()?.textContent).toBe("Jump to latest");
     rerender({
       ...ui,
@@ -1077,7 +1370,66 @@ describe("ChatPane", () => {
     });
     expect(jump()?.textContent).toBe("Jump to latest · 1 new");
     // Still unpinned: new output does not pull the thread down.
-    expect(pane.scrollTop).toBe(920);
+    expect(pane.scrollTop).toBe(600);
+  });
+
+  it("hides Jump to latest when scroll-up intent moved nothing", () => {
+    vi.useFakeTimers();
+    try {
+      const base = {
+        ...session,
+        status: "idle" as const,
+        messages: [
+          {
+            id: "u1",
+            role: "user" as const,
+            content: "hello",
+            createdAt: "2020-01-01T00:00:00.000Z",
+          },
+        ],
+      };
+      const ui = {
+        ...initialState,
+        selectedId: session.id,
+        sessions: [base],
+        vms: [{ ...vm, status: "ready" as const }],
+      };
+      render(ui);
+      const pane = host.querySelector(".thread") as HTMLDivElement;
+      // A thread that does not overflow: a wheel up scrolls nothing.
+      Object.defineProperty(pane, "scrollHeight", { configurable: true, value: 80 });
+      Object.defineProperty(pane, "clientHeight", { configurable: true, value: 80 });
+      Object.defineProperty(pane, "scrollTop", { configurable: true, writable: true, value: 0 });
+      act(() => {
+        pane.dispatchEvent(new WheelEvent("wheel", { deltaY: -10 }));
+      });
+      act(() => {
+        vi.advanceTimersByTime(300);
+      });
+      expect(host.querySelector("[data-testid='jump-latest']")).toBeNull();
+      rerender({
+        ...ui,
+        sessions: [
+          {
+            ...base,
+            messages: [
+              ...base.messages,
+              {
+                id: "a1",
+                role: "assistant" as const,
+                content: "reply",
+                createdAt: "2020-01-01T00:00:01.000Z",
+              },
+            ],
+          },
+        ],
+      });
+      expect(host.querySelector("[data-testid='jump-latest']")).toBeNull();
+      // Following resumed: new output pins the thread to its end.
+      expect(pane.scrollTop).toBe(80);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("announces turn state changes in one status region", () => {
@@ -3164,12 +3516,14 @@ describe("ChatPane", () => {
     expect(host.querySelector(".composer-bar .model-picker")).toBeTruthy();
     expect(host.querySelector(".model-picker-combined.on")).toBeTruthy();
     expect(host.querySelector(".model-cost-chip")).toBeNull();
-    expect(host.querySelector("[aria-label='Context usage']")).toBeNull();
+    expect(host.querySelector("[aria-label^='Context usage']")).toBeNull();
     expect(host.querySelector(".composer-meta")?.textContent).toMatch(/7,484 in · 400 out · \$0/);
     // A $0 usage line stays quiet until the composer is hovered or the readout focused.
     const usage = host.querySelector("[data-testid='composer-usage']") as HTMLElement;
-    expect(usage.getAttribute("title")).toBe("7,484 in · 400 out · $0");
-    expect(usage.querySelector(".usage-quiet")?.textContent).toBe("7,484 in · 400 out · $0");
+    expect(usage.getAttribute("title")).toMatch(/^Last request: 7,484 in · 400 out · \$0\./);
+    expect(usage.querySelector(".usage-quiet")?.textContent).toBe(
+      "Last request · 7,484 in · 400 out · $0",
+    );
     expect(host.querySelector(".composer-add")).toBeTruthy();
     expect(host.querySelector("[data-testid='composer-commands']")).toBeTruthy();
     expect(
@@ -3181,6 +3535,107 @@ describe("ChatPane", () => {
     expect(
       host.querySelector("[aria-label='Repository'], [aria-label^='Repository: ']"),
     ).toBeNull();
+  });
+
+  it("keeps the composer quiet: no idle Agents count, Roundtable in Commands, first-run hint only", () => {
+    render({
+      ...initialState,
+      selectedId: session.id,
+      sessions: [{ ...session, status: "idle" }],
+      vms: [{ ...vm, status: "ready" }],
+    });
+    const actions = host.querySelector(".desk-composer-actions") as HTMLElement;
+    const labels = [...actions.querySelectorAll("button")].map((b) => b.textContent);
+    expect(labels.some((t) => t?.startsWith("Agents"))).toBe(false);
+    expect(labels).not.toContain("Roundtable");
+    expect(labels).not.toContain("Dictate");
+    // A fresh chat shows the send shortcut once, and the Send tooltip carries it for good.
+    expect(host.querySelector("[data-testid='composer-shortcuts']")?.textContent).toBe(
+      "Enter to send · Shift+Enter for a new line",
+    );
+    const textarea = host.querySelector("textarea") as HTMLTextAreaElement;
+    act(() => {
+      Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")?.set?.call(
+        textarea,
+        "draft",
+      );
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(host.querySelector(".composer-send")?.closest(".ui-tooltip")?.textContent).toContain(
+      "Send (Enter · Shift+Enter for a new line)",
+    );
+    const trigger = host.querySelector("[data-testid='composer-commands'] summary") as HTMLElement;
+    act(() => {
+      trigger.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      trigger.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+      trigger.click();
+    });
+    const items = [...host.querySelectorAll("[data-testid='composer-commands'] .menu-item")];
+    const roundtable = items.find((b) => b.textContent?.includes("Roundtable"));
+    expect(roundtable).toBeTruthy();
+    expect(items.find((b) => b.textContent?.includes("Agents"))?.textContent).toContain(
+      "None running",
+    );
+    act(() => (roundtable as HTMLButtonElement).click());
+    expect(document.querySelector("#discussion-title")?.textContent).toBe("Roundtable");
+  });
+
+  it("labels every chat header icon and keeps focus mode in Commands", () => {
+    render({
+      ...initialState,
+      selectedId: session.id,
+      sessions: [{ ...session, status: "idle" }],
+      vms: [{ ...vm, status: "ready" }],
+    });
+    const head = host.querySelector(".desk-head") as HTMLElement;
+    for (const btn of head.querySelectorAll("button:not(.desk-title)")) {
+      expect(btn.getAttribute("aria-label")).toBeTruthy();
+      expect(
+        btn.closest(".ui-tooltip")?.querySelector("[role='tooltip']")?.textContent,
+      ).toBeTruthy();
+    }
+    expect(head.querySelector("[aria-label='Toggle focus mode']")).toBeNull();
+    expect(
+      head.querySelector("[aria-label='Commands']")?.closest(".ui-tooltip")?.textContent,
+    ).toContain("Command palette");
+    act(() => head.querySelector<HTMLButtonElement>("[aria-label='Commands']")!.click());
+    expect(
+      [...host.querySelectorAll(".desk-side .chat-result")].some(
+        (b) => b.textContent === "Focus mode",
+      ),
+    ).toBe(true);
+  });
+
+  it("drops the in-box shortcut hint once a message has been sent", () => {
+    render({
+      ...initialState,
+      selectedId: session.id,
+      sessions: [
+        {
+          ...session,
+          status: "idle",
+          messages: [{ id: "u1", role: "user", content: "hi", createdAt: session.createdAt }],
+        },
+      ],
+      vms: [{ ...vm, status: "ready" }],
+    });
+    expect(host.querySelector("[data-testid='composer-shortcuts']")).toBeNull();
+    expect(host.textContent).not.toContain("Shift+Enter for a new line ");
+  });
+
+  it("shows the Agents count only while a peer agent is running", () => {
+    const team = { ...session, status: "idle" as const, projectId: "project" };
+    const peer = { ...team, id: "peer", title: "Peer", status: "running" as const };
+    render({
+      ...initialState,
+      selectedId: session.id,
+      sessions: [team, peer],
+      vms: [{ ...vm, status: "ready" }],
+    });
+    const actions = host.querySelector(".desk-composer-actions") as HTMLElement;
+    expect([...actions.querySelectorAll("button")].map((b) => b.textContent)).toContain(
+      "Agents · 1",
+    );
   });
 
   it("hides the demo provider badge while setting Codex reasoning effort", async () => {
@@ -3383,21 +3838,24 @@ describe("ChatPane", () => {
       vms: [{ ...vm, status: "ready" }],
       config: skillsConfig,
     });
-    const chip = host.querySelector("[aria-label='Context usage']");
-    expect(chip?.textContent).toMatch(/10% context/);
+    const chip = host.querySelector("[aria-label^='Context usage']");
+    expect(chip?.getAttribute("aria-description")).toMatch(/10% context/);
     expect(host.querySelector("[aria-label='Context breakdown']")).toBeNull();
     act(() => {
       (chip as HTMLButtonElement).click();
     });
     const pop = host.querySelector("[aria-label='Context breakdown']");
-    expect(pop?.textContent).toMatch(/10% Full/);
-    expect(pop?.textContent).toMatch(/12\.4k \/ 128k/);
+    // The headline matches the chip (last prompt + reserved output); the last prompt is below it.
+    expect(pop?.querySelector("[data-testid=context-headline]")?.textContent).toBe("35% full");
+    expect(pop?.textContent).toMatch(/Last prompt12\.4k \/ 128k/);
+    expect(pop?.textContent).toMatch(/Reserved output\+32\.8k/);
     expect(pop?.textContent).toMatch(/System prompt/);
     expect(pop?.textContent).toMatch(/Tools/);
     expect(pop?.textContent).toMatch(/Rules/);
     expect(pop?.textContent).toMatch(/Skills/);
     expect(pop?.textContent).toMatch(/Conversation/);
-    expect(pop?.textContent).not.toMatch(/Reserved output/);
+    const rows = [...(pop?.querySelectorAll("li") ?? [])].map((row) => row.textContent ?? "");
+    expect(rows.some((row) => row.includes("Reserved output"))).toBe(false);
     expect(pop?.querySelector(".context-meter-swatch")).toBeTruthy();
     expect(host.querySelector(".context-meter.up")).toBeTruthy();
     expect(pop?.classList.contains("placed")).toBe(true);
@@ -3440,7 +3898,9 @@ describe("ChatPane", () => {
         ],
       },
     });
-    expect(host.querySelector("[aria-label='Context usage']")?.textContent).toMatch(/10% context/);
+    expect(
+      host.querySelector("[aria-label^='Context usage']")?.getAttribute("aria-description"),
+    ).toMatch(/10% context/);
   });
 
   it("hides the context meter in Swarm", () => {
@@ -3466,7 +3926,7 @@ describe("ChatPane", () => {
       ],
       vms: [{ ...vm, status: "ready" }],
     });
-    expect(host.querySelector("[aria-label='Context usage']")).toBeNull();
+    expect(host.querySelector("[aria-label^='Context usage']")).toBeNull();
     expect(host.querySelector(".context-meter")).toBeNull();
     expect(host.textContent).not.toMatch(/% context/);
   });
@@ -3529,7 +3989,7 @@ describe("ChatPane", () => {
     expect(host.querySelector(".patch-line.add")?.textContent).toContain("new");
   });
 
-  it("collapses exec output into a one-line chip", async () => {
+  it("opens a failed command and lets the reader collapse its output", async () => {
     render({
       ...initialState,
       selectedId: session.id,
@@ -3563,16 +4023,10 @@ describe("ChatPane", () => {
     expect(host.querySelector("[data-testid='tool-activity'] summary")?.textContent).toMatch(
       /Ran npm test/,
     );
-    expect(host.querySelector("[data-testid='tool-activity']")?.hasAttribute("open")).toBe(false);
+    expect(host.querySelector("[data-testid='tool-activity']")?.hasAttribute("open")).toBe(true);
     expect(host.querySelector(".tool-chip .tool-chip-label")?.textContent).toBe("exec · npm test");
     expect(host.querySelector(".tool-chip [data-testid='tool-exit']")?.textContent).toBe("exit 1");
-    expect(host.querySelector(".tool-chip")?.hasAttribute("open")).toBe(false);
-    // Output only mounts once the chip is opened.
-    expect(host.querySelector(".tool-chip pre")).toBeNull();
-    await act(async () => {
-      (host.querySelector(".tool-chip summary") as HTMLElement).click();
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
+    expect(host.querySelector(".tool-chip")?.hasAttribute("open")).toBe(true);
     // The trailing "(exit 1)" moves to the terminal header's exit badge.
     expect(host.querySelector(".tool-chip pre")?.textContent).toBe("fail");
     expect(host.querySelector(".tool-terminal-cmd")?.textContent).toBe("$ npm test");
@@ -3580,6 +4034,11 @@ describe("ChatPane", () => {
       "exit 1",
     );
     expect(host.textContent).not.toMatch(/Tool · exec/);
+    await act(async () => {
+      (host.querySelector(".tool-chip summary") as HTMLElement).click();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(host.querySelector(".tool-chip pre")).toBeNull();
   });
 
   it("folds a finished exec under the agent step instead of a Tool header", async () => {
@@ -5455,6 +5914,44 @@ describe("ChatPane", () => {
     expect(host.textContent).toMatch(/Couldn't send/);
   });
 
+  it("keeps a newer draft while recovering a failed send", async () => {
+    let fail!: (error: Error) => void;
+    vi.mocked(api.chat).mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          fail = reject;
+        }),
+    );
+    vi.mocked(api.session).mockRejectedValue(new Error("Failed to fetch"));
+    render({
+      ...initialState,
+      selectedId: session.id,
+      sessions: [{ ...session, status: "idle" }],
+      vms: [{ ...vm, status: "ready" }],
+    });
+    const textarea = host.querySelector("textarea")!;
+    function typeDraft(value: string) {
+      act(() => {
+        Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")!.set!.call(
+          textarea,
+          value,
+        );
+        textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    }
+    const button = (name: string) =>
+      [...host.querySelectorAll("button")].find((btn) => btn.textContent?.includes(name))!;
+    typeDraft("first request");
+    act(() => button("Send").click());
+    typeDraft("new question");
+    await act(async () => {
+      fail(new Error("offline"));
+    });
+    expect(textarea.value).toBe("new question");
+    act(() => button("Restore alongside current").click());
+    expect(textarea.value).toBe("new question\n\nfirst request");
+  });
+
   it("does not restore the composer if the turn actually started", async () => {
     vi.mocked(api.chat).mockRejectedValue(new Error("Failed to fetch"));
     vi.mocked(api.session).mockResolvedValue({
@@ -5946,6 +6443,11 @@ describe("ChatPane", () => {
     });
     const divider = host.querySelector("[data-testid='chat-new-divider']");
     expect(divider?.textContent).toBe("New");
+    const catchup = host.querySelector(".chat-catchup");
+    expect(catchup?.textContent).toContain("fresh reply");
+    expect(catchup?.textContent).not.toContain("seen reply");
+    act(() => host.querySelector<HTMLButtonElement>('[aria-label="Dismiss catch-up"]')!.click());
+    expect(host.querySelector(".chat-catchup")).toBeNull();
     expectBefore(host.querySelector('[data-msg-id="a1"]'), divider);
     expectBefore(divider, host.querySelector('[data-msg-id="u2"]'));
   });
@@ -6030,6 +6532,27 @@ describe("ChatPane", () => {
     );
     expect(css).toMatch(
       /\[data-product-mode="swarm"\] \.chat-new-divider \{[\s\S]*?max-width:\s*none/,
+    );
+  });
+});
+
+describe("Swarm chat CSS", () => {
+  it("keeps Swarm messenger bubbles, centring and tool cards inside the chat desk", () => {
+    const css = readFileSync(
+      join(dirname(fileURLToPath(import.meta.url)), "../../styles/swarm.css"),
+      "utf8",
+    );
+    // The desk styles bubbles under #chat-pane; Swarm must match that weight or its
+    // accent fill and bubble padding are lost.
+    expect(css).toMatch(
+      /\[data-product-mode="swarm"\] :is\(\.chat, #chat-pane\) \.msg\.user \.bubble \{[^}]*background: var\(--accent\)/,
+    );
+    expect(css).toMatch(
+      /\[data-product-mode="swarm"\] :is\(\.chat, #chat-pane\) \.msg \.bubble \{[^}]*padding:/,
+    );
+    expect(css).toMatch(/\[data-product-mode="swarm"\] \.chat \.msg \{[^}]*margin: 0 auto/);
+    expect(css).toMatch(
+      /\[data-product-mode="swarm"\] \.chat \.msg > \.tool-activity-group \{[^}]*align-self: stretch/,
     );
   });
 });

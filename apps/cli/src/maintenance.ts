@@ -6,6 +6,15 @@ import { resolve } from "node:path";
 import { createInterface } from "node:readline";
 import {
   BENCHMARK_CASES,
+  DEFAULT_DOCKER_IMAGE,
+  GAME_EVAL_RECIPE_IDS,
+  formatGameEvalReport,
+  gameEvalTargetKey,
+  runGameEval,
+  summarizeGameEval,
+  type AgentSession,
+  type GameEvalPort,
+  type LocusConfig,
   benchmarkTargetKey,
   formatUsd,
   parseBenchmarkTarget,
@@ -354,6 +363,95 @@ export async function cmdEvalRun(ctx: Ctx): Promise<void> {
     }
   }
   done(ctx, run, () => runDetail(run));
+}
+
+/** HTTP port for the game eval: real Game sessions on the running control plane. */
+export function gameEvalHttpPort(
+  ctx: Pick<Ctx, "client">,
+  opts: { config: LocusConfig; runtime: "host" | "docker" },
+): GameEvalPort {
+  const templateId = opts.config.templates.find((row) => row.os === "ubuntu")?.id ?? "";
+  return {
+    async createSession({ recipe, target, title }) {
+      if (!templateId) throw new Error("No ubuntu template. Add media in Settings → Machines.");
+      return ctx.client.post<AgentSession>("/api/sessions", {
+        title,
+        os: "ubuntu",
+        templateId,
+        kind: "game",
+        runtime: opts.runtime,
+        providerId: target.providerId,
+        model: target.model,
+        startVm: opts.runtime !== "host",
+        prompt: recipe.prompt,
+        dockerImage:
+          opts.runtime === "docker" ? (recipe.dockerImage ?? DEFAULT_DOCKER_IMAGE) : undefined,
+        playbook: recipe.playbook,
+        allowedTools: recipe.allowedTools,
+        autonomy: "autonomous",
+      });
+    },
+    getSession: (id) => ctx.client.get<AgentSession>(`/api/sessions/${encodeURIComponent(id)}`),
+    async readFile(id, path) {
+      try {
+        const file = await ctx.client.get<{ content?: string }>(
+          `/api/sessions/${encodeURIComponent(id)}/workspace/file?path=${encodeURIComponent(path)}`,
+        );
+        return file?.content;
+      } catch {
+        return undefined;
+      }
+    },
+    playtest: (id, steps) =>
+      ctx.client.post<{ ok: boolean; output: string }>(
+        `/api/sessions/${encodeURIComponent(id)}/tools`,
+        { name: "playwright", args: { steps, screenshot: false } },
+      ),
+    async deleteSession(id) {
+      await ctx.client.delete(`/api/sessions/${encodeURIComponent(id)}`);
+    },
+  };
+}
+
+/** `locus bench games`: each genre recipe as a live Game session per model, scored on what ships. */
+export async function cmdBenchGames(ctx: Ctx): Promise<void> {
+  const raw = [...flagList(ctx.flags, "model"), ...ctx.args];
+  if (!raw.length)
+    throw new UsageError("Pass --model provider/model (repeatable or comma-separated).");
+  const targets = raw.map((value) => {
+    const target = parseBenchmarkTarget(value);
+    if (!target) throw new UsageError(`Use provider/model, for example openai/gpt-5: ${value}`);
+    return target;
+  });
+  const recipeIds = flagList(ctx.flags, "recipe");
+  const unknown = recipeIds.filter(
+    (id) => !(GAME_EVAL_RECIPE_IDS as readonly string[]).includes(id),
+  );
+  if (unknown.length) {
+    throw new UsageError(
+      `Unknown game recipe ${unknown.join(", ")}. Known: ${GAME_EVAL_RECIPE_IDS.join(", ")}`,
+    );
+  }
+  const runtimeRaw = flagStr(ctx.flags, "runtime") ?? "host";
+  if (runtimeRaw !== "host" && runtimeRaw !== "docker") {
+    throw new UsageError("--runtime must be host or docker");
+  }
+  const config = await ctx.client.get<LocusConfig>("/api/config");
+  const timeoutMin = flagNum(ctx.flags, "timeout") ?? 20;
+  const results = await runGameEval(gameEvalHttpPort(ctx, { config, runtime: runtimeRaw }), {
+    targets,
+    recipeIds: recipeIds.length ? recipeIds : undefined,
+    timeoutMs: timeoutMin * 60_000,
+    pollMs: flagNum(ctx.flags, "poll-ms") ?? 3000,
+    keepSessions: flagBool(ctx.flags, "keep"),
+    onResult: (row) => {
+      if (ctx.json) return;
+      ctx.err(
+        `${row.status === "passed" ? "✓" : "✗"} ${row.recipeId} · ${gameEvalTargetKey(row.target)} · ${row.score} · ${row.reason}`,
+      );
+    },
+  });
+  done(ctx, { results, summary: summarizeGameEval(results) }, () => formatGameEvalReport(results));
 }
 
 export async function cmdEvalList(ctx: Ctx): Promise<void> {

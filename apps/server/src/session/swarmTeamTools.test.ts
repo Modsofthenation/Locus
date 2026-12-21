@@ -95,3 +95,17 @@ describe("executeSwarmTeamTool", () => {
     expect(create.mock.calls[1]?.[0].bypassGates).toEqual(["test-gate"]);
   });
 });
+
+it("isolates competitive attempts on both ends of team messages", async () => {
+  const compare = { groupId: "g", role: "A", peerId: "b" };
+  const sender = session({ projectId: "p" });
+  const racer = session({ id: "b", projectId: "p", compare });
+  const sendChat = vi.fn();
+  const deps = ports({ list: async () => [sender, racer], sendChat });
+  expect((await executeSwarmTeamTool(deps, racer, "team_roster", {})).ok).toBe(false);
+  expect(
+    (await executeSwarmTeamTool(deps, sender, "team_message", { sessionId: "b", message: "hello" }))
+      .ok,
+  ).toBe(false);
+  expect(sendChat).not.toHaveBeenCalled();
+});

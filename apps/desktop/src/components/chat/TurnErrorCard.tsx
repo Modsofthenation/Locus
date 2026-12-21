@@ -1,3 +1,6 @@
+import { useContext, useState, useEffect } from "react";
+import { ConversationContext } from "./ConversationControls";
+import { retryDelay } from "@/lib/turnError";
 import type { TurnErrorInfo } from "@/lib/turnError";
 import type { SettingsTab } from "@/lib/settingsNav";
 
@@ -10,17 +13,29 @@ function isLocusBudget(raw: string): boolean {
 export function TurnErrorCard({
   info,
   raw,
+  createdAt,
   onRetry,
   onSwitchModel,
   onOpenSettings,
 }: {
   info: TurnErrorInfo;
   raw: string;
+  createdAt?: string;
   /** Actions only on the latest failure of a finished turn. */
   onRetry?: () => void;
   onSwitchModel?: () => void;
   onOpenSettings?: (tab: SettingsTab) => void;
 }) {
+  const controls = useContext(ConversationContext);
+  const delay = info.kind === "rate_limit" ? retryDelay(raw) : 0;
+  const until = delay && createdAt ? Date.parse(createdAt) + delay * 1000 : 0;
+  const [now, tick] = useState(Date.now);
+  const waiting = !!onRetry && until > now;
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = setInterval(() => tick(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [waiting, until]);
   const locusBudget = info.kind === "budget" && isLocusBudget(raw);
   const actions = onRetry || onSwitchModel || onOpenSettings;
   return (
@@ -30,10 +45,32 @@ export function TurnErrorCard({
       {actions ? (
         <div className="turn-error-actions">
           {onRetry ? (
-            <button type="button" className="btn small" onClick={onRetry}>
-              Retry
+            <button type="button" className="btn small" disabled={waiting} onClick={onRetry}>
+              {waiting ? "Retry in " + Math.ceil((until - now) / 1000) + "s" : "Retry"}
             </button>
           ) : null}
+          {controls && info.kind === "context" && (
+            <button
+              className="btn small"
+              type="button"
+              onClick={() => controls.open({ kind: "handover" })}
+            >
+              Prepare shorter handover
+            </button>
+          )}
+          {controls && info.kind === "network" && (
+            <button
+              className="btn small"
+              type="button"
+              onClick={() =>
+                controls.insert(
+                  "Inspect the current workspace and previous results. Resume the interrupted task from the last successful step and verify the result. Avoid repeating completed actions.",
+                )
+              }
+            >
+              Draft resume request
+            </button>
+          )}
           {onSwitchModel ? (
             <button type="button" className="btn small ghost" onClick={onSwitchModel}>
               Switch model

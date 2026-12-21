@@ -1,3 +1,5 @@
+import { chatOcr } from "../session/chatOcr.js";
+import { discussionReply } from "../session/discussion.js";
 import { riskGateRefusal, sniffImageBase64 } from "@locus/shared";
 import { registerAndroidRoutes } from "./androidRoutes.js";
 import { workerMergeGate } from "../session/riskGate.js";
@@ -84,6 +86,7 @@ export function registerSessionRoutes(
   },
 ): void {
   registerAndroidRoutes(app, opts);
+  const deliveries = new Map<string, { done: Promise<void>; expires: number }>();
   app.get("/api/sessions", async (c) => c.json(sessionListViews(await opts.sessions.list())));
 
   // A loopback TCP connection can still originate from a malicious web page.
@@ -93,6 +96,20 @@ export function registerSessionRoutes(
     return !origin || isLoopbackOrigin(origin) || (allowOpaque && origin === "null");
   };
 
+  app.get("/api/swarm/journal", (c) => {
+    if (!isLocalOperator(c, opts.peerAddress) || !unityOriginAllowed(c, true))
+      return c.json({ error: "Local only" }, 403);
+    return c.json(opts.store.swarmJournal.read());
+  });
+  app.post("/api/swarm/journal", async (c) => {
+    if (!isLocalOperator(c, opts.peerAddress) || !unityOriginAllowed(c, true))
+      return c.json({ error: "Local only" }, 403);
+    const days = (await c.req.json().catch(() => null))?.days;
+    if (!Number.isInteger(days) || days < 0 || days > 30)
+      return c.json({ error: "Invalid retention" }, 400);
+    opts.store.swarmJournal.configure(days);
+    return c.json(opts.store.swarmJournal.read());
+  });
   // Unity Editor automation is restricted to the selected host workspace of a
   // Unity session. The client cannot supply arbitrary filesystem project roots.
   app.post("/api/sessions/:id/unity/jobs", async (c) => {
@@ -647,6 +664,37 @@ export function registerSessionRoutes(
     return c.json({ ok: true });
   });
 
+  app.post("/api/sessions/:id/ocr", async (c) => {
+    if (!isLocalOperator(c, opts.peerAddress) || !unityOriginAllowed(c, true))
+      return c.json({ error: "Local desktop required" }, 403);
+    if (!(await opts.sessions.get(c.req.param("id"))))
+      return c.json({ error: "Session missing" }, 404);
+    try {
+      return c.json({ text: await chatOcr((await c.req.json()).image) });
+    } catch (err) {
+      return errorJson(c, err);
+    }
+  });
+  app.post("/api/sessions/:id/discussion", async (c) => {
+    if (!isLocalOperator(c, opts.peerAddress) || !unityOriginAllowed(c, true))
+      return c.json({ error: "Discussions require the local desktop." }, 403);
+    try {
+      const session = await opts.sessions.get(c.req.param("id"));
+      if (!session) return c.json({ error: "Session not found" }, 404);
+      return c.json(
+        await discussionReply(
+          session,
+          await opts.store.loadConfig(),
+          opts.sessions.budgets,
+          await c.req.json(),
+          AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(120000)]),
+        ),
+      );
+    } catch (err) {
+      return errorJson(c, err);
+    }
+  });
+
   app.post("/api/sessions/:id/chat", async (c) => {
     const body = (await c.req.json()) as {
       content?: string;
@@ -681,14 +729,39 @@ export function registerSessionRoutes(
             )
           : undefined,
       };
-      const groupHandled = await opts.projects?.sendGroupMessage(
-        c.req.param("id"),
-        body.content ?? "",
-        chatOpts,
-      );
-      if (!groupHandled) {
-        await opts.sessions.sendChat(c.req.param("id"), body.content ?? "", chatOpts);
-      }
+      const deliver = async () => {
+        const groupHandled = await opts.projects?.sendGroupMessage(
+          c.req.param("id"),
+          body.content ?? "",
+          chatOpts,
+        );
+        if (!groupHandled) {
+          await opts.sessions.sendChat(c.req.param("id"), body.content ?? "", chatOpts);
+        }
+      };
+      const token = c.req.header("Idempotency-Key");
+      if (token && /^[a-z0-9-]{12,80}$/i.test(token)) {
+        const key = c.req.param("id") + ":" + token;
+        for (const [id, entry] of deliveries) if (entry.expires < Date.now()) deliveries.delete(id);
+        const existing = deliveries.get(key);
+        if (existing) await existing.done;
+        else {
+          if (deliveries.size >= 4096) {
+            const old = [...deliveries].find(([, d]) => Number.isFinite(d.expires));
+            if (old) deliveries.delete(old[0]);
+            else return c.json({ error: "Too many simultaneous sends" }, 429);
+          }
+          const entry = { done: deliver(), expires: Infinity };
+          deliveries.set(key, entry);
+          try {
+            await entry.done;
+            entry.expires = Date.now() + 300000;
+          } catch (e) {
+            deliveries.delete(key);
+            throw e;
+          }
+        }
+      } else await deliver();
       return c.json({ ok: true });
     } catch (err) {
       return errorJson(c, err);
@@ -698,6 +771,23 @@ export function registerSessionRoutes(
   app.post("/api/sessions/:id/chat/abort", async (c) => {
     await opts.sessions.abortChat(c.req.param("id"));
     return c.json({ ok: true });
+  });
+
+  app.post("/api/sessions/:id/queue/:itemId/change", async (c) => {
+    try {
+      const { action, text, paused } = await c.req.json();
+      return c.json(
+        await opts.sessions.changeQueuedPrompt(
+          c.req.param("id"),
+          c.req.param("itemId"),
+          action,
+          text,
+          paused,
+        ),
+      );
+    } catch (err) {
+      return errorJson(c, err);
+    }
   });
 
   app.post("/api/sessions/:id/queue/:itemId/send", async (c) => {
@@ -845,7 +935,14 @@ export function registerSessionRoutes(
 
   app.post("/api/sessions/:id/fork", async (c) => {
     try {
-      return c.json(await opts.sessions.fork(c.req.param("id")), 201);
+      return c.json(
+        await opts.sessions.fork(c.req.param("id"), c.req.query("through"), {
+          before: c.req.query("before") === "1",
+          isolated: c.req.query("isolated") === "1",
+          attachments: c.req.query("attachments") === "1",
+        }),
+        201,
+      );
     } catch (err) {
       return errorJson(c, err);
     }

@@ -65,6 +65,40 @@ describe("locus MCP rpc", () => {
     expect(calls).toEqual([{ name: "grafana_query", args: { query: "logger.level:error" } }]);
   });
 
+  it("calls every tool it listed, including canvas_write and docker_swarm", async () => {
+    const calls: string[] = [];
+    const schema = { type: "object" as const, properties: {} };
+    const ctx = {
+      tools: [
+        { name: "canvas_write", description: "Write a canvas", inputSchema: schema },
+        { name: "docker_swarm", description: "Swarm inventory", inputSchema: schema },
+      ],
+      call: async (name: string) => {
+        calls.push(name);
+        return { ok: true, output: "done" };
+      },
+    };
+    for (const [id, name] of [
+      [1, "canvas_write"],
+      [2, "docker_swarm"],
+    ] as const) {
+      const reply = await dispatchLocusMcp(
+        { jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: {} } },
+        ctx,
+      );
+      expect(reply).toMatchObject({ result: { isError: false } });
+    }
+    expect(calls).toEqual(["canvas_write", "docker_swarm"]);
+    const unknown = await dispatchLocusMcp(
+      { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "not_a_tool" } },
+      ctx,
+    );
+    expect(unknown).toMatchObject({
+      result: { isError: true, structuredContent: { category: "unknown-tool" } },
+    });
+    expect(calls).toHaveLength(2);
+  });
+
   it("dispatches declared Blender tools through the MCP allowlist", async () => {
     const ctx = {
       tools: [

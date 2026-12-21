@@ -46,6 +46,7 @@ import { fetchGithubCheckLog, githubCheckRunStatus, listGithubCheckRuns } from "
 import { listGithubCheckAttempts } from "./forgeCiAttempts.js";
 import { commitGiteaFileToNewBranch } from "./forgeCommitFile.js";
 import { setGithubCommitStatus } from "./forgeCommitStatus.js";
+import { uploadGithubSarif } from "./forgeCodeScanning.js";
 import { compareGiteaCommits, giteaReviewHistory } from "./giteaReviewHistory.js";
 
 function githubCompatible(account: GitForgeAccount): boolean {
@@ -1399,6 +1400,10 @@ export function createGithubForgeAdapter(fetchFn: ForgeFetcher): ForgeAdapter {
       githubReviewCommentReactions(fetchFn, account, owner, repo, number, pick),
     setCommitStatus: (account, owner, repo, input) =>
       setGithubCommitStatus(fetchFn, account, owner, repo, input),
+    uploadSarif: (account, owner, repo, input) =>
+      account.kind === "github"
+        ? uploadGithubSarif(fetchFn, account, owner, repo, input)
+        : Promise.reject(new Error(`Code scanning uploads are not supported on ${account.kind}`)),
     commitFileToNewBranch: (account, owner, repo, input) =>
       commitGithubFileToNewBranch(fetchFn, account, owner, repo, input),
     reviewHistory: (account, owner, repo, number) =>

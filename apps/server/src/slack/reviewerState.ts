@@ -32,6 +32,7 @@ import {
   type SlackGateState,
   type SlackRuleSuggestionState,
   type SlackReviewStackMemo,
+  type SlackSpotCheckMark,
   type SlackLocalBranchRecord,
   type PullFile,
 } from "@locus/shared";
@@ -40,6 +41,10 @@ export interface ReviewedEntry {
   sha: string;
   at: string;
   outcome: SlackReviewOutcome;
+  /** The PR link, its author's forge login and title at the last review (App Home). */
+  url?: string;
+  author?: string;
+  title?: string;
   /** Findings from the last review that produced any, for the follow-up review. */
   findings?: SlackPriorFinding[];
   /** Head SHA `findings` were made at (a later skip can move `sha` on). */
@@ -61,6 +66,8 @@ export interface ReviewedEntry {
   gate?: { sha: string; state: SlackGateState; description: string };
   /** The stacked layer the last finished review saw (`stackedPrs`), for the retarget check. */
   stack?: SlackReviewStackMemo;
+  /** Findings of the last review a digest asked people to rate (`digest.spotChecks`). */
+  spotCheck?: SlackSpotCheckMark;
 }
 
 /** A Slack thread the reviewer replied in, watched for "re-review" replies. */
@@ -130,7 +137,12 @@ export interface ReviewerState {
   /** Messages that tagged the reviewer and what it did with each, newest first. */
   mentions?: SlackReviewerMention[];
   /** The daily digest: the local date it last went out, and its post (never a request). */
-  digest?: { lastDate?: string; lastTs?: string };
+  digest?: {
+    lastDate?: string;
+    lastTs?: string;
+    /** When each feature tip was last in the digest, by tip id. */
+    tips?: Record<string, string>;
+  };
   /** The weekly impact post: the ISO week (`slackIsoWeek`) it last went out, and its post (never a request). */
   impactReport?: { lastWeek?: string; lastTs?: string };
   /** Stale-PR nudges posted, by PR key: how many and when the last one went out. */
@@ -152,6 +164,8 @@ export interface ReviewerState {
   outcomes?: SlackReviewOutcomeRecord[];
   /** The last merge gate status the forge refused (`mergeGate`), for the health check. Cleared by a success. */
   gateError?: { at: string; pr: string; message: string };
+  /** The last code scanning upload GitHub refused (`codeScanning`), for the health check. Cleared by a success. */
+  codeScanningError?: { at: string; pr: string; message: string };
   /** Rule suggestions (`ruleSuggestions`): confirmed-finding evidence, drafted rules, what was proposed. */
   ruleSuggestions?: SlackRuleSuggestionState;
   /**

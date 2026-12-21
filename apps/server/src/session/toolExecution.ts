@@ -1,11 +1,12 @@
 /**
  * Tool execution for a session: gates, the runtime / host / control-plane catalogs, CLI git tools, and settling and publishing each result.
  */
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { executeUnityMcp } from "../unity/unityMcp.js";
 import { annotateGitToolResult } from "./gitToolFeedback.js";
+import { workspacePath } from "../core/guests.js";
 import { fillGitForgeArgs } from "./gitForgeArgs.js";
 import { executeGodotMcp } from "../godot/godotMcp.js";
 import { executeUnrealMcp } from "../unreal/unrealMcp.js";
@@ -21,6 +22,7 @@ import type {
 } from "@locus/shared";
 import {
   isCanvasSession,
+  isGameSession,
   isAssetSession,
   isProjectSession,
   isMutatingBrowserTool,
@@ -43,6 +45,13 @@ import {
   isWorkerLockPath,
   sessionDisplayName,
   shouldWakeGroupChatRequester,
+  assignWorkspaceCloneDests,
+  sanitizeCloneDirName,
+  shortRepoName,
+  forgeWebOrigin,
+  matchLinkedRepo,
+  parseRepoUrl,
+  sessionRepoCheckouts,
   matchWorkspaceCheckout,
   isGitPathToolName,
   isCheckoutDirAlias,
@@ -520,6 +529,20 @@ export async function executeCodeIntelTool(
   );
 }
 
+async function newCloneDest(svc: SessionInternals, session: AgentSession, clone: RepoCheckout) {
+  const existing = sessionRepoCheckouts(session);
+  const root = workspacePath(session.os, sessionRuntime(session)).replace(/\\/g, "/");
+  if (existing.length) return assignWorkspaceCloneDests([...existing, clone], root).at(-1)?.dest;
+
+  // A host folder may already contain work even without a session repo.
+  const runtime = sessionRuntime(session);
+  if (svc.isWorkerSession(session) || (runtime !== "host" && runtime !== "docker")) return;
+  const local = svc.workspaceRoot(session);
+  if (local && (await readdir(local).catch(() => [])).length) {
+    return `${root}/${sanitizeCloneDirName(shortRepoName(clone.url))}`;
+  }
+}
+
 export async function injectForgeGitArgs(
   svc: SessionInternals,
   session: AgentSession,
@@ -539,6 +562,28 @@ export async function injectForgeGitArgs(
     url: typeof req.args.url === "string" ? req.args.url : undefined,
     dest: typeof req.args.dest === "string" ? req.args.dest : undefined,
   });
+  // A new binding must not inherit the primary checkout's account, dest or pull number.
+  if (req.name === "git_clone" && typeof req.args.url === "string") {
+    const clone = parseRepoUrl(req.args.url);
+    if (clone && (!checkout || normalizeRepoUrl(checkout.url) !== normalizeRepoUrl(clone.url))) {
+      const linked = matchLinkedRepo(await svc.store.loadRepos(), clone.url);
+      const target = linked?.checkout ?? clone;
+      const config = await svc.store.loadConfig();
+      const forge = await svc.sessionForgeFresh(config, session, target);
+      const account =
+        forge && clone.url.startsWith(forgeWebOrigin(forge.kind, forge.apiBaseUrl) + "/")
+          ? forge
+          : undefined;
+      const args = fillGitForgeArgs(
+        req.name,
+        { ...req.args, url: clone.url, fresh: true },
+        target,
+        account,
+      );
+      if (!args.dest) args.dest = await newCloneDest(svc, session, clone);
+      return { ...req, args };
+    }
+  }
   // A host folder that already holds a clone has no attached repo. Resolve the forge from
   // that clone's origin (as git_pr does), so fetch/push get the right account and username
   // instead of the first saved token.
@@ -610,6 +655,21 @@ export async function snapshotFileUndo(
   }
 }
 
+/** After the last explored direction lands, rank all three so the agent copies the strongest. */
+async function rankGameVariants(
+  svc: SessionInternals,
+  session: AgentSession,
+  req: ToolRequest,
+  result: ToolResult,
+): Promise<ToolResult> {
+  if (!result.ok || req.name !== "file_write" || !isGameSession(session)) return result;
+  const path = typeof req.args.path === "string" ? req.args.path : "";
+  if (!/\.locus-variants\/direction-\d\.html$/.test(path)) return result;
+  const note = await svc.gameVariantRankNote(session);
+  if (!note) return result;
+  return { ...result, output: result.output ? `${result.output}\n\n${note}` : note };
+}
+
 export async function settleExecutedTool(
   svc: SessionInternals,
   session: AgentSession,
@@ -632,7 +692,12 @@ export async function settleExecutedTool(
           !isCanvasSession(session) &&
           (sessionRuntime(session) === "host" || sessionRuntime(session) === "docker"),
       });
-  const adhered = await svc.appendDesignAdherence(session, req, hooked, opts);
+  const adhered = await rankGameVariants(
+    svc,
+    session,
+    req,
+    await svc.appendDesignAdherence(session, req, hooked, opts),
+  );
   if (adhered.ok) await svc.syncWorkspaceIndex(session, req);
   if (adhered.ok && (req.name === "file_write" || req.name === "apply_patch")) {
     await svc.design.publish(session);

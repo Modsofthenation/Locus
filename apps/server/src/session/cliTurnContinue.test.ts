@@ -88,6 +88,38 @@ const base = {
 };
 
 describe("continueAfterCliRound", () => {
+  it.each([
+    ["What are the next set of powerful dev features we can add to the app?", true],
+    ["Can you suggest improvements?", true],
+    ["Explain how this works. Don't edit any files.", true],
+    ["Can you go ahead and implement the above?", false],
+  ] as const)(
+    "respects the operator's intent after several searches: %s",
+    async (content, stop) => {
+      const messages = [
+        msg({ id: "u", role: "user", content }),
+        msg({
+          id: "r1",
+          role: "assistant",
+          content: "Here are my findings.",
+          toolCalls: [1, 2, 3, 4].map((i) => ({
+            id: String(i),
+            name: "file_read",
+            arguments: { path: "app.ts" },
+            startedAt: "2026-01-01",
+            finishedAt: "2026-01-01",
+            result: "ok",
+          })),
+        }),
+      ];
+      const result = await continueAfterCliRound(
+        ports({ require: async () => session({ kind: "agent", messages }) }),
+        { ...base, designing: false, messages },
+      );
+      expect(result.stop).toBe(stop);
+      if (!result.stop) expect(result.searchWanderNudges).toBe(1);
+    },
+  );
   it("returns the latest steer", async () => {
     const result = await continueAfterCliRound(ports({ hasSteerAfter: async () => true }), {
       ...base,

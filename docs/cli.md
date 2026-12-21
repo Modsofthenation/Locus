@@ -263,7 +263,7 @@ npx locus reviewers import reviewers.json
 
 ### Review before the PR
 
-Review the current branch with a reviewer before you open its PR ([Review before the PR](slack-pr-reviewer.md#review-before-the-pr)). Nothing is posted to Slack or the forge.
+Review the current branch with a reviewer before you open its PR ([Review before the PR](slack-pr-reviewer/when-it-reviews.md#review-before-the-pr)). Nothing is posted to Slack or the forge.
 
 ```bash
 npx locus review                          # committed branch vs merge-base with origin's default branch

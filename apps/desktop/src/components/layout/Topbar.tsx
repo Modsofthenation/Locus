@@ -46,6 +46,7 @@ import { formatWhen } from "@/components/automations/Automations";
 import { reportJobError, setJobNotice, startJobRun } from "@/components/automations/jobRun";
 import { IconMore, IconPause, IconPlay, IconPanelRight, IconStop } from "./Icons";
 import { MenuItem, MenuLabel, MenuSep, OverflowMenu } from "./OverflowMenu";
+import "@/components/chat/chat-ux.css";
 import { ReplayModal } from "@/components/chat/ReplayModal";
 import { CompareModal } from "@/components/chat/CompareModal";
 import { WorkersModal } from "@/components/settings/WorkersModal";
@@ -63,7 +64,7 @@ import {
   useAndroidReturnTo,
 } from "@/components/android/androidNav";
 
-export function Topbar() {
+export function Topbar({ chatSlotRef }: { chatSlotRef?: (node: HTMLDivElement | null) => void }) {
   const { state, dispatch } = useStore();
   const lite = state.interfaceMode === "lite" && state.section === "agents";
   const [workers, setWorkers] = useState(false);
@@ -668,6 +669,7 @@ export function Topbar() {
               {session.archived ? " · archived" : ""}
             </button>
           </div>
+          {chatSlotRef && <div className="topbar-chat-slot" ref={chatSlotRef} />}
         </div>
         <div className="topbar-actions">
           {session.placement === "worker" && session.vmId ? (
@@ -932,6 +934,7 @@ export function Topbar() {
             {session.archived ? " · archived" : ""}
           </button>
         </div>
+        {!hubMode && chatSlotRef && <div className="topbar-chat-slot" ref={chatSlotRef} />}
       </div>
       <div className="topbar-actions">
         {session.placement === "worker" && session.vmId ? (

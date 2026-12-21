@@ -28,6 +28,12 @@ export interface AdvancedSettings {
   ovmfVarsPath: string;
   maxConcurrentVms: number;
   maxAgentRounds?: number;
+  /**
+   * Fold older turns once the prompt passes this: a token count (`200000`, `200k`) or a share of
+   * the model window (`60%`). Unset folds just before the window fills. Native providers only;
+   * CLI agents compact their own history.
+   */
+  compactAt?: string;
   maxUsdPerTurn?: number;
   maxMsPerTurn?: number;
   maxSubagentsPerTurn?: number;
@@ -36,6 +42,11 @@ export interface AdvancedSettings {
   notifyWebhook?: string;
   webhookBaseUrl?: string;
   slackSigningSecret?: string;
+  /**
+   * Secret forge webhooks sign with (GitHub, Gitea and Forgejo `X-Hub-Signature-256`) or send as a
+   * token (GitLab `X-Gitlab-Token`, Bitbucket `?secret=`) to wake Slack reviewers on PR events.
+   */
+  reviewerWebhookSecret?: string;
   extraAllowHosts?: string[];
   approvalPolicy?: ApprovalPolicy;
   autonomy?: AutonomyTier;

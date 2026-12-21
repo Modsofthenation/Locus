@@ -6,7 +6,7 @@ import { errorMessage } from "./sessionJson.js";
 /**
  * Slack reviewer benchmarks under `/api/slack/reviewers/:id/benchmarks`: sets of past PRs pinned
  * to the commits humans reviewed, runs that replay them through the reviewer's dry run, and the
- * comparison of two runs. See docs/slack-pr-reviewer.md#benchmark. Also the reviewer's preview on
+ * comparison of two runs. See docs/slack-pr-reviewer/trusting-findings.md#benchmark. Also the reviewer's preview on
  * recent PRs under `/api/slack/reviewers/:id/preview`, which runs on the same machinery.
  */
 export function registerSlackBenchmarkRoutes(app: Hono, reviewers?: SlackReviewerService): void {
@@ -130,7 +130,7 @@ export function registerSlackBenchmarkRoutes(app: Hono, reviewers?: SlackReviewe
 
   /**
    * Preview on recent PRs: `{ preview, estimate }`, the latest preview (or null) and the estimated
-   * cost per PR. See docs/slack-pr-reviewer.md#preview-on-recent-prs.
+   * cost per PR. See docs/slack-pr-reviewer/setup.md#preview-on-recent-prs.
    */
   app.get("/api/slack/reviewers/:id/preview", (c) =>
     handle(c, () => reviewers!.benchmarks.getPreview(c.req.param("id"))),

@@ -1,3 +1,4 @@
+import type { SarifUploadInput } from "./forgeCodeScanning.js";
 import {
   formatPrCard,
   parseOwnerRepo,
@@ -298,6 +299,20 @@ export class ForgeClient {
       throw new Error(`Commit statuses are not supported on ${account.kind}`);
     }
     await adapter.setCommitStatus(account, owner, repo, input);
+  }
+
+  /** Upload a SARIF log to code scanning. Throws on failure and on forges without it. */
+  async uploadSarif(
+    account: GitForgeAccount,
+    owner: string,
+    repo: string,
+    input: SarifUploadInput,
+  ): Promise<{ id?: string }> {
+    const adapter = this.adapter(account);
+    if (!adapter.uploadSarif) {
+      throw new Error(`Code scanning uploads are not supported on ${account.kind}`);
+    }
+    return adapter.uploadSarif(account, owner, repo, input);
   }
 
   /** Create `branch` from `base` with one file written on it. Throws on forges without it. */

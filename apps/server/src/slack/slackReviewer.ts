@@ -1,6 +1,12 @@
 import { join } from "node:path";
 import {
   activeSlackReviewers,
+  type SlackReviewerSlashEvent,
+  slackReviewerRecommendations,
+  type SlackReviewerRecommendation,
+  slackReviewersForWebhookRepo,
+  SLACK_REVIEWER_WEBHOOK_FALLBACK_POLL_MS,
+  SLACK_REVIEWER_WEBHOOK_LIVE_MS,
   type SlackRepoFix,
   type SlackRepoMiss,
   type SlackRepoNote,
@@ -29,6 +35,10 @@ import {
 import {
   slackReviewStatsFromRun,
   summarizeSlackReviewStats,
+  emptySlackReviewerMetricCounters,
+  formatSlackReviewerMetrics,
+  observeSlackReviewRun,
+  type SlackReviewerMetricCounters,
   SLACK_REVIEW_STATS_DEFAULT_DAYS,
   type SlackReviewerStats,
   type SlackReviewerToday,
@@ -94,6 +104,8 @@ import {
 import { scanThreads } from "./reviewerThreads.js";
 import { fixLoopPollMs, fixLoopThreads } from "./reviewerFixLoop.js";
 import { pollAutoReview } from "./reviewerAutoReview.js";
+import { handleSlashReview, slackReviewerHomeView } from "./reviewerHome.js";
+import { slackReviewerSarif } from "./reviewerCodeScanning.js";
 import { scanMentions, type MentionPoke } from "./reviewerMentions.js";
 import { ReviewerApiLog } from "./reviewerApiLog.js";
 import { SlackReviewBenchmarks } from "./reviewBenchmark.js";
@@ -197,6 +209,10 @@ export class SlackReviewerService {
   private readonly pendingRuns = new Map<string, Promise<void>>();
   /** Last `autoReview` poll per reviewer id. */
   private readonly lastAutoPoll = new Map<string, number>();
+  /** Reviewers a forge webhook asked to read their repos now, on the next tick. */
+  private readonly autoPoked = new Set<string>();
+  /** When each reviewer last had a forge webhook (its `autoReview` poll slows to a fallback). */
+  private readonly webhookAt = new Map<string, number>();
   /** Repos each forge account can see (`owner/name`), for `autoReview` globs, by account id. */
   private readonly accountRepos = new Map<string, { at: number; repos: string[] }>();
   /** Jobs queued or running per reviewer id, for the "queued behind N" notice. */
@@ -218,6 +234,8 @@ export class SlackReviewerService {
   private recent: SlackReviewRun[] = [];
   /** Reviews and answers queued or running, for Settings' "In progress" list. */
   private readonly active = new Map<number, SlackReviewActive>();
+  /** Prometheus counters since this process started, by reviewer id (`GET /api/metrics`). */
+  private readonly metricCounters = new Map<string, SlackReviewerMetricCounters>();
   private activeSeq = 0;
   /** Traces of runs in progress, so Settings can watch one live. Saved to disk when it ends. */
   private readonly liveTraces = new Map<string, SlackReviewTraceRecorder>();
@@ -239,6 +257,8 @@ export class SlackReviewerService {
   private readonly mentionsHandled = new Set<string>();
   private unsubscribe: (() => void) | undefined;
   private unsubscribeActions: (() => void) | undefined;
+  private unsubscribeSlash: (() => void) | undefined;
+  private unsubscribeHome: (() => void) | undefined;
   private intervalMs = TICK_MS;
   /** What the thread-watching, auto-review and answer modules reach of this service. */
   private readonly ctx: SlackReviewerContext;
@@ -434,6 +454,12 @@ export class SlackReviewerService {
     this.unsubscribeActions = this.deps.slack.onReviewerAction?.(
       (event) => void this.handleAction(event).catch(() => undefined),
     );
+    this.unsubscribeSlash = this.deps.slack.onReviewerSlash?.(
+      (event) => void this.handleSlash(event).catch(() => undefined),
+    );
+    this.unsubscribeHome = this.deps.slack.onAppHomeOpened?.(
+      (userId) => void this.publishHome(userId).catch(() => undefined),
+    );
     this.timer = setInterval(() => void this.tick(), intervalMs);
     this.timer.unref?.();
   }
@@ -445,6 +471,10 @@ export class SlackReviewerService {
     this.unsubscribe = undefined;
     this.unsubscribeActions?.();
     this.unsubscribeActions = undefined;
+    this.unsubscribeSlash?.();
+    this.unsubscribeSlash = undefined;
+    this.unsubscribeHome?.();
+    this.unsubscribeHome = undefined;
   }
 
   /**
@@ -453,6 +483,22 @@ export class SlackReviewerService {
    */
   handleAction(event: SlackReviewerActionEvent): Promise<boolean> {
     return handleReviewerAction(this.ctx, event);
+  }
+
+  /** `/review <PR link>`: queue a review in the reviewer's channel. Returns the ephemeral answer. */
+  handleSlash(event: SlackReviewerSlashEvent): Promise<string> {
+    return handleSlashReview(this.ctx, event);
+  }
+
+  /** The Home tab view for one Slack user. */
+  homeView(userId: string): ReturnType<typeof slackReviewerHomeView> {
+    return slackReviewerHomeView(this.ctx, userId);
+  }
+
+  /** Publish one Slack user's Home tab (on `app_home_opened`). */
+  async publishHome(userId: string): Promise<void> {
+    if (!this.deps.slack.publishHome) return;
+    await this.deps.slack.publishHome(userId, await this.homeView(userId));
   }
 
   /**
@@ -634,6 +680,29 @@ export class SlackReviewerService {
   }
 
   /** A reviewer's accuracy over the last `days` days (1–90), from its daily ledger. */
+  /** Features worth turning on for this reviewer, from the signals its reviews saw. */
+  async recommendations(
+    reviewerId: string,
+    stats?: SlackReviewerStats,
+  ): Promise<SlackReviewerRecommendation[]> {
+    const config = await this.store.loadConfig();
+    const reviewer = (config.slackReviewers ?? []).find((row) => row.id === reviewerId);
+    if (!reviewer) return [];
+    return slackReviewerRecommendations(reviewer, stats ?? (await this.reviewerStats(reviewerId)));
+  }
+
+  /**
+   * Open findings as SARIF 2.1.0: one PR (by URL), or every PR reviewed in the last 30 days.
+   * Undefined for an unknown reviewer, or a PR it hasn't reviewed.
+   */
+  async sarif(reviewerId: string, pr?: string): Promise<Record<string, unknown> | undefined> {
+    const config = await this.store.loadConfig();
+    const reviewer = (config.slackReviewers ?? []).find((row) => row.id === reviewerId);
+    if (!reviewer) return undefined;
+    const rs = reviewerStateFor(await this.loadState(), reviewer);
+    return slackReviewerSarif(rs, { ...(pr ? { pr } : {}), now: this.now() });
+  }
+
   async reviewerStats(
     reviewerId: string,
     days = SLACK_REVIEW_STATS_DEFAULT_DAYS,
@@ -899,7 +968,8 @@ export class SlackReviewerService {
       }
       if (!limited) {
         for (const reviewer of reviewers) {
-          const pollMs = manual ? 0 : this.pollWait(polling, reviewer, "autoReview");
+          const pokedByWebhook = this.autoPoked.delete(reviewer.id);
+          const pollMs = manual || pokedByWebhook ? 0 : this.autoReviewWait(polling, reviewer);
           const lastBefore = this.lastAutoPoll.get(reviewer.id);
           const before = autoReviewFingerprint(state.reviewers[reviewer.id] ?? {});
           // Forge errors are per repo inside; anything else waits for the next poll.
@@ -1074,11 +1144,15 @@ export class SlackReviewerService {
     return result;
   }
 
-  /** The last merge gate status the forge refused, for the health check. */
+  /** The last merge gate status and code scanning upload the forge refused, for the health check. */
   private async gateErrorFor(reviewerId: string) {
     const state = await this.loadState().catch(() => undefined);
     const gateError = state?.reviewers[reviewerId]?.gateError;
-    return gateError ? { gateError } : {};
+    const codeScanningError = state?.reviewers[reviewerId]?.codeScanningError;
+    return {
+      ...(gateError ? { gateError } : {}),
+      ...(codeScanningError ? { codeScanningError } : {}),
+    };
   }
 
   /** Setup health check for one reviewer (enabled or not). No model call. */
@@ -1183,6 +1257,78 @@ export class SlackReviewerService {
     );
   }
 
+  /**
+   * A forge webhook named `repo`: every enabled `autoReview` reviewer covering it reads its repos
+   * on the next tick, through the same planner as a poll (so nothing is reviewed twice). Returns
+   * the ids woken. Polling carries on, slowed to a fallback while webhooks keep arriving.
+   */
+  async wakeFromWebhook(repo: string): Promise<string[]> {
+    const config = await this.store.loadConfig();
+    const woken = slackReviewersForWebhookRepo(activeSlackReviewers(config.slackReviewers), repo);
+    for (const reviewer of woken) {
+      this.autoPoked.add(reviewer.id);
+      this.webhookAt.set(reviewer.id, this.now());
+    }
+    if (woken.length) {
+      // Tracked like a review, so `idle()` waits for it; a poll already running leaves the poke
+      // for the next tick.
+      const wake: Promise<void> = this.tick()
+        .catch(() => undefined)
+        .finally(() => this.tasks.delete(wake));
+      this.tasks.add(wake);
+    }
+    return woken.map((reviewer) => reviewer.id);
+  }
+
+  /** Count a finished live run for the metrics endpoint. */
+  private observeRun(reviewerId: string, run: SlackReviewRun, seconds?: number): void {
+    let counters = this.metricCounters.get(reviewerId);
+    if (!counters) {
+      counters = emptySlackReviewerMetricCounters();
+      this.metricCounters.set(reviewerId, counters);
+    }
+    observeSlackReviewRun(counters, run, seconds);
+  }
+
+  /** Every reviewer's metrics in the Prometheus text format. */
+  async metricsText(): Promise<string> {
+    const config = await this.store.loadConfig();
+    const state = await this.loadState().catch(() => undefined);
+    const jobs = [...this.active.values()];
+    return formatSlackReviewerMetrics(
+      (config.slackReviewers ?? []).map((reviewer) => {
+        const ledger = state?.reviewers[reviewer.id]?.stats;
+        const counters = this.metricCounters.get(reviewer.id);
+        return {
+          id: reviewer.id,
+          ...(reviewer.name ? { name: reviewer.name } : {}),
+          enabled: reviewer.enabled,
+          ...(counters ? { counters } : {}),
+          queued: jobs.filter((row) => row.reviewerId === reviewer.id && row.status === "queued")
+            .length,
+          running: jobs.filter((row) => row.reviewerId === reviewer.id && row.status === "running")
+            .length,
+          ...(ledger ? { stats: summarizeSlackReviewStats(ledger, { now: this.now() }) } : {}),
+          webhooksLive: this.webhooksLive(reviewer.id),
+        };
+      }),
+    );
+  }
+
+  /** Webhooks reached this reviewer within the last hour. */
+  private webhooksLive(reviewerId: string): boolean {
+    const at = this.webhookAt.get(reviewerId);
+    return at !== undefined && this.now() - at < SLACK_REVIEWER_WEBHOOK_LIVE_MS;
+  }
+
+  /** The `autoReview` wait: Settings → Polling, or the slow fallback while webhooks are live. */
+  private autoReviewWait(polling: SlackReviewerPolling, reviewer: SlackReviewer): number {
+    const wait = this.pollWait(polling, reviewer, "autoReview");
+    return this.webhooksLive(reviewer.id)
+      ? Math.max(wait, SLACK_REVIEWER_WEBHOOK_FALLBACK_POLL_MS)
+      : wait;
+  }
+
   /** What each enabled reviewer polls at now, for Settings → Reviewers → Polling. */
   async pollStatus(): Promise<Record<string, SlackReviewerPollStatus>> {
     const config = await this.store.loadConfig();
@@ -1209,8 +1355,9 @@ export class SlackReviewerService {
             }
           : {}),
         ...(reviewer.autoReview && reviewer.repos.length
-          ? { autoReviewMs: this.pollWait(polling, reviewer, "autoReview") }
+          ? { autoReviewMs: this.autoReviewWait(polling, reviewer) }
           : {}),
+        ...(this.webhooksLive(reviewer.id) ? { webhooks: true } : {}),
         ...(busy ? { busy: true } : {}),
         ...(offHours ? { offHours: true } : {}),
       };
@@ -1446,7 +1593,11 @@ export class SlackReviewerService {
       );
       try {
         const wasSaved = await saved;
+        const started = this.now();
         const reviewed = await this.reviewWithRetry(job, trace);
+        if (!job.dryRun && !job.pin && !job.shadowId) {
+          this.observeRun(job.reviewer.id, reviewed, (this.now() - started) / 1000);
+        }
         const run = withThread(
           (await this.closeTrace(trace, reviewed)) ?? reviewed,
           job.channelId,
@@ -1543,6 +1694,7 @@ export class SlackReviewerService {
       );
       try {
         const answered = await answerQuestion(this.ctx, job, trace);
+        this.observeRun(job.reviewer.id, answered);
         const run = (await this.closeTrace(trace, answered)) ?? answered;
         await this.remember(withThread(run, job.channelId, job.threadTs));
       } finally {

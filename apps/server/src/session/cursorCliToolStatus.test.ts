@@ -3,6 +3,7 @@ import { LOCUS_CANVAS_CHANGED_ON_DISK } from "@locus/shared";
 import {
   annotateCanvasChangedOnDisk,
   cursorCliToolCallOk,
+  structuredFailureCategory,
   structuredToolFailure,
 } from "./cursorCliToolStatus.js";
 
@@ -42,5 +43,21 @@ describe("structuredToolFailure", () => {
     expect(structuredToolFailure({ error: "failed to apply patch" })).toBe(true);
     expect(structuredToolFailure({ success: {}, error: "ignored" })).toBe(false);
     expect(structuredToolFailure({ ok: true })).toBe(false);
+  });
+});
+
+describe("structuredFailureCategory", () => {
+  it("reads the category from an MCP envelope", () => {
+    expect(
+      structuredFailureCategory(
+        JSON.stringify({
+          content: [{ text: { text: "Unknown Locus tool: canvas_write" } }],
+          isError: true,
+          structuredContent: { ok: false, category: "unknown-tool", retryable: false },
+        }),
+      ),
+    ).toBe("unknown-tool");
+    expect(structuredFailureCategory("plain text failure")).toBeUndefined();
+    expect(structuredFailureCategory(JSON.stringify({ ok: false }))).toBeUndefined();
   });
 });

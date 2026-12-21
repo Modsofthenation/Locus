@@ -13,6 +13,7 @@ import {
   MARK_S,
   groupByWorkspace,
   linkSwarm,
+  nextSwarmFrame,
   slotAngles,
   stepSwarm,
   syncSwarm,
@@ -41,6 +42,22 @@ const live = (sim: ReturnType<typeof createSwarm>, key: string) =>
   sim.flocks.get(key)!.particles.filter((p) => !p.homing);
 
 describe("swarmSim", () => {
+  it("paces both rates on 60, 90, 120 and 144 Hz displays without catch-up bursts", () => {
+    for (const hz of [60, 90, 120, 144])
+      for (const fps of [30, 60]) {
+        let deadline = 0,
+          frames = 0;
+        for (let i = 0; i < hz * 5; i++) {
+          const now = (i * 1000) / hz;
+          if (now + 0.5 < deadline) continue;
+          frames++;
+          deadline = nextSwarmFrame(deadline, now, fps);
+        }
+        expect(frames).toBe(fps * 5);
+        expect(nextSwarmFrame(deadline, 8000, fps)).toBeGreaterThan(8000);
+      }
+  });
+
   it("sizes a flock by phase and adds a splinter per subagent", () => {
     const sim = createSwarm(400, 300);
     syncSwarm(sim, [run({ subagents: 2 })], true);
@@ -240,4 +257,16 @@ describe("swarmSim", () => {
     );
     expect(sim.collisions).toEqual([{ from: "a", to: "b", path: "src/x.ts" }]);
   });
+});
+
+it("keeps all 100 runs accessible while reducing particle work", () => {
+  const sim = createSwarm(1200, 720);
+  const runs = Array.from({ length: 100 }, (_, i) => run({ key: String(i) }));
+  syncSwarm(sim, runs, true);
+  settle(sim, 1);
+  expect(sim.flocks.size).toBe(100);
+  const counts = [...sim.flocks.values()].map((f) => f.particles.length);
+  expect(Math.min(...counts)).toBeGreaterThan(0);
+  expect(new Set(counts).size).toBe(1);
+  expect(counts.reduce((a, b) => a + b)).toBeLessThan(100 * PHASE_BEHAVIOUR.tool.count * 0.7);
 });

@@ -1,3 +1,4 @@
+import { deliverChat, type ChatRetry } from "./chatDelivery";
 import type {
   AgentCanvasRef,
   CustomTheme,
@@ -136,6 +137,7 @@ import type {
   SampleTaskInput,
   SampleTaskResult,
   LocusFixInput,
+  ProviderSelfTest,
 } from "@locus/shared";
 import { CHAT_POST_TIMEOUT_MS, HttpError, WORKSPACE_FILE_TIMEOUT_MS } from "./net";
 import {
@@ -400,6 +402,11 @@ export type UnrealEditorJob = {
 };
 
 export const api = {
+  swarmJournal: (days?: number) =>
+    json<{ days: number; events: import("@locus/shared").SwarmEvent[] }>(
+      "/api/swarm/journal",
+      days === undefined ? {} : { method: "POST", body: JSON.stringify({ days }) },
+    ),
   storageInventory: () => json<import("@locus/shared").StorageInventory>("/api/storage/inventory"),
   pinStorage: (id: string, pinned: boolean) =>
     json<{ ok: true }>("/api/storage/pin", { method: "PUT", body: JSON.stringify({ id, pinned }) }),
@@ -507,6 +514,16 @@ export const api = {
     ),
   hypervisor: () => json<HypervisorStatus>("/api/hypervisor"),
   setup: () => json<SetupStatus>("/api/setup"),
+  /** No-key providers that answer on this machine (local model server, signed-in CLI). */
+  detectSetupProviders: () =>
+    json<{
+      detected: {
+        id: string;
+        name: string;
+        source: "local-server" | "cli";
+        models?: string[];
+      }[];
+    }>("/api/setup/detect"),
   installHypervisor: () =>
     json<{
       ok: boolean;
@@ -700,20 +717,22 @@ export const api = {
       focusPath?: string;
       assetRefs?: string[];
     },
-  ) =>
-    json(`/api/sessions/${id}/chat`, {
-      method: "POST",
-      body: JSON.stringify({
-        content,
-        plan: opts?.plan,
-        skill: opts?.skill,
-        steer: opts?.steer,
-        attachments: opts?.attachments,
-        focusPath: opts?.focusPath,
-        assetRefs: opts?.assetRefs,
-      }),
-      timeoutMs: CHAT_POST_TIMEOUT_MS,
-    }),
+    retry?: ChatRetry,
+  ) => {
+    const body = JSON.stringify({ content, ...opts });
+    return deliverChat(
+      id,
+      body,
+      (key) =>
+        json(`/api/sessions/${id}/chat`, {
+          method: "POST",
+          headers: { "Idempotency-Key": key },
+          body,
+          timeoutMs: CHAT_POST_TIMEOUT_MS,
+        }),
+      retry,
+    );
+  },
   abortChat: (id: string) => json(`/api/sessions/${id}/chat/abort`, { method: "POST" }),
   sendQueueNow: (id: string, itemId: string) =>
     json<AgentSession>(`/api/sessions/${id}/queue/${encodeURIComponent(itemId)}/send`, {
@@ -746,7 +765,43 @@ export const api = {
     json<AgentSession>(`/api/sessions/${id}/browser/takeover`, { method: "POST" }),
   browserHandback: (id: string) =>
     json<AgentSession>(`/api/sessions/${id}/browser/handback`, { method: "POST" }),
-  fork: (id: string) => json<AgentSession>(`/api/sessions/${id}/fork`, { method: "POST" }),
+  changeQueuedPrompt: (
+    id: string,
+    item: string,
+    action: "edit" | "up" | "down" | "remove",
+    text?: string,
+    paused?: boolean,
+  ) =>
+    json<AgentSession>(`/api/sessions/${id}/queue/${encodeURIComponent(item)}/change`, {
+      method: "POST",
+      body: JSON.stringify({ action, text, paused }),
+    }),
+  chatOcr: (id: string, image: string) =>
+    json<{ text: string }>(`/api/sessions/${id}/ocr`, {
+      method: "POST",
+      body: JSON.stringify({ image }),
+      timeoutMs: 30000,
+    }),
+  discuss: (
+    id: string,
+    body: { providerId: string; model: string; prompt: string; remaining?: number },
+    signal: AbortSignal,
+  ) =>
+    json<{ text: string; usd?: number; estimated: boolean }>(`/api/sessions/${id}/discussion`, {
+      method: "POST",
+      signal,
+      timeoutMs: 125000,
+      body: JSON.stringify(body),
+    }),
+  fork: (
+    id: string,
+    through?: string,
+    options?: { isolated: boolean; attachments: boolean; before?: boolean },
+  ) =>
+    json<AgentSession>(
+      `/api/sessions/${id}/fork${through ? "?through=" + encodeURIComponent(through) + (options?.before ? "&before=1" : "") + (options?.isolated ? "&isolated=1" : "") + (options?.attachments ? "&attachments=1" : "") : ""}`,
+      { method: "POST" },
+    ),
   spawnWorkers: (
     id: string,
     body: { count?: number; prompt?: string; models?: string[]; agents?: WorktreeAgentSpec[] } = {},
@@ -1165,6 +1220,16 @@ export const api = {
       method: "POST",
       body: JSON.stringify(patch),
     }),
+  /**
+   * Health check plus one real turn per provider (default: every enabled one), with a
+   * diagnosis. Turns run three at a time and stop at 2 minutes each.
+   */
+  selfTestProviders: (input: { ids?: string[]; healthOnly?: boolean } = {}) =>
+    json<{ results: ProviderSelfTest[]; platform: string }>("/api/providers/self-test", {
+      method: "POST",
+      body: JSON.stringify(input),
+      timeoutMs: 15 * 60_000,
+    }),
   uploadShare: async (file: File, sessionId?: string) => {
     const form = new FormData();
     form.append("file", file);
@@ -1208,7 +1273,9 @@ export const api = {
       entries: WorkspaceEntry[];
       changes?: WorkspaceFileChange[];
       truncated?: boolean;
-    }>(`/api/sessions/${encodeURIComponent(id)}/workspace${qs ? `?${qs}` : ""}`);
+    }>(`/api/sessions/${encodeURIComponent(id)}/workspace${qs ? `?${qs}` : ""}`, {
+      timeoutMs: WORKSPACE_FILE_TIMEOUT_MS,
+    });
   },
   workspaceFile: (id: string, path: string) =>
     json<{ path: string; content: string; mtime: string; baseline?: string }>(
@@ -1385,10 +1452,15 @@ export const api = {
     json<{ items: WorkspaceGitHunk[] }>(
       withQuery(`/api/sessions/${encodeURIComponent(id)}/workspace/git/hunks`, { path, dest }),
     ),
-  workspaceGitHunk: (id: string, patch: string, unstage = false, dest?: string) =>
+  workspaceGitHunk: (id: string, patch: string, unstage = false, dest?: string, discard = false) =>
     json<WorkspaceGitStatus>(`/api/sessions/${encodeURIComponent(id)}/workspace/git/hunk`, {
       method: "POST",
-      body: JSON.stringify({ patch, unstage, ...(dest ? { dest } : {}) }),
+      body: JSON.stringify({
+        patch,
+        unstage,
+        ...(discard ? { discard } : {}),
+        ...(dest ? { dest } : {}),
+      }),
     }),
   workspaceGitRebasePreview: (id: string, dest?: string) =>
     json<WorkspaceGitRebaseStatus>(

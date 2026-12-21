@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, rm, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import {
   SAMPLE_RACE_SIZE,
@@ -9,6 +9,7 @@ import {
   SAMPLE_TASK_PROMPT,
   SAMPLE_TASK_TITLE,
   hasUsableKey,
+  isSampleSession,
   type AgentSession,
   type CreateSessionInput,
   type LocusConfig,
@@ -162,6 +163,34 @@ export const SAMPLE_REPO_FILES: Record<string, string> = {
 };
 
 export const SAMPLE_BRANCH = "main";
+
+function within(path: string, root: string): boolean {
+  const full = resolve(path);
+  const base = resolve(root);
+  return full === base || full.startsWith(base + sep);
+}
+
+/**
+ * A sample chat or sample-race attempt working in a worktree of the bundled sample repo (the
+ * parent branches from `samples/receipt`, its racers from the parent's worktree). Title alone
+ * is not enough: renaming a chat must not change what it may run without asking.
+ */
+export function isSampleCheckoutSession(
+  session: Pick<AgentSession, "title" | "worktree">,
+  dataDir: string,
+): boolean {
+  const worktree = session.worktree;
+  if (!isSampleSession(session) || !worktree) return false;
+  const worktrees = join(dataDir, "worktrees");
+  if (!within(worktree.path, worktrees)) return false;
+  const repo = sampleRepoDir(dataDir);
+  if (within(worktree.source, repo)) return true;
+  // A racer: its source is the race parent's worktree, itself named after the sample repo.
+  return (
+    within(worktree.source, worktrees) &&
+    /^receipt-/.test(worktree.source.split(/[\\/]/).pop() ?? "")
+  );
+}
 
 export function sampleRepoDir(dataDir: string): string {
   return join(dataDir, "samples", "receipt");

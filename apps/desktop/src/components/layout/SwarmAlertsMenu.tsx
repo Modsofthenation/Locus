@@ -37,16 +37,13 @@ function numberOrUndefined(raw: string): number | undefined {
   return raw.trim() && Number.isFinite(value) && value > 0 ? value : undefined;
 }
 
-/** The swarm's Alerts button: budgets, the stall threshold, and the waiting chime. */
-export function SwarmAlertsMenu(props: {
-  settings: SwarmAlertSettings;
-  onChange: (settings: SwarmAlertSettings) => void;
-  /** Alerts showing right now, for the button's badge. */
-  active: number;
-}) {
+/**
+ * Open state for a small popover anchored in `ref`: closes on a click outside it and on Esc
+ * (without letting Esc also leave full screen), handing focus back to its trigger.
+ */
+export function usePopover<T extends HTMLElement = HTMLDivElement>() {
   const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
-  const { settings } = props;
+  const ref = useRef<T>(null);
   useEffect(() => {
     if (!open) return;
     const away = (event: PointerEvent) => {
@@ -55,7 +52,9 @@ export function SwarmAlertsMenu(props: {
     const esc = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.stopPropagation();
+        event.preventDefault();
         setOpen(false);
+        ref.current?.querySelector<HTMLElement>("[aria-expanded]")?.focus();
       }
     };
     document.addEventListener("pointerdown", away);
@@ -65,11 +64,98 @@ export function SwarmAlertsMenu(props: {
       document.removeEventListener("keydown", esc, true);
     };
   }, [open]);
+  return { open, setOpen, ref };
+}
+
+/** Budgets, the stall threshold, and the waiting chime. */
+export function SwarmAlertsForm(props: {
+  settings: SwarmAlertSettings;
+  onChange: (settings: SwarmAlertSettings) => void;
+}) {
+  const { settings } = props;
   const set = (patch: Partial<SwarmAlertSettings>) => {
     const next = { ...settings, ...patch };
     for (const key of ["runUsd", "hourUsd"] as const) if (next[key] == null) delete next[key];
     props.onChange(next);
   };
+  return (
+    <>
+      <label>
+        <span>Budget per run</span>
+        <span className="swarm-alerts-input">
+          $
+          <input
+            type="number"
+            min={0}
+            step={0.5}
+            inputMode="decimal"
+            placeholder="None"
+            defaultValue={settings.runUsd ?? ""}
+            data-testid="swarm-alerts-run"
+            onChange={(event) => set({ runUsd: numberOrUndefined(event.target.value) })}
+          />
+        </span>
+        <small>Warns as a chat nears it, and when its burn will pass it soon.</small>
+      </label>
+      <label>
+        <span>Budget per hour</span>
+        <span className="swarm-alerts-input">
+          $
+          <input
+            type="number"
+            min={0}
+            step={1}
+            inputMode="decimal"
+            placeholder="None"
+            defaultValue={settings.hourUsd ?? ""}
+            data-testid="swarm-alerts-hour"
+            onChange={(event) => set({ hourUsd: numberOrUndefined(event.target.value) })}
+          />
+        </span>
+        <small>The whole swarm's burn rate, projected over an hour.</small>
+      </label>
+      <label>
+        <span>Stalled after</span>
+        <span className="swarm-alerts-input">
+          <input
+            type="number"
+            min={0}
+            step={1}
+            defaultValue={settings.stallMin}
+            data-testid="swarm-alerts-stall"
+            onChange={(event) => {
+              const value = Number(event.target.value);
+              if (Number.isFinite(value) && value >= 0) set({ stallMin: Math.round(value) });
+            }}
+          />
+          min
+        </span>
+        <small>A live run with no message or tool call that long. 0 turns it off.</small>
+      </label>
+      <label className="swarm-alerts-check">
+        <input
+          type="checkbox"
+          checked={settings.sound}
+          data-testid="swarm-alerts-sound"
+          onChange={(event) => {
+            set({ sound: event.target.checked });
+            if (event.target.checked) playWaitingChime();
+          }}
+        />
+        <span>Chime when a run starts waiting on you</span>
+      </label>
+    </>
+  );
+}
+
+/** The swarm's Alerts button: budgets, the stall threshold, and the waiting chime. */
+export function SwarmAlertsMenu(props: {
+  settings: SwarmAlertSettings;
+  onChange: (settings: SwarmAlertSettings) => void;
+  /** Alerts showing right now, for the button's badge. */
+  active: number;
+}) {
+  const { open, setOpen, ref } = usePopover();
   return (
     <div className="swarm-alerts-menu" ref={ref}>
       <button
@@ -86,70 +172,7 @@ export function SwarmAlertsMenu(props: {
       </button>
       {open ? (
         <div className="swarm-alerts-pop" role="dialog" aria-label="Swarm alerts">
-          <label>
-            <span>Budget per run</span>
-            <span className="swarm-alerts-input">
-              $
-              <input
-                type="number"
-                min={0}
-                step={0.5}
-                inputMode="decimal"
-                placeholder="None"
-                defaultValue={settings.runUsd ?? ""}
-                data-testid="swarm-alerts-run"
-                onChange={(event) => set({ runUsd: numberOrUndefined(event.target.value) })}
-              />
-            </span>
-            <small>Warns as a chat nears it, and when its burn will pass it soon.</small>
-          </label>
-          <label>
-            <span>Budget per hour</span>
-            <span className="swarm-alerts-input">
-              $
-              <input
-                type="number"
-                min={0}
-                step={1}
-                inputMode="decimal"
-                placeholder="None"
-                defaultValue={settings.hourUsd ?? ""}
-                data-testid="swarm-alerts-hour"
-                onChange={(event) => set({ hourUsd: numberOrUndefined(event.target.value) })}
-              />
-            </span>
-            <small>The whole swarm's burn rate, projected over an hour.</small>
-          </label>
-          <label>
-            <span>Stalled after</span>
-            <span className="swarm-alerts-input">
-              <input
-                type="number"
-                min={0}
-                step={1}
-                defaultValue={settings.stallMin}
-                data-testid="swarm-alerts-stall"
-                onChange={(event) => {
-                  const value = Number(event.target.value);
-                  if (Number.isFinite(value) && value >= 0) set({ stallMin: Math.round(value) });
-                }}
-              />
-              min
-            </span>
-            <small>A live run with no message or tool call that long. 0 turns it off.</small>
-          </label>
-          <label className="swarm-alerts-check">
-            <input
-              type="checkbox"
-              checked={settings.sound}
-              data-testid="swarm-alerts-sound"
-              onChange={(event) => {
-                set({ sound: event.target.checked });
-                if (event.target.checked) playWaitingChime();
-              }}
-            />
-            <span>Chime when a run starts waiting on you</span>
-          </label>
+          <SwarmAlertsForm settings={props.settings} onChange={props.onChange} />
         </div>
       ) : null}
     </div>

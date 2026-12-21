@@ -8,12 +8,13 @@ import {
 } from "@locus/shared";
 import { useStore } from "@/state/store";
 import { pickCompareWinner } from "@/lib/compare";
-import { sessionNeedsYou } from "@/lib/mobileShell";
+import { pendingApprovals, sessionNeedsYou } from "@/lib/mobileShell";
 import { api } from "@/lib/api";
 import { askAlert } from "@/lib/dialog";
-import { showUndoNotice } from "@/lib/notice";
+import { showErrorNotice, showUndoNotice } from "@/lib/notice";
 import { useEffect, useState } from "react";
-import { WorkersBoard, type WorkersBoardView } from "@/components/workers/WorkersBoard";
+import { WorkersBoard } from "@/components/workers/WorkersBoard";
+import { MenuItem, OverflowMenu } from "@/components/layout/OverflowMenu";
 
 const RACE_SHOWN_KEY = "locus.sampleRaceShown";
 
@@ -51,31 +52,52 @@ function markRaceShown(id: string) {
   }
 }
 
+/** Tool approvals one click may grant across a race: not questions that need an answer. */
+function bulkApprovals(members: AgentSession[]) {
+  return pendingApprovals(members).filter(
+    (row) => row.call.name !== "ask_user" && row.call.name !== "request_integration",
+  );
+}
+
+function attemptStatus(member: AgentSession): string {
+  if (sessionNeedsYou(member)) return "needs you";
+  if (member.status === "running" || member.status === "provisioning") return "running";
+  if (member.status === "error" || member.error) return "error";
+  return member.messages.some((m) => m.role === "assistant") ? "done" : member.status;
+}
+
+async function showAllDiffs(id: string) {
+  const rows = await api.workerDiffs(id);
+  const text = rows
+    .map((row) => `## Attempt ${row.role} ${row.branch ?? ""}\n${row.diff || "(no changes)"}`)
+    .join("\n\n");
+  await askAlert({ title: "Attempt diffs", body: text.slice(0, 4000) || "No diffs yet" });
+}
+
 export function CompareBanner({ session }: { session: AgentSession }) {
   const { state, dispatch } = useStore();
   const members = compareGroup(session, state.sessions);
   const peer = comparePeer(session, state.sessions);
-  const [boardView, setBoardView] = useState<WorkersBoardView | null>(null);
-  const raceDone = sampleRaceFinished(session, members);
+  const [boardOpen, setBoardOpen] = useState(false);
+  const [approving, setApproving] = useState(false);
+  /** Files this attempt changed, read when its ⋯ menu opens; Merge needs at least one. */
+  const [changedFiles, setChangedFiles] = useState<number | null>(null);
+  const parentId = session.compare?.role === "parent" ? session.id : session.compare?.parentId;
+  const parent =
+    session.compare?.role === "parent"
+      ? session
+      : state.sessions.find((row) => row.id === parentId);
+  const raceDone = parent ? sampleRaceFinished(parent, members) : false;
   // A sample race ends where the point of it is: Compare, once, when the last racer stops.
   useEffect(() => {
-    if (!raceDone || raceShown(session.id)) return;
-    markRaceShown(session.id);
-    setBoardView("compare");
-  }, [raceDone, session.id]);
-  const board = boardView ? (
-    <WorkersBoard session={session} initialView={boardView} onClose={() => setBoardView(null)} />
+    if (!raceDone || !parent || raceShown(parent.id)) return;
+    markRaceShown(parent.id);
+    setBoardOpen(true);
+  }, [raceDone, parent]);
+  useEffect(() => setChangedFiles(null), [session.id]);
+  const board = boardOpen ? (
+    <WorkersBoard session={session} onClose={() => setBoardOpen(false)} />
   ) : null;
-  const boardButton = (
-    <>
-      <button type="button" className="btn small" onClick={() => setBoardView("board")}>
-        Board
-      </button>
-      <button type="button" className="btn small" onClick={() => setBoardView("compare")}>
-        Compare
-      </button>
-    </>
-  );
 
   async function keep(winner: AgentSession, losers: AgentSession[]) {
     try {
@@ -113,131 +135,124 @@ export function CompareBanner({ session }: { session: AgentSession }) {
     }
   }
 
+  async function approveAll(rows: ReturnType<typeof bulkApprovals>) {
+    setApproving(true);
+    try {
+      for (const row of rows) {
+        const updated = await api.resolveApproval(row.sessionId, row.call.id, "approved");
+        dispatch({ type: "session", session: updated });
+      }
+    } catch (err) {
+      showErrorNotice(err, "Could not approve");
+    } finally {
+      setApproving(false);
+    }
+  }
+
+  function mergeIntoParent() {
+    void withRiskConfirm((approveRisk) =>
+      api.mergeWorker(session.compare!.parentId!, session.id, { approveRisk }),
+    )
+      .then((merged) => {
+        dispatch({ type: "session", session: merged });
+        dispatch({ type: "select", id: merged.id });
+      })
+      .catch((err: unknown) =>
+        askAlert({
+          title: "Merge",
+          body: err instanceof Error ? err.message : "Merge failed",
+        }),
+      );
+  }
+
   if (isWorkerCompare(session.compare) && members.length >= 2) {
-    if (session.compare?.role === "parent") {
-      return (
-        <div className="compare-banner" role="group" aria-label="Parallel workers">
-          <span className="compare-label">
-            {isSampleSession(session) ? (raceDone ? "Race finished" : "Racing") : "Workers"}
-          </span>
-          {members.map((member) => (
+    const isParent = session.compare?.role === "parent";
+    const sample = parent ? isSampleSession(parent) : isSampleSession(session);
+    const approvals = bulkApprovals(members);
+    const waiting = new Set(approvals.map((row) => row.sessionId)).size;
+    const childParentId = isParent ? undefined : session.compare?.parentId;
+    return (
+      <div className="compare-banner" role="group" aria-label="Parallel attempts">
+        <span className="compare-label">
+          {sample ? (raceDone ? "Race finished" : "Racing") : "Attempts"}
+        </span>
+        {members.map((member) => {
+          const status = attemptStatus(member);
+          return (
             <button
               key={member.id}
               type="button"
               className={`btn small ${member.id === session.id ? "primary" : ""}`}
               aria-pressed={member.id === session.id}
+              aria-label={`Attempt ${member.compare?.role ?? "?"} · ${member.model}: ${status}`}
+              title={`Attempt ${member.compare?.role ?? "?"} · ${member.model}`}
               onClick={() => dispatch({ type: "select", id: member.id })}
             >
               {member.compare?.role ?? "?"}
-              <span className="compare-worker-status">
-                {sessionNeedsYou(member)
-                  ? "needs you"
-                  : member.status === "running"
-                    ? "running"
-                    : member.status}
+              <span className={`compare-worker-status is-${status.replace(/\s+/g, "-")}`}>
+                {status}
               </span>
             </button>
-          ))}
-          <span className="compare-spacer" />
-          {boardButton}
-          <button
-            type="button"
-            className="btn small ghost"
-            onClick={() => {
-              void api.workerDiffs(session.id).then((rows) => {
-                const text = rows
-                  .map((row) => `## ${row.role} ${row.branch ?? ""}\n${row.diff || "(empty)"}`)
-                  .join("\n\n");
-                void askAlert({
-                  title: "Worker diffs",
-                  body: text.slice(0, 4000) || "No diffs yet",
-                });
-              });
-            }}
-          >
-            Diffs
-          </button>
-          {board}
-        </div>
-      );
-    }
-    return (
-      <div className="compare-banner" role="group" aria-label="Parallel workers">
-        <span className="compare-label">Workers</span>
-        {members.map((member) => (
-          <button
-            key={member.id}
-            type="button"
-            className={`btn small ${member.id === session.id ? "primary" : ""}`}
-            aria-pressed={member.id === session.id}
-            onClick={() => dispatch({ type: "select", id: member.id })}
-          >
-            {member.compare?.role ?? "?"}
-          </button>
-        ))}
+          );
+        })}
         <span className="compare-spacer" />
-        {session.compare?.parentId ? boardButton : null}
-        <button
-          type="button"
-          className="btn small"
-          onClick={() =>
-            void keep(
-              session,
-              members.filter((row) => row.id !== session.id),
-            )
-          }
-        >
-          Keep {session.compare?.role ?? "this"}
-        </button>
-        {session.compare?.parentId ? (
-          <button
-            type="button"
-            className="btn small ghost"
-            onClick={() => dispatch({ type: "select", id: session.compare!.parentId! })}
-          >
-            Parent
-          </button>
-        ) : null}
-        {session.compare?.parentId ? (
+        {waiting >= 2 ? (
           <button
             type="button"
             className="btn small"
-            onClick={() => {
-              void withRiskConfirm((approveRisk) =>
-                api.mergeWorker(session.compare!.parentId!, session.id, { approveRisk }),
-              )
-                .then((parent) => {
-                  dispatch({ type: "session", session: parent });
-                  dispatch({ type: "select", id: parent.id });
-                })
-                .catch((err: unknown) =>
-                  askAlert({
-                    title: "Merge",
-                    body: err instanceof Error ? err.message : "Merge failed",
-                  }),
-                );
-            }}
+            disabled={approving}
+            title={approvals
+              .map((row) => {
+                const command = row.call.arguments?.command;
+                return `${row.title}: ${row.call.name}${typeof command === "string" ? ` ${command}` : ""}`;
+              })
+              .join("\n")}
+            onClick={() => void approveAll(approvals)}
           >
-            Merge into parent
+            {approving ? "Approving…" : `Approve for all attempts (${approvals.length})`}
           </button>
         ) : null}
-        <button
-          type="button"
-          className="btn small ghost"
-          onClick={() => {
-            void api.workerDiffs(session.id).then((rows) => {
-              const text = rows
-                .map((row) => `## ${row.role} ${row.branch ?? ""}\n${row.diff || "(empty)"}`)
-                .join("\n\n");
-              void askAlert({
-                title: "Worker diffs",
-                body: text.slice(0, 4000) || "No diffs yet",
-              });
-            });
+        {isParent || childParentId ? (
+          <button type="button" className="btn small primary" onClick={() => setBoardOpen(true)}>
+            Compare &amp; pick
+          </button>
+        ) : null}
+        <OverflowMenu
+          title="More attempt actions"
+          ariaLabel="More attempt actions"
+          onOpen={() => {
+            if (!childParentId) return;
+            void api
+              .workerBoard(childParentId)
+              .then((rows) =>
+                setChangedFiles(rows.find((row) => row.id === session.id)?.stat.files ?? 0),
+              )
+              .catch(() => setChangedFiles(0));
           }}
         >
-          Diffs
-        </button>
+          {childParentId ? (
+            <MenuItem onClick={() => dispatch({ type: "select", id: childParentId })}>
+              Back to the original chat
+            </MenuItem>
+          ) : null}
+          {childParentId && changedFiles ? (
+            <MenuItem onClick={mergeIntoParent}>Merge this attempt into the original chat</MenuItem>
+          ) : null}
+          {isParent ? null : (
+            <MenuItem
+              title="Archive the other attempts and keep chatting here"
+              onClick={() =>
+                void keep(
+                  session,
+                  members.filter((row) => row.id !== session.id),
+                )
+              }
+            >
+              Keep only this attempt
+            </MenuItem>
+          )}
+          <MenuItem onClick={() => void showAllDiffs(session.id)}>Show all diffs</MenuItem>
+        </OverflowMenu>
         {board}
       </div>
     );
@@ -277,17 +292,7 @@ export function CompareBanner({ session }: { session: AgentSession }) {
       <button
         type="button"
         className="btn small ghost"
-        onClick={() => {
-          void api.workerDiffs(session.id).then((rows) => {
-            const text = rows
-              .map((row) => `## ${row.role} ${row.branch ?? row.id}\n${row.diff || "(empty)"}`)
-              .join("\n\n");
-            void askAlert({
-              title: "Worker diffs",
-              body: text.slice(0, 4000) || "No diffs yet",
-            });
-          });
-        }}
+        onClick={() => void showAllDiffs(session.id)}
       >
         Diffs
       </button>

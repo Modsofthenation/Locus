@@ -979,6 +979,17 @@ export class SlackApi {
     return message;
   }
 
+  /** `views.publish`: set one user's App Home tab. Needs the bot token; a mock token does nothing. */
+  async publishHome(account: IntegrationAccount, userId: string, view: unknown): Promise<void> {
+    const token = this.tokenFor(account, "bot");
+    if (isMockSlackToken(token)) return;
+    const body = (await this.postJson(joinUrl(slackApiBase(account), "/views.publish"), token, {
+      user_id: userId,
+      view,
+    })) as { ok?: boolean; error?: string };
+    if (body.ok === false) throw formatSlackApiError(body, "Slack App Home publish failed");
+  }
+
   async markRead(account: IntegrationAccount, channelId: string, ts?: string): Promise<void> {
     const token = this.tokenFor(account);
     const store = isMockSlackToken(token) ? mockStore() : undefined;

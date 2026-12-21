@@ -46,6 +46,11 @@ function linesSpawner(
   };
 }
 
+/** A per-turn CLI MCP gateway URL for this session: session id plus a 256-bit token. */
+function gatewayUrl(sessionId: string): RegExp {
+  return new RegExp(`^http://127\\.0\\.0\\.1:\\d+/mcp/sessions/${sessionId}/[A-Za-z0-9_-]{43}$`);
+}
+
 describe("codex CLI chat loop", () => {
   it("marks failed Locus MCP envelopes as failed tool calls", () => {
     expect(
@@ -165,6 +170,7 @@ describe("codex CLI chat loop", () => {
       expect(results[1]).toMatchObject({
         result: {
           tools: expect.arrayContaining([
+            { name: "git_clone", description: expect.any(String), inputSchema: expect.any(Object) },
             { name: "git_push", description: expect.any(String), inputSchema: expect.any(Object) },
           ]),
         },
@@ -282,12 +288,11 @@ describe("codex CLI chat loop", () => {
     );
     expect(captured[0]?.args).not.toContain("resume");
     expect(captured[0]?.args.at(-1)).toContain("Workspace preflight: node_modules is missing");
-    expect(captured[0]?.args).toContain(
-      `mcp_servers.locus_git.url="http://127.0.0.1:7420/mcp/sessions/${created.id}"`,
+    const gitUrl0 = captured[0]?.args.find((arg) => arg.startsWith("mcp_servers.locus_git.url="));
+    expect(gitUrl0?.slice("mcp_servers.locus_git.url=".length).replace(/^"|"$/g, "")).toMatch(
+      gatewayUrl(created.id),
     );
-    expect(captured[0]?.env?.LOCUS_GIT_MCP_URL).toBe(
-      `http://127.0.0.1:7420/mcp/sessions/${created.id}`,
-    );
+    expect(captured[0]?.env?.LOCUS_GIT_MCP_URL).toMatch(gatewayUrl(created.id));
     expect(captured[0]?.args.at(-1)).toContain("git_push");
 
     sessions.codexCliSpawner = linesSpawner(captured, [
@@ -301,8 +306,9 @@ describe("codex CLI chat loop", () => {
     await sessions.sendChat(created.id, "also tests");
     await waitFor(sessions, created.id);
     expect(captured[1]?.args).toEqual(expect.arrayContaining(["resume", "cx-sess-1"]));
-    expect(captured[1]?.args).toContain(
-      `mcp_servers.locus_git.url="http://127.0.0.1:7420/mcp/sessions/${created.id}"`,
+    const gitUrl1 = captured[1]?.args.find((arg) => arg.startsWith("mcp_servers.locus_git.url="));
+    expect(gitUrl1?.slice("mcp_servers.locus_git.url=".length).replace(/^"|"$/g, "")).toMatch(
+      gatewayUrl(created.id),
     );
     // The resumed thread already has the Locus Git instructions; do not resend them.
     expect(captured[1]?.args.at(-1)).not.toContain("Locus Git integration");
@@ -500,9 +506,7 @@ describe("codex CLI chat loop", () => {
     expect(captured[0]?.args.at(-1)).toMatch(
       kind === "design" ? /Design canvas snapshot/ : /Game canvas snapshot/,
     );
-    expect(captured[0]?.env?.LOCUS_GIT_MCP_URL).toBe(
-      `http://127.0.0.1:7420/mcp/sessions/${created.id}`,
-    );
+    expect(captured[0]?.env?.LOCUS_GIT_MCP_URL).toMatch(gatewayUrl(created.id));
   });
 
   it("enables git_pr inspect tools on review Codex MCP", async () => {
@@ -547,9 +551,7 @@ describe("codex CLI chat loop", () => {
     expect(toolsArg).not.toContain("git_push");
     expect(captured[0]?.args.at(-1)).toMatch(/git_pr_get/);
     expect(captured[0]?.args.at(-1)).toMatch(/do not git_push/);
-    expect(captured[0]?.env?.LOCUS_GIT_MCP_URL).toBe(
-      `http://127.0.0.1:7420/mcp/sessions/${created.id}`,
-    );
+    expect(captured[0]?.env?.LOCUS_GIT_MCP_URL).toMatch(gatewayUrl(created.id));
     expect(sessions.cliGitTools(created.id)).toEqual([]);
     hypervisor.shutdown();
   });

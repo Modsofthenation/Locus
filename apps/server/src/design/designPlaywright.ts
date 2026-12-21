@@ -25,6 +25,12 @@ import {
   playwrightWantsLive,
   playwrightWantsScreenshot,
   playwrightStepsWantDrive,
+  formatGameBalanceLine,
+  formatGameRunStats,
+  GAME_RUNTIME_ERRORS_HEADER,
+  GAME_STATS_BEFORE_PREFIX,
+  type GameBalanceRun,
+  type GameRunStats,
   GAME_DRIVE_MIN_TIME,
   GAME_DRIVE_WAIT_MS,
   type PlaywrightStep,
@@ -37,6 +43,8 @@ export type CanvasBrowser = {
   evaluate<T>(expression: string): Promise<T>;
   screenshot(): Promise<string | undefined>;
   console(): Promise<string[]>;
+  /** Uncaught exceptions and console.error lines since the last goto. */
+  errors?(): Promise<string[]>;
   title(): Promise<string>;
   close(): Promise<void>;
 };
@@ -58,6 +66,69 @@ const FIND = `function locusFind(locator){
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+const GAME_STATS_EVAL = `(() => {
+  try {
+    const game = window.__locusGame;
+    const fn = game && typeof game.stats === "function" ? game.stats : null;
+    if (!fn) return null;
+    const raw = fn();
+    if (!raw || typeof raw !== "object") return null;
+    const pick = (k) => { const n = Number(raw[k]); return Number.isFinite(n) ? n : undefined; };
+    return { score: pick("score"), deaths: pick("deaths"), time: pick("time") };
+  } catch {
+    return null;
+  }
+})()`;
+
+async function readGameStats(browser: CanvasBrowser): Promise<GameRunStats | undefined> {
+  const raw = await browser.evaluate<GameRunStats | null>(GAME_STATS_EVAL).catch(() => null);
+  return raw ?? undefined;
+}
+
+/**
+ * Seeded balance runs: reload, seed, drive the genre steps, and read stats. Each run starts
+ * from a fresh page so one seed's death does not leak into the next.
+ */
+async function runGameBalance(
+  browser: CanvasBrowser,
+  url: string,
+  seeds: number[],
+  steps: PlaywrightStep[],
+  waitMs: number,
+): Promise<{ runs: GameBalanceRun[]; errors: string[] }> {
+  const runs: GameBalanceRun[] = [];
+  const errors: string[] = [];
+  for (const seed of seeds) {
+    await browser.goto(url);
+    await sleep(120);
+    await runLiveStep(browser, { kind: "seed", value: seed });
+    for (const step of steps) await runLiveStep(browser, step).catch(() => undefined);
+    await waitForGameDriveTime(browser, waitMs);
+    const stats = await readGameStats(browser);
+    runs.push({ seed, ...(stats ?? {}) });
+    for (const line of (await browser.errors?.().catch(() => [])) ?? []) {
+      if (!errors.includes(line)) errors.push(line);
+    }
+  }
+  return { runs, errors };
+}
+
+/** Runtime lines for game drives: errors, stats before the drive, and balance runs. */
+export function formatGameRuntimeLines(input: {
+  errors: string[];
+  before?: GameRunStats;
+  balance?: GameBalanceRun[];
+}): string[] {
+  const lines: string[] = [];
+  if (input.before) lines.push(`${GAME_STATS_BEFORE_PREFIX}${formatGameRunStats(input.before)}`);
+  for (const run of input.balance ?? []) lines.push(formatGameBalanceLine(run));
+  if (input.errors.length) {
+    lines.push(GAME_RUNTIME_ERRORS_HEADER);
+    for (const line of input.errors.slice(0, 6)) lines.push(`  ${line.slice(0, 300)}`);
+  }
+  return lines;
 }
 
 const GAME_TIME_EVAL = `(() => {
@@ -130,6 +201,7 @@ export async function launchCdpCanvasBrowser(opts: {
     cdp = await LiveCdp.connect(wsUrl, WsWebSocket as unknown as WsCtor);
     const session = cdp;
     const logs: string[] = [];
+    let errors: string[] = [];
     session.onEvent((method, params) => {
       if (method === "Runtime.exceptionThrown") {
         const details = params.exceptionDetails as
@@ -137,7 +209,10 @@ export async function launchCdpCanvasBrowser(opts: {
         const text = String(
           details?.exception?.description ?? details?.exception?.value ?? details?.text ?? "",
         ).trim();
-        if (text) logs.push(text);
+        if (text) {
+          logs.push(text);
+          errors.push(text.split("\n")[0] ?? text);
+        }
         return;
       }
       if (method !== "Runtime.consoleAPICalled") return;
@@ -150,6 +225,7 @@ export async function launchCdpCanvasBrowser(opts: {
         .filter(Boolean)
         .join(" ");
       if (text) logs.push(text);
+      if (text && params.type === "error") errors.push(text.split("\n")[0] ?? text);
     });
     await session.call("Page.enable", {});
     await session.call("Runtime.enable", {});
@@ -170,6 +246,7 @@ export async function launchCdpCanvasBrowser(opts: {
     };
     return {
       async goto(url) {
+        errors = [];
         await session.call("Page.navigate", { url });
         for (let i = 0; i < 40; i += 1) {
           const state = await evaluate<string>("document.readyState").catch(() => "");
@@ -186,6 +263,9 @@ export async function launchCdpCanvasBrowser(opts: {
       },
       async console() {
         return logs.slice(-40);
+      },
+      async errors() {
+        return [...new Set(errors)].slice(-8);
       },
       async title() {
         return String((await evaluate<string>("document.title")) ?? "");
@@ -318,6 +398,9 @@ export async function runDesignPlaywright(input: {
   assetStats?: boolean;
   gameDrive?: boolean;
   driveWaitMs?: number;
+  /** Game sessions: extra seeded runs that drive `balanceSteps` after a passing main run. */
+  balanceSeeds?: number[];
+  balanceSteps?: string[];
   browser?: CanvasBrowser;
   launch?: (viewport: { width: number; height: number }) => Promise<CanvasBrowser>;
 }): Promise<ToolResult> {
@@ -360,9 +443,15 @@ export async function runDesignPlaywright(input: {
   if (browser) {
     try {
       await browser.goto(input.url);
+      const drives = Boolean(input.gameDrive) && playwrightStepsWantDrive(steps);
+      let before: GameRunStats | undefined;
+      if (drives) {
+        await sleep(120);
+        before = (await readGameStats(browser)) ?? {};
+      }
       const results: PlaywrightStepResult[] = [];
       for (const step of steps) results.push(await runLiveStep(browser, step));
-      if (input.gameDrive && playwrightStepsWantDrive(steps)) {
+      if (drives) {
         const time = await waitForGameDriveTime(browser, input.driveWaitMs ?? GAME_DRIVE_WAIT_MS);
         if (time == null || time < GAME_DRIVE_MIN_TIME) {
           results.push({
@@ -403,6 +492,28 @@ export async function runDesignPlaywright(input: {
       const blob = [title, logs.join("\n"), probe?.stats, probe?.text].filter(Boolean).join("\n");
       const tainted = playwrightLooksTainted(blob);
       let ok = results.every((row) => row.ok) && !tainted;
+      const runtimeErrors = input.gameDrive
+        ? ((await browser.errors?.().catch(() => [])) ?? [])
+        : [];
+      if (runtimeErrors.length) ok = false;
+      let balance: GameBalanceRun[] | undefined;
+      if (input.gameDrive && ok && input.balanceSeeds?.length && input.balanceSteps?.length) {
+        const balanceSteps = parsePlaywrightSteps({ steps: input.balanceSteps });
+        const probed = await runGameBalance(
+          browser,
+          input.url,
+          input.balanceSeeds,
+          balanceSteps,
+          input.driveWaitMs ?? GAME_DRIVE_WAIT_MS,
+        ).catch(() => undefined);
+        if (probed) {
+          balance = probed.runs;
+          for (const line of probed.errors) {
+            if (!runtimeErrors.includes(line)) runtimeErrors.push(line);
+          }
+          if (probed.errors.length) ok = false;
+        }
+      }
       let statsLine = probe?.stats;
       if (input.assetStats) {
         const raw = await browser.evaluate<unknown>(ASSET_STATS_EVAL).catch(() => undefined);
@@ -424,18 +535,22 @@ export async function runDesignPlaywright(input: {
           }
         }
       }
+      const report = formatPlaywrightReport({
+        viewport: viewportName,
+        mode: "live",
+        results,
+        title,
+        console: logs,
+        screenshot: Boolean(screenshotBase64),
+        stats: statsLine,
+        note: tainted ? PLAYWRIGHT_TAINTED_CANVAS : undefined,
+      });
+      const runtime = input.gameDrive
+        ? formatGameRuntimeLines({ errors: runtimeErrors, before, balance })
+        : [];
       return {
         ok,
-        output: formatPlaywrightReport({
-          viewport: viewportName,
-          mode: "live",
-          results,
-          title,
-          console: logs,
-          screenshot: Boolean(screenshotBase64),
-          stats: statsLine,
-          note: tainted ? PLAYWRIGHT_TAINTED_CANVAS : undefined,
-        }),
+        output: runtime.length ? `${report}\n${runtime.join("\n")}` : report,
         screenshotBase64,
       };
     } catch (err) {

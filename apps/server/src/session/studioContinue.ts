@@ -4,6 +4,7 @@ import {
   MAX_CANVAS_NUDGES,
   MAX_DESIGN_QUALITY_NUDGES,
   MAX_GAME_JUICE_NUDGES,
+  MAX_GAME_REVIEW_NUDGES,
   MAX_UNUSED_LINKED_ASSET_NUDGES,
 } from "@locus/shared";
 
@@ -50,6 +51,7 @@ export type CanvasRepairObservation = {
   placeholderAsset?: boolean;
   assetUnwired?: boolean;
   adherenceIssues?: boolean;
+  gameReviewBlocking?: boolean;
 };
 
 /**
@@ -58,7 +60,12 @@ export type CanvasRepairObservation = {
  */
 export function leftoverCanvasRepair(obs: CanvasRepairObservation): boolean {
   if (wantsCanvasQuality(obs)) return true;
-  if (obs.isGame && (obs.dryGame || obs.unusedLinkedAssets || obs.gameUnplayable)) return true;
+  if (
+    obs.isGame &&
+    (obs.dryGame || obs.unusedLinkedAssets || obs.gameUnplayable || obs.gameReviewBlocking)
+  ) {
+    return true;
+  }
   if (obs.isAsset && (obs.placeholderAsset || obs.assetUnwired)) return true;
   return Boolean(obs.isDesign && !obs.isGame && !obs.isAsset && obs.adherenceIssues);
 }
@@ -87,6 +94,7 @@ export type StudioContinueKind =
   | "gameUnplayableNudge"
   | "unusedLinkedAssetsNudge"
   | "gameJuiceNudge"
+  | "gameReviewNudge"
   | "assetSculptNudge"
   | "adherenceNudge";
 
@@ -121,6 +129,11 @@ export type StudioContinueObservation = {
   unusedLinkedAssetNudges?: number;
   dryGame?: boolean;
   gameJuiceNudges?: number;
+  /** Game review found runtime errors or a frozen loop in the latest playtest. */
+  gameReviewBlocking?: boolean;
+  /** Game review found anything (runtime, balance, genre, art, GDD). */
+  gameReviewIssues?: boolean;
+  gameReviewNudges?: number;
   placeholderAsset?: boolean;
   assetSculptNudges?: number;
   adherenceIssues?: boolean;
@@ -145,6 +158,14 @@ function studioLoop(obs: StudioContinueObservation): boolean {
   return Boolean((obs.isGame || obs.isAsset) && idle(obs));
 }
 
+/** Review budget left and something to say. Blocking findings jump ahead of juice. */
+function wantsGameReview(obs: StudioContinueObservation, blockingOnly: boolean): boolean {
+  if (!obs.isGame || obs.gameUnplayable || obs.canvasIncomplete || obs.canvasWiped) return false;
+  if ((obs.gameReviewNudges ?? 0) >= MAX_GAME_REVIEW_NUDGES) return false;
+  if (!lookedOrLookBudgetSpent(obs)) return false;
+  return blockingOnly ? Boolean(obs.gameReviewBlocking) : Boolean(obs.gameReviewIssues);
+}
+
 function pickModelStudio(obs: StudioContinueObservation): StudioContinueKind | null {
   if (!modelIdle(obs) || !obs.isDesign || !obs.guestReady) {
     if (
@@ -157,6 +178,7 @@ function pickModelStudio(obs: StudioContinueObservation): StudioContinueKind | n
     ) {
       return "gameUnplayableNudge";
     }
+    if (modelIdle(obs) && obs.guestReady && wantsGameReview(obs, true)) return "gameReviewNudge";
     if (
       modelIdle(obs) &&
       Boolean(obs.isGame) &&
@@ -177,6 +199,7 @@ function pickModelStudio(obs: StudioContinueObservation): StudioContinueKind | n
     ) {
       return "gameJuiceNudge";
     }
+    if (modelIdle(obs) && obs.guestReady && wantsGameReview(obs, false)) return "gameReviewNudge";
     if (
       modelIdle(obs) &&
       Boolean(obs.isAsset) &&
@@ -228,6 +251,7 @@ function pickModelStudio(obs: StudioContinueObservation): StudioContinueKind | n
   ) {
     return "gameUnplayableNudge";
   }
+  if (wantsGameReview(obs, true)) return "gameReviewNudge";
   if (
     Boolean(obs.isGame) &&
     lookedOrLookBudgetSpent(obs) &&
@@ -244,6 +268,7 @@ function pickModelStudio(obs: StudioContinueObservation): StudioContinueKind | n
   ) {
     return "gameJuiceNudge";
   }
+  if (wantsGameReview(obs, false)) return "gameReviewNudge";
   if (
     Boolean(obs.isAsset) &&
     lookedOrLookBudgetSpent(obs) &&
@@ -296,6 +321,7 @@ function pickToolStudio(obs: StudioContinueObservation): StudioContinueKind | nu
   ) {
     return "gamePlaywrightNudge";
   }
+  if (studioLoop(obs) && wantsGameReview(obs, true)) return "gameReviewNudge";
   if (
     studioLoop(obs) &&
     obs.isGame &&
@@ -376,6 +402,7 @@ function pickToolStudio(obs: StudioContinueObservation): StudioContinueKind | nu
   ) {
     return "gameJuiceNudge";
   }
+  if (studioLoop(obs) && wantsGameReview(obs, false)) return "gameReviewNudge";
   if (
     studioLoop(obs) &&
     obs.isAsset &&
@@ -511,6 +538,7 @@ function pickCliStudio(obs: StudioContinueObservation): StudioContinueKind | nul
   ) {
     return "gamePlaywrightNudge";
   }
+  if (!obs.planTurn && wantsGameReview(obs, true)) return "gameReviewNudge";
   if (
     obs.isGame &&
     !obs.planTurn &&
@@ -553,6 +581,7 @@ function pickCliStudio(obs: StudioContinueObservation): StudioContinueKind | nul
   ) {
     return "gameJuiceNudge";
   }
+  if (!obs.planTurn && wantsGameReview(obs, false)) return "gameReviewNudge";
   if (
     obs.isAsset &&
     !obs.planTurn &&

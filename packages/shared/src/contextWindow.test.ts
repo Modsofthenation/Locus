@@ -15,6 +15,19 @@ import {
   reservedOutputTokens,
   occupancyFromCursorCliUsage,
   scalePartsToUsed,
+  attributeMeasured,
+  cachedSharePercent,
+  contextWindowSourceLabel,
+  isCliProviderKind,
+  normalizeCompactAt,
+  normalizeContextWindowOverrides,
+  OLLAMA_FALLBACK_CONTEXT_WINDOW,
+  parseCompactAt,
+  providerKindLabel,
+  resolveContextWindow,
+  tableContextWindow,
+  toolCatalogChars,
+  toolSchemaChars,
 } from "./contextWindow.js";
 
 describe("context windows and token calibration", () => {
@@ -165,5 +178,143 @@ describe("context windows and token calibration", () => {
     expect(occupancyFromCursorCliUsage({ inputTokens: 12_400, window: 200_000 })).toEqual({
       used: 12_400,
     });
+  });
+});
+
+describe("window resolution, compact-at, and measured attribution", () => {
+  it("knows current model families and CLI aliases", () => {
+    expect(tableContextWindow("gpt-5")).toBe(400_000);
+    expect(tableContextWindow("gpt-5.2-codex")).toBe(400_000);
+    expect(tableContextWindow("openai/gpt-5")).toBe(400_000);
+    expect(tableContextWindow("gpt-4o-mini")).toBe(128_000);
+    expect(tableContextWindow("o4-mini")).toBe(200_000);
+    expect(tableContextWindow("opus")).toBe(200_000);
+    expect(tableContextWindow("sonnet")).toBe(200_000);
+    expect(tableContextWindow("claude-opus-5-5[1m]")).toBe(1_000_000);
+    expect(tableContextWindow("sonnet[1m]")).toBe(1_000_000);
+    expect(tableContextWindow("claude-sonnet-5.5")).toBe(200_000);
+    expect(tableContextWindow("auto")).toBeUndefined();
+    expect(tableContextWindow("gpt-4.1-mini")).toBe(1_047_576);
+  });
+
+  it("resolves override, then reported, then table, then a provider-aware fallback", () => {
+    const anthropic = { kind: "anthropic", contextWindows: { "claude-sonnet-5-5": 500_000 } };
+    expect(resolveContextWindow({ model: "claude-sonnet-5-5", provider: anthropic })).toEqual({
+      window: 500_000,
+      source: "override",
+    });
+    expect(
+      resolveContextWindow({
+        model: "claude-sonnet-5-5",
+        provider: { kind: "anthropic" },
+        reported: 1_000_000,
+      }),
+    ).toEqual({ window: 1_000_000, source: "reported" });
+    expect(resolveContextWindow({ model: "gpt-5", provider: { kind: "openai" } })).toEqual({
+      window: 400_000,
+      source: "table",
+    });
+    expect(
+      resolveContextWindow({
+        model: "mystery",
+        provider: { kind: "openai-compatible", baseUrl: "http://127.0.0.1:11434/v1" },
+      }),
+    ).toEqual({ window: OLLAMA_FALLBACK_CONTEXT_WINDOW, source: "fallback" });
+    expect(resolveContextWindow({ model: "mystery", provider: { kind: "openai" } })).toEqual({
+      window: DEFAULT_CONTEXT_WINDOW,
+      source: "fallback",
+    });
+  });
+
+  it("parses compact-at as tokens or a percent and folds no later than the window allows", () => {
+    expect(parseCompactAt("200k")).toEqual({ tokens: 200_000 });
+    expect(parseCompactAt("1.5M")).toEqual({ tokens: 1_500_000 });
+    expect(parseCompactAt("60%")).toEqual({ percent: 60 });
+    expect(parseCompactAt("5%")).toBeUndefined();
+    expect(parseCompactAt("100")).toBeUndefined();
+    expect(parseCompactAt("lots")).toBeUndefined();
+    expect(normalizeCompactAt(" 200k ")).toBe("200000");
+    expect(normalizeCompactAt("50 %")).toBe("50%");
+    expect(contextBudget({ window: 1_000_000, compactAt: { tokens: 200_000 } })).toBe(200_000);
+    expect(contextBudget({ window: 1_000_000, compactAt: { percent: 30 } })).toBe(300_000);
+    // Never later than the default budget.
+    expect(contextBudget({ window: 100_000, compactAt: { tokens: 500_000 } })).toBe(90_000);
+  });
+
+  it("puts a measured surplus in its own row instead of inflating every row", () => {
+    const native = buildContextBreakdown({
+      window: 200_000,
+      reserved: 0,
+      charsPerToken: 4,
+      measuredUsed: 20_000,
+      parts: [
+        { id: "system", label: "System", chars: 20_000 },
+        { id: "conversation", label: "Conversation", chars: 40_000 },
+      ],
+    });
+    expect(native.parts.map((p) => [p.id, p.tokens])).toEqual([
+      ["system", 5_000],
+      ["conversation", 10_000],
+      ["unattributed", 5_000],
+    ]);
+    const cli = buildContextBreakdown({
+      window: 200_000,
+      reserved: 0,
+      charsPerToken: 4,
+      measuredUsed: 30_000,
+      providerKind: "claude-code",
+      parts: [{ id: "conversation", label: "Conversation", chars: 40_000 }],
+    });
+    expect(cli.cli).toBe(true);
+    expect(cli.providerKind).toBe("claude-code");
+    expect(cli.parts.map((p) => [p.id, p.tokens])).toEqual([
+      ["conversation", 10_000],
+      ["overhead", 20_000],
+    ]);
+    // Small gaps are tokenizer noise, folded into the largest row.
+    expect(attributeMeasured([{ id: "conversation", label: "C", tokens: 9_900 }], 10_000)).toEqual([
+      { id: "conversation", label: "C", tokens: 10_000 },
+    ]);
+    // Over-estimates still scale down.
+    expect(
+      attributeMeasured(
+        [
+          { id: "a", label: "A", tokens: 6_000 },
+          { id: "b", label: "B", tokens: 6_000 },
+        ],
+        6_000,
+      ).map((p) => p.tokens),
+    ).toEqual([3_000, 3_000]);
+  });
+
+  it("counts native tool schemas, not just the one-line catalog", () => {
+    const tools = [
+      {
+        name: "file_read",
+        description: "Read a file",
+        parameters: { type: "object", properties: { path: { type: "string" } } },
+      },
+    ];
+    expect(toolSchemaChars(tools)).toBeGreaterThan(toolCatalogChars(tools));
+  });
+
+  it("labels providers, window sources, and cache share", () => {
+    expect(providerKindLabel("codex-cli")).toBe("Codex CLI");
+    expect(contextWindowSourceLabel("fallback")).toBe("window assumed");
+    expect(contextWindowSourceLabel(undefined)).toBeUndefined();
+    expect(cachedSharePercent(5_000, 20_000)).toBe(25);
+    expect(cachedSharePercent(0, 20_000)).toBeUndefined();
+    expect(isCliProviderKind("claude-code")).toBe(true);
+    expect(isCliProviderKind("anthropic")).toBe(false);
+  });
+
+  it("sanitizes per-model window overrides", () => {
+    expect(
+      normalizeContextWindowOverrides({ " gpt-5 ": 300_000, tiny: 12, bad: "x", ok: "64k" }),
+    ).toEqual({
+      "gpt-5": 300_000,
+      ok: 64_000,
+    });
+    expect(normalizeContextWindowOverrides({})).toBeUndefined();
   });
 });

@@ -226,6 +226,11 @@ index 111..222 100644
     await workspaceGitStageHunk(dir, cached!.patch, true);
     const undone = await workspaceGitStatus(dir);
     expect(undone.files.find((row) => row.path === "app.ts")?.staged).toBe(false);
+    await writeFile(join(dir, "app.ts"), "one\nMANUAL\nthree\n");
+    await expect(workspaceGitStageHunk(dir, target!.patch, false, true)).rejects.toThrow("changed");
+    const fresh = (await workspaceGitHunks(dir, "app.ts"))[0]!;
+    await workspaceGitStageHunk(dir, fresh.patch, false, true);
+    expect(await readFile(join(dir, "app.ts"), "utf8")).toBe("one\ntwo\nthree\n");
   });
 });
 

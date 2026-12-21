@@ -604,6 +604,13 @@ describe("commandFor", () => {
         const reused = spawnSync("/bin/sh", ["-lc", cmd], { encoding: "utf8" });
         expect(reused.status).toBe(0);
         expect(reused.stdout).toMatch(/already cloned at /);
+        const fresh = commandFor("ubuntu", {
+          name: "git_clone",
+          args: { url: "https://example.invalid/nope.git", dest, fresh: true },
+        });
+        const refused = spawnSync("/bin/sh", ["-lc", fresh], { encoding: "utf8" });
+        expect(refused.status).not.toBe(0);
+        expect(refused.stderr).toContain("Checkout already exists");
         expect(readFileSync(join(dest, "README.md"), "utf8")).toBe("present\n");
       } finally {
         rmSync(dest, { recursive: true, force: true });

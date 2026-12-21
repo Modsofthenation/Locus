@@ -139,7 +139,9 @@ export async function patchMeta(
       | "designTune"
       | "plan"
       | "queue"
+      | "pauseAfterRound"
       | "queuePaused"
+      | "chatLibrary"
       | "compare"
       | "preview"
       | "role"
@@ -325,6 +327,53 @@ export async function patchMeta(
         }
       : undefined;
   }
+  if (patch.chatLibrary) {
+    const { folder, tags, bookmarks, teamPlan } = patch.chatLibrary;
+    next.chatLibrary = { ...session.chatLibrary };
+    if (typeof teamPlan === "string") {
+      if (teamPlan.length > 64000) throw Error("Team board exceeds 64,000 characters.");
+      const board = JSON.parse(teamPlan);
+      if (
+        !Array.isArray(board?.tasks) ||
+        board.tasks.length > 100 ||
+        !Number.isInteger(board.parallel) ||
+        board.parallel < 1 ||
+        board.parallel > 8 ||
+        !Number.isFinite(board.budget) ||
+        board.budget < 0 ||
+        board.tasks.some(
+          (t: Record<string, unknown>) =>
+            !t ||
+            !["id", "owner", "title", "paths", "state", "report"].every(
+              (k) => typeof t[k] === "string",
+            ) ||
+            !Number.isFinite(t.limit) ||
+            !Array.isArray(t.depends) ||
+            !t.depends.every((id: unknown) => typeof id === "string"),
+        )
+      )
+        throw Error("Invalid team board.");
+      next.chatLibrary.teamPlan = teamPlan;
+    }
+    if (patch.chatLibrary.temporary === true) next.chatLibrary.temporary = true;
+    if (typeof folder === "string") next.chatLibrary.folder = folder.trim().slice(0, 80);
+    if (Array.isArray(tags))
+      next.chatLibrary.tags = [
+        ...new Set(
+          tags
+            .filter((t) => typeof t === "string")
+            .map((t) => t.trim().slice(0, 40))
+            .filter(Boolean),
+        ),
+      ].slice(0, 32);
+    if (Array.isArray(bookmarks)) {
+      const valid = new Set(session.messages.map((m) => m.id));
+      next.chatLibrary.bookmarks = bookmarks
+        .filter((b) => b && valid.has(b.id) && typeof b.label === "string")
+        .slice(0, 500)
+        .map((b) => ({ id: b.id, label: b.label.trim().slice(0, 120) }));
+    }
+  }
   if (patch.queue === null) {
     next.queue = undefined;
     next.queuePaused = undefined;
@@ -332,6 +381,11 @@ export async function patchMeta(
     const queue = normalizePromptQueue(patch.queue);
     next.queue = queue.length ? queue : undefined;
     if (!queue.length) next.queuePaused = undefined;
+  }
+  if (typeof patch.pauseAfterRound === "boolean") {
+    if (patch.pauseAfterRound && session.status !== "running")
+      throw new Error("This turn has finished.");
+    next.pauseAfterRound = patch.pauseAfterRound || undefined;
   }
   if (patch.queuePaused === false) next.queuePaused = undefined;
   else if (patch.queuePaused === true) next.queuePaused = true;

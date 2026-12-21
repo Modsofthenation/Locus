@@ -165,6 +165,11 @@ export function OverflowMenu(props: {
   dataValue?: string;
   id?: string;
   testId?: string;
+  /**
+   * Selector inside the menu to focus on open (e.g. a search box) instead of the
+   * active item; the active item is still scrolled into view.
+   */
+  initialFocus?: string;
   children: ReactNode;
 }) {
   const root = useRef<HTMLDetailsElement>(null);
@@ -353,6 +358,19 @@ export function OverflowMenu(props: {
       return;
     }
     if (!place || focusedOpen.current) return;
+    const target = props.initialFocus
+      ? pop.current?.querySelector<HTMLElement>(props.initialFocus)
+      : null;
+    if (target) {
+      pendingFocus.current = "active";
+      focusedOpen.current = true;
+      focusMenuEl(target);
+      const active = items().find(
+        (el) => el.getAttribute("aria-current") === "true" || el.classList.contains("active"),
+      );
+      active?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+      return;
+    }
     const list = items();
     if (!list.length) return;
     const active = list.findIndex(
@@ -364,7 +382,7 @@ export function OverflowMenu(props: {
     pendingFocus.current = "active";
     focusedOpen.current = true;
     focusItem(index);
-  }, [open, place, focusItem]);
+  }, [open, place, focusItem, props.initialFocus]);
 
   const popStyle: CSSProperties | undefined = place
     ? { top: place.top, left: place.left }
@@ -485,6 +503,11 @@ export function MenuItem(props: {
       {item}
     </Tooltip>
   );
+}
+
+/** Close the enclosing OverflowMenu (and return focus to its trigger). */
+export function useMenuClose(): (() => void) | null {
+  return useContext(MenuCloser);
 }
 
 export function MenuSep() {

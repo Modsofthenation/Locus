@@ -232,6 +232,8 @@ export interface SlackReviewerPollStatus {
   offHours?: boolean;
   /** Smart mode is holding the base interval for a review in progress or just finished. */
   busy?: boolean;
+  /** Forge webhooks reached this reviewer in the last hour: `autoReview` polls only as a fallback. */
+  webhooks?: boolean;
 }
 
 /** "20s", "1m 30s", "5m", "1h". */

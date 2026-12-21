@@ -69,3 +69,16 @@ export function classifyTurnError(text: string | undefined): TurnErrorInfo | nul
   }
   return null;
 }
+
+/** Only use explicit durations, never guess a provider reset time from a status code. */
+export function retryDelay(raw: string) {
+  const match = raw.match(
+    /\b(?:retry-after:\s*|(?:try again|retry) in\s+)(\d+(?:\.\d+)?)\s*(milliseconds?|ms|seconds?|s|minutes?|m)?(?=\s|$|[.,])/i,
+  );
+  if (!match) return 0;
+  const unit = match[2]?.toLowerCase() ?? "s";
+  const seconds =
+    Number(match[1]) *
+    (unit === "ms" || unit.startsWith("milli") ? 0.001 : unit.startsWith("m") ? 60 : 1);
+  return seconds > 0 && seconds <= 86400 ? Math.ceil(seconds) : 0;
+}

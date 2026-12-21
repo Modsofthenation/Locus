@@ -248,7 +248,7 @@ export function blockMarkdownImages(html: string): { html: string; blocked: numb
 function copyMarkdownFence(event: ReactMouseEvent) {
   const btn = (event.target as HTMLElement | null)?.closest(".md-copy");
   if (!btn) return;
-  const pre = btn.parentElement?.querySelector("pre");
+  const pre = btn.closest(".md-code-wrap")?.querySelector("pre");
   const text = pre?.textContent ?? "";
   if (!text) return;
   void navigator.clipboard.writeText(text).catch(() => undefined);

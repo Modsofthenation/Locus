@@ -347,19 +347,24 @@ export function slackReviewPartNote(index: number, parts: CompactDiff[]): string
 /**
  * Merge per-part results into one: all comments (settling ranks and caps them later), the
  * strictest verdict, the part summaries one per line ("Part 2 of 4: …"), and an earlier finding
- * counted resolved only when no part says it is still open.
+ * counted resolved only when no part says it is still open. A part whose reply couldn't be read
+ * is `undefined`: the others keep their numbers, and its line says it was not reviewed.
  */
-export function mergeSlackReviewResults(results: SlackReviewResult[]): SlackReviewResult {
-  if (results.length === 1) return results[0]!;
+export function mergeSlackReviewResults(
+  results: Array<SlackReviewResult | undefined>,
+): SlackReviewResult {
+  if (results.length === 1 && results[0]) return results[0];
+  const read = results.filter((row): row is SlackReviewResult => Boolean(row));
   const rank: Record<SlackReviewVerdict, number> = { approve: 0, comment: 1, request_changes: 2 };
-  const verdict = results.reduce<SlackReviewVerdict>(
+  // A part left unread can't vouch for its files: never approve on what the rest saw.
+  const verdict = read.reduce<SlackReviewVerdict>(
     (worst, row) => (rank[row.verdict] > rank[worst] ? row.verdict : worst),
-    "approve",
+    read.length < results.length ? "comment" : "approve",
   );
-  const triage = mergeSlackReviewTriage(results.map((row) => row.triage));
-  const releaseNote = mergeSlackReleaseNotes(results.map((row) => row.releaseNote));
+  const triage = mergeSlackReviewTriage(read.map((row) => row.triage));
+  const releaseNote = mergeSlackReleaseNotes(read.map((row) => row.releaseNote));
   const status = new Map<number, boolean>();
-  for (const row of results) {
+  for (const row of read) {
     for (const prev of row.previous ?? []) {
       status.set(prev.id, (status.get(prev.id) ?? true) && prev.resolved);
     }
@@ -368,12 +373,14 @@ export function mergeSlackReviewResults(results: SlackReviewResult[]): SlackRevi
     verdict,
     summary: results
       .map((row, i) => {
+        const label = `Part ${i + 1} of ${results.length}`;
+        if (!row) return `${label}: not reviewed, its reply couldn't be read.`;
         const text = slackReviewPartSummary(row.summary);
-        return text ? `Part ${i + 1} of ${results.length}: ${text}` : "";
+        return text ? `${label}: ${text}` : "";
       })
       .filter(Boolean)
       .join("\n"),
-    comments: results.flatMap((row) => row.comments),
+    comments: read.flatMap((row) => row.comments),
     ...(status.size ? { previous: [...status].map(([id, resolved]) => ({ id, resolved })) } : {}),
     ...(triage ? { triage } : {}),
     ...(releaseNote ? { releaseNote } : {}),
