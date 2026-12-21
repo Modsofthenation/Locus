@@ -79,7 +79,7 @@ export function buildInboxRows(opts: {
       detail: row.detail,
       at: row.at,
       sessionId: row.sessionId,
-      callId: row.key.startsWith("a:") ? row.key.slice(2) : undefined,
+      callId: row.callId ?? (row.key.startsWith("a:") ? row.key.slice(2) : undefined),
     };
   });
   const seen = new Set(rows.map((row) => row.automationId).filter(Boolean));

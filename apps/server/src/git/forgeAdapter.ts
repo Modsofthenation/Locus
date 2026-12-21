@@ -1,3 +1,4 @@
+import type { SarifUploadInput } from "./forgeCodeScanning.js";
 import type {
   CiCheckAttempt,
   CiCheckRun,
@@ -292,6 +293,13 @@ export interface ForgeAdapter {
     repo: string,
     input: CommitStatusInput,
   ): Promise<void>;
+  /** Upload a SARIF log to code scanning. Optional: GitHub only. Throws on failure. */
+  uploadSarif?(
+    account: GitForgeAccount,
+    owner: string,
+    repo: string,
+    input: SarifUploadInput,
+  ): Promise<{ id?: string }>;
   /** CI jobs / check runs for a pull head. Forges without it fall back to `getPull().checks`. */
   listCheckRuns?(
     account: GitForgeAccount,

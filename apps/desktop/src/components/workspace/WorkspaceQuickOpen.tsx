@@ -38,6 +38,14 @@ export function requestWorkspaceSplit(): void {
   window.dispatchEvent(new Event(WORKSPACE_SPLIT_EVENT));
 }
 
+function useVisibleSelection(index: number) {
+  const list = useRef<HTMLUListElement>(null);
+  useEffect(() => {
+    list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: "nearest" });
+  }, [index]);
+  return list;
+}
+
 function mergeWorkspaceHits(
   files: WorkspaceIndexHit[],
   symbols: WorkspaceIndexHit[],
@@ -70,10 +78,17 @@ export function WorkspaceQuickOpen({
   const [items, setItems] = useState<WorkspaceIndexHit[]>([]);
   const [index, setIndex] = useState(0);
   const [fileCount, setFileCount] = useState<number | null>(null);
+  const list = useVisibleSelection(index);
   const input = useRef<HTMLInputElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   useDialogFocus(open, onClose, dialogRef);
   const seq = useRef(0);
+  const [loading, setLoading] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const location = mode === "file" ? /^(.+):([1-9]\d{0,8})$/.exec(query.trim()) : null;
+  const needle = location?.[1]?.trim() ?? query.trim();
+  const filesOnly = Boolean(location);
+  const line = location ? Number(location[2]) : undefined;
   const filesRef = useRef<WorkspaceIndexHit[]>([]);
   const symbolsRef = useRef<WorkspaceIndexHit[]>([]);
 
@@ -92,14 +107,18 @@ export function WorkspaceQuickOpen({
     const token = (seq.current += 1);
     filesRef.current = [];
     symbolsRef.current = [];
-    const needle = query.trim();
+    setIndex(0);
+    setItems([]);
+    setLoading(true);
+    setFailed(false);
     const wait = needle ? 80 : 0;
     const timer = window.setTimeout(() => {
       void api
         .workspaceSearch(sessionId, needle, 40)
         .then((search) => {
           if (token !== seq.current) return;
-          const files = (search.items ?? []) as WorkspaceIndexHit[];
+          setLoading(false);
+          const files = (search.items ?? []).filter((hit) => !filesOnly || hit.kind === "file");
           filesRef.current = files;
           setItems(mergeWorkspaceHits(files, symbolsRef.current, mode));
           setFileCount(search.fileCount);
@@ -107,10 +126,12 @@ export function WorkspaceQuickOpen({
         })
         .catch(() => {
           if (token !== seq.current) return;
+          setLoading(false);
+          setFailed(true);
           filesRef.current = [];
           setItems(mergeWorkspaceHits([], symbolsRef.current, mode));
         });
-      if (!needle || typeof api.workspaceSymbols !== "function") return;
+      if (filesOnly || !needle || typeof api.workspaceSymbols !== "function") return;
       void api
         .workspaceSymbols(sessionId, needle, 24)
         .then((symbols) => {
@@ -120,8 +141,11 @@ export function WorkspaceQuickOpen({
         })
         .catch(() => undefined);
     }, wait);
-    return () => window.clearTimeout(timer);
-  }, [open, query, sessionId, mode]);
+    return () => {
+      seq.current += 1;
+      window.clearTimeout(timer);
+    };
+  }, [open, needle, sessionId, mode, filesOnly]);
 
   if (!open) return null;
 
@@ -146,7 +170,8 @@ export function WorkspaceQuickOpen({
         return;
       }
     }
-    onOpen(hit.path);
+    if (line !== undefined) onOpen(hit.path, line);
+    else onOpen(hit.path);
     onClose();
   }
 
@@ -194,14 +219,18 @@ export function WorkspaceQuickOpen({
           aria-label={mode === "symbol" ? "Go to symbol" : "Go to file or symbol"}
           onChange={(event) => setQuery(event.target.value)}
         />
-        <ul className="workspace-quick-open-list" role="listbox">
+        <ul ref={list} className="workspace-quick-open-list" role="listbox">
           {items.length === 0 ? (
             <li className="workspace-quick-open-empty">
-              {query.trim()
-                ? "No matching files or symbols"
-                : mode === "symbol"
-                  ? "Type a symbol name"
-                  : "Type to search the workspace index"}
+              {loading
+                ? "Searching…"
+                : failed
+                  ? "Workspace index unavailable"
+                  : query.trim()
+                    ? "No matching files or symbols"
+                    : mode === "symbol"
+                      ? "Type a symbol name"
+                      : "Type to search the workspace index"}
             </li>
           ) : (
             items.map((hit, i) => (
@@ -220,8 +249,8 @@ export function WorkspaceQuickOpen({
                   <span className="workspace-quick-open-label">
                     {hit.kind === "symbol" ? hit.symbol : hit.path.split("/").pop()}
                   </span>
-                  <span className="workspace-quick-open-path">
-                    {hit.kind === "symbol" ? hit.path : hit.path}
+                  <span className="workspace-quick-open-path" title={hit.path}>
+                    {hit.path}
                   </span>
                 </button>
               </li>
@@ -229,10 +258,28 @@ export function WorkspaceQuickOpen({
           )}
         </ul>
         <div className="workspace-quick-open-hint">
-          {fileCount != null ? `${fileCount} indexed files` : "Indexing…"} · Enter to open
+          {fileCount != null
+            ? `${fileCount} indexed files`
+            : failed
+              ? "Index unavailable"
+              : "Indexing…"}
+          {mode === "file" && " · file:line"} · Enter to open
         </div>
       </div>
     </div>
+  );
+}
+
+function highlightLiteral(text: string, query: string) {
+  const offset = text.toLowerCase().indexOf(query.toLowerCase());
+  if (!query || offset < 0) return text;
+  const end = offset + query.length;
+  return (
+    <>
+      {text.slice(0, offset)}
+      <mark>{text.slice(offset, end)}</mark>
+      {text.slice(end)}
+    </>
   );
 }
 
@@ -258,6 +305,7 @@ export function WorkspaceFileSearch({
   const [pending, setPending] = useState(false);
   const [replaced, setReplaced] = useState<number | null>(null);
   const [grepError, setGrepError] = useState<string | null>(null);
+  const list = useVisibleSelection(index);
   const input = useRef<HTMLInputElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const seq = useRef(0);
@@ -291,6 +339,11 @@ export function WorkspaceFileSearch({
       return;
     }
     const token = (seq.current += 1);
+    setItems([]);
+    setIndex(0);
+    setTruncated(false);
+    setGrepError(null);
+    setReplaced(null);
     setPending(true);
     const timer = window.setTimeout(() => {
       void api
@@ -313,10 +366,13 @@ export function WorkspaceFileSearch({
           setItems([]);
           setTruncated(false);
           setPending(false);
-          setGrepError(null);
+          setGrepError("Search failed. Try again.");
         });
     }, 80);
-    return () => window.clearTimeout(timer);
+    return () => {
+      seq.current += 1;
+      window.clearTimeout(timer);
+    };
   }, [open, query, sessionId, glob, exclude, regex]);
 
   if (!open) return null;
@@ -343,12 +399,15 @@ export function WorkspaceFileSearch({
       if (token !== seq.current) return;
       setItems(res.items ?? []);
       setTruncated(Boolean(res.truncated));
+      setIndex(0);
       setReplaced(res.replaced ?? 0);
       setPending(false);
       setGrepError(res.error ?? null);
     } catch {
       if (token !== seq.current) return;
       setPending(false);
+      setGrepError("Replace failed. Search again to check the files.");
+      setItems([]);
     }
   }
 
@@ -379,10 +438,16 @@ export function WorkspaceFileSearch({
           }
           if (event.key === "ArrowUp") {
             event.preventDefault();
-            setIndex((current) => (items.length ? current - 1 + items.length : 0) % items.length);
+            setIndex((current) => (items.length ? (current - 1 + items.length) % items.length : 0));
             return;
           }
-          if (event.key === "Enter" && !event.metaKey && !event.ctrlKey && active) {
+          if (
+            event.target === input.current &&
+            event.key === "Enter" &&
+            !event.metaKey &&
+            !event.ctrlKey &&
+            active
+          ) {
             event.preventDefault();
             pick(active);
           }
@@ -429,13 +494,13 @@ export function WorkspaceFileSearch({
           <button
             type="button"
             className="btn small"
-            disabled={pending || query.trim().length < 2}
+            disabled={pending || !items.length || Boolean(grepError)}
             onClick={() => void replaceAll()}
           >
             Replace all
           </button>
         </div>
-        <ul className="workspace-quick-open-list" role="listbox">
+        <ul ref={list} className="workspace-quick-open-list" role="listbox">
           {items.length === 0 ? (
             <li className="workspace-quick-open-empty">
               {query.trim().length < 2
@@ -458,8 +523,12 @@ export function WorkspaceFileSearch({
                   onClick={() => pick(hit)}
                 >
                   <span className="workspace-quick-open-kind">{hit.line}</span>
-                  <span className="workspace-quick-open-label">{hit.text}</span>
-                  <span className="workspace-quick-open-path">{hit.path}</span>
+                  <span className="workspace-quick-open-label" title={hit.text}>
+                    {regex ? hit.text : highlightLiteral(hit.text, query.trim())}
+                  </span>
+                  <span className="workspace-quick-open-path" title={hit.path}>
+                    {hit.path}
+                  </span>
                 </button>
               </li>
             ))
@@ -468,7 +537,8 @@ export function WorkspaceFileSearch({
         <div className="workspace-quick-open-hint">
           {replaced != null ? `Replaced ${replaced}${truncated ? " (partial)" : ""} · ` : ""}
           {truncated && replaced == null ? "Showing the first matches · " : ""}
-          Enter opens the file at that line
+          {items.length > 0 && `${index + 1} of ${items.length} · `}Enter opens the file at that
+          line
         </div>
       </div>
     </div>

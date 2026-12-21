@@ -6,6 +6,7 @@ import type { JsonStore } from "../core/store.js";
 import type { SessionService } from "../session/sessions.js";
 import type { Hub } from "../core/hub.js";
 import { errorMessage } from "./sessionJson.js";
+import { detectSetupProviders } from "../setupDetect.js";
 import {
   installQemu,
   type CommandRunner,
@@ -120,6 +121,12 @@ export function registerHostRoutes(
   );
 
   app.get("/api/setup", async (c) => c.json(await opts.setupJson()));
+
+  /** No-key providers that work here right now (a running local model server, a signed-in CLI). */
+  app.get("/api/setup/detect", async (c) => {
+    const config = await opts.store.loadConfig();
+    return c.json({ detected: await detectSetupProviders(config.providers) });
+  });
 
   app.post("/api/hypervisor/install", async (c) => {
     const hypervisor = opts.getHypervisor();

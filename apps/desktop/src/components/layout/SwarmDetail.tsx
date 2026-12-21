@@ -16,6 +16,7 @@ import { api } from "@/lib/api";
 import { showErrorNotice, showNotice } from "@/lib/notice";
 import { useClock } from "@/lib/useClock";
 import { SwarmRunChips } from "./SwarmStats";
+import { previewText } from "@/lib/previewText";
 
 /** Ticking "3m 12s" for one run, so the list around it does not re-render every second. */
 export function Elapsed(props: { since: string; prefix?: string }) {
@@ -346,7 +347,7 @@ export function SwarmDetailCard(props: {
                 <Elapsed since={row.since} />
               </>
             ) : null}
-            {row.model ? ` · ${row.model}` : ""}
+            {(row.tag ?? row.model) ? ` · ${row.tag ?? row.model}` : ""}
           </span>
         </div>
         {props.passive ? null : (
@@ -361,7 +362,9 @@ export function SwarmDetailCard(props: {
           </button>
         )}
       </header>
-      {row.activity ? <p className="swarm-card-activity">{row.activity}</p> : null}
+      {row.activity ? (
+        <p className="swarm-card-activity">{previewText(row.activity, 280)}</p>
+      ) : null}
       {props.alerts.length ? (
         <ul className="swarm-card-alerts">
           {props.alerts.map((alert) => (
@@ -438,7 +441,9 @@ export function SwarmDetailCard(props: {
             onOpen={props.onOpen}
           />
           <footer className="swarm-card-foot">
-            <span className="swarm-card-status">{swarmStatusLine(row)}</span>
+            <span className="swarm-card-status">
+              {swarmStatusLine({ ...row, activity: previewText(row.activity, 200) || undefined })}
+            </span>
             {row.target && props.onOpen ? (
               <button
                 type="button"

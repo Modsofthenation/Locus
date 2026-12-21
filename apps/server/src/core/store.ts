@@ -1,3 +1,4 @@
+import { SwarmJournal } from "./swarmJournal.js";
 import { mkdir, readFile, chmod, readdir, unlink, rename, rm } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { join, relative, resolve, sep } from "node:path";
@@ -193,6 +194,7 @@ function trimAutomationRuns(runs: AutomationRun[]): AutomationRun[] {
 
 export class JsonStore {
   readonly dataDir: string;
+  readonly swarmJournal: SwarmJournal;
   private configPath: string;
   private sessionsDir: string;
   private sessionsLegacyPath: string;
@@ -219,6 +221,7 @@ export class JsonStore {
 
   constructor(dataDir = defaultDataDir()) {
     this.dataDir = dataDir;
+    this.swarmJournal = new SwarmJournal(dataDir);
     this.configPath = join(dataDir, "config.json");
     this.sessionsDir = join(dataDir, "sessions");
     this.sessionsLegacyPath = join(dataDir, "sessions.json");
@@ -526,6 +529,7 @@ export class JsonStore {
         const id = name.slice(0, -5);
         if (!keep.has(id)) {
           this.dropSessionCache(id);
+          this.swarmJournal.forget(id);
           await unlink(this.sessionPath(id)).catch(() => undefined);
         }
       }
@@ -550,6 +554,7 @@ export class JsonStore {
     if (!isSessionFileId(id)) return;
     await enqueue(this.sessionPath(id), async () => {
       this.dropSessionCache(id);
+      this.swarmJournal.forget(id);
       await unlink(this.sessionPath(id)).catch(() => undefined);
     });
   }
@@ -677,6 +682,11 @@ export class JsonStore {
       if (this.discarding || this.writeEpoch !== epoch) {
         await unlink(this.sessionPath(id)).catch(() => undefined);
         return false;
+      }
+      try {
+        this.swarmJournal.record(stored);
+      } catch {
+        /* Optional telemetry must never block a session save. */
       }
       return true;
     } finally {

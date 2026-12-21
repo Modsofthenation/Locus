@@ -9,6 +9,11 @@ export interface ApprovalPolicy {
   deny?: string[];
   /** Reject git_push / git_pr onto main, master, or trunk. */
   protectDefaultBranch?: boolean;
+  /**
+   * Run exec that only reads the agent's own checkout or runs its tests (ls, cat, rg, git diff,
+   * npm test) without asking, even when `alwaysAsk` holds exec. Set for sample-race attempts.
+   */
+  autoAllowCheckoutReads?: boolean;
 }
 
 export const DEFAULT_APPROVAL_POLICY: ApprovalPolicy = {

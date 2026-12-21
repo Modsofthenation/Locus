@@ -14,6 +14,9 @@ vi.mock("@/lib/api", () => ({
     mergeWorker: vi.fn(),
     workerDiffs: vi.fn(async () => []),
     workerBoard: vi.fn(async () => []),
+    resolveApproval: vi.fn(),
+    rankWorkers: vi.fn(async () => ({ source: "heuristic", entries: [] })),
+    verifyWorkers: vi.fn(async () => []),
   },
 }));
 
@@ -131,9 +134,10 @@ describe("CompareBanner", () => {
     act(() => {
       root.render(node);
     });
-    expect(host.textContent).toContain("Workers");
-    expect(host.textContent).toContain("Keep 2");
-    const keep = [...host.querySelectorAll("button")].find((btn) => btn.textContent === "Keep 2");
+    expect(host.textContent).toContain("Attempts");
+    const keep = [...host.querySelectorAll("button")].find(
+      (btn) => btn.textContent === "Keep only this attempt",
+    );
     await act(async () => {
       keep!.click();
       await Promise.resolve();
@@ -189,11 +193,13 @@ describe("CompareBanner", () => {
         </Store.Provider>,
       );
     });
-    expect(host.textContent).toContain("Workers");
+    expect(host.textContent).toContain("Attempts");
     expect(host.textContent).toMatch(/running/);
     expect(host.textContent).toMatch(/needs you/);
-    expect(host.textContent).toContain("Diffs");
+    expect(host.textContent).toContain("Compare & pick");
+    expect(host.textContent).toContain("Show all diffs");
     expect(host.textContent).not.toContain("Keep");
+    expect(host.textContent).not.toContain("Workers");
 
     act(() => {
       root.render(
@@ -209,8 +215,10 @@ describe("CompareBanner", () => {
         </Store.Provider>,
       );
     });
+    // Merge needs changes; it is not offered before the board says there are some.
+    expect(host.textContent).not.toContain("Merge this attempt");
     const parentBtn = [...host.querySelectorAll("button")].find(
-      (btn) => btn.textContent === "Parent",
+      (btn) => btn.textContent === "Back to the original chat",
     );
     expect(parentBtn).toBeTruthy();
     act(() => {
@@ -269,12 +277,140 @@ describe("CompareBanner", () => {
         });
       render();
       expect(host.textContent).toContain("Race finished");
-      expect(document.body.textContent).toContain("Pick one attempt to merge");
+      expect(document.body.textContent).toContain("Pick one to merge");
       // A second mount (the chat reopened) does not pop Compare again.
       act(() => root.unmount());
       root = createRoot(host);
       render();
-      expect(host.textContent).not.toContain("Pick one attempt to merge");
+      expect(host.textContent).not.toContain("Pick one to merge");
+    });
+  });
+
+  describe("racing bar", () => {
+    const link = { groupId: "g", kind: "workers" as const, memberIds: ["w1", "w2", "w3"] };
+    const parent: AgentSession = {
+      ...a,
+      id: "p1",
+      title: "Sample race: fix the receipt",
+      compare: { ...link, role: "parent" },
+    };
+    const waiting = (id: string, role: string): AgentSession => ({
+      ...a,
+      id,
+      title: `Sample race: fix the receipt · ${role} Ollama`,
+      status: "running",
+      compare: { ...link, role, parentId: "p1" },
+      messages: [
+        {
+          id: `${id}-m`,
+          role: "assistant",
+          content: "",
+          createdAt: a.createdAt,
+          toolCalls: [
+            {
+              id: `${id}-call`,
+              name: "exec",
+              arguments: { command: "ls" },
+              approval: "needed",
+              startedAt: a.createdAt,
+            },
+          ],
+        },
+      ],
+    });
+
+    it("approves the waiting tool calls of every attempt at once", async () => {
+      const members = [
+        waiting("w1", "1"),
+        waiting("w2", "2"),
+        { ...waiting("w3", "3"), messages: [] },
+      ];
+      vi.mocked(api.resolveApproval).mockImplementation(async (id) => ({
+        ...members.find((row) => row.id === id)!,
+        messages: [],
+      }));
+      const actions: Action[] = [];
+      host = document.createElement("div");
+      document.body.appendChild(host);
+      root = createRoot(host);
+      act(() => {
+        root.render(
+          <Store.Provider
+            value={{
+              state: { ...initialState, sessions: [parent, ...members], selectedId: "w1" },
+              dispatch: (action) => {
+                actions.push(action);
+              },
+            }}
+          >
+            <CompareBanner session={members[0]!} />
+          </Store.Provider>,
+        );
+      });
+      expect(host.textContent).toContain("Racing");
+      const buttons = [...host.querySelectorAll("button")].filter(
+        (btn) => !btn.closest(".menu-pop"),
+      );
+      // Attempt switcher, Approve for all, Compare & pick, and the ⋯ menu: not six equal buttons.
+      expect(buttons.map((btn) => btn.textContent)).toEqual([
+        "1needs you",
+        "2needs you",
+        "3running",
+        "Approve for all attempts (2)",
+        "Compare & pick",
+      ]);
+      const approve = buttons.find((btn) => btn.textContent?.startsWith("Approve for all"))!;
+      await act(async () => {
+        approve.click();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(vi.mocked(api.resolveApproval).mock.calls).toEqual([
+        ["w1", "w1-call", "approved"],
+        ["w2", "w2-call", "approved"],
+      ]);
+    });
+
+    it("offers Merge into the original chat only when the attempt changed files", async () => {
+      vi.mocked(api.workerBoard).mockResolvedValue([
+        {
+          id: "w1",
+          title: "x",
+          role: "1",
+          status: "idle",
+          providerId: "p",
+          model: "m",
+          stat: { files: 2, insertions: 3, deletions: 1 },
+          commits: 0,
+          dirty: 2,
+        },
+      ]);
+      const w1 = { ...waiting("w1", "1"), status: "idle" as const, messages: [] };
+      const members = [w1, { ...waiting("w2", "2"), messages: [] }];
+      host = document.createElement("div");
+      document.body.appendChild(host);
+      root = createRoot(host);
+      act(() => {
+        root.render(
+          <Store.Provider
+            value={{
+              state: { ...initialState, sessions: [parent, ...members], selectedId: "w1" },
+              dispatch: () => {},
+            }}
+          >
+            <CompareBanner session={w1} />
+          </Store.Provider>,
+        );
+      });
+      expect(host.textContent).not.toContain("Merge this attempt");
+      const more = host.querySelector("summary") as HTMLElement;
+      await act(async () => {
+        more.click();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(api.workerBoard).toHaveBeenCalledWith("p1");
+      expect(host.textContent).toContain("Merge this attempt into the original chat");
     });
   });
 });

@@ -1315,6 +1315,8 @@ function reduceUiState(state: UiState, action: Action): UiState {
       const sessions =
         patchSessionMessage(state.sessions, action.sessionId, action.messageId, (m) => ({
           ...m,
+          firstTokenAt:
+            m.firstTokenAt ?? (action.delta && !m.content ? new Date().toISOString() : undefined),
           content: m.content + action.delta,
         })) ?? state.sessions;
       if (!state.thinking[action.sessionId]) {

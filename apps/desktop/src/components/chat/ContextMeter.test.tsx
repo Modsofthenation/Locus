@@ -180,7 +180,7 @@ describe("ContextMeter", () => {
       expect(pop.classList.contains("placed")).toBe(true);
       expect(parseFloat(pop.style.left)).toBe(200);
       expect(pop.querySelector(".context-meter-pop-head")?.textContent).toMatch(/Context/);
-      expect(pop.textContent).toMatch(/4% Full/);
+      expect(pop.textContent).toMatch(/4% full/);
       expect(pop.textContent).toMatch(/~5k \/ 128k/);
       const rows = [...pop.querySelectorAll("li")].map((row) => row.textContent);
       expect(rows.some((text) => text?.includes("System prompt") && text.includes("416"))).toBe(
@@ -263,10 +263,14 @@ describe("ContextMeter", () => {
       chip.click();
     });
     const pop = host.querySelector("[aria-label='Context breakdown']") as HTMLDivElement;
-    expect(pop.textContent).toMatch(/100% Full/);
+    expect(pop.textContent).toMatch(/100% full/);
     expect(pop.textContent).toMatch(/256k \/ 256k/);
     expect(pop.textContent).not.toMatch(/275k/);
-    expect(pop.textContent).toMatch(/Cache 256k/);
+    expect(pop.textContent).toMatch(/Cached 256k \(100% of prompt\)/);
+    expect(pop.textContent).toMatch(/Cursor CLI · measured/);
+    expect(host.querySelector("[data-testid=context-cli-note]")?.textContent).toMatch(
+      /Cursor CLI compacts its own history/,
+    );
     expect(pop.textContent).toMatch(/Conversation/);
     expect(pop.textContent).toMatch(/256k/);
   });
@@ -304,7 +308,36 @@ describe("ContextMeter", () => {
     );
   });
 
-  it("shows provider cache hits from session usage when occupancy has none", () => {
+  it("shows the last prompt's cache hit as a share of the prompt, not lifetime totals", () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 800 });
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 600 });
+    render(
+      <ContextMeter
+        session={{
+          model: "grok-4",
+          usage: { inputTokens: 80_000, outputTokens: 400, cachedInputTokens: 60_000 },
+          context: {
+            window: 256_000,
+            used: 8_200,
+            reserved: 0,
+            charsPerToken: 4,
+            measured: true,
+            cachedInputTokens: 4_100,
+            parts: [{ id: "conversation", label: "Conversation", tokens: 8_200 }],
+          },
+        }}
+      />,
+    );
+    const chip = host.querySelector("[aria-label='Context usage']") as HTMLButtonElement;
+    act(() => {
+      chip.click();
+    });
+    expect(host.querySelector("[data-testid=context-cache]")?.textContent).toBe(
+      "Cached 4.1k (50% of prompt)",
+    );
+  });
+
+  it("does not show lifetime cache totals when the last prompt had no cache hit", () => {
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 800 });
     Object.defineProperty(window, "innerHeight", { configurable: true, value: 600 });
     render(
@@ -327,7 +360,81 @@ describe("ContextMeter", () => {
     act(() => {
       chip.click();
     });
-    expect(host.querySelector("[data-testid=context-cache]")?.textContent).toBe("Cache 4.1k");
+    expect(host.querySelector("[data-testid=context-cache]")).toBeNull();
+  });
+
+  it("names the provider, says how the window was found, and flags an assumed window", () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 800 });
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 600 });
+    render(
+      <ContextMeter
+        session={{
+          model: "my-local-model",
+          context: {
+            window: 8_192,
+            windowSource: "fallback",
+            providerKind: "openai-compatible",
+            used: 2_000,
+            reserved: 0,
+            charsPerToken: 4,
+            measured: false,
+            parts: [{ id: "conversation", label: "Conversation", tokens: 2_000 }],
+          },
+        }}
+        kind="openai-compatible"
+      />,
+    );
+    const chip = host.querySelector("[aria-label='Context usage']") as HTMLButtonElement;
+    act(() => {
+      chip.click();
+    });
+    expect(host.querySelector("[data-testid=context-source]")?.textContent).toBe(
+      "OpenAI-compatible · estimated · window assumed",
+    );
+    expect(host.querySelector("[data-testid=context-window-assumed]")).not.toBeNull();
+    expect(host.querySelector("[data-testid=context-cli-note]")).toBeNull();
+  });
+
+  it("headlines the same percentage as the chip when a draft preview is shown", () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 800 });
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 600 });
+    render(
+      <ContextMeter
+        session={{
+          model: "claude-sonnet-4-5",
+          context: {
+            window: 200_000,
+            windowSource: "table",
+            providerKind: "anthropic",
+            used: 40_000,
+            reserved: 4_096,
+            charsPerToken: 4,
+            measured: true,
+            parts: [{ id: "conversation", label: "Conversation", tokens: 40_000 }],
+          },
+        }}
+        kind="anthropic"
+        preview={{
+          percentage: 25,
+          usage: "50,096 / 200,000",
+          used: 50_096,
+          limit: 200_000,
+          draft: 6_000,
+          reserved: 4_096,
+          inspect: () => undefined,
+        }}
+      />,
+    );
+    const chip = host.querySelector("button.desk-ring") as HTMLButtonElement;
+    expect(chip.textContent).toBe("25%");
+    act(() => {
+      chip.click();
+    });
+    expect(host.querySelector("[data-testid=context-headline]")?.textContent).toBe("25% full");
+    const pop = host.querySelector("[aria-label='Context breakdown']") as HTMLDivElement;
+    expect(pop.textContent).toMatch(/Draft\+6k/);
+    expect(pop.textContent).toMatch(/Reserved output\+4.1k/);
+    expect(pop.textContent).toMatch(/Anthropic · measured · known window/);
   });
 
   it("offers Clear chat from the breakdown when the thread can be wiped", () => {

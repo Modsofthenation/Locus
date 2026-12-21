@@ -692,9 +692,15 @@ export class SessionWorkspace {
     return workspaceGitHunks(ctx.root, rel ? relInGitDest(rel, ctx.dest) : undefined);
   }
 
-  async gitWorkspaceStageHunk(sessionId: string, patch: string, unstage = false, dest?: string) {
+  async gitWorkspaceStageHunk(
+    sessionId: string,
+    patch: string,
+    unstage = false,
+    dest?: string,
+    discard = false,
+  ) {
     const ctx = await this.gitWorkspaceCtx(sessionId, dest);
-    const status = await workspaceGitStageHunk(ctx.root, patch, unstage);
+    const status = await workspaceGitStageHunk(ctx.root, patch, unstage, discard);
     this.ports.hub.broadcast({ type: "workspace.changed", sessionId });
     return this.decorateGitStatus(ctx, status);
   }

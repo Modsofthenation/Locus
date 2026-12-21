@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isPlanSafeExec, planExecCommandsAreSafe } from "./planExec.js";
+import { execIsCheckoutReadOrTest, isPlanSafeExec, planExecCommandsAreSafe } from "./planExec.js";
 
 describe("plan-safe exec", () => {
   it("allows tests and read-only git / search", () => {
@@ -25,5 +25,40 @@ describe("plan-safe exec", () => {
     expect(isPlanSafeExec("npm test $(evil)")).toBe(false);
     expect(planExecCommandsAreSafe({ command: "apply_patch" })).toBe(false);
     expect(planExecCommandsAreSafe({})).toBe(false);
+  });
+});
+
+describe("checkout read-or-test exec", () => {
+  it("allows reads and test runs inside the checkout", () => {
+    for (const command of [
+      "ls",
+      "ls -la",
+      "cat index.html",
+      "rg cartTotal",
+      "git status",
+      "git diff",
+      "npm test",
+      "node --test",
+      "git diff HEAD~1",
+    ]) {
+      expect(execIsCheckoutReadOrTest({ command })).toBe(true);
+    }
+    expect(execIsCheckoutReadOrTest({ commands: ["cat cart.test.js", "npm test"] })).toBe(true);
+  });
+
+  it("refuses paths outside the checkout, writes and expansion", () => {
+    for (const command of [
+      "cat ~/.ssh/id_rsa",
+      "cat /etc/passwd",
+      "ls ../..",
+      "rm -rf src",
+      "cat a > b",
+      "echo $HOME",
+      "curl example.com",
+    ]) {
+      expect(execIsCheckoutReadOrTest({ command })).toBe(false);
+    }
+    expect(execIsCheckoutReadOrTest({ command: "ls", cwd: "/" })).toBe(false);
+    expect(execIsCheckoutReadOrTest({})).toBe(false);
   });
 });

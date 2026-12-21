@@ -324,7 +324,8 @@ describe("Sidebar", () => {
     });
 
     for (const [title, label] of [
-      [session.title, "Local"],
+      // This machine is the default: no badge.
+      [session.title, undefined],
       ["Cloud worker chat", "Cloud"],
       ["LAN worker chat", "Remote"],
       ["Removed worker chat", "Remote"],
@@ -335,6 +336,54 @@ describe("Sidebar", () => {
         host.querySelector(`.session-item[title='${title}'] .session-backend-badge`)?.textContent,
       ).toBe(label);
     }
+  });
+
+  it("nests race attempts under their parent, labelled by number and model", () => {
+    const link = { groupId: "g", kind: "workers" as const, memberIds: ["r1", "r2", "r3"] };
+    const parent: AgentSession = {
+      ...session,
+      id: "race",
+      title: "Sample race: fix the receipt",
+      runtime: "host",
+      compare: { ...link, role: "parent" },
+    };
+    const attempt = (n: number, model: string, extra: Partial<AgentSession> = {}) =>
+      ({
+        ...parent,
+        id: `r${n}`,
+        title: `Sample race: fix the receipt · ${n} Ollama`,
+        model,
+        compare: { ...link, role: String(n), parentId: "race" },
+        ...extra,
+      }) as AgentSession;
+    render({
+      ...initialState,
+      sessions: [
+        parent,
+        attempt(1, "llama3.2"),
+        attempt(2, "mistral", { needsHuman: "Approve exec" }),
+        attempt(3, "qwen2.5"),
+      ],
+    });
+    const race = host.querySelector("[data-testid='session-race']") as HTMLElement;
+    expect(race).toBeTruthy();
+    const nested = [...race.querySelectorAll(".session-race-attempts .title-text")].map(
+      (el) => el.textContent,
+    );
+    // The attempt waiting on you is listed with what needs you, still named by number and model.
+    expect(nested).toEqual(["#1 · llama3.2", "#3 · qwen2.5"]);
+    expect(race.textContent).toContain("Race · 3 attempts · 1 needs you");
+    const waiting = [...host.querySelectorAll(".session-item.needs-you")].find((el) =>
+      el.textContent?.includes("#2 · mistral"),
+    ) as HTMLElement;
+    expect(waiting.textContent).toContain("Sample race: fix the receipt");
+    // The warn dot says what it means.
+    expect(waiting.querySelector(".dot")?.getAttribute("aria-label")).toBe("Needs you");
+    const toggle = race.querySelector(".session-race-toggle") as HTMLButtonElement;
+    act(() => toggle.click());
+    expect(race.querySelector(".session-race-attempts")).toBeNull();
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(toggle.textContent).toContain("Show 2 attempts");
   });
 
   it("keeps Labs areas out of More on a new install", () => {
@@ -1158,9 +1207,17 @@ describe("Sidebar", () => {
       (host.querySelector("[data-testid='sidebar-inbox']") as HTMLElement).click();
     });
     expect(host.querySelector(".brand p")?.textContent).toBe("Caught up");
-    expect(host.querySelector(".empty-list")).toBeNull();
-    expect(host.querySelector(".session-list")?.textContent).toBe("");
+    // Nothing waiting: the column lists recent agents instead of standing empty.
+    expect(host.querySelector("[data-testid='home-recent']")?.textContent).toContain(session.title);
     expect(host.querySelector(".side-foot")?.textContent).toBe("");
+  });
+
+  it("explains an empty Home column on a new install", () => {
+    renderLive({ ...initialState, sessions: [] });
+    act(() => {
+      (host.querySelector("[data-testid='sidebar-inbox']") as HTMLElement).click();
+    });
+    expect(host.querySelector(".session-list")?.textContent).toContain("Nothing needs you");
   });
 
   it("approves a waiting tool from Inbox without opening the chat", async () => {
@@ -1277,7 +1334,7 @@ describe("Sidebar", () => {
     expect(host.querySelector("[data-testid='rail-peek']")?.textContent).toContain(
       "Build the agent",
     );
-    expect(host.querySelector(".rail-peek-item .session-backend-badge")?.textContent).toBe("Local");
+    expect(host.querySelector(".rail-peek-item .session-backend-badge")).toBeNull();
   });
 
   it("creates a new item from the collapsed rail peek", () => {

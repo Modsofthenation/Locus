@@ -77,6 +77,8 @@ import {
   type VmInstance,
   type VmTemplate,
   type WorkerBackend,
+  resolveContextWindow,
+  formatTokenCount,
 } from "@locus/shared";
 import { api, type HypervisorStatus } from "@/lib/api";
 import { E2BTemplateBuild } from "./E2BTemplateBuild";
@@ -412,6 +414,7 @@ export function ProviderCard({
               Leave blank to use approximate published per-model rates in the picker and spend
               estimates. A value here overrides every model on this provider.
             </p>
+            <ContextWindowOverride provider={p} onPatch={onPatch} />
           </details>
           <div className="provider-card-actions">
             <button type="button" className="btn small ghost" disabled={busy} onClick={onRefresh}>
@@ -3294,4 +3297,46 @@ function statusDot(status: string): string {
   if (status === "paused") return "paused";
   if (status === "stopped") return "stopped";
   return "provisioning";
+}
+
+/**
+ * Per-model context window for the provider's default model. Blank uses what the provider
+ * reports (Claude Code, Codex, Cursor CLI, Ollama, OpenRouter) or the built-in table.
+ */
+function ContextWindowOverride({
+  provider: p,
+  onPatch,
+}: {
+  provider: AiProvider;
+  onPatch: (patch: Partial<AiProvider>) => void;
+}) {
+  const model = p.defaultModel.trim();
+  if (!model) return null;
+  const current = p.contextWindows?.[model];
+  const known = resolveContextWindow({ model, provider: { ...p, contextWindows: undefined } });
+  return (
+    <div className="field">
+      <label>Context window for {model} (tokens)</label>
+      <input
+        type="number"
+        min={1024}
+        step={1024}
+        placeholder={`${formatTokenCount(known.window)}${known.source === "fallback" ? " (assumed)" : ""}`}
+        value={current ?? ""}
+        onChange={(e) => {
+          const raw = e.target.value.trim();
+          const n = raw === "" ? undefined : Number(raw);
+          const next = { ...(p.contextWindows ?? {}) };
+          if (n != null && Number.isFinite(n) && n > 0) next[model] = Math.round(n);
+          else delete next[model];
+          onPatch({ contextWindows: Object.keys(next).length ? next : undefined });
+        }}
+      />
+      <p className="hint">
+        Leave blank to use the size the provider reports, or the built-in table. Set it for local
+        models (Ollama <code>num_ctx</code>) or when the meter says the window is assumed. Older
+        turns are folded to fit it.
+      </p>
+    </div>
+  );
 }

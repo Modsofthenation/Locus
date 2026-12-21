@@ -30,6 +30,7 @@ import {
   slackDiagnosticsAsHits,
   slackReviewAnalyzersOn,
   slackReviewCommentCap,
+  slackReviewJsonRetry,
   slackSpecialistGate,
   type CompactDiff,
   type SlackAnalyzerHit,
@@ -347,7 +348,7 @@ export async function runReviewPasses(
     for (const [index, partUser] of users.entries()) {
       if (users.length > 1) trace?.note(`Part ${index + 1} of ${users.length}`);
       trace?.prompt(partUser);
-      const out = await runReviewModel(ctx.complete, {
+      const out = await runReviewModelForJson(ctx.complete, {
         reviewer,
         pick,
         system,
@@ -355,6 +356,9 @@ export async function runReviewPasses(
         checkout,
         usage,
         trace,
+        // With parts, one bad part must not end the run: the parts already done are kept.
+        keepOnRetryError: users.length > 1,
+        label: users.length > 1 ? `Part ${index + 1} of ${users.length}` : "Reply",
       });
       texts.push(out.text);
       lookups += out.lookups;
@@ -468,9 +472,10 @@ export async function settleReviewFindings(
   let progress = "";
   let resolvedPrior: SlackPriorFinding[] = [];
   let specialistRecord: SlackReviewRun["specialists"];
+  const notesBefore = notes.length;
   try {
     const mergedPasses = mergeSpecialistResults(
-      mergeSlackReviewResults(texts.map((text): SlackReviewResult => parseSlackReviewResult(text))),
+      mergeSlackReviewResults(readPartResults(texts, notes, trace)),
       specialists,
       trace,
     );
@@ -509,6 +514,8 @@ export async function settleReviewFindings(
   }
   const forcedNote = formatSlackDependencyNote(run.checks.dependencySummary);
   if (forcedNote) notes.push(forcedNote);
+  // A part left out (readPartResults) added its note after the usage line was made.
+  if (notes.length !== notesBefore) run.usageLine = run.usageLineNow();
   if (run.checks.secretHits.length) {
     notes.push(
       `secret scan: ${run.checks.secretHits.length} credential${run.checks.secretHits.length === 1 ? "" : "s"}`,
@@ -736,4 +743,90 @@ export function withModelFreeFindings(
       ...drift,
     ]),
   };
+}
+
+/**
+ * Each part's parsed reply. With parts, one that still doesn't parse (after the retry in
+ * `runReviewModelForJson`) is left out, with a note and a line in the summary, so the parts that
+ * did answer are not thrown away. Throws when no reply parses, or for a single-pass review.
+ */
+export function readPartResults(
+  texts: string[],
+  notes: string[],
+  trace?: { note(text: string): void },
+): Array<SlackReviewResult | undefined> {
+  if (texts.length <= 1) return texts.map((text) => parseSlackReviewResult(text));
+  let firstError: unknown;
+  const unread: number[] = [];
+  const results = texts.map((text, i) => {
+    try {
+      return parseSlackReviewResult(text);
+    } catch (err) {
+      firstError ??= err;
+      unread.push(i + 1);
+      trace?.note(`Part ${i + 1} of ${texts.length} left out: ${errorText(err)}`);
+      return undefined;
+    }
+  });
+  if (unread.length === texts.length) throw firstError;
+  if (unread.length) {
+    notes.push(
+      `part${unread.length === 1 ? "" : "s"} ${unread.join(", ")} of ${texts.length} not reviewed: reply couldn't be read`,
+    );
+  }
+  return results;
+}
+
+/** Why `text` is not a usable review reply, or undefined when it parses. */
+function unusableReply(text: string): string | undefined {
+  try {
+    parseSlackReviewResult(text);
+    return undefined;
+  } catch (err) {
+    return errorText(err);
+  }
+}
+
+/**
+ * `runReviewModel`, run once more when its reply has no usable JSON object: the prompt again,
+ * with the earlier reply quoted and a reminder to answer with the object only, so a model that
+ * answered in prose (or was cut off) mostly restates what it found. Skipped at the cost cap. With
+ * `keepOnRetryError`, a retry that fails returns the first reply rather than throwing, so the
+ * caller can keep the other parts.
+ */
+export async function runReviewModelForJson(
+  complete: Parameters<typeof runReviewModel>[0],
+  input: Parameters<typeof runReviewModel>[1] & { keepOnRetryError?: boolean; label?: string },
+): Promise<Awaited<ReturnType<typeof runReviewModel>>> {
+  const { keepOnRetryError, label = "Reply", ...rest } = input;
+  const first = await runReviewModel(complete, rest);
+  const reason = unusableReply(first.text);
+  if (!reason) return first;
+  const { reviewer, pick, usage, trace } = rest;
+  const usd = estimateUsd(usage, resolveUsageRates(pick.provider, pick.model));
+  if (reviewer.maxCostUsd > 0 && usd !== undefined && usd >= reviewer.maxCostUsd) {
+    trace?.note(`${label}: ${reason}; not retried, at the cost cap`);
+    return first;
+  }
+  trace?.note(`${label}: ${reason}; asking once more for the JSON object`);
+  const user = `${rest.user}\n\n${slackReviewJsonRetry(first.text, reason)}`;
+  trace?.prompt(user);
+  try {
+    const again = await runReviewModel(complete, { ...rest, user });
+    const merged = {
+      lookups: first.lookups + again.lookups,
+      capped: first.capped || again.capped,
+    };
+    const still = unusableReply(again.text);
+    if (still) trace?.note(`${label}: retry did not help either (${still})`);
+    // A retry that still fails keeps the longer reply: it is the likelier to be worth reading.
+    return {
+      ...merged,
+      text: still && first.text.length > again.text.length ? first.text : again.text,
+    };
+  } catch (err) {
+    if (!keepOnRetryError) throw err;
+    trace?.note(`${label}: retry failed (${errorText(err)})`);
+    return first;
+  }
 }

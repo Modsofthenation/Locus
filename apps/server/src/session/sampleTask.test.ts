@@ -7,13 +7,19 @@ import {
   SAMPLE_RACE_SIZE,
   SAMPLE_RACE_TITLE,
   SAMPLE_TASK_PROMPT,
+  toolNeedsApproval,
   type GuestOs,
 } from "@locus/shared";
 import type { GuestRuntime, ToolRequest, ToolResult } from "@locus/guest-agent";
 import { GuestHub } from "../core/guests.js";
 import { Hub } from "../core/hub.js";
 import { JsonStore } from "../core/store.js";
-import { SAMPLE_REPO_FILES, sampleRepoDir, startSampleTask } from "./sampleTask.js";
+import {
+  SAMPLE_REPO_FILES,
+  isSampleCheckoutSession,
+  sampleRepoDir,
+  startSampleTask,
+} from "./sampleTask.js";
 import { SessionService } from "./sessions.js";
 
 class StubHostHub extends GuestHub {
@@ -128,6 +134,25 @@ describe("startSampleTask with SessionService", () => {
         SAMPLE_REPO_FILES["index.html"],
       );
     }
+    // Racers read their checkout and run its tests without asking; anything else still asks.
+    const latest = await store.loadConfig();
+    expect(isSampleCheckoutSession(out.session, store.dataDir)).toBe(true);
+    for (const worker of out.workers!) {
+      expect(isSampleCheckoutSession(worker, store.dataDir)).toBe(true);
+      const policy = sessions["policyFor"](worker, latest);
+      expect(toolNeedsApproval("exec", policy, { command: "ls" })).toBe(false);
+      expect(toolNeedsApproval("exec", policy, { command: "npm test" })).toBe(false);
+      expect(toolNeedsApproval("exec", policy, { command: "git diff --stat" })).toBe(false);
+      expect(toolNeedsApproval("exec", policy, { command: "cat ~/.ssh/id_rsa" })).toBe(true);
+      expect(toolNeedsApproval("exec", policy, { command: "rm -rf src" })).toBe(true);
+    }
+    // A renamed chat is not a sample checkout.
+    expect(
+      isSampleCheckoutSession(
+        { title: SAMPLE_RACE_TITLE, worktree: { ...out.session.worktree!, source: dir } },
+        store.dataDir,
+      ),
+    ).toBe(false);
     // Two ready providers race first; the third racer reruns the picked one.
     expect(new Set(out.workers!.map((row) => row.providerId)).size).toBe(2);
     // The parent takes no prompt of its own: the racers do the work.

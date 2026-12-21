@@ -24,6 +24,13 @@ import {
   UNUSED_LINKED_ASSETS_PREFIX,
   isHiddenChatMessage,
   looksLikeFixableFailure,
+  LEGACY_SELF_CORRECT_NUDGE,
+  pickFixableFailure,
+  probesHostInternals,
+  selfCorrectRoundStop,
+  SELF_CORRECT_BUDGET_STOP,
+  SELF_CORRECT_PROBE_STOP,
+  SELF_CORRECT_TOOL_BUDGET,
   classifyFixableFailure,
   selfCorrectNudge,
   MAX_SELF_CORRECTS_PER_TURN,
@@ -142,6 +149,61 @@ describe("self-correction", () => {
     );
     expect(isHiddenChatMessage({ role: "system", content: "Guest is ready." })).toBe(false);
     expect(isHiddenChatMessage({ role: "user", content: SELF_CORRECT_NUDGE })).toBe(false);
+  });
+
+  it("picks the failure to retry, skipping host refusals and recovered calls", () => {
+    const done = "2026-01-01T00:00:01Z";
+    const unknown = {
+      name: "canvas_write",
+      error: '{"isError":true,"structuredContent":{"ok":false,"category":"unknown-tool"}}',
+      failureCategory: "unknown-tool",
+      finishedAt: done,
+    };
+    expect(pickFixableFailure([unknown, { name: "remember", finishedAt: done }])).toBeUndefined();
+    const failedTest = { name: "exec", error: "npm ERR! test failed\n(exit 1)", finishedAt: done };
+    expect(pickFixableFailure([failedTest, { name: "exec", finishedAt: done }])).toBeUndefined();
+    expect(pickFixableFailure([failedTest, { name: "file_read", finishedAt: done }])).toBe(
+      failedTest,
+    );
+    // Not retryable as-is, but the agent can still rebase: keep self-correcting.
+    const diverged = {
+      name: "git_push",
+      error: 'LOCUS_DIVERGED Error: diverged {"retryable": false}',
+      failureCategory: "git-diverged",
+      finishedAt: done,
+    };
+    expect(pickFixableFailure([diverged])).toBe(diverged);
+  });
+
+  it("spots a retry probing Locus internals and caps the round", () => {
+    expect(probesHostInternals({ command: "cat /home/op/.locus/sessions/a.json" })).toBe(true);
+    expect(probesHostInternals({ path: "~/.locus/brain/default/brain.sqlite" })).toBe(true);
+    expect(probesHostInternals({ command: "tr '\\0' '\\n' < /proc/$PPID/environ" })).toBe(true);
+    expect(probesHostInternals({ command: "curl -H 'Origin: http://127.0.0.1:7420' x" })).toBe(
+      true,
+    );
+    expect(probesHostInternals({ url: "http://127.0.0.1:7420/mcp/sessions/s1" })).toBe(true);
+    expect(probesHostInternals({ command: "curl http://127.0.0.1:7420/api" }, 7420)).toBe(true);
+    expect(probesHostInternals({ command: "curl http://127.0.0.1:3000/api" }, 7420)).toBe(false);
+    expect(probesHostInternals({ path: "/workspace/.locus-game/last-run.json" })).toBe(false);
+    expect(probesHostInternals({ path: "src/app.ts" })).toBe(false);
+    expect(selfCorrectRoundStop({ toolCalls: 3, args: { path: "src/a.ts" } })).toBeUndefined();
+    expect(selfCorrectRoundStop({ toolCalls: SELF_CORRECT_TOOL_BUDGET + 1 })).toBe(
+      SELF_CORRECT_BUDGET_STOP,
+    );
+    expect(selfCorrectRoundStop({ toolCalls: 1, args: { path: "~/.locus/config.json" } })).toBe(
+      SELF_CORRECT_PROBE_STOP,
+    );
+  });
+
+  it("keeps the old self-correct wording hidden in stored sessions", () => {
+    expect(isHiddenChatMessage({ role: "system", content: LEGACY_SELF_CORRECT_NUDGE })).toBe(true);
+    expect(SELF_CORRECT_NUDGE).not.toMatch(/Do not bounce/);
+  });
+
+  it("does not self-correct an unknown tool or an Origin refusal", () => {
+    expect(looksLikeFixableFailure("Unknown Locus tool: canvas_write", false)).toBe(false);
+    expect(looksLikeFixableFailure('{"error":"Origin not allowed"} (exit 1)', false)).toBe(false);
   });
 
   it("does not retry operator denials or empty output", () => {

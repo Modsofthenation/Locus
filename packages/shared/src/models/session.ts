@@ -328,11 +328,17 @@ export type MessageRole = "user" | "assistant" | "system" | "tool";
 export type ToolApproval = "needed" | "approved" | "denied";
 
 export interface ToolCall {
+  /** Provider-reported ownership, scoped to the enclosing assistant reply. */
+  parentToolCallId?: string;
+  lastActivityAt?: string;
+  subagentProgress?: string;
   id: string;
   name: string;
   arguments: Record<string, unknown>;
   result?: string;
   error?: string;
+  /** Typed failure category the tool reported (e.g. unknown-tool, git-diverged). */
+  failureCategory?: string;
   approval?: ToolApproval;
   startedAt: string;
   finishedAt?: string;
@@ -443,6 +449,9 @@ export function chatMessageImages(
 }
 
 export interface ChatMessage {
+  firstTokenAt?: string;
+  replyModel?: string;
+  replyProviderId?: string;
   id: string;
   role: MessageRole;
   content: string;
@@ -571,9 +580,17 @@ export interface SessionCheckpoint {
   plan?: SessionPlan;
 }
 
-export type SubagentLiveStatus = "running" | "done" | "error";
+export type SubagentLiveStatus = "running" | "done" | "error" | "unknown";
 
 export interface SubagentLive {
+  /** Provider-managed delegation, scoped to its parent reply. */
+  providerCall?: {
+    lastActivityAt?: string;
+    replyId: string;
+    name: string;
+    startedAt: string;
+    finishedAt?: string;
+  };
   id: string;
   task: string;
   status: SubagentLiveStatus;
@@ -659,6 +676,7 @@ export function subagentViewMessages(agent: SubagentLive): ChatMessage[] {
 }
 
 export function subagentStatusLabel(status: SubagentLiveStatus): string {
+  if (status === "unknown") return "No result reported";
   if (status === "running") return "Running";
   if (status === "error") return "Failed";
   return "Done";
@@ -745,7 +763,16 @@ export interface VisualBaseline {
   };
 }
 
+export type ChatLibrary = {
+  teamPlan?: string;
+  temporary?: boolean;
+  folder?: string;
+  tags?: string[];
+  bookmarks?: Array<{ id: string; label: string }>;
+};
 export interface AgentSession {
+  chatLibrary?: ChatLibrary;
+  branchedFrom?: { sessionId: string; messageId: string };
   /** This project session uses a loopback model and an isolated workspace. */
   offline?: boolean;
   /** The worker output stream was interrupted before the turn completed. */
@@ -841,6 +868,7 @@ export interface AgentSession {
   parentSessionId?: string;
   plan?: SessionPlan;
   queue?: PromptQueueItem[];
+  pauseAfterRound?: boolean;
   queuePaused?: boolean;
   compare?: SessionCompare;
   preview?: SessionPreview;
@@ -992,6 +1020,7 @@ export function canClearChat(
 /** Wipe transcript and model context. Caller keeps repos, guest, and settings. */
 export function clearSessionConversation(session: AgentSession): void {
   session.messages = [];
+  if (session.chatLibrary) session.chatLibrary.bookmarks = undefined;
   session.usage = undefined;
   session.context = undefined;
   session.lastCompact = undefined;
@@ -999,6 +1028,7 @@ export function clearSessionConversation(session: AgentSession): void {
   session.taskList = undefined;
   session.plan = undefined;
   session.queue = undefined;
+  session.pauseAfterRound = undefined;
   session.queuePaused = undefined;
   session.inspectedFiles = undefined;
   session.subagents = undefined;
@@ -1381,6 +1411,7 @@ export interface CreateSessionInput {
 }
 
 export interface PatchSessionInput {
+  chatLibrary?: ChatLibrary;
   title?: string;
   pinned?: boolean;
   archived?: boolean;
@@ -1405,6 +1436,7 @@ export interface PatchSessionInput {
   assetAppliedBuild?: AssetBuild | null;
   plan?: SessionPlan | null;
   queue?: PromptQueueItem[] | null;
+  pauseAfterRound?: boolean;
   queuePaused?: boolean;
   compare?: SessionCompare | null;
   preview?: SessionPreview | null;

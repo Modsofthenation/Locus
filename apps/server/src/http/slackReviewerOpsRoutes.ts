@@ -4,7 +4,7 @@ import { errorMessage } from "./sessionJson.js";
 
 /**
  * Slack reviewer operations: post the digest or the weekly impact post now, the setup health check
- * and the accuracy watch. See docs/slack-pr-reviewer.md#digest-and-nudges and #health-check.
+ * and the accuracy watch. See docs/slack-pr-reviewer/in-slack.md#digest-and-nudges and #health-check.
  */
 export function registerSlackReviewerOpsRoutes(app: Hono, reviewers?: SlackReviewerService): void {
   /** Post the reviewer's digest now. `{ posted, ts?, pulls, text?, reason? }`. */
@@ -44,7 +44,7 @@ export function registerSlackReviewerOpsRoutes(app: Hono, reviewers?: SlackRevie
 
   /**
    * Accuracy watch: `{ settings, results (newest first), running?, changedAt?, scheduledAt? }`.
-   * See docs/slack-pr-reviewer.md#accuracy-watch.
+   * See docs/slack-pr-reviewer/trusting-findings.md#accuracy-watch.
    */
   app.get("/api/slack/reviewers/:id/accuracy-watch", async (c) => {
     if (!reviewers) return c.json({ error: "Slack reviewers are not running" }, 503);

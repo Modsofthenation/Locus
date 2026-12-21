@@ -59,12 +59,18 @@ export function followAfterScroll(
   prev: ScrollSample | null,
   next: ScrollSample,
 ): boolean {
-  if (!following) return isStuckToBottom(next, REPIN_BOTTOM_PX);
+  // Within a few pixels of the bottom is the bottom: a growing viewport (the composer
+  // shrinking after a send) clamps scrollTop upwards, and zoom leaves fractional gaps.
+  if (isStuckToBottom(next, REPIN_BOTTOM_PX)) return true;
+  if (!following) return false;
   if (prev && next.scrollTop < prev.scrollTop - 1 && next.scrollHeight >= prev.scrollHeight) {
     return false;
   }
   return isStuckToBottom(next);
 }
+
+/** How long scroll-up intent may take to move the thread before it counts as nothing. */
+export const INTENT_SETTLE_MS = 250;
 
 /** Keys that scroll a focused thread up (the reader wants to look back). */
 export function isScrollUpKey(event: Pick<KeyboardEvent, "key" | "shiftKey">): boolean {

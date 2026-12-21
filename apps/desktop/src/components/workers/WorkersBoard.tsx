@@ -8,14 +8,16 @@ import { askConfirm } from "@/lib/dialog";
 import { sessionNeedsYou } from "@/lib/mobileShell";
 import { discardOthersTitle, mergedPullRequestPrompt, otherAttempts } from "@/lib/workerCompare";
 import { useStore } from "@/state/store";
-import { DiffBlock } from "./WorkerDiff";
+import { NoAttemptFixed } from "./NoAttemptFixed";
 import { WorkersCompare } from "./WorkersCompare";
+import "./workers.css";
 
 const REFRESH_MS = 4000;
 
 export const OPEN_PR_PROMPT =
   "Commit any remaining changes on your branch, push the branch, and open a pull request against the base branch. Reply with the PR link.";
 
+/** Kept for callers: Board and Compare are one view now, so both open the same cards. */
 export type WorkersBoardView = "board" | "compare";
 
 function statusLabel(row: WorkerBoardRow, session?: AgentSession): string {
@@ -26,23 +28,22 @@ function statusLabel(row: WorkerBoardRow, session?: AgentSession): string {
 }
 
 /**
- * Side-by-side review of parallel agents: status, branch, diffstat, and
- * Open / Diff / Merge / Open PR / Discard per agent. Compare lines the
- * attempts up as columns and turns the group into one pick.
+ * Side-by-side review of parallel attempts: one card each with the evidence (status, diff,
+ * tests, time, cost), and Pick this one / Diff / Open, with Open PR and Discard under ⋯.
+ * Picking merges the attempt and offers to discard the rest.
  */
 export function WorkersBoard({
   session,
   onClose,
-  initialView = "board",
 }: {
   session: AgentSession;
   onClose: () => void;
+  /** Ignored: Board and Compare are one view. Kept so existing callers still type-check. */
   initialView?: WorkersBoardView;
 }) {
   const { state, dispatch } = useStore();
   const parentId =
     session.compare?.role === "parent" ? session.id : (session.compare?.parentId ?? session.id);
-  const [view, setView] = useState<WorkersBoardView>(initialView);
   const [rows, setRows] = useState<WorkerBoardRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -105,7 +106,7 @@ export function WorkersBoard({
 
   async function discard(row: WorkerBoardRow) {
     const ok = await askConfirm({
-      title: `Discard agent ${row.role}?`,
+      title: `Discard attempt ${row.role}?`,
       body: row.worktreePath
         ? `Stops the agent and deletes its worktree and branch ${row.branch ?? ""}. Uncommitted and unmerged work is lost.`
         : "Stops the agent and deletes its chat and container.",
@@ -152,39 +153,33 @@ export function WorkersBoard({
     }
   }
 
+  async function discardAll(all: WorkerBoardRow[]) {
+    if (!all.length) return;
+    const ok = await askConfirm({
+      title: all.length === 1 ? "Discard the attempt?" : `Discard all ${all.length} attempts?`,
+      body: "Stops the agents and deletes their worktrees and branches. Unmerged work is lost.",
+      confirmLabel: "Discard",
+      danger: true,
+    });
+    if (!ok) return;
+    for (const row of all) await discardNow(row);
+  }
+
   const list = rows ?? [];
-  const best = list.reduce<WorkerBoardRow | undefined>(
-    (acc, row) =>
-      row.status !== "error" &&
-      row.stat.files > 0 &&
-      (!acc || row.stat.insertions + row.stat.deletions < acc.stat.insertions + acc.stat.deletions)
-        ? row
-        : acc,
-    undefined,
-  );
+  const parentSession = sessionsById.get(parentId) ?? session;
+  const sample = isSampleSession(parentSession);
+  const openChat = (id: string) => {
+    dispatch({ type: "select", id });
+    onClose();
+  };
 
   return (
     <Modal titleId="workers-board-title" className="workers-board-modal" onClose={onClose}>
       <div className="workers-compare-head">
-        <h2 id="workers-board-title">Parallel agents</h2>
-        <div className="workers-compare-views" role="group" aria-label="View">
-          {(["board", "compare"] as const).map((key) => (
-            <button
-              key={key}
-              type="button"
-              className={`btn small${view === key ? " primary" : " ghost"}`}
-              aria-pressed={view === key}
-              onClick={() => setView(key)}
-            >
-              {key === "board" ? "Board" : "Compare"}
-            </button>
-          ))}
-        </div>
+        <h2 id="workers-board-title">Compare attempts</h2>
       </div>
       <p className="modal-lead">
-        {view === "compare"
-          ? "Pick one attempt to merge into the base checkout, then discard the rest."
-          : `Each agent works on its own branch${list.some((row) => row.worktreePath) ? " in a separate git worktree" : ""}. Merge the one you want into the base checkout, open a PR from it, or discard the rest.`}
+        {`Each attempt works on its own branch${list.some((row) => row.worktreePath) ? " in a separate git worktree" : ""}. Pick one to merge into the base checkout; you can discard the rest.`}
       </p>
       {error ? <p className="scrim-note is-danger">{error}</p> : null}
       {picked ? (
@@ -221,112 +216,37 @@ export function WorkersBoard({
         </div>
       ) : null}
       {rows === null ? <p className="hint">Loading…</p> : null}
-      {view === "compare" ? (
-        <WorkersCompare
-          parentId={parentId}
-          rows={list}
-          providerName={providerName}
-          statusOf={(row) => statusLabel(row, sessionsById.get(row.id))}
-          busy={busy}
-          openDiff={open}
-          diffs={diffs}
-          onToggleDiff={(id) => void toggleDiff(id)}
-          onPick={(row) => void pick(row, list)}
-        />
-      ) : (
-        <div className="workers-board-grid" role="list">
-          {list.map((row) => {
-            const live = sessionsById.get(row.id);
-            const status = statusLabel(row, live);
-            const running = row.status === "running";
-            const isBusy = (label: string) => busy === `${row.id}:${label}`;
-            return (
-              <section
-                key={row.id}
-                role="listitem"
-                className={`workers-board-card${row.id === best?.id ? " is-smallest" : ""}`}
-                aria-label={`Agent ${row.role}`}
-              >
-                <header>
-                  <span className="workers-board-role">{row.role}</span>
-                  <span className="workers-board-agent">
-                    {providerName(row.providerId)}
-                    <span className="hint"> · {row.model}</span>
-                  </span>
-                  <span
-                    className={`workers-board-status is-${status.toLowerCase().replace(/\s+/g, "-")}`}
-                  >
-                    {status}
-                  </span>
-                </header>
-                {row.branch ? (
-                  <code className="workers-board-branch" title={row.worktreePath}>
-                    {row.branch}
-                  </code>
-                ) : null}
-                <p className="workers-board-stat">
-                  <span>{row.stat.files} files</span>
-                  <span className="is-add">+{row.stat.insertions}</span>
-                  <span className="is-del">−{row.stat.deletions}</span>
-                  {row.commits ? <span>{row.commits} commits</span> : null}
-                  {row.dirty ? <span>{row.dirty} uncommitted</span> : null}
-                </p>
-                {row.error ? <p className="hint is-danger">{row.error}</p> : null}
-                <div className="workers-board-actions">
-                  <button
-                    type="button"
-                    className="btn small"
-                    onClick={() => {
-                      dispatch({ type: "select", id: row.id });
-                      onClose();
-                    }}
-                  >
-                    Open
-                  </button>
-                  <button
-                    type="button"
-                    className="btn small ghost"
-                    aria-expanded={open === row.id}
-                    onClick={() => void toggleDiff(row.id)}
-                  >
-                    {open === row.id ? "Hide diff" : "Diff"}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn small primary"
-                    disabled={running || Boolean(busy)}
-                    title={running ? "Wait for the agent to finish or stop it" : undefined}
-                    onClick={() => void merge(row)}
-                  >
-                    {isBusy("Merge") ? "Merging…" : "Merge"}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn small"
-                    disabled={running || Boolean(busy)}
-                    onClick={() =>
-                      void act(row.id, "Open PR", async () => {
-                        await api.chat(row.id, OPEN_PR_PROMPT);
-                      })
-                    }
-                  >
-                    {isBusy("Open PR") ? "Asking…" : "Open PR"}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn small ghost danger"
-                    disabled={Boolean(busy)}
-                    onClick={() => void discard(row)}
-                  >
-                    Discard
-                  </button>
-                </div>
-                {open === row.id ? <DiffBlock diff={diffs[row.id] ?? ""} /> : null}
-              </section>
-            );
-          })}
-        </div>
-      )}
+      <WorkersCompare
+        parentId={parentId}
+        rows={list}
+        providerName={providerName}
+        statusOf={(row) => statusLabel(row, sessionsById.get(row.id))}
+        busy={busy}
+        openDiff={open}
+        diffs={diffs}
+        onToggleDiff={(id) => void toggleDiff(id)}
+        onPick={(row) => void pick(row, list)}
+        onOpen={(row) => openChat(row.id)}
+        onOpenPr={(row) =>
+          void act(row.id, "Open PR", async () => {
+            await api.chat(row.id, OPEN_PR_PROMPT);
+          })
+        }
+        onDiscard={(row) => void discard(row)}
+        autoVerify={sample}
+        noFix={
+          picked ? null : (
+            <NoAttemptFixed
+              rows={list}
+              sample={sample}
+              busy={Boolean(busy)}
+              onBack={() => openChat(parentId)}
+              onDiscardAll={() => void discardAll(list)}
+              onStarted={onClose}
+            />
+          )
+        }
+      />
       {members.length === 0 && rows?.length === 0 ? (
         <p className="hint">No parallel agents in this group any more.</p>
       ) : null}

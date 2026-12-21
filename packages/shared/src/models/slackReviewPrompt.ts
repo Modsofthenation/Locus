@@ -157,6 +157,29 @@ export const SLACK_REVIEW_TOOL_BUDGET_SPENT =
   "Tool budget for this review is spent. Do not call more tools. Reply now with the JSON object only, from what you have checked.";
 
 /**
+ * Appended to a review prompt run again because the first reply had no usable JSON object. The
+ * earlier reply is quoted so a model that did the work but answered in prose only restates it.
+ */
+export function slackReviewJsonRetry(previous: string, reason: string): string {
+  const MAX = 8_000;
+  const quoted = previous.trim()
+    ? previous.length > MAX
+      ? `${previous.slice(0, MAX)}\n[…cut]`
+      : previous
+    : "(empty)";
+  return [
+    `Your previous reply to this review could not be used (${reason}). It is quoted below.`,
+    "Reply now with the single JSON object the instructions ask for, and nothing else: no prose,",
+    "no code fences. If the quoted reply already holds your findings, restate them in that object;",
+    "check only what you still need to.",
+    "",
+    "<previous_reply>",
+    quoted,
+    "</previous_reply>",
+  ].join("\n");
+}
+
+/**
  * Skills named in a reviewer prompt as `/name`, in order, once each. A slash must start the
  * prompt or follow whitespace or an opening bracket/quote, so paths like `src/api` never match.
  */

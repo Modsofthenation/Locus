@@ -11,6 +11,7 @@ import {
   type AgentSession,
   type LocusConfig,
   type SlackReviewerActionEvent,
+  type SlackReviewerSlashEvent,
 } from "@locus/shared";
 import { MockHypervisor } from "@locus/hypervisor";
 import { createApp } from "../app.js";
@@ -1488,6 +1489,86 @@ describe("Slack client", () => {
     ]);
     // A response URL off Slack's hook host is never used.
     expect(events[1]!.respond).toBeUndefined();
+  });
+
+  it("routes /review and App Home opens to the reviewer listeners", async () => {
+    const sock = mockSlackSocket();
+    const hooks: string[] = [];
+    const fetchFn: typeof fetch = async (url, init) => {
+      if (String(url).includes("apps.connections.open")) {
+        return new Response(JSON.stringify({ ok: true, url: "wss://example/socket" }), {
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (String(url).startsWith("https://hooks.slack.com/")) {
+        hooks.push(String(init?.body));
+        return new Response("ok");
+      }
+      throw new Error(`unexpected ${String(url)}`);
+    };
+    const { store, sessions } = await setup(fetchFn);
+    const slack = new SlackGateway(store, sessions, undefined, fetchFn, sock.connect);
+    const config = await store.loadConfig();
+    config.integrations = [
+      {
+        id: "slack-1",
+        kind: "slack",
+        name: "Slack",
+        enabled: true,
+        baseUrl: "https://slack.com/api",
+        userToken: SLACK_MOCK_USER_TOKEN,
+        appToken: "xapp-test",
+        userId: "U_YOU",
+        teamId: "T_MOCK",
+      },
+    ];
+    await store.saveConfig(config);
+    const slashes: SlackReviewerSlashEvent[] = [];
+    const homes: string[] = [];
+    slack.onReviewerSlash((event) => slashes.push(event));
+    slack.onAppHomeOpened((user) => homes.push(user));
+    await slack.start();
+    sock.push(
+      JSON.stringify({
+        envelope_id: "E1",
+        type: "slash_commands",
+        payload: {
+          command: "/review",
+          text: "https://github.com/acme/api/pull/7",
+          user_id: "U_BOB",
+          channel_id: "C_ENG",
+          response_url: "https://hooks.slack.com/commands/T/1/x",
+        },
+      }),
+    );
+    sock.push(
+      JSON.stringify({
+        envelope_id: "E2",
+        type: "events_api",
+        payload: { event: { type: "app_home_opened", user: "U_BOB", tab: "home" } },
+      }),
+    );
+    sock.push(
+      JSON.stringify({
+        envelope_id: "E3",
+        type: "events_api",
+        payload: { event: { type: "app_home_opened", user: "U_BOB", tab: "messages" } },
+      }),
+    );
+    await vi.waitFor(() => expect(slashes).toHaveLength(1));
+    await vi.waitFor(() => expect(homes).toEqual(["U_BOB"]));
+    expect(slashes[0]).toMatchObject({
+      text: "https://github.com/acme/api/pull/7",
+      userId: "U_BOB",
+      channelId: "C_ENG",
+    });
+    await slashes[0]!.respond!("Queued.");
+    expect(hooks).toHaveLength(1);
+    expect(JSON.parse(hooks[0]!)).toMatchObject({ response_type: "ephemeral", text: "Queued." });
+    // App Home is published as the app: a user token alone can't.
+    await expect(slack.publishHome("U_BOB", { type: "home", blocks: [] })).rejects.toThrow(
+      /No Slack bot token/,
+    );
   });
 
   it("stars a channel locally and lists workspace emoji", async () => {

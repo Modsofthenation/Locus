@@ -108,7 +108,10 @@ function renderTable(lines: string[]): string {
   const tbody = body.length
     ? `<tbody>${body.map((row) => `<tr>${row.map((cell) => `<td>${inline(cell)}</td>`).join("")}</tr>`).join("")}</tbody>`
     : "";
-  return `<table class="md-table">${thead}${tbody}</table>`;
+  const table = `<table class="md-table">${thead}${tbody}</table>`;
+  return head!.length > 3
+    ? `<div class="md-table-wrap"><button type="button" class="md-table-expand" aria-expanded="false">Expand table</button>${table}</div>`
+    : table;
 }
 
 function isHr(line: string): boolean {
@@ -464,12 +467,17 @@ function renderMarkdown(text: string): string {
   const normalized = text.replace(/\r\n?/g, "\n").replace(/<!--[\s\S]*?-->/g, "");
   const withBreaks = normalized.replace(/<br\s*\/?>/gi, "\n");
   const withFences = withBreaks.replace(
-    /```(\w*)\n?([\s\S]*?)```/g,
+    /```([\w+-]*)\n?([\s\S]*?)```/g,
     (_m, lang: string, code: string) => {
       const body = highlightSource(code.replace(/\n$/, ""), lang);
       const langAttr = lang ? ` data-lang="${lang}"` : "";
+      // Header bar: language label on the left, Copy on the right — no extra line inside the block.
+      const langLabel = lang ? `<span class="md-code-lang">${lang}</span>` : "";
+      const snippet = `<div class="md-code-wrap"><div class="md-code-head">${langLabel}<button type="button" class="md-copy" aria-label="Copy code">Copy</button></div><pre class="md-code"${langAttr}><code>${body}</code></pre></div>`;
       fences.push(
-        `<div class="md-code-wrap"><button type="button" class="md-copy">Copy</button><pre class="md-code"${langAttr}><code>${body}</code></pre></div>`,
+        lang === "locus-form"
+          ? `<details><summary>Form source</summary>${snippet}</details>`
+          : snippet,
       );
       return `${SENTINEL_F}${fences.length - 1}${SENTINEL_END}`;
     },

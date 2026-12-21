@@ -28,7 +28,7 @@ export async function listProviderModels(
     return listClaudeCodeModels(provider);
   }
   if (isCodexCliProvider(provider)) {
-    return listCodexCliModels(provider);
+    return listCodexCliModels(provider, spawnFn);
   }
   if (isKiroCliProvider(provider)) {
     return listKiroCliModels(provider, spawnFn);
@@ -140,7 +140,7 @@ export async function testProvider(
     if (!health.ok) throw new ProviderError(health.message ?? "Codex CLI health check failed");
     return {
       ok: true,
-      models: (await listCodexCliModels(provider)).length,
+      models: (await listCodexCliModels(provider, spawnFn)).length,
       ...(health.version ? { version: health.version } : {}),
       authMode: health.authMode,
       command: health.command,

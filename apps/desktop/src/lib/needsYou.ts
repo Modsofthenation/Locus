@@ -12,6 +12,8 @@ import {
 export type NeedsYouItem = {
   key: string;
   sessionId?: string;
+  /** The pending tool call, for approval rows (`a:` keys). */
+  callId?: string;
   boardId?: string;
   objectId?: string;
   commentId?: string;
@@ -69,7 +71,10 @@ export function needsYouItems(
   for (const session of sessions) {
     if (session.archived) continue;
     for (const call of pendingCalls(session)) {
-      const key = `a:${call.id}`;
+      // Call ids are only unique within a chat: parallel attempts on the same model often all
+      // wait on `call_0`. Each chat's gate is its own row, so the counts match per-chat badges.
+      let key = `a:${call.id}`;
+      if (seen.has(key)) key = `a:${call.id}#${session.id}`;
       if (seen.has(key)) continue;
       seen.add(key);
       const canonical = canonicalToolCall(call.name, call.arguments);
@@ -79,6 +84,7 @@ export function needsYouItems(
       out.push({
         key,
         sessionId: session.id,
+        callId: call.id,
         title: session.title,
         detail: question || call.name.replace(/_/g, " "),
         at: call.startedAt || undefined,

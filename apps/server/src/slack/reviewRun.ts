@@ -62,7 +62,7 @@ import { noteResolvedRuleEvidence } from "./reviewerRules.js";
 import type { SpecialistRun } from "./reviewSpecialists.js";
 import type { VisualCapture } from "./reviewerVisual.js";
 import type { suggestReviewersFor } from "./reviewerSuggest.js";
-import type { pickReviewProvider } from "./reviewerHelpers.js";
+import { errorText, type pickReviewProvider } from "./reviewerHelpers.js";
 import { linkedRepoReviewPrompt, type RepoConfigRead } from "./reviewerRepoContext.js";
 import { watchSkippedThread, watchThread } from "./reviewerThreads.js";
 
@@ -269,10 +269,16 @@ export async function finishReview(
           }
         : {};
     const reviewedSha = result ? sha : (before?.reviewedSha ?? legacyReviewedSha(before));
+    const pull = (run as Partial<Pick<ReviewGated, "pull">>).pull;
+    const author = pull?.author ?? before?.author;
+    const title = pull?.title ?? before?.title;
     rs.reviewed[key] = {
       sha,
       at: full.at,
       outcome: fields.outcome,
+      url: job.url,
+      ...(author ? { author } : {}),
+      ...(title ? { title: title.slice(0, 200) } : {}),
       ...kept,
       ...(reviewedSha ? { reviewedSha } : {}),
       ...(before?.dismissed?.length ? { dismissed: before.dismissed } : {}),
@@ -398,8 +404,12 @@ export async function sayPartDone(
   let settled: { findings: unknown[]; summary: string };
   try {
     settled = settle(text, parts[index]!);
-  } catch {
-    return;
+  } catch (err) {
+    // Say so now rather than going quiet: the review carries on with the other parts.
+    settled = {
+      findings: [],
+      summary: `Couldn't read this part's reply (${errorText(err)}), so its files are left out; the other parts carry on.`,
+    };
   }
   const shown = parts[index]!;
   await ctx.say(job, "partDone", {

@@ -69,6 +69,7 @@ import { CLI_VERSION } from "./version.js";
 import {
   cmdBackup,
   cmdBenchCompare,
+  cmdBenchGames,
   cmdBenchHistory,
   cmdBenchMine,
   cmdEvalCancel,
@@ -469,6 +470,7 @@ const ROUTES: Array<{ path: string[]; run: Handler }> = [
   { path: ["bench", "history"], run: cmdBenchHistory },
   { path: ["bench", "compare"], run: cmdBenchCompare },
   { path: ["bench", "mine"], run: cmdBenchMine },
+  { path: ["bench", "games"], run: cmdBenchGames },
   { path: ["bench"], run: cmdEvalList },
 
   { path: ["debug", "logs"], run: cmdDebugLogs },

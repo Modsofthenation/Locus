@@ -21,7 +21,7 @@ Give the same task to several agents, compare their diffs and test results, and 
 
 ## Install
 
-Download the installer for your OS from [GitHub Releases](https://github.com/Modsofthenation/Locus/releases). The latest tagged version is **v0.37.0**. This README also covers changes on `main` that are listed under [Unreleased](CHANGELOG.md#unreleased).
+Download the installer for your OS from [GitHub Releases](https://github.com/Modsofthenation/Locus/releases). The latest tagged version is **v0.39.0**. This README also covers changes on `main` that are listed under [Unreleased](CHANGELOG.md#unreleased).
 
 - **Linux** offers AppImage, deb, and rpm. Check the download with `sha256sum -c SHA256SUMS-linux --ignore-missing` from the directory containing the installer and checksum file.
 - **macOS** uses a dmg. For an unsigned build, right-click the app and choose **Open** on first launch. Compare its hash against `SHA256SUMS-macos`.
@@ -33,8 +33,8 @@ The releases page keeps the three most recent published releases. Docker, QEMU, 
 
 1. In **Set up Locus**, pick a model provider and save its key if it needs one. A local model server or signed-in CLI agent can use its existing setup. The [Ollama guide](docs/quickstart-ollama.md) walks through the local option.
 2. Select **Race three agents** to fix a café receipt that leaves its last item out of the total. Each agent gets its own Git worktree. The receipt opens in **Files → Browser**, and the sample runs on Host with just Git and Node. If you only have one provider, Locus tries its other models and can repeat a model to fill the race. The Agents empty state also offers **Run one agent instead**.
-3. Open **Home** to follow the attempts in the live swarm. **Record 15s** saves a WebM of the swarm to your downloads. Select it again to stop recording early.
-4. **Compare** opens after the last sample attempt stops. Look through the diffs and test results, then select **Pick this one** to merge the fix. Locus asks whether to discard the other attempts. If the tests never pass, the sample chat offers **Try** with another model or **Race three attempts**.
+3. The race opens on attempt #1, and **Home** shows all attempts in the live swarm. In the sample, attempts read files and run tests without asking. **⋯ → Record 15s clip** saves a WebM of the swarm to your downloads; select **Stop** to end early.
+4. **Compare** opens after the last sample attempt stops. Look through the diffs and test results, then select **Pick this one** to merge the fix. Locus asks whether to discard the other attempts. If no attempt fixes it, Compare shows **No attempt fixed it** with **Try** another model or **Race again**.
 
 Before your first run, you can find the sample under **Start your first swarm** on Home. The command palette also offers the sample and **Finish setup**. After a sample pick, Compare shows how long it took from first launch to the merged fix. Locus tracks that locally against a three-minute target. [First-run timing](docs/product-focus.md#targets-measured-not-felt).
 
@@ -62,6 +62,8 @@ Home collects approvals, questions, and failing jobs, and keeps the **Live swarm
 
 A strip above the swarm shows spend in flight, tool calls per minute, the mix of work, time spent waiting on you, and today's finished runs. Each roster row shows the run's spend, context use, tool calls, and edited files, and a waiting run has **Approve** and **Deny** in its row. Select a flock or **ⓘ** to pin a run's detail card, where you can steer or stop it. **Alerts** sets spend and stall limits, and **Wall display** cycles through live runs full screen. A timeline under the swarm shows the last hour.
 
+Use **Race** to compare attempts, **Network** and **Workspace** to inspect relationships, **Timeline** to replay events, or **Team** to queue dependent tasks. [Live swarm guide](docs/live-swarm.md).
+
 On desktop, the tray menu has **Start quick chat**, and `Ctrl+Alt+Space` (`⌘⌥Space` on macOS) opens it from anywhere. A quick chat is a Host agent in its own private folder, with no repo or worktree.
 
 ### Setup
@@ -70,11 +72,13 @@ The wizard defaults to Developer mode. **Scan to pair a phone** is optional and 
 
 ### Agents
 
+In a coding session, ask “Can you link this repo https://github.com/owner/repo to this session?” The agent uses `git_clone` to attach it. The first repo becomes primary. Additional repos get separate folders and leave the primary in place. Look for **Repo bound** in chat to confirm. This does not add a repo to Settings → Repos.
+
 Start with a prompt, a model, and optionally a repository or attachments. **More options** has the runtime and workspace folder in Lite UI. Named environments, images, network settings, and spending limits are under **Advanced**. Linked repositories can be cloned side by side under `/workspace/<name>`. A strip above the chat lists the repos bound to the agent. Recipes include PR reviewer, Repo fixer, Gardener, Installer QA, and Web QA. An agent can also start another kind of agent, such as a design, review, or coding agent, as a linked chat with its own brief.
 
 On Host, **Work in a new git worktree** gives an agent its own branch under `~/.locus/worktrees`. **Run in parallel** starts two to eight Host attempts on the same task, one worktree per attempt. Mix API models and CLI agents in the same run. Docker can run up to four attempts in separate containers.
 
-**Board → Compare** shows each attempt’s model, status, changed files, diff, test result, and cost. Use **Verify all attempts** to run the checkout’s verification plan in each local Host worktree. **Pick this one** merges into the base checkout and offers to discard the other branches and worktrees. The Board also has separate **Diff**, **Merge**, **Open PR**, and **Discard** actions. [Verification and recovery](docs/operator-tools.md).
+**Compare & pick** shows each attempt’s model, status, changed files, diff, test result, and cost. Use **Verify all attempts** to run the checkout’s verification plan in each local Host worktree (sample races verify on their own). **Pick this one** merges into the base checkout and offers to discard the other branches and worktrees. Each card also has **Diff** and **Open**, with **Open PR** and **Discard** under ⋯. Attempts that changed nothing can't be picked, and when none has a passing change Compare offers another model or a new race. [Verification and recovery](docs/operator-tools.md).
 
 Compare shows each attempt's elapsed time and ranks the attempts once they've all stopped. It uses evidence from tests, lint, typechecking, and the scope of the change. A configured API model can break ties and explain the order. Compare shows a model’s win record once it has raced on that checkout, and **Run in parallel → Race these** brings back previous winners. After a pick, **Open pull request** asks the parent agent to publish the merged result with the comparison table in the PR description. Normal push and PR approvals still apply.
 
@@ -112,7 +116,7 @@ In **Reviews → Reviewers**, point a PR reviewer at a channel. It can review Gi
 
 New reviewers start with the **low-noise** preset. Use **Preview on recent PRs** to see what the reviewer would have flagged on merged work before enabling posting. In Slack, `@Locus help` lists the commands available to your team, including re-review and finding actions. Authorised users can tune severity, pause, skip paths, undo a change, or toggle the weekly impact report with `@Locus impact on` and `@Locus impact off`. New reviewers start with the report enabled. It summarises review volume, findings fixed before merge, feedback, and spend. Teams can run the reviewer headless on a server with the Docker deployment in `deploy/`. Use `locus reviewers export` and `locus reviewers import` to move a reviewer from the desktop to the server. Released reviewers can also check a PR's preview deployment, hold a merge gate status, review stacked PRs as single layers, flag clashes with other open PRs, read feature-flag rollout, and watch what happens after merge.
 
-The reviewer also works on Azure DevOps pull requests, and can opt in to coverage of changed lines, Datadog and PagerDuty context, docs drift, licence checks for new packages, explanations of failed CI, an accessibility scan, and iac, privacy, and performance passes. `locus review` runs a reviewer on the current branch before its PR exists and posts nothing. [Reviewer quick start](docs/slack-reviewer-quickstart.md) · [Hosting guide](docs/slack-reviewer-hosting.md).
+The reviewer also works on Azure DevOps pull requests, and can opt in to coverage of changed lines, Datadog and PagerDuty context, docs drift, licence checks for new packages, explanations of failed CI, an accessibility scan, and iac, privacy, and performance passes. `locus review` runs a reviewer on the current branch before its PR exists and posts nothing. A signed forge webhook at `/api/hooks/slack-reviewers` wakes reviewers when a PR is opened, pushed to or commented on. `/review` in Slack and the bot's App Home request a review from anywhere. With `codeScanning` on, open findings upload to GitHub code scanning as SARIF. [Reviewer quick start](docs/slack-reviewer-quickstart.md) · [Hosting guide](docs/slack-reviewer-hosting.md).
 
 ### Command palette
 
@@ -134,7 +138,7 @@ Version 0.33.0 adds 16 remixable themes to **Settings → Appearance → Crafted
 
 Queue a follow-up while an agent runs, use **Send now** to interrupt, or use **Steer** to give the next model round a new instruction. Type `/` in chat for commands such as `/plan`, `/roles`, and `/clear`. Chat groups routine tool calls, and leaves edits, questions, and approvals visible on their own. If an agent tries to finish after its last test, lint, or typecheck failed, the agent loop can send it back to fix the failure or establish that it was already present. [Agent harness](docs/harness.md).
 
-Press Esc twice to stop a turn and Alt+Enter to queue instead of steering. Approval cards take **A** to approve, **D** to deny, and **N** to deny with a note the agent receives. **Edit** puts your last message back in the composer and rewinds only when you send it. The last reply has **Regenerate**. A failed turn shows what went wrong with **Retry**, **Switch model**, and a link to the relevant settings. When an agent needs an integration that isn't connected, it asks in the chat with a **Connect** card. Several read-only helper agents can run at the same time.
+Press Esc twice to stop a turn and Alt+Enter to queue instead of steering. Approval cards take **A** to approve, **D** to deny, and **N** to deny with a note the agent receives. **Edit** puts your last message back in the composer and rewinds only when you send it. The last reply has **Regenerate**. A failed turn shows what went wrong with **Retry**, **Switch model**, and a link to the relevant settings. When an agent needs an integration that isn't connected, it asks in the chat with a **Connect** card. Several read-only helper agents can run at the same time. Kiro CLI delegations appear as cards you can open for assignment, context files, linked commands and reported output, including after a reload. The inspector groups outline, changes, context and agents; returning to an unread chat shows catch-up. The context meter uses the window the provider reports. [Chat walkthrough](docs/screenshots/chat/README.md).
 
 Use **Review changes** or Change Stack to walk through edits. **Replay** opens the screenshot timeline, and **Compare models** replays a prompt against a second model from a fork. The artifacts drawer holds screenshots, recordings, patches, and PR links. For web work you can capture a baseline and compare later previews at desktop and phone sizes. [Operator tools](docs/operator-tools.md).
 

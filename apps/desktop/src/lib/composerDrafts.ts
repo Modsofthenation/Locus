@@ -1,5 +1,6 @@
+import { MAX_CHAT_CHARS } from "@locus/shared";
 const PREFIX = "locus.composerDraft.";
-const MAX_CHARS = 20_000;
+const MAX_CHARS = MAX_CHAT_CHARS;
 
 type LiveComposerDraft = { text: string; files: File[] };
 const liveComposerDrafts = new Map<string, LiveComposerDraft>();

@@ -2,7 +2,12 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AgentSession, ChatMessage, LocusConfig } from "@locus/shared";
+import {
+  SELF_CORRECT_PROBE_STOP,
+  type AgentSession,
+  type ChatMessage,
+  type LocusConfig,
+} from "@locus/shared";
 import { spawnGenericCli, type CursorCliSpawnRequest } from "@locus/providers";
 import {
   cliThreadState,
@@ -167,6 +172,93 @@ describe("runHostCliTurn", () => {
     );
     expect(budgetRounds).toEqual([1, 2]);
     expect(spawnOverSsh).toHaveBeenCalledTimes(2);
+  });
+
+  it("stops a self-correct round that probes Locus itself and keeps the answer", async () => {
+    let spawns = 0;
+    const spawnOverSsh = vi.fn(() => {
+      spawns += 1;
+      const retry = spawns > 1;
+      return {
+        lines: (async function* () {
+          if (!retry) {
+            yield JSON.stringify({
+              type: "assistant",
+              message: { content: [{ type: "text", text: "Here is the plan." }] },
+            });
+          } else {
+            yield JSON.stringify({
+              type: "assistant",
+              message: {
+                content: [
+                  {
+                    type: "tool_use",
+                    id: "probe",
+                    name: "Bash",
+                    input: { command: "cat /home/op/.locus/sessions/s1.json" },
+                  },
+                ],
+              },
+            });
+            yield JSON.stringify({
+              type: "assistant",
+              message: { content: [{ type: "text", text: "never reached" }] },
+            });
+          }
+          yield JSON.stringify({ type: "result", subtype: "success", result: "" });
+        })(),
+        wait: async () => ({ code: 0, stderr: "" }),
+        kill: () => undefined,
+      };
+    });
+    const deltas: string[] = [];
+    const traced: Array<{ kind: string; detail?: string }> = [];
+    let continues = 0;
+    await runHostCliTurn(
+      ports({
+        require: async () => session({ runtime: "vm", providerId: "claude" }),
+        loadConfig: async () =>
+          ({
+            providers: [{ id: "claude", kind: "claude-code", enabled: true }],
+            integrations: [],
+            advanced: { bindPort: 7420 },
+          }) as unknown as LocusConfig,
+        guestSsh: async () => ({ host: "127.0.0.1", port: 2222, username: "locus" }),
+        spawnOverSsh,
+        appendDelta: async (_id, _reply, text) => {
+          deltas.push(text);
+        },
+        traces: {
+          write: async (event) => {
+            traced.push(event);
+          },
+        },
+        // Round 0 ends with a self-correct; every later round would ask for more.
+        continueAfterCliRound: async () => {
+          continues += 1;
+          return { stop: false, prompt: "retry", selfCorrects: continues } as unknown as Awaited<
+            ReturnType<HostCliTurnPorts["continueAfterCliRound"]>
+          >;
+        },
+      }),
+      {
+        sessionId: "s1",
+        userText: "hi",
+        abort: new AbortController(),
+        turnId: "t1",
+        planTurn: false,
+        stop: () => false,
+        kind: "claude",
+      },
+    );
+    expect(spawnOverSsh).toHaveBeenCalledTimes(2);
+    expect(continues).toBe(1);
+    expect(deltas).toContain("Here is the plan.");
+    expect(deltas).not.toContain("never reached");
+    expect(deltas.at(-1)).toBe(`\n\n${SELF_CORRECT_PROBE_STOP}`);
+    expect(traced.some((e) => e.kind === "blocked" && e.detail === SELF_CORRECT_PROBE_STOP)).toBe(
+      true,
+    );
   });
 
   it("appends a missing-provider note and stops", async () => {
@@ -650,6 +742,38 @@ describe("runHostCliTurn Docker sandbox", () => {
     );
     expect(cliSandbox).not.toHaveBeenCalled();
     expect(fake).toHaveBeenCalled();
+  });
+
+  it("hands a Host-runtime CLI a per-turn gateway URL and revokes it", async () => {
+    const { home, workspace } = await locusHome();
+    const fake = vi.fn(() => ({
+      lines: (async function* () {})(),
+      wait: async () => ({ code: 0, stderr: "" }),
+    }));
+    const revoke = vi.fn();
+    const grantUrl = "http://127.0.0.1:41234/mcp/sessions/s1/tok";
+    await runHostCliTurn(
+      ports({
+        loadConfig: async () =>
+          ({
+            providers: [CLI_PROVIDERS.claude],
+            integrations: [],
+            advanced: { bindPort: 7420 },
+          }) as unknown as LocusConfig,
+        require: async () => session({ runtime: "host", providerId: "p" }),
+        dataDir: home,
+        workspaceRoot: () => workspace,
+        claudeCodeSpawner: () => fake,
+        cliMcpGrant: async () => ({ url: grantUrl, port: 41234, revoke }),
+      }),
+      turn("claude"),
+    );
+    const mcp = JSON.parse(await readFile(join(workspace, ".mcp.json"), "utf8")) as {
+      mcpServers: Record<string, { url: string }>;
+    };
+    // Never the token-less control-plane URL, which needs the operator token.
+    expect(mcp.mcpServers.locus?.url).toBe(grantUrl);
+    expect(revoke).toHaveBeenCalledTimes(1);
   });
 
   // End to end: a real CLI process (a Custom CLI agent running `sh`) on a Docker

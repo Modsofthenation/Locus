@@ -204,6 +204,7 @@ export {
   SLACK_REVIEW_CHECKOUT_TOOLS,
   SLACK_REVIEW_CHECKOUT_TOOL_NAMES,
   SLACK_REVIEW_TOOL_BUDGET_SPENT,
+  slackReviewJsonRetry,
   slackReviewerSkillRefs,
   resolveSlackReviewerSkills,
   SLACK_REVIEW_SUGGESTION_NOTE,

@@ -10,9 +10,9 @@ import {
   notePeak,
   readPeak,
   swarmPulse,
-  swarmToday,
   swarmTotals,
 } from "@/lib/swarmMetrics";
+import { swarmTodayOutcomes, todaySummary } from "@/lib/swarmOutcomes";
 
 const SPARK_W = 120;
 const SPARK_H = 28;
@@ -81,49 +81,20 @@ function PulseSpark(props: { pulse: ReturnType<typeof swarmPulse> }) {
   );
 }
 
-/** Share of each kind of work over the window, as one segmented bar. */
-function LaneMix(props: { mix: Record<string, number>; total: number }) {
-  if (!props.total) return <span className="swarm-stat-empty">No tool calls lately</span>;
-  const lanes = LANE_ORDER.filter((lane) => props.mix[lane]);
-  const lead = lanes.reduce((a, b) => (props.mix[b]! > props.mix[a]! ? b : a), lanes[0]!);
-  return (
-    <>
-      <span className="swarm-mix" role="img" aria-label={mixLabel(props.mix, props.total)}>
-        {lanes.map((lane) => {
-          const n = props.mix[lane]!;
-          const pct = Math.round((n / props.total) * 100);
-          return (
-            <span
-              key={lane}
-              className={`swarm-mix-seg lane-${lane}`}
-              style={{ flexGrow: n }}
-              title={`${LANE_LABEL[lane]}: ${n} call${n === 1 ? "" : "s"} (${pct}%)`}
-            />
-          );
-        })}
-      </span>
-      <span className="swarm-stat-sub">
-        Mostly {LANE_LABEL[lead].toLowerCase()} ·{" "}
-        {Math.round((props.mix[lead]! / props.total) * 100)}%
-      </span>
-    </>
-  );
-}
-
 function mixLabel(mix: Record<string, number>, total: number): string {
   return LANE_ORDER.filter((lane) => mix[lane])
     .map((lane) => `${LANE_LABEL[lane]} ${Math.round((mix[lane]! / total) * 100)}%`)
     .join(", ");
 }
 
-/** A small ring for the share of runs that finished cleanly today. */
+/** A small ring for the share of today's finished runs that showed evidence of success. */
 function SuccessRing(props: { rate: number }) {
   const r = 9;
   const c = 2 * Math.PI * r;
   const pct = Math.round(props.rate * 100);
   return (
     <svg className="swarm-ring" viewBox="0 0 24 24" width={24} height={24} aria-hidden="true">
-      <title>{`${pct}% finished without failing`}</title>
+      <title>{`${pct}% verified by passing tests`}</title>
       <circle className="swarm-ring-track" cx={12} cy={12} r={r} />
       <circle
         className="swarm-ring-fill"
@@ -141,14 +112,16 @@ function Stat(props: {
   label: string;
   value: string;
   sub?: React.ReactNode;
-  tone?: "warn" | "danger";
+  tone?: "warn" | "danger" | "good";
   title?: string;
   children?: React.ReactNode;
+  extra?: React.ReactNode;
+  className?: string;
   testId?: string;
 }) {
   return (
     <div
-      className={`swarm-stat${props.tone ? ` is-${props.tone}` : ""}`}
+      className={`swarm-stat${props.className ? ` ${props.className}` : ""}${props.tone ? ` is-${props.tone}` : ""}`}
       title={props.title}
       data-testid={props.testId}
     >
@@ -158,13 +131,15 @@ function Stat(props: {
         {props.children}
       </span>
       {props.sub ? <span className="swarm-stat-sub">{props.sub}</span> : null}
+      {props.extra}
     </div>
   );
 }
 
 /**
- * The strip above the hive: spend and burn, tool calls per minute and the kind of work, time
- * owed to waiting runs, today's results, the busiest moment, and the models in play.
+ * The strip above the hive. Always the same six tiles, so it never reflows as runs come and go:
+ * spend (and the hourly budget when one is set), tool calls and the kind of work, time owed to
+ * waiting runs (and stalled ones), today's outcomes, the busiest moment, and the models in play.
  */
 export function SwarmStats(props: {
   rows: SwarmRun[];
@@ -181,15 +156,14 @@ export function SwarmStats(props: {
   const pulse = useMemo(() => swarmPulse(props.sessions, now), [props.sessions, now]);
   const totals = useMemo(() => swarmTotals(rows, now), [rows, now]);
   const today = useMemo(
-    () => swarmToday(props.sessions, props.runs, now),
+    () => swarmTodayOutcomes(props.sessions, props.runs, now),
     [props.sessions, props.runs, now],
   );
   const inFlight = rows.filter((row) => isLive(row) || row.phase === "needs-you").length;
   const [peak, setPeak] = useState(() => readPeak(now));
   useEffect(() => setPeak(notePeak(inFlight, now)), [inFlight, now]);
 
-  const ended = today.finished + today.failed;
-  if (props.dormant && !ended && !today.pulls && !pulse.total && !peak) return null;
+  if (props.dormant && !today.ended && !today.pulls && !pulse.total && !peak) return null;
 
   const budget = props.budget;
   const burn =
@@ -198,45 +172,43 @@ export function SwarmStats(props: {
       : totals.burnTokensPerMin
         ? `${formatTokens(totals.burnTokensPerMin)} tok/min`
         : "Not burning";
+  const summary = todaySummary(today);
+  const stalled = props.stalled ?? 0;
+  const lanes = LANE_ORDER.filter((lane) => pulse.mix[lane]);
+  const lead = lanes.length
+    ? lanes.reduce((a, b) => (pulse.mix[b]! > pulse.mix[a]! ? b : a), lanes[0]!)
+    : undefined;
   return (
     <div className="swarm-stats" data-testid="swarm-stats" aria-label="Swarm numbers" role="group">
       <Stat
         label="Spend in flight"
         value={totals.usd != null ? formatSpend(totals.usd) : "—"}
-        sub={burn}
-        title="LLM spend of the chats in the swarm, and how fast the live ones are spending this turn"
+        sub={
+          budget
+            ? `${formatSpend(budget.usdPerHour)}/h of ${formatSpend(budget.limit)}/h budget`
+            : burn
+        }
+        tone={budget?.over ? "danger" : budget?.near ? "warn" : undefined}
+        title={
+          budget
+            ? "LLM spend of the chats in the swarm, and the live runs' burn projected over an hour against your hourly budget"
+            : "LLM spend of the chats in the swarm, and how fast the live ones are spending this turn"
+        }
         testId="swarm-stat-spend"
-      />
-      {budget ? (
-        <Stat
-          label="Hourly budget"
-          value={`${formatSpend(budget.usdPerHour)}/h`}
-          sub={
-            budget.over
-              ? `Over ${formatSpend(budget.limit)}/h`
-              : `of ${formatSpend(budget.limit)}/h`
-          }
-          tone={budget.over ? "danger" : budget.near ? "warn" : undefined}
-          title="The live runs' combined burn, projected over an hour, against your hourly budget"
-          testId="swarm-stat-budget"
-        >
-          <span className="swarm-meter swarm-budget-meter" aria-hidden="true">
+        extra={
+          budget ? (
             <span
-              style={{ width: `${Math.min(100, (budget.usdPerHour / budget.limit) * 100)}%` }}
-            />
-          </span>
-        </Stat>
-      ) : null}
-      {props.stalled ? (
-        <Stat
-          label="Stalled"
-          value={String(props.stalled)}
-          sub={`run${props.stalled === 1 ? "" : "s"} gone quiet`}
-          tone="warn"
-          title="Live runs with no message or tool call for a while"
-          testId="swarm-stat-stalled"
-        />
-      ) : null}
+              className="swarm-meter swarm-budget-meter"
+              aria-hidden="true"
+              data-testid="swarm-stat-budget"
+            >
+              <span
+                style={{ width: `${Math.min(100, (budget.usdPerHour / budget.limit) * 100)}%` }}
+              />
+            </span>
+          ) : null
+        }
+      />
       <Stat
         label="Tool calls"
         value={`${pulse.perMin < 10 ? pulse.perMin.toFixed(1) : Math.round(pulse.perMin)}/min`}
@@ -244,14 +216,15 @@ export function SwarmStats(props: {
           <>
             <PulseSpark pulse={pulse} />
             {`${pulse.total} in 5 min`}
+            {lead ? (
+              <span className="swarm-stat-mixline" title={mixLabel(pulse.mix, pulse.total)}>
+                {` · mostly ${LANE_LABEL[lead].toLowerCase()}`}
+              </span>
+            ) : null}
           </>
         }
         testId="swarm-stat-pulse"
       />
-      <div className="swarm-stat swarm-stat-mix" data-testid="swarm-stat-mix">
-        <span className="swarm-stat-label">Kind of work</span>
-        <LaneMix mix={pulse.mix} total={pulse.total} />
-      </div>
       <Stat
         label="Waiting on you"
         value={totals.waiting ? formatDuration(totals.waitMs) : "Nobody"}
@@ -260,24 +233,36 @@ export function SwarmStats(props: {
             ? `${totals.waiting} run${totals.waiting === 1 ? "" : "s"} · longest ${formatDuration(totals.longestWaitMs)}`
             : "All clear"
         }
-        tone={totals.longestWaitMs > 10 * 60_000 ? "danger" : totals.waiting ? "warn" : undefined}
+        tone={
+          totals.longestWaitMs > 10 * 60_000
+            ? "danger"
+            : totals.waiting || stalled
+              ? "warn"
+              : undefined
+        }
         testId="swarm-stat-wait"
+        extra={
+          stalled ? (
+            <span
+              className="swarm-stat-sub swarm-stat-stalled"
+              data-testid="swarm-stat-stalled"
+              title="Live runs with no message or tool call for a while"
+            >
+              {stalled} stalled
+            </span>
+          ) : null
+        }
       />
       <Stat
         label="Today"
-        value={`${today.finished} done`}
-        sub={
-          [
-            today.failed ? `${today.failed} failed` : "",
-            today.pulls ? `${today.pulls} with a PR` : "",
-          ]
-            .filter(Boolean)
-            .join(" · ") || (ended ? "No failures" : "Nothing finished yet")
-        }
-        title="Chats and job runs that finished or failed today, and chats with a pull request"
+        value={summary.value}
+        sub={summary.sub}
+        tone={summary.tone === "good" ? "good" : summary.tone === "bad" ? "danger" : undefined}
+        title="Chats and job runs that ended today. Verified means its tests passed (or the job succeeded); a run that changed nothing or ran no tests is not counted as a success."
+        className="swarm-stat-today"
         testId="swarm-stat-today"
       >
-        {today.successRate != null ? <SuccessRing rate={today.successRate} /> : null}
+        {today.verified ? <SuccessRing rate={today.verified / today.ended} /> : null}
       </Stat>
       <Stat
         label="Peak today"
@@ -285,11 +270,11 @@ export function SwarmStats(props: {
         sub="in flight at once"
         testId="swarm-stat-peak"
       />
-      {totals.models.length ? (
-        <div className="swarm-stat swarm-stat-models" data-testid="swarm-stat-models">
-          <span className="swarm-stat-label">Models</span>
+      <div className="swarm-stat swarm-stat-models" data-testid="swarm-stat-models">
+        <span className="swarm-stat-label">Models</span>
+        {totals.models.length ? (
           <ul>
-            {totals.models.slice(0, 3).map((share) => (
+            {totals.models.slice(0, 2).map((share) => (
               <li key={share.model} title={share.model}>
                 <span className="swarm-model-name">{share.model}</span>
                 <span className="swarm-model-n">
@@ -298,12 +283,22 @@ export function SwarmStats(props: {
                 </span>
               </li>
             ))}
-            {totals.models.length > 3 ? (
-              <li className="swarm-model-more">+{totals.models.length - 3} more</li>
+            {totals.models.length > 2 ? (
+              <li
+                className="swarm-model-more"
+                title={totals.models
+                  .slice(2)
+                  .map((share) => share.model)
+                  .join(", ")}
+              >
+                +{totals.models.length - 2} more
+              </li>
             ) : null}
           </ul>
-        </div>
-      ) : null}
+        ) : (
+          <span className="swarm-stat-sub">None in flight</span>
+        )}
+      </div>
     </div>
   );
 }

@@ -118,6 +118,12 @@ describe("pinThreadToLatest", () => {
 });
 
 describe("followAfterScroll", () => {
+  it("keeps following when the viewport grows and clamps the scroll position", () => {
+    const before = { scrollTop: 500, scrollHeight: 1000, clientHeight: 500 };
+    expect(followAfterScroll(true, before, { ...before, clientHeight: 560, scrollTop: 440 })).toBe(
+      true,
+    );
+  });
   const at = (scrollTop: number, scrollHeight = 1000) => ({
     scrollTop,
     scrollHeight,
@@ -131,6 +137,13 @@ describe("followAfterScroll", () => {
   it("keeps following when the content grew or shrank under the reader", () => {
     expect(followAfterScroll(true, at(900), at(900, 1050))).toBe(true);
     expect(followAfterScroll(true, at(900), at(850, 950))).toBe(true);
+  });
+
+  it("keeps following when zoom leaves a fractional gap after a clamp", () => {
+    const before = { scrollTop: 500, scrollHeight: 1000, clientHeight: 500 };
+    expect(
+      followAfterScroll(true, before, { ...before, clientHeight: 558.5, scrollTop: 440 }),
+    ).toBe(true);
   });
 
   it("stops following after a jump far from the bottom", () => {

@@ -23,7 +23,16 @@ export type TraceKind =
   | "testGate"
   | "error";
 
+/** Only field names from a fixed list, never raw provider payloads. */
+export interface KiroToolShape {
+  fields: string[];
+  selected?: string;
+  hasMetadata: boolean;
+}
+
 export interface TraceEvent {
+  parentToolCallId?: string;
+  kiroTool?: KiroToolShape;
   t: string;
   kind: TraceKind;
   level?: TraceLevel;
@@ -37,6 +46,8 @@ export interface TraceEvent {
   inputTokens?: number;
   outputTokens?: number;
   detail?: string;
+  /** llm.response: the reply text the model wrote this round, clipped. */
+  text?: string;
   args?: Record<string, unknown>;
 }
 

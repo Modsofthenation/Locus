@@ -1,4 +1,5 @@
 import {
+  isHiddenChatMessage,
   canonicalToolCall,
   isTestCommand,
   parseAnyReviewVerdict,
@@ -14,11 +15,13 @@ import {
   type TokenUsage,
   type WorkspaceFileChange,
 } from "@locus/shared";
+import { recordedChecks, latestChecks, type Check } from "./chatChecks";
 import { prUrlFromToolOutput } from "./markdown";
 
 export type TurnTestRun = {
   command: string;
   passed: boolean;
+  outdated?: boolean;
 };
 
 export type TurnOutcome = {
@@ -29,6 +32,7 @@ export type TurnOutcome = {
   patches: PatchFile[];
   commands: number;
   tests: TurnTestRun[];
+  checks?: Check[];
   prUrl?: string;
   /** Checkpoint taken just before this turn's prompt. Rewinding to it undoes the turn. */
   undoCheckpointId?: string;
@@ -44,7 +48,8 @@ export { isTestCommand };
 
 function lastUserIndex(messages: ChatMessage[]): number {
   for (let i = messages.length - 1; i >= 0; i--) {
-    if (messages[i]?.role === "user") return i;
+    const row = messages[i];
+    if (row?.role === "user" && !row.steer && !isHiddenChatMessage(row)) return i;
   }
   return -1;
 }
@@ -61,7 +66,7 @@ export function latestTurnOutcome(
   const messages = session.messages;
   const start = lastUserIndex(messages);
   if (start < 0) return undefined;
-  const turn = messages.slice(start + 1);
+  const turn = messages.slice(start + 1).filter((row) => !isHiddenChatMessage(row));
   let assistantId: string | undefined;
   for (let i = turn.length - 1; i >= 0; i--) {
     const row = turn[i]!;
@@ -73,7 +78,7 @@ export function latestTurnOutcome(
   if (!assistantId) return undefined;
 
   let commands = 0;
-  const tests: TurnTestRun[] = [];
+  const entries: Parameters<typeof recordedChecks>[0] = [];
   const patches: PatchFile[] = [];
   let prUrl: string | undefined;
   const seen = new Set<string>();
@@ -101,11 +106,8 @@ export function latestTurnOutcome(
         // A call still waiting (approval or otherwise) means the turn is not done.
         return undefined;
       }
-      const command = commandOf(call);
-      if (command) {
-        commands += 1;
-        if (isTestCommand(command)) tests.push({ command, passed: callPassed(call) });
-      }
+      entries.push({ call, id: message.id });
+      if (commandOf(call)) commands++;
       if (callPassed(call)) {
         const canon = canonicalToolCall(call.name, call.arguments);
         if (canon.name === "apply_patch") {
@@ -118,9 +120,17 @@ export function latestTurnOutcome(
       }
     }
   }
+  const checks = recordedChecks(entries);
+  const tests = checks
+    .filter((c) => isTestCommand(c.command) || c.category === "Browser")
+    .map(({ command, passed, outdated }) => ({
+      command,
+      passed,
+      ...(outdated ? { outdated } : {}),
+    }));
   const files = workspaceChangesFromMessages(turn);
   const verdict = parseAnyReviewVerdict(turn);
-  if (!files.length && !tests.length && !prUrl && !verdict) return undefined;
+  if (!files.length && !checks.length && !prUrl && !verdict) return undefined;
 
   const checkpoint = rewindTargets(session)
     .filter((row) => row.messageCount === start)
@@ -132,6 +142,7 @@ export function latestTurnOutcome(
     patches,
     commands,
     tests,
+    checks: latestChecks(checks),
     prUrl,
     undoCheckpointId: checkpoint?.id,
     usage:
@@ -190,13 +201,15 @@ export function turnOutcomeHeadline(outcome: Pick<TurnOutcome, "files" | "verdic
 }
 
 /** "Tests passed", "1 of 2 test runs failed", or undefined when no tests ran. */
-export function turnTestsLabel(tests: TurnTestRun[]): { text: string; ok: boolean } | undefined {
+export function turnTestsLabel(
+  tests: TurnTestRun[],
+): { text: string; ok: boolean; outdated?: boolean } | undefined {
   if (!tests.length) return undefined;
   // The last run of each command is the one that counts (agents re-run after a fix).
-  const latest = new Map<string, boolean>();
-  for (const run of tests) latest.set(run.command, run.passed);
-  const runs = [...latest.values()];
-  const failed = runs.filter((ok) => !ok).length;
+  const runs = latestChecks(tests);
+  const failed = runs.filter((run) => !run.passed).length;
+  if (!failed && runs.some((t) => t.outdated))
+    return { text: "Tests need rerunning", ok: false, outdated: true };
   if (!failed)
     return {
       text: runs.length === 1 ? "Tests passed" : `${runs.length} test runs passed`,

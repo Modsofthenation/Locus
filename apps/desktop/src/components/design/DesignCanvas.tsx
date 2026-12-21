@@ -18,7 +18,8 @@ import {
   parseGameControls,
   feelFromTune,
   withGameChromeHook,
-  defaultGamePlaytestSteps,
+  briefGameGenre,
+  genreAwarePlaytestSteps,
   GAME_FEEL_PRESETS,
   GAME_ITERATE_CHIPS,
   GAME_GENERATE_CHIPS,
@@ -1536,7 +1537,7 @@ export function DesignCanvas() {
       await api.execTool(id, "preview", {}).catch(() => undefined);
       if (selectedIdRef.current !== id) return;
       const result = await api.execTool(id, "playwright", {
-        steps: defaultGamePlaytestSteps(previewHtml ?? ""),
+        steps: genreAwarePlaytestSteps(previewHtml ?? "", briefGameGenre(session)),
         screenshot: true,
         viewport:
           viewport === "landscape" ? "landscape" : viewport === "phone" ? "phone" : "desktop",
@@ -1582,7 +1583,10 @@ export function DesignCanvas() {
       if (selectedIdRef.current !== id) return;
       const started = Date.now();
       await api.execTool(id, "playwright", {
-        steps: [...defaultGamePlaytestSteps(previewHtml ?? ""), "wait body"],
+        steps: [
+          ...genreAwarePlaytestSteps(previewHtml ?? "", briefGameGenre(session)),
+          "wait body",
+        ],
         screenshot: true,
         viewport: viewport === "landscape" ? "landscape" : "desktop",
       });
@@ -1935,7 +1939,10 @@ export function DesignCanvas() {
       postGame({ type: "locus-game-seed", seed });
       const result = await api
         .execTool(id, "playwright", {
-          steps: [`seed ${seed}`, ...defaultGamePlaytestSteps(previewHtml ?? "")],
+          steps: [
+            `seed ${seed}`,
+            ...genreAwarePlaytestSteps(previewHtml ?? "", briefGameGenre(session)),
+          ],
           screenshot: i === 0,
           viewport:
             viewport === "landscape" ? "landscape" : viewport === "phone" ? "phone" : "desktop",

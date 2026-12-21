@@ -21,6 +21,16 @@ describe("chatFindHits", () => {
     expect(chatFindHits([user, assistant, tool], "missing")).toEqual([]);
   });
 
+  it("finds output stored only on an assistant tool call", () => {
+    const assistant = msg({
+      id: "a",
+      role: "assistant",
+      toolCalls: [{ id: "c", name: "exec", startedAt: "t", arguments: {}, result: "Build passed" }],
+    });
+    expect(chatFindHits([assistant], "build passed")).toEqual(["a"]);
+    expect(chatFindHits([{ ...assistant, hidden: true }], "build passed")).toEqual([]);
+  });
+
   it("recomputes when the messages array identity changes", () => {
     const first = [msg({ id: "u", role: "user", content: "alpha" })];
     expect(chatFindHits(first, "alpha")).toEqual(["u"]);

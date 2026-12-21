@@ -2272,6 +2272,16 @@ describe("WorkspaceEditor", () => {
     });
     expect(host.querySelector(".workspace-quick-open")).toBeTruthy();
     expect(api.workspaceSearch).toHaveBeenCalledWith("s1", "", 40);
+    const input = host.querySelector(".workspace-quick-open-input") as HTMLInputElement;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(input, "app.ts:40");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await Promise.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 120));
+    });
+    expect(api.workspaceSearch).toHaveBeenCalledWith("s1", "app.ts", 40);
+    expect(host.querySelectorAll(".workspace-quick-open-item")).toHaveLength(1);
     const hit = host.querySelector(".workspace-quick-open-item") as HTMLButtonElement;
     expect(hit?.textContent).toMatch(/app\.ts/);
     await act(async () => {
@@ -2280,6 +2290,9 @@ describe("WorkspaceEditor", () => {
       await Promise.resolve();
     });
     expect(api.workspaceFile).toHaveBeenCalledWith("s1", "src/app.ts");
+    expect((host.querySelector(".workspace-code-body") as HTMLElement).scrollTop).toBe(
+      12 + 39 * 18,
+    );
     expect(host.querySelector(".workspace-quick-open")).toBeNull();
   });
 
@@ -2466,6 +2479,7 @@ describe("WorkspaceEditor", () => {
     const hit = [...host.querySelectorAll(".workspace-quick-open-item")].find((row) =>
       row.textContent?.includes("src/app.ts"),
     ) as HTMLButtonElement;
+    expect(hit.querySelector("mark")?.textContent).toBe("const");
     expect(hit).toBeTruthy();
     await act(async () => {
       hit.click();

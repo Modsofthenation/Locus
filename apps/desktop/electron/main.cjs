@@ -465,7 +465,21 @@ app
     });
     // A hidden quick chat box would otherwise keep window-all-closed from firing.
     win.on("closed", () => quickEntry.destroy());
-    win.webContents.setWindowOpenHandler(({ url }) => {
+    win.webContents.on("did-create-window", (child) => {
+      child.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+      child.webContents.on("will-navigate", (event) => event.preventDefault());
+      child.webContents.on("will-redirect", (event) => event.preventDefault());
+    });
+    win.webContents.setWindowOpenHandler(({ url, frameName }) => {
+      if (url === "about:blank" && frameName === "locus-chat-board") {
+        return {
+          action: "allow",
+          overrideBrowserWindowOptions: {
+            parent: win,
+            webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
+          },
+        };
+      }
       // The system browser has no operator cookie: download control-plane files here.
       if (isControlPlaneApiUrl(url, [new URL(uiUrl).origin, CONTROL_PLANE_ORIGIN])) {
         win.webContents.downloadURL(url);

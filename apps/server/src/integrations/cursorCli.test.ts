@@ -1305,9 +1305,11 @@ describe("cursor cli chat loop", () => {
     ) as {
       mcpServers: { locus?: { url?: string } };
     };
+    // A per-turn gateway URL (session id plus token), not the token-less control plane.
     expect(mcp.mcpServers.locus?.url).toMatch(
-      /^http:\/\/127\.0\.0\.1:\d+\/mcp\/sessions\/[0-9a-f-]+$/,
+      /^http:\/\/127\.0\.0\.1:\d+\/mcp\/sessions\/[0-9a-f-]+\/[A-Za-z0-9_-]{43}$/,
     );
+    expect(mcp.mcpServers.locus?.url).not.toContain(":7420/");
     expect(JSON.stringify(mcp)).not.toContain("glsa_test");
     hypervisor.shutdown();
   });

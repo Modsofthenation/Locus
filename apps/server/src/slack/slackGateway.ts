@@ -20,6 +20,7 @@ import {
   slackThreadTs,
   isSlackReviewerActionId,
   type SlackReviewerActionEvent,
+  type SlackReviewerSlashEvent,
   type IntegrationAccount,
   type SlackPostAs,
   type SlackPostMetadata,
@@ -58,6 +59,8 @@ export class SlackGateway {
   private readonly historyRefresh = new Map<string, Promise<void>>();
   private readonly messageListeners = new Set<(event: SlackMessageEvent) => void>();
   private readonly reviewerActionListeners = new Set<(event: SlackReviewerActionEvent) => void>();
+  private readonly reviewerSlashListeners = new Set<(event: SlackReviewerSlashEvent) => void>();
+  private readonly appHomeListeners = new Set<(userId: string) => void>();
 
   constructor(
     private readonly store: JsonStore,
@@ -612,6 +615,42 @@ export class SlackGateway {
     return () => this.reviewerActionListeners.delete(listener);
   }
 
+  /**
+   * `/review <PR link>` slash commands, as Socket Mode delivers them, with a way to answer only the
+   * person who typed it. Returns an unsubscribe.
+   */
+  onReviewerSlash(listener: (event: SlackReviewerSlashEvent) => void): () => void {
+    this.reviewerSlashListeners.add(listener);
+    return () => this.reviewerSlashListeners.delete(listener);
+  }
+
+  /** Someone opened the app's Home tab (`app_home_opened`). Returns an unsubscribe. */
+  onAppHomeOpened(listener: (userId: string) => void): () => void {
+    this.appHomeListeners.add(listener);
+    return () => this.appHomeListeners.delete(listener);
+  }
+
+  /** Set one user's App Home tab (`views.publish`, bot token). */
+  async publishHome(userId: string, view: unknown): Promise<void> {
+    const account = await this.requireClient();
+    await this.api.publishHome(account, userId, view);
+  }
+
+  /** An ephemeral answer through Slack's `response_url`, only ever to Slack's own hook host. */
+  private ephemeralResponder(
+    responseUrl: string | undefined,
+  ): ((text: string) => Promise<void>) | undefined {
+    if (!responseUrl || !/^https:\/\/hooks\.slack\.com\//.test(responseUrl)) return undefined;
+    return async (text: string) => {
+      const res = await this.fetchFn(responseUrl, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ response_type: "ephemeral", replace_original: false, text }),
+      });
+      if (!res.ok) throw new Error(`Slack response_url ${res.status}`);
+    };
+  }
+
   /** Hand a reviewer button click to the reviewer service, with a way to answer only the clicker. */
   private routeReviewerAction(payload: Record<string, unknown>): void {
     const action = (
@@ -678,6 +717,19 @@ export class SlackGateway {
     const payload = envelope.payload ?? {};
     const type = typeof payload.type === "string" ? payload.type : envelope.type;
     if (envelope.type === "events_api" || type === "event_callback") {
+      const raw = payload.event as { type?: string; user?: string; tab?: string } | undefined;
+      if (raw?.type === "app_home_opened") {
+        if (raw.user && (raw.tab ?? "home") === "home") {
+          for (const listener of this.appHomeListeners) {
+            try {
+              listener(raw.user);
+            } catch {
+              /* a listener's failure must not stop the others */
+            }
+          }
+        }
+        return;
+      }
       const event = parseSlackMessageEvent(payload.event);
       if (event) {
         for (const listener of this.messageListeners) {
@@ -692,6 +744,23 @@ export class SlackGateway {
     }
     if (type === "slash_commands" || typeof payload.command === "string") {
       const command = String(payload.command ?? "");
+      if (command === "/review") {
+        const event: SlackReviewerSlashEvent = {
+          text: typeof payload.text === "string" ? payload.text : "",
+          userId: String(payload.user_id ?? ""),
+          channelId: String(payload.channel_id ?? ""),
+        };
+        const respond = this.ephemeralResponder(payloadString(payload.response_url));
+        if (respond) event.respond = respond;
+        for (const listener of this.reviewerSlashListeners) {
+          try {
+            listener(event);
+          } catch {
+            /* a listener's failure must not stop the others */
+          }
+        }
+        return;
+      }
       if (command && command !== "/locus") return;
       const text = typeof payload.text === "string" ? payload.text : "";
       const channelId = String(payload.channel_id ?? payload.channel ?? "");

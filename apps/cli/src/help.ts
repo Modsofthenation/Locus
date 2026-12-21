@@ -145,6 +145,7 @@ Model benchmark (alias: locus eval):
   locus bench run --model provider/model[,…] [--case id,…] [--suite dir] [--repeat N] [--wait]
   locus bench cases|list|show <run>|cancel <run>|history|compare <a> <b>
   locus bench mine <repo> [--since date] [--limit N] [--out dir] [--dry-run]
+  locus bench games --model provider/model[,…] [--recipe arcade,platformer,…] [--runtime host|docker] [--timeout min] [--keep]
 
 Images / debug:
   locus image list|capture|delete|fetch|fetch-virtio
@@ -287,7 +288,7 @@ again before --as bot works.`,
       --keep-running leaves them running here (a backup).
   locus reviewers import <file>
       Adds or replaces reviewers by id. Imported reviewers run on this machine.`,
-  review: `Review the current branch before its PR exists (docs/slack-pr-reviewer.md#review-before-the-pr).
+  review: `Review the current branch before its PR exists (docs/slack-pr-reviewer/when-it-reviews.md#review-before-the-pr).
 Nothing is posted to Slack or the forge.
 
   locus review [--reviewer id] [--base ref] [--staged|--uncommitted] [--fail-on severity] [--json]
@@ -439,6 +440,9 @@ Check automatically is off. On a Linux AppImage, Install swaps the file and rela
   locus bench mine <repo> [--since "6 months ago"] [--limit 5] [--max-commits 500] [--ref main]
                   [--require-issue] [--test-command "npm test"] [--setup "npm ci" | --no-setup]
                   [--out <dir>] [--dry-run]
+  locus bench games --model openai/gpt-5 [--recipe arcade,platformer] [--runtime host|docker]
+                  [--timeout 20] [--keep]   Live Game sessions per genre recipe, scored on what ships
+                  (playable gate, runtime errors, seeded balance, genre checks, art, GDD)
 
 Built-in: small JavaScript toy cases plus TypeScript / Python / Go bug-fix fixtures (skipped
 when the toolchain is missing). Spec cases check out the base commit with no history, run the

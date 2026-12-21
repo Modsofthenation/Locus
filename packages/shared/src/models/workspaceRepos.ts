@@ -324,6 +324,9 @@ export function cursorCloudReposFromSession(
   return out;
 }
 
+export const LINK_REPO_INSTRUCTIONS =
+  "When the operator asks to link, bind, or attach a repository to this session, call git_clone with its URL and omit dest. A successful clone attaches it to this session. Skip URLs already attached. Shell git clone does not link a repo.";
+
 export function formatAttachedReposPrompt(input: {
   checkouts: RepoCheckout[];
   design?: boolean;
@@ -342,11 +345,10 @@ export function formatAttachedReposPrompt(input: {
     const destNote = dest && dest !== DOCKER_WORKSPACE ? ` at ${dest}` : "";
     return input.host
       ? `Attached repository: ${first.url}${first.ref ? ` (ref ${first.ref})` : ""}. Clone into /workspace${destNote && dest !== "/workspace" ? ` (${dest})` : ""} and work there.`
-      : `Attached repository: ${first.url}${first.ref ? ` (ref ${first.ref})` : ""}. Clone and work inside the ${input.machine ?? "guest"}, not the host.`;
+      : `Attached repository: ${first.url}${first.ref ? ` (ref ${first.ref})` : ""}. Clone and work${destNote} inside the ${input.machine ?? "guest"}, not the host.`;
   }
   const lines = checkouts.map((row, index) => {
-    const dest =
-      row.dest?.trim() || `${DOCKER_WORKSPACE}/${sanitizeCloneDirName(shortRepoName(row.url))}`;
+    const dest = row.dest?.trim() || "the workspace root";
     const primary =
       index === 0 ? " — primary. git_pr / git_push without path use this checkout." : "";
     return `- ${row.url}${row.ref ? ` (ref ${row.ref})` : ""} at ${dest}${primary}`;
@@ -356,7 +358,9 @@ export function formatAttachedReposPrompt(input: {
     ? sample.replace(/\/[^/]+$/, "") || DOCKER_WORKSPACE
     : DOCKER_WORKSPACE;
   return [
-    `Attached repositories (cloned into ${root}/<name> before you start):`,
+    checkouts.every((row) => row.dest)
+      ? `Attached repositories (cloned into ${root}/<name>):`
+      : "Attached repositories:",
     ...lines,
     "Pass path to git_status, git_commit, git_push, git_fetch, and git_pr for a non-primary checkout (the dest listed above). Do not git_clone again unless a dest is empty.",
   ].join("\n");

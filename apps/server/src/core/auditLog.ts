@@ -255,6 +255,7 @@ export function auditConfigChanges(
   adv("maxSubagentsPerTurn");
   adv("maxParallelSubagents");
   adv("maxAgentRounds");
+  adv("compactAt");
   adv("extraAllowHosts");
   adv("approvalTimeoutMs");
   adv("testGatePromptMs");
@@ -302,6 +303,9 @@ export function auditConfigChanges(
   }
   if (!same(before.advanced?.slackSigningSecret, after.advanced?.slackSigningSecret)) {
     credentialChanges.slackSigningSecret = true;
+  }
+  if (!same(before.advanced?.reviewerWebhookSecret, after.advanced?.reviewerWebhookSecret)) {
+    credentialChanges.reviewerWebhookSecret = true;
   }
   if (!same(before.telemetry?.headers, after.telemetry?.headers)) {
     credentialChanges.telemetryHeaders = true;

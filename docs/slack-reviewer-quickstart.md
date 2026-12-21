@@ -55,11 +55,11 @@ People in the channel don't need Locus to change the reviewer. They tag it:
 | `@Locus impact off` / `@Locus impact on` | Turns the weekly impact post off or on |
 | `@Locus undo` | Reverts the last change made from Slack |
 
-Every change is answered in the thread with what changed, and shows in the desktop app under Overview → Changed from Slack. Who may change settings: Behaviour → Triggers and filters → **Who can change settings from Slack** (people allowed to request reviews, by default). Details: [Change settings from Slack](slack-pr-reviewer.md#change-settings-from-slack).
+Every change is answered in the thread with what changed, and shows in the desktop app under Overview → Changed from Slack. Who may change settings: Behaviour → Triggers and filters → **Who can change settings from Slack** (people allowed to request reviews, by default). Details: [Change settings from Slack](slack-pr-reviewer/in-slack.md#change-settings-from-slack).
 
 ## 5. Show the team what it caught
 
-New reviewers post a **weekly impact post** to their channel every Friday at 16:00: reviews, findings by severity, how many were fixed before merge, false positives, 👍 / 👎 and spend. No model call, and nothing is posted in a week with no reviews. Turn it off or on in Behaviour → Digest and nudges (or with `@Locus impact off` in the channel), where you can also change the day or time, or send one now. Details: [Digest and nudges](slack-pr-reviewer.md#digest-and-nudges).
+New reviewers post a **weekly impact post** to their channel every Friday at 16:00: reviews, findings by severity, how many were fixed before merge, false positives, 👍 / 👎 and spend. No model call, and nothing is posted in a week with no reviews. Turn it off or on in Behaviour → Digest and nudges (or with `@Locus impact off` in the channel), where you can also change the day or time, or send one now. Details: [Digest and nudges](slack-pr-reviewer/in-slack.md#digest-and-nudges).
 
 ## 6. Keep it running
 
@@ -67,7 +67,7 @@ The reviewer runs inside Locus. When the computer it runs on sleeps or Locus qui
 
 ## Next
 
-- Teach it your conventions: a `REVIEW.md` in the repo, or [Instructions per path](slack-pr-reviewer.md#instructions-per-path).
-- Review PRs nobody posts: [Reviews without a Slack post](slack-pr-reviewer.md#reviews-without-a-slack-post).
-- Check how accurate it is: [Accuracy](slack-pr-reviewer.md#accuracy) and [Benchmark](slack-pr-reviewer.md#benchmark).
-- Other presets (strict security, budget, thorough): [Presets](slack-pr-reviewer.md#presets).
+- Teach it your conventions: a `REVIEW.md` in the repo, or [Instructions per path](slack-pr-reviewer/tuning.md#instructions-per-path).
+- Review PRs nobody posts: [Reviews without a Slack post](slack-pr-reviewer/when-it-reviews.md#reviews-without-a-slack-post).
+- Check how accurate it is: [Accuracy](slack-pr-reviewer/trusting-findings.md#accuracy) and [Benchmark](slack-pr-reviewer/trusting-findings.md#benchmark).
+- Other presets (strict security, budget, thorough): [Presets](slack-pr-reviewer/setup.md#presets).

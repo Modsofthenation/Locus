@@ -3,7 +3,7 @@ import type { WorkspaceIndexHit } from "@/lib/api";
 export function FileMentionMenu(props: {
   items: WorkspaceIndexHit[];
   activeIndex: number;
-  onPick: (path: string) => void;
+  onPick: (item: WorkspaceIndexHit) => void;
 }) {
   if (!props.items.length) return null;
   return (
@@ -21,7 +21,7 @@ export function FileMentionMenu(props: {
           aria-selected={index === props.activeIndex}
           className={index === props.activeIndex ? "active" : ""}
           onMouseDown={(event) => event.preventDefault()}
-          onClick={() => props.onPick(item.path)}
+          onClick={() => props.onPick(item)}
         >
           <span className="slash-name">@{item.path}</span>
           <span className="slash-hint">

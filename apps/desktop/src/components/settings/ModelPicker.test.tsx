@@ -2,7 +2,12 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BUILTIN_PROVIDERS, builtinProviderKey, type AiProvider } from "@locus/shared";
-import { CodexReasoningPicker, ModelPicker, composerModelLabel } from "./ModelPicker";
+import {
+  CodexReasoningPicker,
+  ModelPicker,
+  composerModelLabel,
+  groupModelMenu,
+} from "./ModelPicker";
 import {
   selectOptionLabels,
   selectOptionValues,
@@ -72,6 +77,92 @@ describe("ModelPicker", () => {
     expect(composerModelLabel(providers, "openai", "gpt-4.1").label).toBe("OpenAI (off) · gpt-4.1");
   });
 
+  it("groups composer providers into coding agents, cloud APIs and local models", () => {
+    const rows = ["codex-cli", "openai", "openai-compatible:Ollama", "claude-code"].map((id) => {
+      const provider = providers.find((p) => p.id === id)!;
+      return { provider, models: provider.models };
+    });
+    const groups = groupModelMenu(rows, "");
+    expect(groups.map((g) => [g.label, g.providers.map((p) => p.provider.name)])).toEqual([
+      ["Coding agents", ["Codex CLI", "Claude Code"]],
+      ["Cloud APIs", ["OpenAI"]],
+      ["Local models", ["Ollama"]],
+    ]);
+    const sol = groupModelMenu(rows, "codex SOL");
+    expect(sol.map((g) => g.providers.map((p) => [p.provider.name, p.models]))).toEqual([
+      [["Codex CLI", ["gpt-5.6-sol"]]],
+    ]);
+    expect(groupModelMenu(rows, "ollama")[0]?.providers[0]?.models).toEqual(
+      providers.find((p) => p.id === "openai-compatible:Ollama")!.models,
+    );
+    expect(groupModelMenu(rows, "no-such-model")).toEqual([]);
+  });
+
+  it("searches the composer model menu and picks the first match on Enter", () => {
+    const changes: { providerId: string; model: string }[] = [];
+    const enabled = providers.map((p) =>
+      ["codex-cli", "openai", "openai-compatible:Ollama"].includes(p.id)
+        ? { ...p, enabled: true }
+        : { ...p, enabled: false },
+    );
+    render(
+      <ModelPicker
+        compact
+        providers={enabled}
+        providerId="openai"
+        model="gpt-4.1"
+        onChange={(next) => changes.push(next)}
+      />,
+    );
+    act(() => {
+      host
+        .querySelector("[aria-label^='Model: ']")
+        ?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    const labels = () =>
+      [...host.querySelectorAll(".model-picker-combined .menu-label")].map((el) => el.textContent);
+    expect(labels()).toEqual(["Coding agents", "Cloud APIs", "Local models"]);
+    const search = host.querySelector(
+      "input[aria-label='Search providers and models']",
+    ) as HTMLInputElement;
+    expect(search).toBeTruthy();
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+        search,
+        "sol",
+      );
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(
+      [...host.querySelectorAll(".model-picker-combined [role='menuitem']")].map(
+        (el) => el.textContent,
+      ),
+    ).toEqual(["gpt-5.6-sol"]);
+    expect(labels()).toEqual([]);
+    act(() => {
+      search.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    expect(changes).toEqual([{ providerId: "codex-cli", model: "gpt-5.6-sol" }]);
+
+    act(() => {
+      host
+        .querySelector("[aria-label^='Model: ']")
+        ?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    const reopened = host.querySelector(
+      "input[aria-label='Search providers and models']",
+    ) as HTMLInputElement;
+    expect(reopened.value).toBe("");
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+        reopened,
+        "zzz",
+      );
+      reopened.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(host.querySelector(".model-picker-empty")?.textContent).toMatch(/zzz/);
+  });
+
   it("labels empty compact pickers instead of rendering blank selects", () => {
     render(
       <ModelPicker
@@ -83,7 +174,7 @@ describe("ModelPicker", () => {
       />,
     );
     expect(
-      host.querySelector("[aria-label='Model'] .model-picker-combined-label")?.textContent,
+      host.querySelector("[aria-label^='Model: '] .model-picker-combined-label")?.textContent,
     ).toBe("No provider");
   });
 
@@ -149,7 +240,7 @@ describe("ModelPicker", () => {
       />,
     );
     expect(
-      host.querySelector("[aria-label='Model'] .model-picker-combined-label")?.textContent,
+      host.querySelector("[aria-label^='Model: '] .model-picker-combined-label")?.textContent,
     ).toBe("OpenAI (off) · gpt-4.1");
     act(() => {
       host
@@ -186,6 +277,20 @@ describe("ModelPicker", () => {
       "xhigh",
     ]);
     expect(host.textContent).toContain("Controls how much reasoning Codex uses for this model.");
+  });
+
+  it("offers default reasoning levels for Codex models discovered from the CLI", () => {
+    const codex = providers.find((p) => p.id === "codex-cli")!;
+    render(
+      <CodexReasoningPicker provider={codex} model="gpt-6.1-nova" onChange={() => undefined} />,
+    );
+    expect(selectOptionValues(host, "Reasoning effort")).toEqual([
+      "",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+    ]);
   });
 
   it("toggles Fast on Composer 2 for Cursor CLI", () => {

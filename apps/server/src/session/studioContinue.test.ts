@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MAX_CANVAS_NUDGES } from "@locus/shared";
+import { MAX_CANVAS_NUDGES, MAX_GAME_REVIEW_NUDGES } from "@locus/shared";
 import {
   incompleteBlocksLook,
   leftoverCanvasRepair,
@@ -90,5 +90,41 @@ describe("studio continue policy", () => {
         designQualityNudges: 0,
       }),
     ).toBe("designQualityNudge");
+  });
+  it("puts blocking game review ahead of juice and other findings after it, within budget", () => {
+    const game = {
+      isDesign: true,
+      isGame: true,
+      guestReady: true,
+      toolCallCount: 0,
+      canvasEmpty: false,
+      canvasIncomplete: false,
+      canvasMutatedThisTurn: true,
+      wroteCanvas: true,
+      calledPlaywright: true,
+      calledPlaywrightThisTurn: true,
+      dryGame: true,
+      gameJuiceNudges: 0,
+    };
+    for (const source of ["model", "tool", "cli"] as const) {
+      expect(pickStudioContinue({ source, ...game, gameReviewBlocking: true })).toBe(
+        "gameReviewNudge",
+      );
+      expect(pickStudioContinue({ source, ...game, gameReviewIssues: true })).toBe(
+        "gameJuiceNudge",
+      );
+      expect(pickStudioContinue({ source, ...game, dryGame: false, gameReviewIssues: true })).toBe(
+        "gameReviewNudge",
+      );
+      expect(
+        pickStudioContinue({
+          source,
+          ...game,
+          dryGame: false,
+          gameReviewBlocking: true,
+          gameReviewNudges: MAX_GAME_REVIEW_NUDGES,
+        }),
+      ).not.toBe("gameReviewNudge");
+    }
   });
 });

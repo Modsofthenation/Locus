@@ -102,6 +102,9 @@ export function redactConfig(config: LocusConfig): LocusConfig {
       slackSigningSecret: config.advanced.slackSigningSecret
         ? "••••••••"
         : config.advanced.slackSigningSecret,
+      reviewerWebhookSecret: config.advanced.reviewerWebhookSecret
+        ? "••••••••"
+        : config.advanced.reviewerWebhookSecret,
     },
     telemetry: config.telemetry?.headers
       ? {
@@ -255,6 +258,9 @@ export function mergeSecrets(current: LocusConfig, incoming: LocusConfig): Locus
       slackSigningSecret: isMaskedSecret(incoming.advanced.slackSigningSecret)
         ? current.advanced.slackSigningSecret
         : incoming.advanced.slackSigningSecret,
+      reviewerWebhookSecret: isMaskedSecret(incoming.advanced.reviewerWebhookSecret)
+        ? current.advanced.reviewerWebhookSecret
+        : incoming.advanced.reviewerWebhookSecret,
     },
     telemetry: incoming.telemetry?.headers
       ? {
@@ -344,6 +350,7 @@ export function configSecretValues(config: LocusConfig): string[] {
   add(config.phoneRemote?.token);
   add(config.chromeExtension?.token);
   add(config.advanced.slackSigningSecret);
+  add(config.advanced.reviewerWebhookSecret);
   for (const template of config.templates) {
     add(template.cloudInit?.password);
     add(template.unattend?.password);

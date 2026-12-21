@@ -28,6 +28,7 @@ export interface SecretBundle {
   workerTokens: Record<string, string>;
   pluginSecrets: Record<string, Record<string, string>>;
   slackSigningSecret?: string;
+  reviewerWebhookSecret?: string;
   /** OTLP collector headers (API keys) keyed by header name. */
   telemetryHeaders?: Record<string, string>;
   phoneRemoteToken?: string;
@@ -275,6 +276,8 @@ export function extractSecrets(config: LocusConfig): {
   });
   const slackSigningSecret = config.advanced.slackSigningSecret?.trim();
   if (slackSigningSecret) secrets.slackSigningSecret = slackSigningSecret;
+  const reviewerWebhookSecret = config.advanced.reviewerWebhookSecret?.trim();
+  if (reviewerWebhookSecret) secrets.reviewerWebhookSecret = reviewerWebhookSecret;
   const phoneToken = config.phoneRemote?.token?.trim();
   if (phoneToken) secrets.phoneRemoteToken = phoneToken;
   const chromeToken = config.chromeExtension?.token?.trim();
@@ -303,6 +306,7 @@ export function extractSecrets(config: LocusConfig): {
       advanced: {
         ...config.advanced,
         slackSigningSecret: slackSigningSecret ? "" : config.advanced.slackSigningSecret,
+        reviewerWebhookSecret: reviewerWebhookSecret ? "" : config.advanced.reviewerWebhookSecret,
       },
       phoneRemote: config.phoneRemote
         ? { enabled: config.phoneRemote.enabled }
@@ -374,6 +378,7 @@ export function applySecrets(config: LocusConfig, secrets: SecretBundle): LocusC
     advanced: {
       ...config.advanced,
       slackSigningSecret: secrets.slackSigningSecret || config.advanced.slackSigningSecret,
+      reviewerWebhookSecret: secrets.reviewerWebhookSecret || config.advanced.reviewerWebhookSecret,
     },
     phoneRemote: config.phoneRemote
       ? {
@@ -437,6 +442,7 @@ export function hasExtractableSecrets(config: LocusConfig): boolean {
   )
     return true;
   if (config.advanced.slackSigningSecret?.trim()) return true;
+  if (config.advanced.reviewerWebhookSecret?.trim()) return true;
   if (config.phoneRemote?.token?.trim()) return true;
   if (config.chromeExtension?.token?.trim()) return true;
   if (Object.values(config.telemetry?.headers ?? {}).some((value) => value?.trim())) return true;
@@ -468,6 +474,7 @@ export async function readVaultFile(
       workerTokens: parsed.workerTokens ?? {},
       pluginSecrets: parsed.pluginSecrets ?? {},
       slackSigningSecret: parsed.slackSigningSecret,
+      reviewerWebhookSecret: parsed.reviewerWebhookSecret,
       phoneRemoteToken: parsed.phoneRemoteToken,
       chromeExtensionToken: parsed.chromeExtensionToken,
       telemetryHeaders: parsed.telemetryHeaders,

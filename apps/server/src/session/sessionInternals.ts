@@ -87,6 +87,9 @@ export type SessionInternals = Pick<SessionService, keyof SessionService> & {
   finishWorktreeSetup: SessionService["finishWorktreeSetup"];
   funnelRememberToBrain: SessionService["funnelRememberToBrain"];
   gameCanvasBaseline: SessionService["gameCanvasBaseline"];
+  gameSource: SessionService["gameSource"];
+  gameVariantRankNote: SessionService["gameVariantRankNote"];
+  studioGameReview: SessionService["studioGameReview"];
   guestBoot: SessionService["guestBoot"];
   guestCatalogPorts: SessionService["guestCatalogPorts"];
   guests: SessionService["guests"];

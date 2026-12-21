@@ -3,7 +3,7 @@
  * of a local branch, from a base/head pair on the forge or a unified diff sent with the request.
  * Nothing is posted to Slack or the forge. The branch's last findings are kept so they can be
  * dismissed, and those dismissals carry over to the branch's PR (`slackLocalBranchDismissed`).
- * See docs/slack-pr-reviewer.md#review-before-the-pr.
+ * See docs/slack-pr-reviewer/when-it-reviews.md#review-before-the-pr.
  */
 import { randomUUID } from "node:crypto";
 import {

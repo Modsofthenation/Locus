@@ -1,6 +1,7 @@
 /**
  * Cursor Cloud and CLI-provider turns: worker CLI handles, prompt images and attachments, streamed tool calls, run results, and CLI usage.
  */
+import { reportedWindows } from "./reportedWindows.js";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -29,8 +30,12 @@ import {
   extractToolResultImages,
 } from "@locus/shared";
 import { parseWorkerCliMcpLine, WorkerClient } from "@locus/worker";
-import { annotateCanvasChangedOnDisk, cursorCliToolCallOk } from "./cursorCliToolStatus.js";
-import { llmResponseDetail } from "./sessionTurnHelpers.js";
+import {
+  annotateCanvasChangedOnDisk,
+  cursorCliToolCallOk,
+  structuredFailureCategory,
+} from "./cursorCliToolStatus.js";
+import { llmResponseDetail, llmResponseText } from "./sessionTurnHelpers.js";
 import {
   formatProviderError,
   hasUsableKey,
@@ -197,6 +202,7 @@ export async function runCursorCloudTurn(
       round,
       name: current.model,
       detail: llmResponseDetail(reply, reply?.toolCalls),
+      ...llmResponseText(reply),
     });
     if (input.stop() || !(await svc.hasSteerAfter(input.sessionId, replyId))) break;
     const fresh = await svc.require(input.sessionId);
@@ -402,31 +408,49 @@ export async function upsertCursorToolCall(
     resultText != null ? slimToolContent(annotateCanvasChangedOnDisk(resultText)) : undefined;
   const failed =
     ev.status === "completed" && cursorCliToolCallOk(ev.status, persistedResult) === false;
+  const failureCategory = failed ? structuredFailureCategory(resultText ?? undefined) : undefined;
   const call: ToolCall = {
     id: ev.id,
+    ...(ev.parentToolCallId && ev.parentToolCallId !== ev.id
+      ? { parentToolCallId: ev.parentToolCallId }
+      : {}),
+    ...(ev.kiroTool || ev.subagentProgress ? { lastActivityAt: startedAt } : {}),
+    ...(ev.subagentProgress ? { subagentProgress: slimToolContent(ev.subagentProgress) } : {}),
     name: canonical.name as ComputerUseToolName,
     arguments: persistedArgs,
     result: persistedResult,
     error: failed ? persistedResult : undefined,
+    ...(failed && failureCategory ? { failureCategory } : {}),
     startedAt,
     finishedAt: ev.status === "completed" ? now() : undefined,
     ...(images.length ? { images } : {}),
   };
   let inserted = false;
+  let argsChanged = false;
   await svc.store.mutateSession(sessionId, (current) => {
     const msg = current.messages.find((message) => message.id === replyId);
     if (!msg) return;
     const existing = (msg.toolCalls ?? []).find((item) => item.id === ev.id);
     if (existing) {
+      if (call.parentToolCallId) existing.parentToolCallId ??= call.parentToolCallId;
+      if (call.lastActivityAt) existing.lastActivityAt = call.lastActivityAt;
+      if (ev.subagentProgress)
+        existing.subagentProgress = slimToolContent(
+          (existing.subagentProgress ?? "") + ev.subagentProgress,
+        );
       if (canonical.name !== "tool" || existing.name === "tool") {
         existing.name = canonical.name as ComputerUseToolName;
       }
+      // New keys mean the CLI filled arguments in after tool.call (stubbing large writes on
+      // completion only shrinks known keys, which is not worth logging twice).
+      argsChanged = Object.keys(persistedArgs).some((key) => !(key in (existing.arguments ?? {})));
       existing.arguments = { ...existing.arguments, ...persistedArgs };
       if (persistedResult != null) existing.result = persistedResult;
       if (images.length) existing.images = images;
       if (ev.status === "completed") {
         existing.finishedAt = now();
         existing.error = failed ? persistedResult : undefined;
+        existing.failureCategory = failureCategory;
       }
     } else {
       inserted = true;
@@ -443,12 +467,19 @@ export async function upsertCursorToolCall(
     await svc.traces.write({
       t: now(),
       kind: ev.status === "completed" ? "tool.result" : "tool.call",
+      id: ev.id,
+      parentToolCallId: live?.parentToolCallId ?? ev.parentToolCallId,
+      kiroTool: ev.kiroTool,
       sessionId,
       turnId,
       round,
       name: live?.name ?? canonical.name,
       detail: ev.status === "completed" && resultText ? clipTraceDetail(resultText) : ev.status,
-      args: redactedTraceArgs(live?.arguments ?? canonical.arguments ?? {}),
+      // tool.call already logged the arguments; repeat them on tool.result only when this
+      // event is the first we saw of the call or the CLI filled them in since.
+      ...(inserted || argsChanged
+        ? { args: redactedTraceArgs(live?.arguments ?? canonical.arguments ?? {}) }
+        : {}),
       ok: cursorCliToolCallOk(ev.status, ev.result),
     });
   }
@@ -560,7 +591,12 @@ export async function recordCursorCliContext(
   promptText: string,
 ): Promise<void> {
   const session = await svc.require(sessionId);
-  const ctx = svc.contextBudgetFor(session, { kind: "cursor-cli" });
+  const config = await svc.store.loadConfig();
+  const provider = config.providers.find((p) => p.id === session.providerId);
+  // Every CLI turn comes through here (Cursor, Claude Code, Codex, Kiro, custom): size the window
+  // for the session's own provider, not Cursor's.
+  const kind = provider?.kind ?? "cursor-cli";
+  const ctx = svc.contextBudgetFor(session, provider ?? { kind });
   const conversationChars =
     session.messages.reduce((n, message) => n + messageChars(message), 0) + promptText.length;
   await svc.recordPromptContext(
@@ -574,6 +610,8 @@ export async function recordCursorCliContext(
       rulesChars: 0,
       skillsChars: 0,
       conversationChars,
+      windowSource: ctx.windowSource,
+      providerKind: kind,
     },
   );
 }
@@ -590,6 +628,8 @@ export async function applyCursorCliUsage(
     estimated?: boolean;
     window?: number;
     contextTokens?: number;
+    /** `inputTokens` sums every call in the run (Codex without a rollout log): not occupancy. */
+    promptIsTotal?: boolean;
   },
 ): Promise<void> {
   // `inputTokens` already includes cache reads/writes (see readTokenUsage).
@@ -601,23 +641,42 @@ export async function applyCursorCliUsage(
     ...(ev.estimated ? { estimated: true } : {}),
   };
   const stats = svc.promptStats.get(sessionId);
+  const before = await svc.require(sessionId).catch(() => undefined);
+  const reportedWindow =
+    typeof ev.window === "number" && Number.isFinite(ev.window) && ev.window > 0
+      ? Math.round(ev.window)
+      : undefined;
+  if (before && reportedWindow)
+    reportedWindows.set(before.providerId, before.model, reportedWindow);
   const session = await svc.store.mutateSession(sessionId, (current) => {
     const msg = current.messages.find((m) => m.id === messageId);
     if (msg) msg.usage = addUsage(msg.usage, delta);
     current.usage = addUsage(current.usage, delta);
     if (ev.inputTokens <= 0) return;
+    const hasCallSize = typeof ev.contextTokens === "number" && ev.contextTokens > 0;
+    // A run total is not how full the context is; keep the estimate rather than overstate it.
+    if (!hasCallSize && ev.promptIsTotal) {
+      if (reportedWindow && current.context && current.context.window !== reportedWindow) {
+        current.context = buildContextBreakdown({
+          window: reportedWindow,
+          reserved: stats?.reserved ?? 0,
+          charsPerToken: current.charsPerToken,
+          parts: stats?.parts ?? [],
+          windowSource: "reported",
+          providerKind: stats?.providerKind,
+          cli: true,
+        });
+      }
+      return;
+    }
     // Prefer the last call's prompt size: run totals sum every call and overstate occupancy.
-    const prompt =
-      typeof ev.contextTokens === "number" && ev.contextTokens > 0
-        ? ev.contextTokens
-        : ev.inputTokens;
+    const prompt = hasCallSize ? ev.contextTokens! : ev.inputTokens;
     if (stats) {
       current.charsPerToken = calibrateCharsPerToken(stats.chars, prompt, current.charsPerToken);
     }
     const window =
-      typeof ev.window === "number" && Number.isFinite(ev.window) && ev.window > 0
-        ? Math.round(ev.window)
-        : (stats?.window ?? modelContextWindow(current.model, "cursor-cli"));
+      reportedWindow ?? stats?.window ?? modelContextWindow(current.model, stats?.providerKind);
+    const windowSource = reportedWindow ? "reported" : stats?.windowSource;
     const reserved = stats?.reserved ?? 0;
     const occupancy = occupancyFromCursorCliUsage({
       inputTokens: prompt,
@@ -630,9 +689,10 @@ export async function applyCursorCliUsage(
       charsPerToken: current.charsPerToken,
       measuredUsed: occupancy.used,
       cachedInputTokens: occupancy.cachedInputTokens,
-      parts: stats?.parts ?? [
-        { id: "conversation", label: "Conversation", chars: occupancy.used * 4 },
-      ],
+      parts: stats?.parts ?? [],
+      ...(windowSource ? { windowSource } : {}),
+      providerKind: stats?.providerKind,
+      cli: true,
     });
   });
   if (session) {

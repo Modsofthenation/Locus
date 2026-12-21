@@ -12,6 +12,7 @@ export interface PromptQueueAttachment {
 export interface PromptQueueItem {
   id: string;
   text: string;
+  paused?: boolean;
   plan?: boolean;
   skill?: string;
   attachments?: PromptQueueAttachment[];
@@ -64,6 +65,7 @@ export function normalizePromptQueue(raw: unknown): PromptQueueItem[] {
     out.push({
       id,
       text,
+      paused: value.paused === true ? true : undefined,
       plan: value.plan === true ? true : undefined,
       skill: skill || undefined,
       attachments,
@@ -99,7 +101,9 @@ export function pendingPromptQueue(
   const rows = queue ?? [];
   const landed = landedText?.trim();
   if (!landed) return rows;
-  return rows.filter((item) => item.text !== landed || Boolean(item.attachments?.length));
+  return rows.filter(
+    (item) => item.paused || item.text !== landed || Boolean(item.attachments?.length),
+  );
 }
 
 /** Drop text-only queue rows that match a prompt that just landed in the thread. */

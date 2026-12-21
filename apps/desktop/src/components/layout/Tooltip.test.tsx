@@ -1,7 +1,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
-import { Tooltip, placeTooltip } from "./Tooltip";
+import { Tooltip, placeTooltip, resetTooltipModality } from "./Tooltip";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -68,6 +68,35 @@ describe("Tooltip", () => {
     expect(float?.getAttribute("aria-hidden")).toBe("true");
     act(() => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    });
+    expect(document.body.querySelector(".ui-tooltip-float")).toBeNull();
+  });
+
+  it("does not pop on script focus (dialog autofocus), only after keyboard navigation", () => {
+    resetTooltipModality();
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    act(() => {
+      root.render(
+        <Tooltip label="Provider">
+          <button type="button">…</button>
+        </Tooltip>,
+      );
+    });
+    const button = host.querySelector("button")!;
+    act(() => button.focus());
+    expect(document.body.querySelector(".ui-tooltip-float")).toBeNull();
+    act(() => button.blur());
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab" }));
+      button.focus();
+    });
+    expect(document.body.querySelector(".ui-tooltip-float")?.textContent).toBe("Provider");
+    act(() => button.blur());
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+      button.focus();
     });
     expect(document.body.querySelector(".ui-tooltip-float")).toBeNull();
   });

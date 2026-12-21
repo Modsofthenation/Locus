@@ -116,13 +116,25 @@ Every run carries a **harness version**: `<Locus version>[+<git sha7>].<hash8>`.
 
 ### Measuring nudges
 
-The agent loop injects hidden **nudges** when an agent is about to stop early or wander: `verify` (edited without running tests), `red_verify` (stopping while the last test run failed), `search_wander`, `self_correct`, `review_routing`, `ops_routing`, `review_verdict`, and the Design/Games/Assets canvas notes. Each one is a guess about what helps, so the benchmark records them:
+The agent loop injects hidden **nudges** when an agent is about to stop early or wander: `verify` (edited without running tests), `red_verify` (stopping while the last test run failed), `search_wander`, `self_correct`, `review_routing`, `ops_routing`, `review_verdict`, `game_review`, and the Design/Games/Assets canvas notes. Each one is a guess about what helps, so the benchmark records them:
 
 - Every case result has `nudges`, the hidden nudges the agent got by name (`{ "verify": 1, "red_verify": 2 }`).
 - Each target in a run's `summary` has `nudges`: per nudge, the cases it fired in, how many of those passed, and how many times it fired.
 - `turn.end` trace events carry the per-turn counters as `args.nudges`.
 
 To measure what a nudge is worth, switch it off and run the same suite: `LOCUS_NUDGES_OFF=verify,search_wander` (comma or space separated, case-insensitive; `all` switches every nudge off). A switched-off nudge behaves as if it did not exist: the turn stops, or the loop goes on to the next model round. The run records `nudgesOff`, and its harness version gets a different hash so `locus bench history` keeps it apart from normal runs (a normal run's hash is unchanged). Compare the two runs with `locus bench compare`. Claude Code and Codex CLI nudges are sent as the next prompt rather than a hidden message, so they are switched off the same way but not counted in `nudges`.
+
+## Game eval (live model)
+
+`locus bench games` runs every Game recipe (arcade, platformer, puzzle, card table, arena, match-3, trivia, tower defense, racing, maze, roguelike, endless drive) against a real model and scores the game it builds. Per case it creates a Game session from the recipe prompt, waits for the Turn to finish, reads the game source (`index.html` plus the local scripts it loads, such as `game.js`) and `GDD.md`, and runs its own live playtest with the genre's drive steps.
+
+The score is 0 when the generation gate fails (blank, not playable, runtime error, frozen loop). Otherwise it starts at 100 and loses 25 per blocking finding and 10 per other finding from the game review (genre criteria, balance across seeds, programmer art, GDD verbs and fail state).
+
+```bash
+locus bench games --model <id> [--recipe arcade,maze] [--runtime host|docker] [--timeout 20] [--keep]
+```
+
+`--runtime` defaults to `host`; `--timeout` is minutes per case; `--keep` leaves the sessions open so you can play them. The report starts with each model's shipped count and mean score, then lists each recipe's score, gate reason and top findings. Run it before and after a playbook or nudge change, with the same model, and compare the means.
 
 ## CI
 

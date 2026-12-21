@@ -302,7 +302,11 @@ function spawn(
 export function syncSwarm(sim: SwarmSim, runs: SwarmRun[], initial = false): void {
   const keys = new Set(runs.map((run) => run.key));
   const perRange = new Map<SwarmRange, SwarmRun[]>();
-  for (const run of runs) perRange.set(run.range, [...(perRange.get(run.range) ?? []), run]);
+  for (const run of runs) {
+    const group = perRange.get(run.range);
+    if (group) group.push(run);
+    else perRange.set(run.range, [run]);
+  }
   for (const [range, unsorted] of perRange) {
     const rows = groupByWorkspace(unsorted);
     const slots = slotAngles(rows);
@@ -356,7 +360,8 @@ export function syncSwarm(sim: SwarmSim, runs: SwarmRun[], initial = false): voi
         flock.slot = slot;
         flock.leaving = false;
       }
-      fillFlock(sim, flock, initial);
+      // Budget against the complete incoming roster, including the first flock.
+      fillFlock(sim, flock, initial, runs.length);
     });
   }
   for (const flock of sim.flocks.values()) {
@@ -442,16 +447,25 @@ export function linkSwarm(
   sim.collisions = collisions.filter((c) => sim.flocks.has(c.from) && sim.flocks.has(c.to));
 }
 
-function fillFlock(sim: SwarmSim, flock: SwarmFlock, initial: boolean): void {
+function fillFlock(
+  sim: SwarmSim,
+  flock: SwarmFlock,
+  initial: boolean,
+  count = sim.flocks.size,
+): void {
   const behave = behaviour(flock);
   const spread = behave.spread * halfSize(sim);
   const subs = Math.min(SUBAGENT_MAX, flock.run.subagents);
-  const want = new Map<number, number>([[-1, behave.count]]);
-  for (let sub = 0; sub < subs; sub++) want.set(sub, behave.count ? SUBAGENT_PARTICLES : 0);
+  const scale = Math.min(1, 24 / Math.max(1, count));
+  const want = new Map<number, number>([[-1, Math.ceil(behave.count * scale)]]);
+  for (let sub = 0; sub < subs; sub++)
+    want.set(sub, behave.count ? Math.ceil(SUBAGENT_PARTICLES * scale) : 0);
   const have = new Map<number, SwarmParticle[]>();
   for (const p of flock.particles) {
     if (p.homing) continue;
-    have.set(p.sub, [...(have.get(p.sub) ?? []), p]);
+    const bucket = have.get(p.sub);
+    if (bucket) bucket.push(p);
+    else have.set(p.sub, [p]);
   }
   // A busy flock stepping to a phase that wants fewer particles keeps them a while: the next
   // step usually wants them back, and shedding sends a stream of particles to the hive and back.
@@ -587,27 +601,47 @@ export function stepSwarm(sim: SwarmSim, dtRaw: number): void {
       const steer = Math.min(1, (p.homing ? 4 : 7) * dt);
       p.vx += (wx - p.vx) * steer;
       p.vy += (wy - p.vy) * steer;
-      p.trail.push(p.x, p.y);
-      if (p.trail.length > 10) p.trail.splice(0, 2);
+      if (p.trail.length === 10) {
+        for (let j = 0; j < 8; j++) p.trail[j] = p.trail[j + 2]!;
+        p.trail[8] = p.x;
+        p.trail[9] = p.y;
+      } else p.trail.push(p.x, p.y);
       p.x += p.vx * dt;
       p.y += p.vy * dt;
     }
     // Homing particles that reach the hive are absorbed into it.
-    const before = parts.length;
-    flock.particles = parts.filter((p) => !(p.homing && Math.hypot(p.x, p.y) < hive * 0.7));
-    if (flock.particles.length < before) sim.pulse = Math.min(1, sim.pulse + 0.15);
-    const live = flock.particles.filter((p) => !p.homing && p.sub < 0);
-    const shown = live.length ? live : flock.particles;
-    if (shown.length) {
-      flock.cx = shown.reduce((sum, p) => sum + p.x, 0) / shown.length;
-      flock.cy = shown.reduce((sum, p) => sum + p.y, 0) / shown.length;
-      flock.radius = Math.max(
-        10,
-        ...shown
-          .map((p) => Math.hypot(p.x - flock.cx, p.y - flock.cy))
-          .sort((a, b) => a - b)
-          .slice(Math.floor(shown.length * 0.8)),
-      );
+    // Compact in place and measure the main flock without allocating or sorting distances.
+    let kept = 0,
+      main = 0,
+      x = 0,
+      y = 0;
+    for (const p of parts) {
+      if (p.homing && Math.hypot(p.x, p.y) < hive * 0.7) continue;
+      parts[kept++] = p;
+      if (!p.homing && p.sub < 0) {
+        main++;
+        x += p.x;
+        y += p.y;
+      }
+    }
+    if (kept < parts.length) sim.pulse = Math.min(1, sim.pulse + 0.15);
+    parts.length = kept;
+    if (kept) {
+      if (!main)
+        for (const p of parts) {
+          x += p.x;
+          y += p.y;
+        }
+      flock.cx = x / (main || kept);
+      flock.cy = y / (main || kept);
+      let radius2 = 100;
+      for (const p of parts) {
+        if (main && (p.homing || p.sub >= 0)) continue;
+        const dx = p.x - flock.cx,
+          dy = p.y - flock.cy;
+        radius2 = Math.max(radius2, dx * dx + dy * dy);
+      }
+      flock.radius = Math.sqrt(radius2);
     } else {
       flock.cx = anchor.x;
       flock.cy = anchor.y;
@@ -665,4 +699,11 @@ export function hitFlock(sim: SwarmSim, x: number, y: number): SwarmFlock | unde
     }
   }
   return best;
+}
+
+/** Retain the fractional frame budget on faster displays. After a stall, resume
+ * from the current frame without trying to paint every missed frame. */
+export function nextSwarmFrame(deadline: number, now: number, fps: number) {
+  const interval = 1000 / fps;
+  return Math.max(deadline + interval, now + interval * 0.5);
 }

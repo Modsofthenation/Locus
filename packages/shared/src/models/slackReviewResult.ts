@@ -124,10 +124,8 @@ export interface SlackReviewResult {
   releaseNote?: string;
 }
 
-/** The first balanced `{…}` in a model reply (strings and escapes respected), or undefined. */
-export function firstJsonObject(text: string): string | undefined {
-  const start = text.indexOf("{");
-  if (start < 0) return undefined;
+/** The balanced `{…}` that starts at `start` (strings and escapes respected), or undefined. */
+function balancedObjectAt(text: string, start: number): string | undefined {
   let depth = 0;
   let inString = false;
   let escaped = false;
@@ -147,6 +145,28 @@ export function firstJsonObject(text: string): string | undefined {
     }
   }
   return undefined;
+}
+
+/**
+ * The first JSON object in a model reply. Prose before it can hold braces of its own (a quoted
+ * `function () {`, a `{placeholder}`), so each `{` is tried in turn and the first balanced object
+ * that parses wins; when none parses, the first balanced one (so the caller can say it was not
+ * valid JSON). Undefined when there is no balanced object at all.
+ */
+export function firstJsonObject(text: string): string | undefined {
+  let fallback: string | undefined;
+  for (let start = text.indexOf("{"); start >= 0; start = text.indexOf("{", start + 1)) {
+    const candidate = balancedObjectAt(text, start);
+    if (candidate === undefined) continue;
+    fallback ??= candidate;
+    try {
+      const value: unknown = JSON.parse(candidate);
+      if (value && typeof value === "object" && !Array.isArray(value)) return candidate;
+    } catch {
+      // Not this one: try the next brace.
+    }
+  }
+  return fallback;
 }
 
 const SUGGESTION_MAX = 2_000;

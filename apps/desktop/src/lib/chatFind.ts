@@ -5,6 +5,24 @@ import {
   type ChatMessage,
 } from "@locus/shared";
 
+/** Some providers attach output to calls without emitting separate tool rows. */
+export function chatSearchParts(message: ChatMessage, tools: ChatMessage[]) {
+  const parts = [message, ...tools].map((row) => ({
+    tool: row.role === "tool",
+    text: operatorVisibleText(row.role, row.content),
+  }));
+  const seen = new Set(parts.map((row) => row.text));
+  for (const call of message.toolCalls ?? []) {
+    for (const text of [call.result, call.error]) {
+      if (text && !seen.has(text)) {
+        parts.push({ tool: true, text });
+        seen.add(text);
+      }
+    }
+  }
+  return parts;
+}
+
 type FindBlock = { id: string; text: string };
 
 let findBlocksCache: { messages: ChatMessage[]; blocks: FindBlock[] } | undefined;
@@ -14,8 +32,8 @@ function findBlocks(messages: ChatMessage[]): FindBlock[] {
   const blocks: FindBlock[] = [];
   for (const block of clusterChatThread(messages.filter((row) => !isHiddenChatMessage(row)))) {
     const tools = block.kind === "turn" ? block.tools : [];
-    const text = [block.message, ...tools]
-      .map((row) => operatorVisibleText(row.role, row.content))
+    const text = chatSearchParts(block.message, tools)
+      .map((row) => row.text)
       .join("\n")
       .toLowerCase();
     blocks.push({ id: block.message.id, text });

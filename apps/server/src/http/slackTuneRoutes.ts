@@ -6,7 +6,7 @@ import { errorMessage } from "./sessionJson.js";
 /**
  * A Slack reviewer's shadows (`GET …/shadows`) and its accuracy tuning: apply one Accuracy hint
  * (`POST …/tune/apply`) and revert a logged change (`POST …/tune/revert`). The change log and
- * open hints come with `GET …/stats` as `tuning`. See docs/slack-pr-reviewer.md#shadow-mode and
+ * open hints come with `GET …/stats` as `tuning`. See docs/slack-pr-reviewer/trusting-findings.md#shadow-mode and
  * #accuracy.
  */
 export function registerSlackTuneRoutes(app: Hono, reviewers?: SlackReviewerService): void {

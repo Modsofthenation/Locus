@@ -8,6 +8,7 @@ const api = vi.hoisted(() => ({
   resolveApproval: vi.fn(),
   chat: vi.fn(),
   abortChat: vi.fn(),
+  swarmJournal: vi.fn(async () => ({ days: 0, events: [] })),
 }));
 vi.mock("@/lib/api", () => ({ api }));
 
@@ -64,6 +65,16 @@ describe("AgentSwarm", () => {
 
   const button = (text: string) =>
     [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === text);
+  /** Pick a view: Hive and Race are tabs, the rest sit under "More views". */
+  const view = async (name: string) => {
+    if (!button(name)) {
+      act(() => host.querySelector<HTMLButtonElement>('[data-testid="swarm-more-views"]')!.click());
+    }
+    await act(async () => button(name)!.click());
+  };
+  /** Open the header's ⋯ menu (zoom, recording, wall display, alerts, hide). */
+  const options = () =>
+    act(() => host.querySelector<HTMLButtonElement>('[data-testid="swarm-options"]')!.click());
   const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
   const waiting = (calls: unknown[], over: Partial<AgentSession> = {}) =>
     session({
@@ -85,8 +96,9 @@ describe("AgentSwarm", () => {
       "Nothing in flight",
     );
     expect(host.querySelector(".swarm-roster")).toBeNull();
+    options();
     expect(host.querySelector('[data-testid="swarm-record"]')).toBeNull();
-    expect([...host.querySelectorAll("button")].some((b) => b.textContent === "Hide")).toBe(true);
+    expect(host.querySelector('[data-testid="swarm-hide"]')).not.toBeNull();
   });
 
   it("shows a dormant hive with the first-run call to action, even when hidden", () => {
@@ -96,7 +108,8 @@ describe("AgentSwarm", () => {
     expect(host.querySelector("canvas")?.getAttribute("aria-label")).toContain("first run");
     expect(host.querySelector('[data-testid="swarm-idle"]')?.textContent).toBe("Race three agents");
     expect(host.querySelector(".swarm-roster")).toBeNull();
-    expect([...host.querySelectorAll("button")].some((b) => b.textContent === "Hide")).toBe(false);
+    expect(host.querySelector('[data-testid="swarm-options"]')).toBeNull();
+    expect(host.querySelector('[data-testid="swarm-hide"]')).toBeNull();
   });
 
   it("lists each run, opens it from the roster, and filters by range", () => {
@@ -126,10 +139,14 @@ describe("AgentSwarm", () => {
 
   it("collapses and remembers it", () => {
     render([session({ id: "a" })]);
-    const hide = [...host.querySelectorAll("button")].find((b) => b.textContent === "Hide")!;
-    act(() => hide.click());
+    options();
+    act(() => host.querySelector<HTMLButtonElement>('[data-testid="swarm-hide"]')!.click());
     expect(host.querySelector(".swarm-sky")).toBeNull();
     expect(localStorage.getItem("locus.home.swarmHidden")).toBe("1");
+    // Collapsed, Show is the one control left.
+    expect(host.querySelector('[data-testid="swarm-options"]')).toBeNull();
+    act(() => button("Show")!.click());
+    expect(host.querySelector(".swarm-sky")).not.toBeNull();
   });
 
   it("goes full screen, falling back to covering the window, and leaves on Esc", () => {
@@ -143,7 +160,14 @@ describe("AgentSwarm", () => {
     expect(toggle.getAttribute("aria-pressed")).toBe("true");
     expect(toggle.textContent).toBe("Exit full screen");
     // Hide makes no sense while full screen.
-    expect([...host.querySelectorAll("button")].some((b) => b.textContent === "Hide")).toBe(false);
+    options();
+    expect(host.querySelector('[data-testid="swarm-hide"]')).toBeNull();
+    act(() =>
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })),
+    );
+    expect(host.querySelector(".swarm-options-pop")).toBeNull();
+    // Esc closed only the menu, not full screen.
+    expect(panel.classList.contains("is-full")).toBe(true);
 
     act(() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
     expect(panel.classList.contains("is-full")).toBe(false);
@@ -349,6 +373,7 @@ describe("AgentSwarm", () => {
     expect(
       host.querySelector('[data-testid="swarm-row-actions"] [data-testid="swarm-stop"]'),
     ).not.toBeNull();
+    options();
     act(() => host.querySelector<HTMLButtonElement>('[data-testid="swarm-alerts"]')!.click());
     const stall = host.querySelector<HTMLInputElement>('[data-testid="swarm-alerts-stall"]')!;
     act(() => {
@@ -365,6 +390,7 @@ describe("AgentSwarm", () => {
   it("runs a wall display that cycles a passive card and hides the controls", () => {
     render([session({ id: "a" })]);
     const panel = host.querySelector('[data-testid="dash-swarm"]')!;
+    options();
     act(() => host.querySelector<HTMLButtonElement>('[data-testid="swarm-wall"]')!.click());
     expect(panel.classList.contains("is-full")).toBe(true);
     expect(panel.classList.contains("is-wall")).toBe(true);
@@ -398,5 +424,271 @@ describe("AgentSwarm", () => {
     expect(bar.getAttribute("aria-label")).toContain("Old fix");
     act(() => bar.click());
     expect(onOpen).toHaveBeenCalledWith({ type: "session", id: "done" });
+  });
+
+  it("follows a file node and rewinds to a failed test", async () => {
+    render([
+      waiting([
+        {
+          id: "file",
+          name: "file_write",
+          arguments: { path: "src/a.ts" },
+          startedAt: ago(40000),
+          finishedAt: ago(30000),
+        },
+        {
+          id: "test",
+          name: "exec",
+          arguments: { command: "npm test" },
+          startedAt: ago(20000),
+          finishedAt: ago(10000),
+          result: "exit code: 1",
+        },
+      ]),
+    ]);
+    await view("Workspace");
+    expect(host.querySelector(".swarm-graph")?.textContent).toContain("src/a.ts");
+    act(() => host.querySelector<HTMLButtonElement>(".swarm-graph button")!.click());
+    expect(host.querySelector(".swarm-roster-pin")?.getAttribute("aria-pressed")).toBe("true");
+    await view("Timeline");
+    expect(api.swarmJournal).toHaveBeenCalledTimes(1);
+    act(() => button("First error")!.click());
+    expect(host.querySelector(".swarm-inspector")?.textContent).toContain("test failed");
+    act(() => button("Previous")!.click());
+    expect(host.querySelector(".swarm-inspector")?.textContent).toContain("test start");
+  });
+  it("only mounts the canvas and its controls in Hive and opens a recorded session", async () => {
+    const open = render([waiting([])]);
+    for (const name of ["Network", "Workspace", "Race", "Focus", "Events", "Timeline", "Team"]) {
+      await view(name);
+      expect(host.querySelector("canvas"), name).toBeNull();
+      expect(host.querySelector('[data-testid="swarm-options"]'), name).not.toBeNull();
+      options();
+      expect(host.querySelector('[aria-label="Animation rate"]'), name).toBeNull();
+      options();
+      expect(button(name)?.getAttribute("aria-pressed")).toBe("true");
+      if (name === "Race") expect(host.querySelector('[aria-label="Race group"]')).toBeNull();
+      if (name === "Events") {
+        expect(host.querySelector('[aria-label="Replay time"]')).toBeNull();
+        act(() => host.querySelector<HTMLButtonElement>(".swarm-event-session")!.click());
+        expect(open).toHaveBeenCalledWith({ type: "session", id: "w" });
+      }
+    }
+    act(() => button("Hive")!.click());
+    expect(host.querySelector("canvas")).not.toBeNull();
+    options();
+    expect(host.querySelector('[aria-label="Animation rate"]')).not.toBeNull();
+  });
+
+  it("bounds long replays and keeps the track, stepping and list on the same filter", async () => {
+    render([
+      waiting(
+        Array.from({ length: 2500 }, (_, i) => ({
+          id: String(i),
+          name: "exec",
+          arguments: { command: i % 2 ? "npm test" : "ls" },
+          startedAt: ago(50000 - i * 10),
+          finishedAt: ago(49999 - i * 10),
+          result: i % 2 ? "exit code: 1" : "ok",
+        })),
+      ),
+    ]);
+    await view("Timeline");
+    expect(host.querySelectorAll(".swarm-event")).toHaveLength(60);
+    expect(host.querySelectorAll(".swarm-track button").length).toBeLessThanOrEqual(101);
+    const category = host.querySelector<HTMLSelectElement>('[aria-label="Event category"]')!;
+    function filter(value: string) {
+      act(() => {
+        category.value = value;
+        category.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+    }
+    filter("errors");
+    act(() => button("First error")!.click());
+    expect(host.querySelectorAll(".swarm-event")).toHaveLength(1);
+    act(() => button("Next")!.click());
+    expect(host.querySelectorAll(".swarm-event")).toHaveLength(2);
+    expect(host.querySelectorAll('.swarm-event:not([data-state="failed"])')).toHaveLength(0);
+    filter("shell");
+    expect(button("First error")?.disabled).toBe(true);
+    expect(host.querySelector(".swarm-event-kind")?.textContent).toContain("shell");
+    filter("overlap");
+    expect(host.textContent).toContain("No events match");
+    expect(host.querySelector(".swarm-track")).toBeNull();
+  });
+
+  it("dispatches a queued task once and only after starting a team plan", async () => {
+    render([session({ surface: "swarm", projectId: "team", status: "idle" })]);
+    api.chat.mockResolvedValue({ ok: true });
+    await view("Team");
+    const team = host.querySelector<HTMLSelectElement>('select[aria-label="Team"]')!;
+    act(() => {
+      team.value = "team";
+      team.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    host.querySelector<HTMLInputElement>('input[name="task"]')!.value = "Check styles";
+    act(() => button("Add task")!.click());
+    expect(api.chat).not.toHaveBeenCalled();
+    await act(async () => button("Start dispatch")!.click());
+    expect(api.chat).toHaveBeenCalledTimes(1);
+    expect(api.chat).toHaveBeenCalledWith("s", expect.stringContaining("Check styles"));
+    act(() => button("Hive")!.click());
+    await view("Team");
+    expect(button("Start dispatch")).toBeDefined();
+  });
+
+  it("keeps the header and views simple: Hive and Race tabs, Full screen and one menu", async () => {
+    render([session({ id: "a" })]);
+    const head = host.querySelector(".swarm-head-actions")!;
+    expect([...head.querySelectorAll(":scope > button")].map((b) => b.textContent)).toEqual([
+      "Full screen",
+    ]);
+    expect(head.querySelector('[data-testid="swarm-options"]')).not.toBeNull();
+    // Record, wall display, alerts and Hide wait in the ⋯ menu.
+    for (const id of ["swarm-record", "swarm-wall", "swarm-alerts", "swarm-hide"]) {
+      expect(host.querySelector(`[data-testid="${id}"]`), id).toBeNull();
+    }
+    expect(host.querySelector('[aria-label="Animation rate"]')).toBeNull();
+    const tabs = () =>
+      [...host.querySelectorAll('.swarm-views > button:not([data-testid="swarm-more-views"])')].map(
+        (b) => b.textContent,
+      );
+    expect(tabs()).toEqual(["Hive", "Race"]);
+    // A view picked from the menu shows as a tab while it is open.
+    await view("Events");
+    expect(tabs()).toEqual(["Hive", "Race", "Events"]);
+    expect(button("Events")?.getAttribute("aria-pressed")).toBe("true");
+    expect(host.querySelector(".swarm-views-menu")).toBeNull();
+  });
+
+  const finished = (id: string, model: string, over: Partial<AgentSession> = {}) =>
+    session({
+      id,
+      title: "Sample race: fix the receipt · 3 Ollama",
+      model,
+      status: "idle",
+      compare: { groupId: "g", role: id, parentId: "p", kind: "workers" },
+      messages: [
+        { id: "u", role: "user", content: "fix it", createdAt: ago(60_000) },
+        {
+          id: "r",
+          role: "assistant",
+          content: "## Summary\nI looked at the **project**. Here is what I found:\n- `total.ts`",
+          createdAt: ago(10_000),
+        },
+      ],
+      ...over,
+    } as Partial<AgentSession>);
+
+  it("reports today's outcomes by evidence, never a green ring without it", () => {
+    const plain = { title: "Fix the receipt" };
+    render([
+      finished("1", "qwen2.5", plain),
+      finished("2", "mistral", plain),
+      finished("3", "llama3.2", plain),
+    ]);
+    const today = host.querySelector('[data-testid="swarm-stat-today"]')!;
+    expect(today.textContent).toContain("3 finished");
+    expect(today.textContent).toContain("0 verified");
+    expect(today.textContent).toContain("No changes in 3");
+    expect(today.textContent).not.toContain("No failures");
+    expect(today.querySelector(".swarm-ring")).toBeNull();
+    expect(today.classList.contains("is-good")).toBe(false);
+  });
+
+  it("counts a sample race that missed the fix as missed, not done", () => {
+    render([finished("1", "qwen2.5"), finished("2", "mistral"), finished("3", "llama3.2")]);
+    const today = host.querySelector('[data-testid="swarm-stat-today"]')!;
+    expect(today.textContent).toContain("3 finished");
+    expect(today.textContent).toContain("0 verified · 3 missed the fix");
+    expect(today.querySelector(".swarm-ring")).toBeNull();
+    expect(today.classList.contains("is-good")).toBe(false);
+  });
+
+  it("shows a ring once a run's tests pass", () => {
+    const tested = finished("1", "qwen2.5", {
+      messages: [
+        { id: "u", role: "user", content: "fix it", createdAt: ago(60_000) },
+        {
+          id: "t",
+          role: "assistant",
+          content: "",
+          createdAt: ago(30_000),
+          toolCalls: [
+            {
+              id: "c1",
+              name: "exec",
+              arguments: { command: "npm test" },
+              startedAt: ago(30_000),
+              finishedAt: ago(25_000),
+              result: "exit code: 0",
+            },
+          ],
+        },
+        { id: "r", role: "assistant", content: "Fixed", createdAt: ago(10_000) },
+      ],
+    } as Partial<AgentSession>);
+    render([tested, finished("2", "mistral")]);
+    const today = host.querySelector('[data-testid="swarm-stat-today"]')!;
+    expect(today.textContent).toContain("2 finished");
+    expect(today.textContent).toContain("1 verified");
+    expect(today.querySelector(".swarm-ring")).not.toBeNull();
+    expect(today.classList.contains("is-good")).toBe(true);
+  });
+
+  it("keeps the same tiles whether or not models are in flight", () => {
+    render([session({ id: "a" })]);
+    const live = [...host.querySelectorAll(".swarm-stats > .swarm-stat")].map((t) =>
+      t.getAttribute("data-testid"),
+    );
+    act(() => root.unmount());
+    host.remove();
+    render([finished("1", "")]);
+    const settled = [...host.querySelectorAll(".swarm-stats > .swarm-stat")].map((t) =>
+      t.getAttribute("data-testid"),
+    );
+    expect(settled).toEqual(live);
+    expect(live).toHaveLength(6);
+    expect(host.querySelector('[data-testid="swarm-stat-models"]')?.textContent).toContain(
+      "None in flight",
+    );
+  });
+
+  it("shows plain text and the model on each roster card", () => {
+    render([finished("1", "qwen2.5"), finished("2", "mistral")]);
+    const cards = [...host.querySelectorAll(".swarm-roster-card")];
+    expect(cards).toHaveLength(2);
+    const meta = cards[0]!.querySelector(".swarm-roster-meta")!.textContent!;
+    expect(meta).toContain(
+      "Done · Summary: I looked at the project. Here is what I found: total.ts",
+    );
+    expect(meta).not.toMatch(/[#*`]/);
+    const models = cards.map((card) => card.querySelector(".swarm-roster-model")?.textContent);
+    expect(models.sort()).toEqual(["· #1 · qwen2.5", "· #2 · mistral"]);
+  });
+
+  it("puts Approve and Deny in the waiting run's card", () => {
+    render(
+      [
+        waiting([
+          {
+            id: "c1",
+            name: "exec",
+            arguments: { command: "npm publish" },
+            startedAt: ago(40_000),
+            approval: "needed",
+          },
+        ]),
+      ],
+      vi.fn(),
+      undefined,
+      { waitingIds: new Set(["w"]) },
+    );
+    const card = host.querySelector(".swarm-roster-card")!;
+    expect(card.querySelector(".swarm-roster-row")).not.toBeNull();
+    expect(
+      card.querySelector('[data-testid="swarm-row-actions"] [data-testid="swarm-approve"]'),
+    ).not.toBeNull();
+    expect(card.lastElementChild?.getAttribute("data-testid")).toBe("swarm-row-actions");
   });
 });

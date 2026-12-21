@@ -110,6 +110,7 @@ import { NotificationSettings } from "./NotificationSettings";
 import { BenchmarkSettings } from "./BenchmarkSettings";
 import { StorageSettings } from "./StorageSettings";
 import { BackupSettings } from "./BackupSettings";
+import { ProviderSelfTestPanel } from "./ProviderSelfTestPanel";
 import { ProviderUsagePanel } from "./ProviderUsagePanel";
 import { ControlsSettings } from "./ControlsSettings";
 import { SlackReviewerSettings } from "./SlackReviewerSettings";
@@ -1453,6 +1454,7 @@ export function Settings({
               </div>
             </div>
             <ProviderUsagePanel />
+            <ProviderSelfTestPanel />
             {draft.providers.length > 6 ? (
               <SearchField
                 className="search"
@@ -2711,6 +2713,32 @@ export function Settings({
               </div>
               <div className="grid-2">
                 <div className="field">
+                  <label htmlFor="advanced-compact-at">Compact at</label>
+                  <input
+                    id="advanced-compact-at"
+                    type="text"
+                    value={draft.advanced.compactAt ?? ""}
+                    placeholder="near the window"
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        advanced: {
+                          ...draft.advanced,
+                          compactAt: e.target.value.trim() ? e.target.value : undefined,
+                        },
+                      })
+                    }
+                  />
+                  <p className="hint">
+                    Fold older turns once the prompt passes a token count (<code>200k</code>) or a
+                    share of the model window (<code>60%</code>). Empty folds just before the window
+                    fills. Long prompts cost more and answers get vaguer well before a 1M window is
+                    full. CLI agents (Claude Code, Codex, Cursor CLI) compact their own history.
+                  </p>
+                </div>
+              </div>
+              <div className="grid-2">
+                <div className="field">
                   <label>Spend cap per turn (USD)</label>
                   <input
                     type="number"
@@ -2969,6 +2997,29 @@ export function Settings({
                 />
                 <p className="hint">
                   Optional. Lets Slack Events / slash commands authenticate without X-Locus-Secret.
+                </p>
+              </div>
+              <div className="field">
+                <label>Reviewer webhook secret</label>
+                <input
+                  type="password"
+                  value={draft.advanced.reviewerWebhookSecret ?? ""}
+                  placeholder="any long random string; paste the same into the forge webhook"
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      advanced: {
+                        ...draft.advanced,
+                        reviewerWebhookSecret: e.target.value.trim() || undefined,
+                      },
+                    })
+                  }
+                />
+                <p className="hint">
+                  Point GitHub, GitLab, Gitea, Forgejo or Bitbucket pull request and comment
+                  webhooks at {tailscale?.funnelUrl ?? "<your public URL>/api/hooks"}
+                  /slack-reviewers. Slack reviewers with Auto review then pick up a PR within
+                  seconds; polling stays on as a slow fallback.
                 </p>
               </div>
               <div className="field">

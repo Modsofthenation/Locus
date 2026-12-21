@@ -9,6 +9,7 @@ import {
   CLAUDE_CODE_MCP_CONFIG,
   claudeCodeDisallowedTools,
   parseClaudeCodeEvents,
+  claudeCodeResultWindow,
   streamClaudeCode,
   type ClaudeCodeSpawner,
 } from "./claudeCode.js";
@@ -362,5 +363,32 @@ describe("claude code adapter", () => {
       authMode: "missing",
       message: "Claude Code is not authenticated. Run `claude auth login` or paste an API key.",
     });
+  });
+
+  it("reads the main model's context window from a result row", () => {
+    expect(
+      claudeCodeResultWindow({
+        type: "result",
+        modelUsage: {
+          "claude-haiku-5-5": { inputTokens: 900, contextWindow: 200_000 },
+          "claude-opus-5-5[1m]": {
+            inputTokens: 4_000,
+            cacheReadInputTokens: 80_000,
+            contextWindow: 1_000_000,
+          },
+        },
+      }),
+    ).toBe(1_000_000);
+    expect(claudeCodeResultWindow({ type: "result" })).toBeUndefined();
+    const [result] = parseClaudeCodeEvents(
+      JSON.stringify({
+        type: "result",
+        subtype: "success",
+        result: "ok",
+        usage: { input_tokens: 10, output_tokens: 2 },
+        modelUsage: { sonnet: { inputTokens: 10, contextWindow: 200_000 } },
+      }),
+    );
+    expect(result).toMatchObject({ type: "result", usage: { window: 200_000 } });
   });
 });

@@ -25,6 +25,10 @@ describe("formatMarkdown", () => {
     expect(html).toContain("<th>File</th>");
     expect(html).toContain("<td>a.ts</td>");
     expect(html).toContain('data-lang="ts"');
+    // The language sits in the header bar beside Copy, not as a line inside the block.
+    expect(html).toContain(
+      '<div class="md-code-head"><span class="md-code-lang">ts</span><button type="button" class="md-copy" aria-label="Copy code">Copy</button></div><pre class="md-code" data-lang="ts">',
+    );
     expect(html).toContain('<span class="tok-kw">const</span>');
     expect(formatMarkdown("Use `a | b` then a list\n- keep")).toContain("<code>a | b</code>");
     expect(formatMarkdown("Use `a | b` then a list\n- keep")).not.toContain("<table");

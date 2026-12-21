@@ -50,6 +50,8 @@ import {
   keepSlackReviewerHostedMarks,
   MAX_PARALLEL_SUBAGENTS_LIMIT,
   type LocusConfig,
+  normalizeCompactAt,
+  normalizeContextWindowOverrides,
 } from "@locus/shared";
 import { validateTemplate as validateVmTemplate } from "@locus/hypervisor";
 import { mergeSecrets } from "./redact.js";
@@ -122,6 +124,9 @@ export function normalizeSavedConfig(
     } else if (provider.cli !== undefined) {
       delete provider.cli;
     }
+    const windows = normalizeContextWindowOverrides(provider.contextWindows);
+    if (windows) provider.contextWindows = windows;
+    else delete provider.contextWindows;
   }
   for (const forge of merged.forges) {
     const urlError = invalidHttpUrl(forge.apiBaseUrl, `${forge.name} API URL`);
@@ -192,6 +197,18 @@ export function normalizeSavedConfig(
   });
   if (envError) return { ok: false, error: envError };
   merged.advanced.maxAgentRounds = agentRoundLimit(merged.advanced.maxAgentRounds);
+  if (merged.advanced.compactAt != null && String(merged.advanced.compactAt).trim()) {
+    const compactAt = normalizeCompactAt(String(merged.advanced.compactAt));
+    if (!compactAt) {
+      return {
+        ok: false,
+        error: "Compact at must be a token count (at least 4096, e.g. 200k) or a percent (10–100%)",
+      };
+    }
+    merged.advanced.compactAt = compactAt;
+  } else {
+    delete merged.advanced.compactAt;
+  }
   merged.advanced.approvalPolicy = parseApprovalPolicy(merged.advanced.approvalPolicy);
   if (merged.advanced.autonomy != null && !isAutonomyTier(merged.advanced.autonomy)) {
     merged.advanced.autonomy = undefined;
@@ -269,6 +286,10 @@ export function normalizeSavedConfig(
   merged.chatDensity = parseChatDensity(merged.chatDensity);
   if (typeof merged.advanced.slackSigningSecret === "string") {
     merged.advanced.slackSigningSecret = merged.advanced.slackSigningSecret.trim() || undefined;
+  }
+  if (typeof merged.advanced.reviewerWebhookSecret === "string") {
+    merged.advanced.reviewerWebhookSecret =
+      merged.advanced.reviewerWebhookSecret.trim() || undefined;
   }
   if (!merged.advanced.hostSharePath?.trim()) {
     merged.advanced.hostSharePath = join(merged.advanced.dataDir || dataDir, "share");

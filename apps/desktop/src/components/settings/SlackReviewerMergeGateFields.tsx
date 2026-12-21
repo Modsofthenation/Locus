@@ -1,6 +1,7 @@
 /**
  * Reviews → Reviewers → Posting and severity → **Merge gate** (`mergeGate`): a commit status on
- * the PR head that branch protection can require, its name, and what blocks it.
+ * the PR head that branch protection can require, its name, and what blocks it. Also **Code
+ * scanning** (`codeScanning`): open findings uploaded to GitHub code scanning as SARIF.
  */
 import { useEffect, useState } from "react";
 import {
@@ -90,6 +91,13 @@ export function SlackReviewerMergeGateFields(props: {
           />
         </>
       ) : null}
+      <SettingsToggleRow
+        label="Code scanning: upload findings to GitHub"
+        hint="After each review, uploads the PR's open findings to GitHub code scanning as SARIF, so they show as alerts on the PR and the Security tab after the thread scrolls away. Each upload replaces the PR's last one, so fixed and dismissed findings close. GitHub only; the token needs security_events, and private repos need Advanced Security."
+        on={reviewer.codeScanning}
+        testId={`slack-reviewer-code-scanning-${id}`}
+        onChange={(codeScanning) => onPatch({ codeScanning })}
+      />
     </>
   );
 }

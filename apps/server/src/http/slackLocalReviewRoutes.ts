@@ -7,7 +7,7 @@ import { errorMessage } from "./sessionJson.js";
  * Review before the PR: a dry run of a local branch or diff under
  * `/api/slack/reviewers/:id/local-review`, and dismissing its findings so the branch's PR treats
  * them as dismissed. Nothing is posted to Slack or the forge. See
- * docs/slack-pr-reviewer.md#review-before-the-pr.
+ * docs/slack-pr-reviewer/when-it-reviews.md#review-before-the-pr.
  */
 export function registerSlackLocalReviewRoutes(
   app: Hono,

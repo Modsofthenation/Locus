@@ -61,6 +61,12 @@ describe("prompt queue", () => {
     expect(dropLandedQueueItems(queue, "unrelated")).toBe(queue);
   });
 
+  it("keeps a held prompt even when matching text lands", () => {
+    const held = { id: "a", text: "same", paused: true };
+    expect(pendingPromptQueue(normalizePromptQueue([held]), "same")).toEqual([held]);
+    expect(dropLandedQueueItems([held], "same")).toEqual([held]);
+  });
+
   it("caps length and skips duplicate ids", () => {
     const rows = Array.from({ length: MAX_PROMPT_QUEUE + 5 }, (_, i) => ({
       id: `q${i}`,

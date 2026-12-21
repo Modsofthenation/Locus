@@ -2,7 +2,7 @@
  * Review before the PR: a reviewer's dry run on a local branch (`POST …/local-review`, `locus
  * review`). The request, the repo and remote parsing, a unified diff split into the forge's
  * per-file shape, the per-branch record whose dismissals carry over to the branch's PR, the
- * `--fail-on` gate and the terminal list. See docs/slack-pr-reviewer.md#review-before-the-pr.
+ * `--fail-on` gate and the terminal list. See docs/slack-pr-reviewer/when-it-reviews.md#review-before-the-pr.
  */
 import type { ParsedPullUrl } from "../ci.js";
 import type { PullFile } from "./repo.js";

@@ -23,6 +23,7 @@ import {
   WINDOWS_WORKSPACE,
   normalizeCodexCliModel,
   sessionRuntime,
+  selfCorrectRoundStop,
   sessionWebSearch,
 } from "@locus/shared";
 import type { WorkerClient } from "@locus/worker";
@@ -48,7 +49,6 @@ import { workspaceReadinessNote } from "../core/hooks.js";
 import { codexMcpPrompt, kiroMcpPrompt } from "../integrations/cliGitMcp.js";
 import {
   controlPlaneMcpSessionUrl,
-  controlPlaneMcpUrl,
   mergeClaudeMcpJson,
   mergeGeminiSettingsJson,
   mergeKiroMcpJson,
@@ -71,7 +71,11 @@ import {
   wroteLiveCanvas,
 } from "./agentTurn.js";
 import { type CliTurnContinueInput, type CliTurnContinueResult } from "./cliTurnContinue.js";
-import { llmResponseDetail, withWorkspaceReadiness } from "./sessionTurnHelpers.js";
+import {
+  llmResponseDetail,
+  llmResponseText,
+  withWorkspaceReadiness,
+} from "./sessionTurnHelpers.js";
 import type { SessionTraceLog } from "./traces.js";
 import {
   cliSandboxEnv,
@@ -178,6 +182,7 @@ export type HostCliTurnPorts = {
       estimated?: boolean;
       window?: number;
       contextTokens?: number;
+      promptIsTotal?: boolean;
     },
   ) => Promise<void>;
   upsertCursorToolCall: (
@@ -352,11 +357,19 @@ async function hostCliTurn(
   // or reach the control plane, which trusts loopback clients as the operator. It gets a
   // session-scoped MCP URL on the gateway, the one host loopback port the sandbox forwards.
   // Host-runtime sessions are host access by design and stay unsandboxed.
+  //
+  // Every local CLI turn, Host runtime included, gets a per-turn token URL on the gateway.
+  // The control plane's own /mcp routes need the operator token, so a CLI (or any other
+  // local process) cannot call session tools or integrations by guessing a session id.
   let sandbox: CliSandbox | undefined;
   let mcpSessionUrl = controlPlaneMcpSessionUrl(session.id, config.advanced.bindPort);
+  const localGrant = !worker && !localVm ? await ports.cliMcpGrant?.(session.id) : undefined;
+  if (localGrant) {
+    cleanup.push(localGrant.revoke);
+    mcpSessionUrl = localGrant.url;
+  }
   if (!worker && !localVm && sessionRuntime(session) === "docker") {
-    const grant = await ports.cliMcpGrant?.(session.id);
-    if (grant) cleanup.push(grant.revoke);
+    const grant = localGrant;
     sandbox = (ports.cliSandbox ?? resolveCliSandbox)(
       {
         locusHome: ports.dataDir,
@@ -374,7 +387,6 @@ async function hostCliTurn(
       });
       return "";
     }
-    if (sandbox && grant) mcpSessionUrl = grant.url;
   }
   // A local VM's CLI runs in the guest, and its SSH connection reverse-forwards a guest
   // loopback port back to this machine. ssh connects from 127.0.0.1, so forwarding to the
@@ -411,7 +423,7 @@ async function hostCliTurn(
       await writeLocusCursorMcpConfig({
         dataDir: ports.dataDir,
         workspace,
-        url: controlPlaneMcpUrl(config.advanced.bindPort),
+        url: mcpSessionUrl,
         workspaceUrl: mcpSessionUrl,
       });
       await writeLocusCursorRule({ workspace, ...cursorRule });
@@ -551,12 +563,15 @@ async function hostCliTurn(
   let opsRoutingNudges = 0;
   let reviewRoutingNudges = 0;
   let selfCorrects = 0;
+  // A self-correct round gets a tool budget and stops if it probes Locus itself.
+  let selfCorrectRound = false;
   let mutatedThisTurn = false;
   let verifiedThisTurn = false;
   let designQualityNudges = 0;
   let gameJuiceNudges = 0;
   let assetSculptNudges = 0;
   let adherenceNudges = 0;
+  let gameReviewNudges = 0;
   let wroteCanvasThisTurn = false;
   let calledPlaywrightThisTurn = false;
   let verifyOptsPromise: Promise<{ verifyCommands: string[] }> | undefined;
@@ -568,6 +583,8 @@ async function hostCliTurn(
     await ports.appendMessage(input.sessionId, {
       id: replyId,
       role: "assistant",
+      replyProviderId: session.providerId,
+      replyModel: session.model,
       content: "",
       createdAt: ports.now(),
     });
@@ -597,6 +614,8 @@ async function hostCliTurn(
     await ports.recordCursorCliContext(input.sessionId, cliPrompt);
     let sawText = false;
     let sawUsage = false;
+    let retryStop: string | undefined;
+    const retryToolIds = new Set<string>();
     const spawnAbort = new AbortController();
     ports.spawnControl.begin(
       input.sessionId,
@@ -750,6 +769,18 @@ async function hostCliTurn(
         }
         if (ev.type === "tool_call") {
           await ports.upsertCursorToolCall(input.sessionId, replyId, ev, input.turnId, round);
+          if (selfCorrectRound) {
+            retryToolIds.add(ev.id);
+            retryStop = selfCorrectRoundStop({
+              toolCalls: retryToolIds.size,
+              args: ev.arguments,
+              controlPlanePort: config.advanced.bindPort,
+            });
+            if (retryStop) {
+              spawnAbort.abort();
+              break;
+            }
+          }
         }
         if (ev.type === "error" && "message" in ev) {
           await ports.appendDelta(input.sessionId, replyId, `\n\n${ev.message}`);
@@ -773,6 +804,19 @@ async function hostCliTurn(
       input.abort.signal.removeEventListener("abort", onTurnAbort);
       ports.spawnControl.end(input.sessionId, spawnAbort);
       ports.clearThinking(input.sessionId);
+    }
+    if (retryStop) {
+      await ports.appendDelta(input.sessionId, replyId, `\n\n${retryStop}`);
+      await ports.traces.write({
+        t: ports.now(),
+        kind: "blocked",
+        sessionId: input.sessionId,
+        turnId: input.turnId,
+        round,
+        name: "self_correct",
+        detail: retryStop,
+        args: { toolCalls: retryToolIds.size },
+      });
     }
     const afterCli = await ports.require(input.sessionId);
     const reply = afterCli.messages.find((m) => m.id === replyId);
@@ -799,6 +843,7 @@ async function hostCliTurn(
       round,
       name: current.model,
       detail: llmResponseDetail(reply, reply?.toolCalls),
+      ...llmResponseText(reply),
       ...(kind === "cursor"
         ? {}
         : {
@@ -810,6 +855,7 @@ async function hostCliTurn(
             },
           }),
     });
+    if (retryStop) break;
     const cont = await ports.continueAfterCliRound({
       sessionId: input.sessionId,
       replyId,
@@ -839,6 +885,7 @@ async function hostCliTurn(
       gameJuiceNudges,
       assetSculptNudges,
       adherenceNudges,
+      gameReviewNudges,
       wroteCanvasThisTurn,
       calledPlaywrightThisTurn,
       messages: afterCli.messages,
@@ -859,11 +906,13 @@ async function hostCliTurn(
     redVerifyNudges = cont.redVerifyNudges;
     opsRoutingNudges = cont.opsRoutingNudges;
     reviewRoutingNudges = cont.reviewRoutingNudges;
+    selfCorrectRound = cont.selfCorrects > selfCorrects;
     selfCorrects = cont.selfCorrects;
     designQualityNudges = cont.designQualityNudges;
     gameJuiceNudges = cont.gameJuiceNudges;
     assetSculptNudges = cont.assetSculptNudges;
     adherenceNudges = cont.adherenceNudges;
+    gameReviewNudges = cont.gameReviewNudges ?? gameReviewNudges;
     wroteCanvasThisTurn = cont.wroteCanvasThisTurn;
   }
   return lastReplyId;

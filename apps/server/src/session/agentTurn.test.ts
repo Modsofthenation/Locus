@@ -2091,6 +2091,7 @@ describe("bumpCliCounters", () => {
     gameJuiceNudges: 0,
     assetSculptNudges: 0,
     adherenceNudges: 0,
+    gameReviewNudges: 0,
   };
 
   it("increments the counter that matches the continue decision", () => {
@@ -2114,6 +2115,8 @@ describe("bumpCliCounters", () => {
     expect(bumpCliCounters(zeros, "gameJuiceNudge").gameJuiceNudges).toBe(1);
     expect(bumpCliCounters(zeros, "assetSculptNudge").assetSculptNudges).toBe(1);
     expect(bumpCliCounters(zeros, "adherenceNudge").adherenceNudges).toBe(1);
+    expect(bumpCliCounters(zeros, "gameReviewNudge").gameReviewNudges).toBe(1);
+    expect(bumpCliCounters(zeros, "gameJuiceNudge").gameReviewNudges).toBe(0);
     expect(bumpCliCounters(zeros, "stop")).toEqual(zeros);
   });
 

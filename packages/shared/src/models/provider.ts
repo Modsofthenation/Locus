@@ -32,6 +32,11 @@ export interface AiProvider {
   accessKeyId?: string;
   /** Custom CLI agent (kind `cli-agent`): command, argv template, and output format. */
   cli?: CliAgentConfig;
+  /**
+   * Per-model context window overrides in tokens (Settings → Providers). Wins over the
+   * provider-reported size and the built-in table.
+   */
+  contextWindows?: Record<string, number>;
 }
 
 export const OPENCODE_ZEN_BASE_URL = "https://opencode.ai/zen/v1";
@@ -81,6 +86,14 @@ export const CODEX_REASONING_EFFORTS: CodexReasoningEffort[] = [
   "ultra",
 ];
 
+/** Reasoning levels offered for Codex models outside the pinned catalog. */
+export const CODEX_DEFAULT_REASONING_EFFORTS: CodexReasoningEffort[] = [
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+];
+
 const LEGACY_CODEX_CLI_MODELS = new Set(["gpt-5.3-codex", "gpt-5.2-codex", "gpt-5.1-codex"]);
 
 export function normalizeCodexCliModel(model: string): string {
@@ -93,7 +106,9 @@ export function codexCliReasoningEfforts(model: string): CodexReasoningEffort[] 
   if (normalized === "gpt-5.5") return ["low", "medium", "high", "xhigh"];
   if (normalized === "gpt-5.6-luna") return ["low", "medium", "high", "xhigh", "max"];
   if (CODEX_CLI_MODELS.includes(normalized)) return [...CODEX_REASONING_EFFORTS];
-  return [];
+  // Models discovered live from `codex app-server` get the levels every current
+  // Codex model accepts, so a picked level is never rejected by the CLI.
+  return normalized ? [...CODEX_DEFAULT_REASONING_EFFORTS] : [];
 }
 
 export function isCodexReasoningEffort(value: unknown): value is CodexReasoningEffort {

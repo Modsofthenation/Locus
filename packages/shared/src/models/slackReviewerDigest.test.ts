@@ -42,13 +42,21 @@ function pull(over: Partial<SlackDigestPull> = {}): SlackDigestPull {
 describe("digest and nudge config", () => {
   it("defaults off, and clamps and normalizes what it is given", () => {
     const reviewer = parseSlackReviewer({ id: "r", channelId: "C1" })!;
-    expect(reviewer.digest).toEqual({ enabled: false, time: "09:00", weekdaysOnly: true });
+    expect(reviewer.digest).toEqual({
+      enabled: false,
+      time: "09:00",
+      weekdaysOnly: true,
+      spotChecks: 2,
+    });
     expect(reviewer.staleNudge).toEqual({ enabled: false, afterHours: 48, maxPerPr: 2 });
     expect(parseSlackReviewerDigest({ enabled: true, time: "7:5", weekdaysOnly: false })).toEqual({
       enabled: true,
       time: "07:05",
       weekdaysOnly: false,
+      spotChecks: 2,
     });
+    expect(parseSlackReviewerDigest({ spotChecks: 9 }).spotChecks).toBe(5);
+    expect(parseSlackReviewerDigest({ spotChecks: "0" }).spotChecks).toBe(0);
     expect(parseSlackReviewerDigest({ time: "25:00" }).time).toBe("09:00");
     expect(parseSlackDigestTime("23:59")).toBe("23:59");
     expect(parseSlackDigestTime("noon")).toBeUndefined();
@@ -70,7 +78,7 @@ describe("digest and nudge config", () => {
 });
 
 describe("digest timing", () => {
-  const digest = { enabled: true, time: "09:00", weekdaysOnly: true };
+  const digest = { enabled: true, time: "09:00", weekdaysOnly: true, spotChecks: 2 };
 
   it("is due once per local day, after its time, on weekdays", () => {
     const at = (h: number, m = 0, day = 2) => new Date(2026, 11, day, h, m);

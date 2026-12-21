@@ -44,6 +44,46 @@ export function placeTooltip(
   return { top: Math.round(top), left: Math.round(left), side };
 }
 
+/**
+ * Whether the last thing the person did was move focus with the keyboard (Tab, arrows).
+ * Chromium also reports `:focus-visible` for script focus (a dialog focusing its first
+ * control, a menu handing focus back), which would pop a label nobody asked for.
+ */
+let keyboardNav = false;
+const NAV_KEYS = new Set([
+  "Tab",
+  "ArrowUp",
+  "ArrowDown",
+  "ArrowLeft",
+  "ArrowRight",
+  "Home",
+  "End",
+  "PageUp",
+  "PageDown",
+]);
+let modalityListening = false;
+function listenForModality() {
+  if (modalityListening || typeof window === "undefined") return;
+  modalityListening = true;
+  window.addEventListener(
+    "keydown",
+    (event) => {
+      keyboardNav = NAV_KEYS.has(event.key);
+    },
+    true,
+  );
+  const pointer = () => {
+    keyboardNav = false;
+  };
+  window.addEventListener("pointerdown", pointer, true);
+  window.addEventListener("mousedown", pointer, true);
+}
+
+/** Test hook: forget the last input so each test starts like a fresh window. */
+export function resetTooltipModality() {
+  keyboardNav = false;
+}
+
 /** True when the trigger already shows the tooltip's words, so the bubble would only echo it. */
 function repeatsVisibleText(wrap: HTMLElement | null): boolean {
   const target = wrap?.firstElementChild as HTMLElement | null | undefined;
@@ -92,6 +132,7 @@ export function Tooltip(props: { label: string; disabledReason?: string; childre
   const [place, setPlace] = useState<TooltipPlacement | null>(null);
   const hovered = useRef(false);
   const focused = useRef(false);
+  useEffect(listenForModality, []);
 
   const sync = useCallback(() => {
     const wrap = wrapRef.current;
@@ -159,8 +200,10 @@ export function Tooltip(props: { label: string; disabledReason?: string; childre
       }}
       onFocus={(event) => {
         // `:focus-visible`, not any focus: menus hand focus back to their trigger after a
-        // mouse pick, which would otherwise pin the bubble open.
-        focused.current = (event.target as HTMLElement).matches?.(":focus-visible") ?? false;
+        // mouse pick, which would otherwise pin the bubble open. And only after keyboard
+        // navigation: a dialog autofocusing its first control is not a request for a label.
+        focused.current =
+          keyboardNav && ((event.target as HTMLElement).matches?.(":focus-visible") ?? false);
         sync();
       }}
       onBlur={() => {

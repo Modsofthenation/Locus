@@ -62,7 +62,6 @@ import {
   type SidebarListFilter,
 } from "@/lib/sidebarPrefs";
 import {
-  buildInboxRows,
   inboxRowMatchesQuery,
   openInboxRow as openInboxTarget,
   type InboxRow,
@@ -84,6 +83,7 @@ import { MenuItem, MenuLabel, MenuSep, OverflowMenu } from "./OverflowMenu";
 import { SearchField } from "./SearchField";
 import { rememberBrainInbox } from "@/lib/brainViewPrefs";
 import { needsYouSessions, sessionHasNeedsYou } from "@/lib/needsYou";
+import { needsYouIn, selectNeedsYou } from "@/lib/needsYouSummary";
 import { swarmRosterMeta } from "@/lib/swarmPresence";
 import {
   loadSwarmRosterPrefs,
@@ -135,6 +135,7 @@ import {
   sessionPassesListFilter,
 } from "@/components/layout/sidebar/sessionList";
 import { sessionBackend } from "@/components/layout/sidebar/SessionBackendBadge";
+import { raceAttemptLabel, raceTaskTitle } from "@/components/layout/sidebar/raceGroups";
 import {
   SlackChannelListSkeleton,
   SlackKindMark,
@@ -510,15 +511,17 @@ export function Sidebar() {
         }),
       ].filter((section) => labsOn || !isLabsSection(section)),
     });
-  const inboxAll = buildInboxRows({
+  // One selector for every "needs you" number: Home, the rail badge and the Agents header agree.
+  const needs = selectNeedsYou({
     sessions: state.sessions.filter((s) => sessionMatchesSurface(s, productMode)),
     boards: state.boards,
     brain: state.brain,
     automations: state.automations,
     runs: state.runs,
   });
+  const inboxAll = needs.rows;
   const inboxRows = inboxAll.filter((row) => inboxRowMatchesQuery(row, q));
-  const inboxCount = inboxAll.length;
+  const inboxCount = needs.count;
   const sessionListSection =
     state.section === "agents" ||
     state.section === "design" ||
@@ -1237,7 +1240,8 @@ export function Sidebar() {
     slackTeam: state.slackStatus?.teamName,
     grafanaConnected,
     agentCount: agentCatalog.length,
-    needsCount: agentCatalog.filter(sessionHasNeedsYou).length,
+    // agentCatalog is already this surface's chats, which `needs` covers.
+    needsCount: needsYouIn(needs, agentCatalog),
     designCount: designCatalog.length,
     gameCount: gameCatalog.length,
     assetCount: assetCatalog.length,
@@ -1579,6 +1583,17 @@ export function Sidebar() {
             {inboxOpen && lite ? (
               // Lite Home: the main pane lists what needs you; the sidebar lists recent agents.
               <HomeRecentList query={query} mode={productMode} />
+            ) : inboxOpen && !inboxRows.length && !q ? (
+              // Nothing waiting: list recent agents rather than an empty column.
+              <HomeRecentList
+                query=""
+                mode={productMode}
+                empty={
+                  <EmptyListNote>
+                    Nothing needs you. Agents that ask for approval or finish a turn show up here.
+                  </EmptyListNote>
+                }
+              />
             ) : inboxOpen ? (
               <InboxList
                 rows={inboxRows}
@@ -2466,13 +2481,16 @@ export function Sidebar() {
                         session={s}
                         selected={state.selectedId === s.id}
                         unread={state.unreadIds.includes(s.id)}
+                        attemptLabel={productMode === "swarm" ? undefined : raceAttemptLabel(s)}
                         meta={
                           productMode === "swarm"
                             ? swarmRosterMeta(s)
-                            : agentMeta(
-                                s,
-                                state.projects.find((row) => row.id === s.projectId)?.title,
-                              )
+                            : raceAttemptLabel(s)
+                              ? raceTaskTitle(s)
+                              : agentMeta(
+                                  s,
+                                  state.projects.find((row) => row.id === s.projectId)?.title,
+                                )
                         }
                         hub={productMode === "swarm"}
                         rosterPrefs={productMode === "swarm" ? rosterPrefs : undefined}

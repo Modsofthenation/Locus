@@ -1,3 +1,7 @@
+import { categories } from "@/lib/chatChecks";
+import { useContext } from "react";
+import { ConversationContext } from "./ConversationControls";
+import { FileActions } from "./ChatActivity";
 import { verdictLabel, verdictTone } from "@/lib/riskGate";
 import { useState } from "react";
 import {
@@ -37,6 +41,7 @@ export function TurnOutcomeCard({
   onContinue: () => void;
   onUndo?: (checkpointId: string) => void;
 }) {
+  const controls = useContext(ConversationContext);
   const [reviewing, setReviewing] = useState(false);
   const [merging, setMerging] = useState(false);
   const [mergeError, setMergeError] = useState<string>();
@@ -61,6 +66,8 @@ export function TurnOutcomeCard({
     }
   }
   const tests = turnTestsLabel(outcome.tests);
+  const outdated = outcome.checks?.filter((c) => c.outdated) ?? [];
+  const failedChecks = outcome.checks?.filter((c) => !c.passed).length ?? 0;
   const shown = outcome.files.slice(0, FILES_SHOWN);
   const more = outcome.files.length - shown.length;
   const canReview = outcome.patches.length > 0 || outcome.files.length > 0;
@@ -80,10 +87,10 @@ export function TurnOutcomeCard({
         <span className="turn-outcome-title">{turnOutcomeHeadline(outcome)}</span>
         {tests ? (
           <span
-            className={`turn-outcome-tests ${tests.ok ? "ok" : "failed"}`}
+            className={`turn-outcome-tests ${tests.outdated ? "outdated" : tests.ok ? "ok" : "failed"}`}
             data-testid="turn-outcome-tests"
           >
-            {tests.ok ? "✓" : "✕"} {tests.text}
+            {tests.outdated ? "↻" : tests.ok ? "✓" : "✕"} {tests.text}
           </span>
         ) : null}
         {outcome.verdict ? (
@@ -104,29 +111,82 @@ export function TurnOutcomeCard({
           <span
             className="turn-outcome-meta turn-outcome-usage"
             data-testid="turn-outcome-usage"
-            title={meta}
+            title={`This turn: ${meta}`}
+            aria-label={`This turn: ${meta}`}
           >
             {usage.paid ? (
               <span className="turn-outcome-cost" data-testid="turn-outcome-cost">
-                {usage.cost}
+                This turn {usage.cost}
               </span>
             ) : null}
             {quiet ? (
               <span className="usage-quiet" data-testid="turn-outcome-usage-detail">
-                {usage.paid ? " · " : ""}
+                {usage.paid ? " · " : "This turn · "}
                 {quiet}
               </span>
             ) : null}
           </span>
         ) : null}
       </header>
+      {(outcome.files.length > 0 || !!outcome.checks?.length) && (
+        <details
+          className="chat-verification"
+          open={outdated.length > 0 || failedChecks > 0 || undefined}
+        >
+          <summary>
+            Verification · {outdated.length > 0 && outdated.length + " outdated · "}
+            {failedChecks > 0 ? failedChecks + " failed · " : ""}
+            {
+              categories.filter((name) => !outcome.checks?.some((c) => c.category === name)).length
+            }{" "}
+            unverified
+          </summary>
+          {categories.map((name) => {
+            const runs = outcome.checks?.filter((c) => c.category === name);
+            return runs?.length ? (
+              runs.map((run) => (
+                <details key={run.command}>
+                  <summary>
+                    {name} ·{" "}
+                    {run.outdated ? "Passed before latest edits" : run.passed ? "Passed" : "Failed"}{" "}
+                    · <code>{run.command}</code>
+                  </summary>
+                  {controls && (
+                    <button
+                      type="button"
+                      className="btn small"
+                      onClick={() =>
+                        controls.insert(
+                          "Please rerun this check against the current changes and report the result.\n" +
+                            run.command,
+                        )
+                      }
+                    >
+                      Draft rerun
+                    </button>
+                  )}
+                  <pre>{run.output}</pre>
+                </details>
+              ))
+            ) : (
+              <div key={name}>{name} · Not verified</div>
+            );
+          })}
+        </details>
+      )}
       {shown.length ? (
         <ul className="turn-outcome-files">
           {shown.map((file) => (
             <li key={file.path}>
-              <button type="button" className="link" onClick={() => onOpenPath(file.path)}>
-                {file.path}
+              <button
+                type="button"
+                className="link"
+                title={file.path}
+                onClick={() => onOpenPath(file.path)}
+              >
+                <bdi dir="ltr">{file.path}</bdi>
               </button>
+              <FileActions sessionId={sessionId} path={file.path} />
               {file.additions || file.deletions ? (
                 <span className="turn-outcome-stat">
                   <span className="add">+{file.additions}</span>{" "}
@@ -149,6 +209,57 @@ export function TurnOutcomeCard({
             {reviewing ? "Hide changes" : "Review changes"}
           </button>
         ) : null}
+        {controls && canReview && (
+          <details className="reply-actions">
+            <summary>More actions</summary>
+            <div className="chat-row">
+              <button type="button" className="btn small" onClick={controls.reviewChanges}>
+                Review &amp; commit
+              </button>
+              <button
+                type="button"
+                className="btn small"
+                onClick={() =>
+                  controls.insert(
+                    "Run the application locally and show how I can preview the changes.",
+                  )
+                }
+              >
+                Draft run request
+              </button>
+              {outcome.files.some((f) => /\.(tsx?|jsx?|html|css|vue|svelte)$/i.test(f.path)) && (
+                <button type="button" className="btn small" onClick={controls.previewApp}>
+                  Open previews
+                </button>
+              )}
+            </div>
+          </details>
+        )}
+        {controls && outcome.tests.length > 0 && (
+          <button
+            className="btn small"
+            onClick={() =>
+              controls.insert(
+                "Re-run these tests and summarise any failures.\n" +
+                  outcome.tests.map((t) => t.command).join("\n"),
+              )
+            }
+          >
+            Draft test run
+          </button>
+        )}
+        {controls && outcome.files.length > 0 && !outcome.prUrl && (
+          <button
+            className="btn small"
+            onClick={() =>
+              controls.insert(
+                "Review the current diff and prepare a pull request for the changes. Confirm the destination with me before publishing.",
+              )
+            }
+          >
+            Draft PR request
+          </button>
+        )}
         {onMerge ? (
           <button
             type="button"

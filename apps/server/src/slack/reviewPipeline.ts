@@ -46,6 +46,7 @@ import {
 import { postReviewResult } from "./reviewPipelinePost.js";
 import { fixLoopPriorFindings } from "./reviewerFixLoop.js";
 import { openReviewGate } from "./reviewerGate.js";
+import { uploadReviewSarif } from "./reviewerCodeScanning.js";
 import { readReviewStack } from "./reviewStack.js";
 import { readLocalReviewPull } from "./reviewLocal.js";
 
@@ -87,6 +88,15 @@ export async function runReview(
     return done;
   } finally {
     await closeGate?.(done).catch(() => undefined);
+    // Code scanning: the PR's open findings replace its last upload (never throws).
+    await uploadReviewSarif(ctx, {
+      reviewer: job.reviewer,
+      job,
+      sha: gated.run.pull.headSha,
+      account: gated.run.account,
+      run: done,
+      ...(trace ? { trace } : {}),
+    });
   }
 }
 

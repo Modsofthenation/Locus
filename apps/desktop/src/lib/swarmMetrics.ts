@@ -262,7 +262,7 @@ export function swarmLinks(
       const there = `session:${other}`;
       if (!keys.has(there)) continue;
       const id = [here, there].sort().join("|");
-      if (links.has(id)) continue;
+      if (Date.parse(links.get(id)?.at ?? "") >= at) continue;
       links.set(id, {
         from: there,
         to: here,

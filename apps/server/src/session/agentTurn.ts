@@ -77,6 +77,7 @@ export type AfterModelObservation = {
   redVerifyNudges?: number;
   namedOps?: boolean;
   searchRounds?: number;
+  searchPrompt?: string;
   searchWanderNudges?: number;
   calledPlaywrightThisTurn?: boolean;
   gamePlaywrightNudges?: number;
@@ -85,6 +86,9 @@ export type AfterModelObservation = {
   designQualityNudges?: number;
   dryGame?: boolean;
   gameJuiceNudges?: number;
+  gameReviewIssues?: boolean;
+  gameReviewBlocking?: boolean;
+  gameReviewNudges?: number;
   placeholderAsset?: boolean;
   assetSculptNudges?: number;
   adherenceIssues?: boolean;
@@ -107,6 +111,7 @@ export type AfterModelDecision =
   | { kind: "designQualityNudge"; dropBlank: boolean }
   | { kind: "gameUnplayableNudge"; dropBlank: boolean }
   | { kind: "gameJuiceNudge"; dropBlank: boolean }
+  | { kind: "gameReviewNudge"; dropBlank: boolean }
   | { kind: "assetSculptNudge"; dropBlank: boolean }
   | { kind: "unusedLinkedAssetsNudge"; dropBlank: boolean }
   | { kind: "adherenceNudge"; dropBlank: boolean }
@@ -143,6 +148,7 @@ export type AfterToolObservation = {
   namedOps?: boolean;
   calledOps?: boolean;
   searchRounds?: number;
+  searchPrompt?: string;
   opsRoutingNudges?: number;
   adherenceIssues?: boolean;
   adherenceNudges?: number;
@@ -167,6 +173,9 @@ export type AfterToolObservation = {
   designQualityNudges?: number;
   dryGame?: boolean;
   gameJuiceNudges?: number;
+  gameReviewIssues?: boolean;
+  gameReviewBlocking?: boolean;
+  gameReviewNudges?: number;
   placeholderAsset?: boolean;
   assetSculptNudges?: number;
 };
@@ -181,6 +190,7 @@ export type AfterToolDecision =
   | { kind: "designMutateNudge" }
   | { kind: "designQualityNudge" }
   | { kind: "gameJuiceNudge" }
+  | { kind: "gameReviewNudge" }
   | { kind: "assetSculptNudge" }
   | { kind: "unusedLinkedAssetsNudge" }
   | { kind: "budgetStop"; message: string }
@@ -208,6 +218,7 @@ export function decideAfterModelRound(obs: AfterModelObservation): AfterModelDec
     !obs.planTurn &&
     !obs.stopped &&
     shouldNudgeSearchWander({
+      prompt: obs.searchPrompt,
       isCoding: Boolean(obs.isCoding),
       mutated: Boolean(obs.mutatedThisTurn),
       namedOps: Boolean(obs.namedOps),
@@ -324,6 +335,7 @@ export function decideAfterToolRound(obs: AfterToolObservation): AfterToolDecisi
     !reviewRouting &&
     !opsRouting &&
     shouldNudgeSearchWander({
+      prompt: obs.searchPrompt,
       isCoding: Boolean(obs.isCoding),
       mutated: Boolean(obs.mutatedThisTurn),
       namedOps: Boolean(obs.namedOps),
@@ -737,6 +749,9 @@ export type ParentToolChoiceInput = {
   isAsset?: boolean;
   dryGame?: boolean;
   gameJuiceNudges?: number;
+  gameReviewIssues?: boolean;
+  gameReviewBlocking?: boolean;
+  gameReviewNudges?: number;
   placeholderAsset?: boolean;
   assetSculptNudges?: number;
   adherenceIssues?: boolean;
@@ -788,6 +803,12 @@ export function parentModelToolChoice(input: ParentToolChoiceInput): "required" 
     !input.planTurn &&
     Boolean(input.dryGame) &&
     (input.gameJuiceNudges ?? 0) > 0;
+  const forceReview =
+    Boolean(input.isGame) &&
+    input.guestReady &&
+    !input.planTurn &&
+    Boolean(input.gameReviewIssues) &&
+    (input.gameReviewNudges ?? 0) > 0;
   const forceSculpt =
     Boolean(input.isAsset) &&
     input.guestReady &&
@@ -830,6 +851,7 @@ export function parentModelToolChoice(input: ParentToolChoiceInput): "required" 
     forceVerify ||
     forceQuality ||
     forceJuice ||
+    forceReview ||
     forceSculpt ||
     forceAdherence ||
     forceUnusedAssets ||
@@ -879,6 +901,7 @@ export type AfterCliObservation = {
   calledReview?: boolean;
   forgeUnavailable?: boolean;
   searchRounds?: number;
+  searchPrompt?: string;
   mutatedThisTurn?: boolean;
   verifiedThisTurn?: boolean;
   verifyFailedThisTurn?: boolean;
@@ -894,6 +917,9 @@ export type AfterCliObservation = {
   designQualityNudges?: number;
   dryGame?: boolean;
   gameJuiceNudges?: number;
+  gameReviewIssues?: boolean;
+  gameReviewBlocking?: boolean;
+  gameReviewNudges?: number;
   placeholderAsset?: boolean;
   assetSculptNudges?: number;
   adherenceIssues?: boolean;
@@ -921,6 +947,7 @@ export type AfterCliDecision =
   | { kind: "selfCorrect"; error: string }
   | { kind: "designQualityNudge" }
   | { kind: "gameJuiceNudge" }
+  | { kind: "gameReviewNudge" }
   | { kind: "assetSculptNudge" }
   | { kind: "adherenceNudge" };
 
@@ -966,6 +993,7 @@ export function decideAfterCliRound(obs: AfterCliObservation): AfterCliDecision 
   }
   if (
     shouldNudgeSearchWander({
+      prompt: obs.searchPrompt,
       isCoding: Boolean(obs.isCoding),
       mutated: Boolean(obs.mutatedThisTurn),
       namedOps: Boolean(obs.namedOps),
@@ -1022,6 +1050,7 @@ export type CliRoundCounters = {
   selfCorrects: number;
   designQualityNudges: number;
   gameJuiceNudges: number;
+  gameReviewNudges?: number;
   assetSculptNudges: number;
   adherenceNudges: number;
 };
@@ -1075,6 +1104,7 @@ export function bumpCliCounters(
         : counters.designQualityNudges,
     gameJuiceNudges:
       kind === "gameJuiceNudge" ? counters.gameJuiceNudges + 1 : counters.gameJuiceNudges,
+    gameReviewNudges: (counters.gameReviewNudges ?? 0) + (kind === "gameReviewNudge" ? 1 : 0),
     assetSculptNudges:
       kind === "assetSculptNudge" ? counters.assetSculptNudges + 1 : counters.assetSculptNudges,
     adherenceNudges:

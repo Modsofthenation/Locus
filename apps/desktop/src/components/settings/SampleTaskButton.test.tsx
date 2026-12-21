@@ -166,9 +166,9 @@ describe("Try a sample task", () => {
 
   it("finishes the wizard, starts the sample, and opens the new agent", async () => {
     mount({ setupOpen: true }, <SetupWizard />);
-    act(() => {
-      (host.querySelector("[data-testid='setup-mode-swarm']") as HTMLButtonElement).click();
-    });
+    // The wizard's mode step, where it still has one.
+    const swarm = host.querySelector<HTMLButtonElement>("[data-testid='setup-mode-swarm']");
+    if (swarm) act(() => swarm.click());
     const btn = buttonByText(host, "Race three agents");
     expect(btn).toBeTruthy();
     await act(async () => {
@@ -178,19 +178,20 @@ describe("Try a sample task", () => {
     expect(api.saveConfig).toHaveBeenCalledWith(
       expect.objectContaining({
         setupCompleted: true,
-        productMode: "swarm",
+        productMode: swarm ? "swarm" : "developer",
         setupFirstTask: "done",
       }),
     );
     expect(api.startSampleTask).toHaveBeenCalledWith({
       providerId: "p1",
       model: "gpt-4.1",
-      surface: "swarm",
+      surface: swarm ? "swarm" : "developer",
       race: true,
     });
     expect(state.setupOpen).toBe(false);
     expect(state.section).toBe("agents");
-    expect(state.selectedId).toBe("sample-1");
+    // A race lands on its first attempt, where the racing bar is, not the idle parent.
+    expect(state.selectedId).toBe("racer-1");
     expect(state.sessions.map((row) => row.id).sort()).toEqual([
       "racer-1",
       "racer-2",
@@ -200,7 +201,7 @@ describe("Try a sample task", () => {
     // The broken receipt opens beside the chat in its Browser preview.
     expect(state.vmCollapsed).toBe(false);
     expect(state.workspaceOpen).toMatchObject({
-      sessionId: "sample-1",
+      sessionId: "racer-1",
       path: "index.html",
       view: "browser",
     });
@@ -238,7 +239,7 @@ describe("Try a sample task", () => {
     expect(api.saveConfig).toHaveBeenCalledWith(
       expect.objectContaining({ setupFirstTask: "done" }),
     );
-    expect(state.selectedId).toBe("sample-1");
+    expect(state.selectedId).toBe("racer-1");
   });
 
   it("runs one agent instead from the empty Agents state", async () => {

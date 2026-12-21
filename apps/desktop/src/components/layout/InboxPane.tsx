@@ -34,7 +34,9 @@ import {
   type ApprovalPreview,
 } from "@/lib/inboxDecision";
 import { isBatchableApproval } from "@/lib/needsYou";
-import { buildInboxRows, inboxRowLabel, openInboxRow, type InboxRow } from "@/lib/inboxList";
+import { inboxRowLabel, openInboxRow, type InboxRow } from "@/lib/inboxList";
+import { selectNeedsYou } from "@/lib/needsYouSummary";
+import { previewText } from "@/lib/previewText";
 import { showErrorNotice } from "@/lib/notice";
 import {
   REVIEW_OUTCOME_LABEL,
@@ -400,7 +402,7 @@ function SessionLine(props: {
         row.pull ? `#${row.pull.number}` : undefined,
         formatAgo(row.updatedAt, true),
       ]}
-      detail={props.activity}
+      detail={props.activity ? previewText(props.activity, 160) : undefined}
       onOpen={() => props.onOpen(row.id)}
     />
   );
@@ -508,20 +510,21 @@ export function InboxPane() {
     () => state.sessions.filter((s) => sessionMatchesSurface(s, mode)),
     [state.sessions, mode],
   );
-  const rows = useMemo(
+  // One selector for every "needs you" number, so Home, the swarm and the sidebar agree.
+  const needs = useMemo(
     () =>
-      queueRows(
-        buildInboxRows({
-          sessions,
-          boards: state.boards,
-          brain: state.brain,
-          automations: state.automations,
-          runs: state.runs,
-        }),
+      selectNeedsYou({
         sessions,
-        state.runs,
-      ),
+        boards: state.boards,
+        brain: state.brain,
+        automations: state.automations,
+        runs: state.runs,
+      }),
     [sessions, state.boards, state.brain, state.automations, state.runs],
+  );
+  const rows = useMemo(
+    () => queueRows(needs.rows, sessions, state.runs),
+    [needs.rows, sessions, state.runs],
   );
   const focusKey = state.inboxFocusKey;
   const setFocusKey = useCallback(
@@ -545,10 +548,7 @@ export function InboxPane() {
     () => (current && preview?.batchable ? sameToolRows(rows, sessions, current) : []),
     [current, preview?.batchable, rows, sessions],
   );
-  const waitingIds = useMemo(
-    () => new Set(rows.map((row) => row.sessionId).filter(Boolean)),
-    [rows],
-  );
+  const waitingIds = needs.sessionIds;
   const failure = current?.key.startsWith("h:") ? verifyFailure(session) : undefined;
   const failureLabel = failure ? verifyFailureLabel(failure) : undefined;
   const [retrying, setRetrying] = useState(false);
@@ -719,6 +719,7 @@ export function InboxPane() {
               title: row.title,
               dot: row.status,
               ...outcome,
+              detail: previewText(outcome.detail, 140),
               label:
                 row.status === "error"
                   ? "Session failed"
@@ -913,7 +914,7 @@ export function InboxPane() {
                                 <span className="dash-queue-title">{row.title}</span>
                                 {row.at ? <time dateTime={row.at}>{formatAgo(row.at)}</time> : null}
                                 <span className="dash-queue-detail">
-                                  {clipFact(row.summary, 140)}
+                                  {previewText(row.summary, 140)}
                                 </span>
                               </button>
                             ))}
@@ -932,7 +933,7 @@ export function InboxPane() {
                       {preview?.batchable ? (
                         <ApprovalDetail preview={preview} />
                       ) : (
-                        <p className="inbox-next-detail">{current.summary}</p>
+                        <p className="inbox-next-detail">{previewText(current.summary)}</p>
                       )}
                       {failure && failureLabel ? (
                         <p className="inbox-verify-failure" data-testid="inbox-verify-failure">

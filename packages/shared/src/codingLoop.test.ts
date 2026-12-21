@@ -136,6 +136,23 @@ describe("coding loop walls", () => {
     expect(isWorkspaceSearchTool("exec", { command: "npm test" })).toBe(false);
   });
 
+  it.each([
+    ["What features would you add?", false],
+    ["What further improvements can we make?", false],
+    ["Explain the current flow and recommend fixes", false],
+    ["Can you implement it? No edits yet.", false],
+    ["Fix the login issue", true],
+    ["Can we also fix the modal?", true],
+    ["Review this file, then implement the change.", true],
+  ] as const)("gates editing reminders on the request %s", (prompt, expected) => {
+    expect(shouldNudgeSearchWander({ prompt, isCoding: true, searchRounds: 4, nudges: 0 })).toBe(
+      expected,
+    );
+    expect(shouldNudgeSearchWander({ prompt, isCoding: true, searchRounds: 0, nudges: 1 })).toBe(
+      expected,
+    );
+  });
+
   it("nudges a search streak and unverified edits", () => {
     const wander = {
       isCoding: true,

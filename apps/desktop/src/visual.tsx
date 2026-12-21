@@ -1,6 +1,8 @@
+import { ChatPane } from "@/components/chat/ChatPane";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import {
+  BUILTIN_PROVIDERS,
   UBUNTU_DEFAULT_HARDWARE,
   defaultNetworking,
   resolveTheme,
@@ -90,6 +92,9 @@ const SCREENS = [
   "feedback",
   "shortcuts",
   "chat",
+  "chat-workspace",
+  "chat-queue",
+  "chat-header",
   "tool-activity",
   "empty-hint",
   "splitter",
@@ -356,7 +361,7 @@ function stubApi(): void {
   api.checkUpdates = async () =>
     ({
       status: "unavailable",
-      current: "0.37.0",
+      current: "0.39.0",
       message: "No GitHub release found yet.",
     }) as never;
 }
@@ -464,6 +469,83 @@ const RACE_BOARD: WorkerBoardRow[] = [
 
 function visualState(screen: VisualScreen, theme: ThemeId): UiState {
   const themed = { ...config, theme };
+  if (screen === "chat-workspace" || screen === "chat-header" || screen === "chat-queue")
+    return {
+      ...initialState,
+      config: {
+        ...themed,
+        providers: BUILTIN_PROVIDERS.filter((p) =>
+          ["kiro-cli", "codex-cli", "claude-code"].includes(p.kind),
+        ).map((p) => ({ ...p, id: p.kind, enabled: true })),
+      },
+      connected: true,
+      selectedId: visualSession.id,
+      sessions: [
+        {
+          ...visualSession,
+          ...(screen === "chat-queue"
+            ? {
+                status: "running" as const,
+                queue: [
+                  { id: "first", text: "Add a regression test for expired tokens" },
+                  { id: "second", text: "Update the authentication guide", paused: true },
+                ],
+              }
+            : {}),
+          ...(screen === "chat-header"
+            ? {
+                title: "Investigate the session refresh issue across browser tabs",
+                worktree: {
+                  branch: "fix/session-refresh",
+                  source: "/repo",
+                  path: "/workspace/session-refresh",
+                  baseSha: "abc123",
+                },
+              }
+            : {}),
+          providerId: "kiro-cli",
+          model: "claude-opus-5.5",
+          context: {
+            window: screen === "chat-header" ? 15000 : 200000,
+            used: 8176,
+            reserved: 4096,
+            charsPerToken: 4,
+            measured: true,
+            parts: [{ id: "conversation", label: "Conversation", tokens: 8176 }],
+          },
+          runtime: "host",
+          vmId: undefined,
+          messages: [
+            {
+              role: "user",
+              id: "question",
+              content: "Review the session refresh code.",
+              createdAt: visualSession.createdAt,
+            },
+            {
+              role: "assistant",
+              id: "reply",
+              content: "I recommend a retry test for failed requests.",
+              ...(screen === "chat-header"
+                ? {
+                    toolCalls: [
+                      {
+                        id: "read",
+                        name: "read_file",
+                        arguments: { path: "src/auth/session.ts" },
+                        startedAt: visualSession.createdAt,
+                        finishedAt: visualSession.updatedAt,
+                        result: "Session refresh implementation",
+                      },
+                    ],
+                  }
+                : {}),
+              createdAt: visualSession.updatedAt,
+            },
+          ],
+        },
+      ],
+    };
   if (screen === "android-start" || screen === "android-canvas")
     return {
       ...initialState,
@@ -829,6 +911,12 @@ function visualState(screen: VisualScreen, theme: ThemeId): UiState {
     };
   }
   return { ...initialState, config: themed, section: "agents" };
+}
+
+/** The Swarm product mode turns on through config, as the app's toggle sets it. */
+function withProductMode(state: UiState, swarm: boolean): UiState {
+  if (!swarm || !state.config) return state;
+  return { ...state, config: { ...state.config, productMode: "swarm" } };
 }
 
 function ToastPreview() {
@@ -1214,6 +1302,18 @@ function GeneratedAppearance() {
   );
 }
 
+function ChatHeaderPreview() {
+  const [slot, setSlot] = useState<HTMLDivElement | null>(null);
+  return (
+    <div style={{ display: "flex", height: "100vh", flexDirection: "column" }}>
+      <Topbar chatSlotRef={setSlot} />
+      <div className="body host-chat">
+        <ChatPane chatSlot={slot} />
+      </div>
+    </div>
+  );
+}
+
 function Screen(props: { screen: VisualScreen; theme: ThemeId; drawer: boolean }): ReactNode {
   if (props.screen === "android-start" || props.screen === "android-canvas")
     return (
@@ -1308,6 +1408,13 @@ function Screen(props: { screen: VisualScreen; theme: ThemeId; drawer: boolean }
   }
   if (props.screen === "feedback") return <FeedbackPreview />;
   if (props.screen === "shortcuts") return <ShortcutsPreview />;
+  if (props.screen === "chat-header") return <ChatHeaderPreview />;
+  if (props.screen === "chat-workspace" || props.screen === "chat-queue")
+    return (
+      <div className="body" style={{ height: "100vh" }}>
+        <ChatPane />
+      </div>
+    );
   if (props.screen === "chat") return <ChatPreview />;
   if (props.screen === "tool-activity") return <ToolActivityPreview />;
   if (props.screen === "empty-hint") return <EmptyHintPreview />;
@@ -1365,7 +1472,7 @@ function Screen(props: { screen: VisualScreen; theme: ThemeId; drawer: boolean }
   );
 }
 
-function Harness(props: { screen: VisualScreen; theme: ThemeId }) {
+function Harness(props: { screen: VisualScreen; theme: ThemeId; swarm: boolean }) {
   const [inboxFocusKey, setInboxFocusKey] = useState<string | null>(null);
   const drawer = useDrawerSidebar();
   useEffect(() => {
@@ -1387,7 +1494,7 @@ function Harness(props: { screen: VisualScreen; theme: ThemeId }) {
     <Store.Provider
       value={{
         state: {
-          ...visualState(props.screen, props.theme),
+          ...withProductMode(visualState(props.screen, props.theme), props.swarm),
           ...(props.screen === "inbox" ? { inboxFocusKey, collapsed: drawer } : {}),
         },
         dispatch: (action: Action) => {
@@ -1397,7 +1504,13 @@ function Harness(props: { screen: VisualScreen; theme: ThemeId }) {
       }}
     >
       <DialogHost />
-      <Screen screen={props.screen} theme={props.theme} drawer={drawer} />
+      {props.swarm ? (
+        <div className="desktop-shell" data-product-mode="swarm">
+          <Screen screen={props.screen} theme={props.theme} drawer={drawer} />
+        </div>
+      ) : (
+        <Screen screen={props.screen} theme={props.theme} drawer={drawer} />
+      )}
     </Store.Provider>
   );
 }
@@ -1408,6 +1521,10 @@ function Harness(props: { screen: VisualScreen; theme: ThemeId }) {
 const params = new URLSearchParams(window.location.search);
 const screen = parseScreen(params.get("screen"));
 const theme = parseThemeParam(params.get("theme"));
+// ?mode=swarm renders the screen as the Swarm product mode does: its config flag and shell.
+const swarm = params.get("mode") === "swarm";
 stubApi();
 applyTheme(theme);
-createRoot(document.getElementById("root")!).render(<Harness screen={screen} theme={theme} />);
+createRoot(document.getElementById("root")!).render(
+  <Harness screen={screen} theme={theme} swarm={swarm} />,
+);

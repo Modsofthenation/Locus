@@ -492,6 +492,7 @@ export function registerWorkspaceRoutes(app: Hono, workspace: SessionWorkspace):
   app.post("/api/sessions/:id/workspace/git/hunk", async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as {
       patch?: string;
+      discard?: boolean;
       unstage?: boolean;
       dest?: string;
     };
@@ -502,6 +503,7 @@ export function registerWorkspaceRoutes(app: Hono, workspace: SessionWorkspace):
           body.patch ?? "",
           body.unstage === true,
           body.dest,
+          body.discard === true,
         ),
       );
     } catch (err) {

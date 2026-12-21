@@ -409,3 +409,27 @@ describe("hosted elsewhere", () => {
     expect(on?.detail).toContain("Turned on here");
   });
 });
+
+describe("code scanning", () => {
+  it("needs a GitHub account, and shows the last refused upload", async () => {
+    const { deps: d } = deps();
+    expect(byId(await runSlackReviewerHealth(reviewer(), d))["code-scanning"]).toBeUndefined();
+    expect(
+      byId(await runSlackReviewerHealth(reviewer({ codeScanning: true }), d))["code-scanning"],
+    ).toMatchObject({ status: "ok" });
+    const refused = byId(
+      await runSlackReviewerHealth(reviewer({ codeScanning: true }), {
+        ...d,
+        codeScanningError: { at: "2026-12-01T00:00:00Z", pr: "acme/api#7", message: "403" },
+      }),
+    )["code-scanning"];
+    expect(refused).toMatchObject({ status: "warn" });
+    expect(refused?.fix).toContain("security_events");
+    const { deps: noGithub } = deps({ config: { forges: [] } });
+    expect(
+      byId(await runSlackReviewerHealth(reviewer({ codeScanning: true }), noGithub))[
+        "code-scanning"
+      ],
+    ).toMatchObject({ status: "warn", title: "Code scanning has no GitHub account" });
+  });
+});

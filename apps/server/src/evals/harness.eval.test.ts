@@ -639,7 +639,7 @@ describe("harness eval", () => {
     ).toMatch(/Harness blocked git_push: tests failed\.[\s\S]*Failed test count: 1\./);
   });
 
-  it("attaches session.repo after a docker agent git_clones into an empty workspace", async () => {
+  it("links the first repo from chat and keeps it primary when adding a second repo", async () => {
     const dir = await mkdtemp(join(tmpdir(), "locus-clone-"));
     cleanup.push(dir);
     const store = new JsonStore(dir);
@@ -649,7 +649,20 @@ describe("harness eval", () => {
     provider.apiKey = "sk-test";
     await store.saveConfig(config);
     const hypervisor = new MockHypervisor(dir);
-    const sessions = new SessionService(store, hypervisor, new Hub());
+    let round = 0;
+    async function* engine() {
+      if (round++ === 0) {
+        yield {
+          type: "tool_call" as const,
+          id: "link",
+          name: "git_clone",
+          arguments: { url: "https://github.com/acme/app" },
+        };
+        return;
+      }
+      yield { type: "text" as const, text: "Linked app" };
+    }
+    const sessions = new SessionService(store, hypervisor, new Hub(), engine);
     const created = await sessions.create({
       os: "ubuntu",
       templateId: config.templates[0]!.id,
@@ -666,13 +679,28 @@ describe("harness eval", () => {
       await new Promise((r) => setTimeout(r, 20));
     }
     expect(created.repo?.url).toBeUndefined();
-    const cloned = await sessions.executeTool(created.id, {
-      name: "git_clone",
-      args: { url: "https://github.com/acme/app.git" },
+    await store.mutateSession(created.id, (s) => {
+      s.autoAllow = ["git_clone"];
     });
-    expect(cloned.ok).toBe(true);
-    const fresh = await sessions.get(created.id);
+    await sessions.sendChat(
+      created.id,
+      "Can you link this repo https://github.com/acme/app to this session?",
+    );
+    const fresh = await waitFor(sessions, created.id, (s) =>
+      s.messages.some((m) => m.content === "Linked app"),
+    );
     expect(fresh?.repo?.url).toMatch(/acme\/app/);
+    const extra = await sessions.executeTool(created.id, {
+      name: "git_clone",
+      args: { url: "https://gitlab.com/acme/lib" },
+    });
+    expect(extra.ok).toBe(true);
+    const updated = await sessions.get(created.id);
+    expect(updated?.repo).toEqual(fresh?.repo);
+    expect(updated?.extraRepos).toEqual([
+      { forge: "gitlab", url: "https://gitlab.com/acme/lib.git", dest: "/workspace/lib" },
+    ]);
+    expect(updated?.messages.filter((m) => m.content.startsWith("Repo bound:"))).toHaveLength(2);
     hypervisor.shutdown();
   });
 

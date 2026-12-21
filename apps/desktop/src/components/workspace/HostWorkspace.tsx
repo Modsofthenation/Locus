@@ -11,6 +11,7 @@ import { AgentTerminalPane, useAgentTerminalViewMode } from "./AgentTerminalPane
 import { WorkspaceEditor } from "./WorkspaceEditor";
 import { WorkspaceFullscreenButton } from "./WorkspaceFullscreenButton";
 import { PrepareVisualReviewButton } from "@/components/chat/VisualReview";
+import "@/components/chat/chat-ux.css";
 import { BrowserPane } from "@/components/guest/BrowserPane";
 import {
   WorkspaceTerminal,
@@ -195,7 +196,9 @@ export function HostWorkspace(props: { embedded?: boolean } = {}) {
     >
       <div className="vm-toolbar docker-ide">
         <div className="docker-ide-tabs">
-          {/* The terminal lives in the bottom panel only (its tab expands it). */}
+          {/* The workspace shell lives in the bottom panel (its tab expands it). The agent
+              terminal opens from the topbar Chat / Terminal toggle or More; its tab only shows
+              while it is open, so the pane never lists "Terminal" twice. */}
           <button
             type="button"
             className={`btn small ghost ${view === "files" ? "on" : ""}`}
@@ -204,19 +207,15 @@ export function HostWorkspace(props: { embedded?: boolean } = {}) {
           >
             Files
           </button>
-          {ide ? null : (
+          {ide || view !== "terminal" ? null : (
             <button
               type="button"
-              className={`btn small ghost ${view === "terminal" ? "on" : ""}`}
-              aria-pressed={view === "terminal"}
+              className="btn small ghost on"
+              aria-pressed
               title="Run claude, codex, gemini, or any command in this workspace"
-              onClick={() => {
-                setPreviewOn(false);
-                setView("terminal");
-                setAgentTermStarted(true);
-              }}
+              data-testid="agent-terminal-tab"
             >
-              Terminal
+              Agent terminal
             </button>
           )}
           {session?.agentCanvases?.length ? (
@@ -239,6 +238,19 @@ export function HostWorkspace(props: { embedded?: boolean } = {}) {
             align="right"
             toggleClassName="btn small ghost"
           >
+            {ide ? null : (
+              <MenuItem
+                active={view === "terminal"}
+                title="Run claude, codex, gemini, or any command in this workspace"
+                onClick={() => {
+                  setPreviewOn(false);
+                  setView("terminal");
+                  setAgentTermStarted(true);
+                }}
+              >
+                Agent terminal
+              </MenuItem>
+            )}
             <MenuItem
               active={showingBrowser}
               onClick={() => {

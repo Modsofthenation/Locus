@@ -2,7 +2,7 @@
  * `locus review [--reviewer <id>] [--base <ref>] [--staged|--uncommitted] [--fail-on <severity>]`
  * and `locus review dismiss <n…|all> [reason]`: review the current branch with a Slack reviewer
  * before its PR exists. Nothing is posted. See docs/cli.md and
- * docs/slack-pr-reviewer.md#review-before-the-pr.
+ * docs/slack-pr-reviewer/when-it-reviews.md#review-before-the-pr.
  */
 import { execFile } from "node:child_process";
 import {

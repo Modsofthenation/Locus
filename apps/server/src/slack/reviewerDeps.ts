@@ -36,7 +36,18 @@ export type SlackReviewerSlack = Pick<SlackGateway, "peekHistory" | "replies" | 
   /** `upload` posts `visualCheck` screenshots in the thread; without it they aren't posted. */
   Partial<Pick<SlackGateway, "upload">> &
   /** `status` and `reviewerProbe` are only for the setup health check. */
-  Partial<Pick<SlackGateway, "onChannelMessage" | "onReviewerAction" | "status" | "reviewerProbe">>;
+  Partial<
+    Pick<
+      SlackGateway,
+      | "onChannelMessage"
+      | "onReviewerAction"
+      | "onReviewerSlash"
+      | "onAppHomeOpened"
+      | "publishHome"
+      | "status"
+      | "reviewerProbe"
+    >
+  >;
 /**
  * Everything but `getPull` and `postReview` is optional: without them a review uses the whole
  * diff, no repo guidelines from the forge, no linked issues, no CI logs, and leaves fixed
@@ -59,6 +70,7 @@ export type SlackReviewerForge = Pick<ForgeClient, "getPull" | "postReview"> &
       | "reviewCommentReactions"
       | "reviewHistory"
       | "setCommitStatus"
+      | "uploadSarif"
     >
   > &
   /** Only for "Propose as REVIEW.md": branch, commit and open a PR. */

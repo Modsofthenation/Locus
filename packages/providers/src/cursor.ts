@@ -1,4 +1,9 @@
-import { hasUsableKey, normalizeCursorModelId, type AiProvider } from "@locus/shared";
+import {
+  hasUsableKey,
+  normalizeCursorModelId,
+  type AiProvider,
+  type KiroToolShape,
+} from "@locus/shared";
 import { fetchProvider, isAbortError, sleep } from "./retry.js";
 import { ProviderError, readTokenUsage, type FetchFn, type TokenUsageEvent } from "./types.js";
 
@@ -34,6 +39,9 @@ export type CursorCloudEvent =
   | { type: "text"; text: string }
   | {
       type: "tool_call";
+      parentToolCallId?: string;
+      kiroTool?: KiroToolShape;
+      subagentProgress?: string;
       id: string;
       name: string;
       status: "running" | "completed";

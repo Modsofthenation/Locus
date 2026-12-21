@@ -1,6 +1,7 @@
 import type { Context, Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import { isLocalOperator } from "../core/localguard.js";
+import { operatorCredentialFromHeaders, tokensMatch } from "../runtime/phoneRemote.js";
 import {
   AGENT_CANVAS_PROMPT,
   ASSET_MCP_INSTRUCTIONS,
@@ -371,6 +372,12 @@ export async function dispatchControlPlaneMcp(opts: {
 }
 
 export type McpRouteOptions = {
+  /**
+   * The operator token. When set, the control plane's `/mcp` and `/mcp/sessions/:id` need
+   * it: loopback is not proof of the operator. CLI agents use per-turn gateway URLs instead
+   * (`CliMcpGateway`). Unset (tests, `LOCUS_OPERATOR_AUTH=off`) leaves both open on loopback.
+   */
+  operatorToken?: string;
   store: JsonStore;
   sessions: SessionService;
   brain?: BrainService;
@@ -382,16 +389,33 @@ export type McpRouteOptions = {
   ssePingMs?: number;
 };
 
+export const MCP_OPERATOR_REQUIRED =
+  "Locus MCP on the control plane needs the operator token. CLI agents get a per-turn session URL from Locus.";
+
+/** Whether a control-plane MCP request carries the operator token (or the check is off). */
+export function mcpRequestFromOperator(c: Context, operatorToken: string | undefined): boolean {
+  if (!operatorToken) return true;
+  return tokensMatch(operatorCredentialFromHeaders(c.req.raw.headers, c.req.url), operatorToken);
+}
+
 export function registerMcpRoutes(app: Hono, opts: McpRouteOptions): void {
   app.get("/mcp", (c) => c.json({ error: "Method not allowed" }, 405));
   app.post("/mcp", async (c) => {
+    if (!mcpRequestFromOperator(c, opts.operatorToken)) {
+      return c.json({ error: MCP_OPERATOR_REQUIRED }, 403);
+    }
     const raw = await c.req.json().catch(() => undefined);
     const reply = await dispatchControlPlaneMcp({ ...opts, raw });
     if (reply.body === undefined) return c.body("", 202);
     return c.json(reply.body);
   });
   const handle = sessionMcpHandler(opts);
-  app.post("/mcp/sessions/:sessionId", (c) => handle(c, c.req.param("sessionId")));
+  app.post("/mcp/sessions/:sessionId", async (c) => {
+    if (!mcpRequestFromOperator(c, opts.operatorToken)) {
+      return c.json({ error: MCP_OPERATOR_REQUIRED }, 403);
+    }
+    return handle(c, c.req.param("sessionId"));
+  });
 }
 
 /**

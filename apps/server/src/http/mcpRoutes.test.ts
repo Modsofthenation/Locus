@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { JsonStore } from "../core/store.js";
 import type { SessionService } from "../session/sessions.js";
 import {
+  MCP_OPERATOR_REQUIRED,
   dispatchWorkerCliMcp,
   registerMcpRoutes,
   workerCliMcpPathMatchesSession,
@@ -15,7 +16,13 @@ type GitCall = (
   signal?: AbortSignal,
 ) => Promise<{ ok: boolean; output: string }>;
 
-function mcpApp(executeCliGitTool: GitCall, timing = { sseAfterMs: 30, ssePingMs: 10 }) {
+function mcpApp(
+  executeCliGitTool: GitCall,
+  timing: { sseAfterMs: number; ssePingMs: number; operatorToken?: string } = {
+    sseAfterMs: 30,
+    ssePingMs: 10,
+  },
+) {
   const store = {
     loadConfig: async () => ({ integrations: [] }),
   } as unknown as JsonStore;
@@ -55,6 +62,40 @@ function pushRequest(accept?: string, signal?: AbortSignal): RequestInit {
 
 const STREAMABLE = "application/json, text/event-stream";
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+describe("control-plane MCP operator gate", () => {
+  const list = (headers: Record<string, string> = {}): RequestInit => ({
+    method: "POST",
+    headers: { "content-type": "application/json", ...headers },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+  });
+  const gated = () =>
+    mcpApp(async () => ({ ok: true, output: "pushed" }), {
+      sseAfterMs: 30,
+      ssePingMs: 10,
+      operatorToken: "op-secret",
+    });
+
+  it("refuses /mcp and /mcp/sessions/:id from loopback without the operator token", async () => {
+    const app = gated();
+    for (const path of ["/mcp", "/mcp/sessions/s1"]) {
+      const res = await app.request(path, list());
+      expect(res.status).toBe(403);
+      expect(await res.json()).toEqual({ error: MCP_OPERATOR_REQUIRED });
+      const wrong = await app.request(path, list({ "x-locus-operator": "guess" }));
+      expect(wrong.status).toBe(403);
+    }
+  });
+
+  it("serves the operator with the token in a header or bearer", async () => {
+    const app = gated();
+    const header = await app.request("/mcp/sessions/s1", list({ "x-locus-operator": "op-secret" }));
+    expect(header.status).toBe(200);
+    expect(await header.json()).toMatchObject({ result: { tools: expect.any(Array) } });
+    const bearer = await app.request("/mcp", list({ authorization: "Bearer op-secret" }));
+    expect(bearer.status).toBe(200);
+  });
+});
 
 describe("session MCP route", () => {
   it("answers fast calls with JSON even when the client accepts SSE", async () => {

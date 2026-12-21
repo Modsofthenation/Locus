@@ -7,6 +7,9 @@
 import {
   applySlackFindingVotes,
   mergeSlackReviewStatsDeltas,
+  slackSpotCheckVoteDelta,
+  slackUnacknowledgedFindings,
+  slackUnacknowledgedStats,
   parseSlackFindingFeedback,
   slackReviewFindingStats,
   dropSlackShadowOutcome,
@@ -134,6 +137,15 @@ export async function scanThreads(
         dirty = true;
       }
       if (isFinishedPullState(pull?.state)) {
+        // Findings still open with nobody saying whether they were right: "unknown", not "right".
+        const unacknowledged = slackUnacknowledgedFindings(rs.reviewed[slackReviewPullKey(pr)]);
+        if (unacknowledged.length) {
+          recordReviewerStats(
+            rs,
+            slackUnacknowledgedStats(unacknowledged.map((row) => row.finding)),
+            ctx.now(),
+          );
+        }
         // Merged: keep watching what happens to it after the merge (`outcomeWatch`).
         watchMergedPull(rs, reviewer, pr, pull, {
           url: thread.url,
@@ -442,7 +454,10 @@ async function rateFindings(
   entry.feedback = feedback;
   for (const change of changes) {
     const finding = findings[change.id - 1]!;
-    const delta = slackReviewFindingStats([finding], change.vote);
+    const delta = mergeSlackReviewStatsDeltas(
+      slackReviewFindingStats([finding], change.vote),
+      slackSpotCheckVoteDelta(entry.spotCheck, feedback.sha, change),
+    );
     const prKey = slackReviewPullKey(job.pr);
     if (change.from) dropSlackShadowOutcome(rs.shadowRecords, prKey, finding, change.from);
     noteSlackShadowOutcome(

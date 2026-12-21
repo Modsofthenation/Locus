@@ -1,3 +1,4 @@
+import { chatSubagent } from "@/lib/chatSubagents";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -39,6 +40,7 @@ function Shell(props: {
   docker?: boolean;
   swarmMode?: boolean;
   messages?: ChatMessage[];
+  viewing?: ReturnType<typeof chatSubagent>;
   turning?: boolean;
   workingOnBlank?: string;
   onRetryLast?: () => void;
@@ -55,7 +57,7 @@ function Shell(props: {
       session={{ ...session, messages }}
       clusters={clusterChatThread(messages)}
       messages={messages}
-      viewing={null}
+      viewing={props.viewing ?? null}
       swarmMode={Boolean(props.swarmMode)}
       thoughtTraces={false}
       hideLifecycleIds={new Set()}
@@ -91,6 +93,36 @@ describe("ChatThread", () => {
   afterEach(() => {
     act(() => root.unmount());
     host.remove();
+  });
+
+  it("renders linked tool activity and a clear missing-summary notice inside a Kiro card", () => {
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    const startedAt = "2026-12-14T01:00:00Z";
+    const call = {
+      id: "a",
+      name: "context-gatherer",
+      arguments: { prompt: "Find affected files" },
+      startedAt,
+      finishedAt: startedAt,
+    };
+    const agent = chatSubagent(call, "reply", false, undefined, undefined, [
+      call,
+      {
+        id: "cmd",
+        parentToolCallId: "a",
+        name: "exec",
+        arguments: { command: "pwd" },
+        result: "/workspace/example",
+        startedAt,
+        finishedAt: startedAt,
+      },
+    ]);
+    act(() => root.render(<Shell messages={agent.messages} viewing={agent} />));
+    expect(host.textContent).toContain("Find affected files");
+    expect(host.querySelector(".tool-activity")).toBeTruthy();
+    expect(host.textContent).toContain("without a summary");
   });
 
   it("shows the host empty hint", () => {

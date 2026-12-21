@@ -3,6 +3,7 @@ import type { AgentSession } from "@locus/shared";
 import {
   applyRequestedDefaultSubagent,
   llmResponseDetail,
+  llmResponseText,
   parkedStatus,
   reviewTurnEndArgs,
   sessionRulesChars,
@@ -58,5 +59,14 @@ describe("sessionTurnHelpers", () => {
     expect(
       current.defaultSubagent === undefined || typeof current.defaultSubagent === "string",
     ).toBe(true);
+  });
+});
+
+describe("llmResponseText", () => {
+  it("records the reply text, clipped, and nothing for a blank reply", () => {
+    expect(llmResponseText({ content: "  The answer.  " })).toEqual({ text: "The answer." });
+    expect(llmResponseText({ content: "   " })).toEqual({});
+    expect(llmResponseText(undefined)).toEqual({});
+    expect(llmResponseText({ content: "x".repeat(5_000) }).text).toHaveLength(4_000);
   });
 });

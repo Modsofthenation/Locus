@@ -143,8 +143,15 @@ function joinSteps(steps: string[], windows: boolean): string {
 }
 
 /** Reuse dest when it already has a commit so resume does not `git clone` into a full tree. */
-function cloneOrReuse(dest: string, body: string, windows: boolean): string {
+function cloneOrReuse(opts: CloneOpts, body: string): string {
+  const { dest, windows } = opts;
   const destQ = quote(dest, windows);
+  // A new session binding must never count an unrelated checkout as success.
+  if (opts.fresh) {
+    return windows
+      ? `if (Test-Path -LiteralPath (Join-Path ${destQ} '.git')) { throw 'Checkout already exists' } else { ${body} }`
+      : `if [ -e ${destQ}/.git ]; then echo 'Checkout already exists' >&2; exit 1; else ${body}; fi`;
+  }
   const note = quote(`already cloned at ${dest}`, windows);
   if (windows) {
     return `if (git -C ${destQ} rev-parse --verify HEAD 2>$null) { Write-Output ${note} } else { ${body} }`;
@@ -157,6 +164,7 @@ function fetchSpecArg(spec: string, localBranch: string): string {
 }
 
 type CloneOpts = {
+  fresh?: boolean;
   url: string;
   dest: string;
   ref?: string;
@@ -189,9 +197,8 @@ function cloneBody(opts: CloneOpts): string {
 
   if (!branchTarget && !prTarget) {
     return cloneOrReuse(
-      opts.dest,
+      opts,
       `${mkdir}${opts.windows ? "; " : " && "}${env}git ${auth}clone --progress --depth 1 ${url} ${dest}`,
-      opts.windows,
     );
   }
 
@@ -204,7 +211,7 @@ function cloneBody(opts: CloneOpts): string {
       ? `${fetchBranch}; if (-not $?) { ${fetchPr} }`
       : `(${fetchBranch} || ${fetchPr})`;
     return cloneOrReuse(
-      opts.dest,
+      opts,
       joinSteps(
         [
           mkdir,
@@ -215,22 +222,20 @@ function cloneBody(opts: CloneOpts): string {
         ],
         opts.windows,
       ),
-      opts.windows,
     );
   }
 
   const target = prTarget ?? branchTarget!;
   if (target.mode === "branch") {
     return cloneOrReuse(
-      opts.dest,
+      opts,
       `${mkdir}${opts.windows ? "; " : " && "}${env}git ${auth}clone --progress --depth 1 --branch ${quote(target.spec, opts.windows)} ${url} ${dest}`,
-      opts.windows,
     );
   }
   const spec = quote(fetchSpecArg(target.spec, target.localBranch), opts.windows);
   const branch = quote(target.localBranch, opts.windows);
   return cloneOrReuse(
-    opts.dest,
+    opts,
     joinSteps(
       [
         mkdir,
@@ -241,7 +246,6 @@ function cloneBody(opts: CloneOpts): string {
       ],
       opts.windows,
     ),
-    opts.windows,
   );
 }
 

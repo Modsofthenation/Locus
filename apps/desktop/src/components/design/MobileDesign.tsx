@@ -27,7 +27,8 @@ import {
   clampAssetZoom,
   stepAssetZoom,
   formatAssetZoom,
-  defaultGamePlaytestSteps,
+  briefGameGenre,
+  genreAwarePlaytestSteps,
   sessionRuntime,
   type AgentSession,
   type DesignSystem,
@@ -440,7 +441,7 @@ export function MobileDesignCanvas(props: {
                 setPlaytesting(true);
                 void api
                   .execTool(session.id, "playwright", {
-                    steps: defaultGamePlaytestSteps(html ?? ""),
+                    steps: genreAwarePlaytestSteps(html ?? "", briefGameGenre(session)),
                     screenshot: true,
                     viewport: "phone",
                   })

@@ -48,6 +48,11 @@ function linesSpawner(
   };
 }
 
+/** A per-turn CLI MCP gateway URL for this session: session id plus a 256-bit token. */
+function gatewayUrl(sessionId: string): RegExp {
+  return new RegExp(`^http://127\\.0\\.0\\.1:\\d+/mcp/sessions/${sessionId}/[A-Za-z0-9_-]{43}$`);
+}
+
 describe("claude code chat loop", () => {
   it("runs claude -p against the host workspace and resumes the CLI session", async () => {
     const dir = await mkdtemp(join(tmpdir(), "locus-claude-code-"));
@@ -118,9 +123,7 @@ describe("claude code chat loop", () => {
       mcpServers: { locus?: { type?: string; url?: string } };
     };
     expect(mcp.mcpServers.locus?.type).toBe("http");
-    expect(mcp.mcpServers.locus?.url).toMatch(
-      new RegExp(`^http://127\\.0\\.0\\.1:\\d+/mcp/sessions/${created.id}$`),
-    );
+    expect(mcp.mcpServers.locus?.url).toMatch(gatewayUrl(created.id));
     expect(JSON.stringify(mcp)).not.toMatch(/secret|glsa_|token/i);
     expect(captured[0]?.args).toEqual(
       expect.arrayContaining(["--disallowedTools", "WebSearch,WebFetch"]),

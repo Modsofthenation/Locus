@@ -33,7 +33,7 @@ Operator guides for running Locus. Screenshots used by the README gallery are in
 | [ci-fix-loop.md](ci-fix-loop.md) | CI failure logs, Fix with agent, risk-gated merge |
 | [slack.md](slack.md) | Local Slack client and Ask Locus |
 | [slack-reviewer-quickstart.md](slack-reviewer-quickstart.md) | Set up a Slack PR reviewer in 5 minutes |
-| [slack-pr-reviewer.md](slack-pr-reviewer.md) | Slack PR reviewer reference: every setting, check and endpoint |
+| [slack-pr-reviewer.md](slack-pr-reviewer.md) | Slack PR reviewer reference: an index of its topic pages in [slack-pr-reviewer/](slack-pr-reviewer/) (setting up, when it reviews, what it checks, trusting findings, tuning, Slack, operations) |
 | [slack-reviewer-hosting.md](slack-reviewer-hosting.md) | Run your team's reviewer on a server, headless and always on |
 | [phone.md](phone.md) | LAN pairing, Android app, phone shell |
 | [android-builder.md](android-builder.md) | Native Android app workspace, emulator canvas, Gradle tests and APK builds |

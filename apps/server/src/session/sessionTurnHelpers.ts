@@ -1,5 +1,6 @@
 import type { AgentSession } from "@locus/shared";
 import {
+  clipTraceDetail,
   isReviewSession,
   parseReviewSessionVerdict,
   requestedDefaultSubagent,
@@ -47,6 +48,12 @@ export function llmResponseDetail(
   const text = reply?.content?.trim() ? `text ${reply.content.trim().length}` : "";
   const thinking = reply?.thinking?.trim() ? `thinking ${reply.thinking.trim().length}` : "";
   return [tools, text, thinking].filter(Boolean).join(" · ") || "blank";
+}
+
+/** The reply text for an llm.response trace, so a lost or replaced answer can be read back. */
+export function llmResponseText(reply?: { content?: string }): { text?: string } {
+  const text = reply?.content?.trim();
+  return text ? { text: clipTraceDetail(text) } : {};
 }
 
 export function withWorkspaceReadiness(prompt: string, note?: string): string {

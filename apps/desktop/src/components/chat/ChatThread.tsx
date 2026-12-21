@@ -1,5 +1,11 @@
+import { MessageMeta, ResponseTools } from "./ChatActivity";
+import { MessageOptions, Suggestions, SearchContext } from "./ConversationControls";
+import { followups } from "@/lib/conversation";
+import { chatSearchParts } from "@/lib/chatFind";
+import { HighlightQuery } from "@/lib/queryMark";
 import {
   memo,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -37,6 +43,8 @@ import {
   type ToolCall,
 } from "@locus/shared";
 import { leftoverAttachChips } from "@/lib/composerPaste";
+import { ReplySource, ReplyActions } from "./ReplyActions";
+import { useChatStreaming } from "./useChatStreaming";
 import { formatMarkdown, splitStreamingMarkdown } from "@/lib/markdown";
 import { isStuckToBottom, pinThreadToLatest } from "@/lib/threadScroll";
 import {
@@ -68,6 +76,7 @@ import { chatTurnMarks } from "@/lib/chatScrollIndicator";
 import { NewMessagesDivider } from "./NewMessagesDivider";
 import { TaskListCard } from "./TaskListCard";
 import { SubscriptionCard } from "./SubscriptionCard";
+import "./chat-ux.css";
 
 const TEAM_EVENT_LABELS: Record<TeamEventKind, string> = {
   spawn: "Spawned",
@@ -253,6 +262,7 @@ function WorkingIndicator({
 }
 
 function SystemOrMarkdown(props: {
+  createdAt: string;
   role: string;
   content: string;
   liveWait?: boolean;
@@ -267,6 +277,7 @@ function SystemOrMarkdown(props: {
   if (turnError) {
     return (
       <TurnErrorCard
+        createdAt={props.createdAt}
         info={turnError}
         raw={props.content}
         onRetry={props.errorActions?.onRetry}
@@ -301,9 +312,17 @@ function SystemOrMarkdown(props: {
 }
 
 function copyCodeBlock(event: ReactMouseEvent<HTMLDivElement>) {
+  const tableButton = (event.target as HTMLElement | null)?.closest(".md-table-expand");
+  if (tableButton) {
+    const expanded =
+      tableButton.closest(".md-table-wrap")?.classList.toggle("is-expanded") ?? false;
+    tableButton.textContent = expanded ? "Fit table" : "Expand table";
+    tableButton.setAttribute("aria-expanded", String(expanded));
+    return;
+  }
   const btn = (event.target as HTMLElement | null)?.closest(".md-copy");
   if (!btn) return;
-  const pre = btn.parentElement?.querySelector("pre");
+  const pre = btn.closest(".md-code-wrap")?.querySelector("pre");
   const text = pre?.textContent ?? "";
   if (!text) return;
   void navigator.clipboard.writeText(text).catch(() => undefined);
@@ -326,9 +345,10 @@ const MarkdownBubble = memo(function MarkdownBubble({
   content: string;
   streaming?: boolean;
 }) {
+  const displayed = useChatStreaming(content, streaming);
   if (streaming) {
     // Only the block still being written re-renders on each frame.
-    const { blocks, tail } = splitStreamingMarkdown(content);
+    const { blocks, tail } = splitStreamingMarkdown(displayed);
     return (
       <div className="bubble md-bubble" data-streaming="true" onClick={copyCodeBlock}>
         {blocks.map((block, index) => (
@@ -377,10 +397,10 @@ type ThreadRowProps = {
   sessionId: string;
   subagents?: SubagentLive[];
   viewing: boolean;
-  swarmMode: boolean;
   thoughtTraces: boolean;
   /** Speaker label for this row (precomputed; swarm rows resolve teammates). */
   who: ChatWho;
+  day?: string;
   showNew: boolean;
   continued: boolean;
   findHit: boolean;
@@ -463,9 +483,9 @@ const ThreadRow = memo(function ThreadRow({
   sessionId,
   subagents,
   viewing,
-  swarmMode,
   thoughtTraces,
   who: whoInfo,
+  day,
   showNew,
   continued,
   findHit,
@@ -494,6 +514,7 @@ const ThreadRow = memo(function ThreadRow({
   onUndoTurn,
   onMergeWorktree,
 }: ThreadRowProps) {
+  const query = useContext(SearchContext);
   const calls = rowToolCalls(m, tools);
   const visible = operatorVisibleText(m.role, m.content);
   const leftoverAttaches =
@@ -523,6 +544,7 @@ const ThreadRow = memo(function ThreadRow({
         >
           <IconCopy /> Copy
         </button>
+        {!pending && <MessageOptions message={m} visible={visible} />}
       </span>
     ) : m.role === "assistant" && visible.trim() ? (
       <span className="msg-actions">
@@ -544,10 +566,12 @@ const ThreadRow = memo(function ThreadRow({
         >
           <IconCopy /> Copy
         </button>
+        {!pending && <MessageOptions message={m} visible={visible} />}
       </span>
     ) : null;
   return (
     <div className="thread-row" data-thread-row={m.id}>
+      {day && <div className="desk-day">{day}</div>}
       {showNew ? <NewMessagesDivider /> : null}
       <div
         className={`msg ${m.role === "tool" ? "assistant" : m.role}${m.compact ? " compact" : ""}${m.speaker ? " has-speaker" : ""}${m.teamEvent ? " team-event" : ""}${continued ? " continued" : ""}`}
@@ -557,7 +581,7 @@ const ThreadRow = memo(function ThreadRow({
         data-find-active={findActive ? "true" : undefined}
         data-pending={pending ? "true" : undefined}
       >
-        {continued && !swarmMode && !m.compact && msgActions ? (
+        {continued && !m.compact && msgActions ? (
           // Same speaker as the row above: no repeated label, but keep Copy/Edit on hover.
           <div className="who who-continued">{msgActions}</div>
         ) : null}
@@ -581,11 +605,19 @@ const ThreadRow = memo(function ThreadRow({
               />
             ) : null}
             {who}
+            {!working && (m.role === "assistant" || m.role === "user") ? (
+              <MessageMeta row={m} />
+            ) : null}
             {teamEventLabel ? <span className="team-event-chip">{teamEventLabel}</span> : null}
-            {m.steer ? <span className="steer-chip">Steer</span> : null}
+            {m.steer ? (
+              <span className="steer-chip">
+                {pending ? "Sending guidance…" : "Guidance received"}
+              </span>
+            ) : null}
             {msgActions}
           </div>
         )}
+        {findHit && query ? <SearchExcerpt message={m} tools={tools} query={query} /> : null}
         {working ? (
           <>
             <WorkingIndicator
@@ -614,8 +646,10 @@ const ThreadRow = memo(function ThreadRow({
         ) : (
           <>
             {thoughtTraces ? <ThinkingTrace text={m.thinking ?? ""} /> : null}
+            {m.role === "user" && <ReplySource text={visible} />}
             {visible ? (
               <SystemOrMarkdown
+                createdAt={m.createdAt}
                 role={m.role}
                 content={visible}
                 liveWait={liveWait}
@@ -625,8 +659,16 @@ const ThreadRow = memo(function ThreadRow({
             ) : null}
           </>
         )}
+        {!streaming && visible && m.role === "assistant" ? (
+          <>
+            <ResponseTools messageId={m.id} content={visible} />
+            {!calls.length && <ReplyActions text={visible} />}
+          </>
+        ) : null}
         {calls.length ? (
           <ToolActivity
+            replyId={m.id}
+            active={streaming}
             sessionId={sessionId}
             calls={calls}
             tools={tools.length ? tools : m.role === "tool" ? [m] : EMPTY_MESSAGES}
@@ -678,15 +720,18 @@ const ThreadRow = memo(function ThreadRow({
           />
         ) : null}
         {turnOutcome ? (
-          <TurnOutcomeCard
-            sessionId={sessionId}
-            outcome={turnOutcome}
-            onOpenPath={onOpenPath}
-            onContinue={() => onContinue?.()}
-            onUndo={onUndoTurn}
-            usageText={turnUsageText}
-            onMerge={onMergeWorktree}
-          />
+          <>
+            <TurnOutcomeCard
+              sessionId={sessionId}
+              outcome={turnOutcome}
+              onOpenPath={onOpenPath}
+              onContinue={() => onContinue?.()}
+              onUndo={onUndoTurn}
+              usageText={turnUsageText}
+              onMerge={onMergeWorktree}
+            />
+            <Suggestions items={followups(turnOutcome)} />
+          </>
         ) : null}
       </div>
     </div>
@@ -912,11 +957,14 @@ export const ChatThread = memo(function ChatThread({
     const el = threadRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(() => {
+      if (followLatest && !findActiveId) pinThreadToLatest(el);
       if (measurePainted(el)) setSizeTick((n) => n + 1);
     });
     ro.observe(el);
+    const tail = el.querySelector("[data-streaming=true]")?.closest(".thread-row");
+    if (tail) ro.observe(tail);
     return () => ro.disconnect();
-  }, [session.id, threadRef]);
+  }, [session.id, threadRef, followLatest, findActiveId, messages.length, turning, chatWin.end]);
 
   const painted = clusters.slice(chatWin.start, chatWin.end);
   const tailMessage = messages[messages.length - 1];
@@ -945,13 +993,15 @@ export const ChatThread = memo(function ChatThread({
   /** When the running turn began: your latest message, else the reply being streamed. */
   const turnStartedAt = useMemo(() => {
     if (!turning) return undefined;
-    const user = lastUserId ? messages.find((row) => row.id === lastUserId) : undefined;
+    const user = [...messages]
+      .reverse()
+      .find((row) => row.role === "user" && !row.steer && !row.hidden);
     if (user) return user.createdAt;
     for (let i = messages.length - 1; i >= 0; i--) {
       if (messages[i]!.role === "assistant") return messages[i]!.createdAt;
     }
     return undefined;
-  }, [turning, lastUserId, messages]);
+  }, [turning, messages]);
   const streamingId = turning && tailMessage?.role === "assistant" ? tailMessage.id : undefined;
   /** Rows the map below renders as nothing (or only a divider): they do not break a speaker run. */
   function paintsNothing(block: ChatCluster): boolean {
@@ -1053,9 +1103,18 @@ export const ChatThread = memo(function ChatThread({
               sessionId={session.id}
               subagents={session.subagents}
               viewing={Boolean(viewing)}
-              swarmMode={swarmMode}
               thoughtTraces={thoughtTraces}
               who={who}
+              day={
+                !prev ||
+                new Date(prev.createdAt).toDateString() !== new Date(m.createdAt).toDateString()
+                  ? new Date(m.createdAt).toLocaleDateString(undefined, {
+                      month: "short",
+                      day: "numeric",
+                      year: "numeric",
+                    })
+                  : undefined
+              }
               showNew={showNew}
               continued={continued}
               findHit={findHitSet.has(m.id)}
@@ -1160,3 +1219,29 @@ export const ChatThread = memo(function ChatThread({
     </div>
   );
 });
+
+function SearchExcerpt({
+  message,
+  tools,
+  query,
+}: {
+  message: ChatMessage;
+  tools: ChatMessage[];
+  query: string;
+}) {
+  const q = query.toLowerCase();
+  for (const { text, tool } of chatSearchParts(message, tools)) {
+    const start = text.toLowerCase().indexOf(q);
+    if (start < 0) continue;
+    const end = start + query.length;
+    return (
+      <div className="chat-match">
+        {tool ? "Tool output · " : ""}
+        {start > 48 ? "…" : ""}
+        <HighlightQuery text={text.slice(Math.max(0, start - 48), end + 64)} query={query} />
+        {text.length > end + 64 ? "…" : ""}
+      </div>
+    );
+  }
+  return null;
+}

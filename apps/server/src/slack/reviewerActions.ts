@@ -20,6 +20,7 @@ import {
   isSlackForgeBotLogin,
   matchLinkedRepo,
   mergeSlackReviewStatsDeltas,
+  slackSpotCheckVoteDelta,
   parsePullUrl,
   parseSlackPrFixCommand,
   parseSlackReviewerAction,
@@ -126,7 +127,10 @@ export function applyFindingVotes(
   entry.feedback = feedback;
   for (const change of changes) {
     const finding = findings[change.id - 1]!;
-    const delta = slackReviewFindingStats([finding], change.vote);
+    const delta = mergeSlackReviewStatsDeltas(
+      slackReviewFindingStats([finding], change.vote),
+      slackSpotCheckVoteDelta(entry.spotCheck, feedback.sha, change),
+    );
     recordReviewerStats(
       rs,
       change.from

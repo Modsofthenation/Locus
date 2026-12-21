@@ -40,6 +40,8 @@ vi.mock("@/lib/api", () => ({
     previewHttpUrl: () => "/preview",
     dockerContainers: vi.fn(async () => ({ kind: "mock", containers: [] })),
     dockerContainerAction: vi.fn(),
+    // The agent terminal pane only needs to mount here; its status stays pending.
+    agentTerminals: vi.fn(() => new Promise(() => undefined)),
   },
   workspaceTerminalWsUrl: (id: string) => `ws://127.0.0.1/workspace-pty/${id}`,
 }));
@@ -246,6 +248,37 @@ describe("HostWorkspace", () => {
     expect(
       host.querySelectorAll("[data-testid='workspace-terminal'][data-active='1']").length,
     ).toBe(0);
+  });
+
+  it("lists Terminal once: the bottom shell tab, with the agent terminal under More", async () => {
+    render({ ...initialState, vmCollapsed: false, selectedId: session.id, sessions: [session] });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const terminalButtons = [...host.querySelectorAll("button")].filter((btn) =>
+      /Terminal/.test(btn.textContent ?? ""),
+    );
+    expect(terminalButtons.map((btn) => btn.textContent)).toEqual(["Terminal"]);
+    expect(terminalButtons[0]!.closest(".term-tabs")).toBeTruthy();
+    expect(host.querySelector("[data-testid='agent-terminal-tab']")).toBeNull();
+    const more = host.querySelector(".host-workspace-more summary") as HTMLElement;
+    act(() => {
+      more.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      more.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+      more.click();
+    });
+    const item = [...host.querySelectorAll(".host-workspace-more .menu-item")].find(
+      (btn) => btn.textContent === "Agent terminal",
+    ) as HTMLButtonElement;
+    expect(item).toBeTruthy();
+    await act(async () => {
+      item.click();
+      await Promise.resolve();
+    });
+    expect(host.querySelector("[data-testid='agent-terminal-tab']")?.textContent).toBe(
+      "Agent terminal",
+    );
+    expect(host.querySelector(".docker-desktop.has-agent-term")).toBeTruthy();
   });
 
   it("lets you pick a host preview port", async () => {

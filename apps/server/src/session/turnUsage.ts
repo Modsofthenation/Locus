@@ -9,15 +9,20 @@ import {
   appendThinkingText,
   formatThinkingSnippet,
   messageChars,
-  modelContextWindow,
+  resolveContextWindow,
   reservedOutputTokens,
   contextBudget,
   buildContextBreakdown,
   calibrateCharsPerToken,
   collectPromptContextParts,
   toolCatalogChars,
+  toolSchemaChars,
   isMcpToolName,
+  isCliProviderKind,
+  parseCompactAt,
+  type ContextWindowSource,
 } from "@locus/shared";
+import { reportedWindows } from "./reportedWindows.js";
 import { formatProgressReport, lastAssistantText, isSpawnAgentToolName } from "@locus/shared";
 import { now, type SessionInternals } from "./sessionInternals.js";
 
@@ -101,14 +106,46 @@ export async function reportBudgetStop(
   }
 }
 
+export type ContextBudget = {
+  window: number;
+  reserved: number;
+  budget: number;
+  windowSource: ContextWindowSource;
+};
+
+/**
+ * Window, reserved output, and fold budget for the session's model: a Settings override, then a
+ * size the provider reported, then the model table. `compactAt` (Settings → Advanced) can fold
+ * earlier than the window requires.
+ */
 export function contextBudgetFor(
-  svc: SessionInternals,
-  session: { model: string },
-  provider?: { kind?: string; baseUrl?: string },
-): { window: number; reserved: number; budget: number } {
-  const window = modelContextWindow(session.model, provider?.kind);
+  _svc: SessionInternals,
+  session: { model: string; providerId?: string },
+  provider?: {
+    id?: string;
+    kind?: string;
+    baseUrl?: string;
+    name?: string;
+    contextWindows?: Record<string, number>;
+  },
+  opts: { compactAt?: string } = {},
+): ContextBudget {
+  const { window, source } = resolveContextWindow({
+    model: session.model,
+    provider,
+    reported: reportedWindows.get(provider?.id ?? session.providerId, session.model),
+  });
   const reserved = reservedOutputTokens(session.model, provider);
-  return { window, reserved, budget: contextBudget({ window, reservedOutput: reserved }) };
+  return {
+    window,
+    reserved,
+    windowSource: source,
+    budget: contextBudget({
+      window,
+      reservedOutput: reserved,
+      compactAt: parseCompactAt(opts.compactAt),
+    }),
+  };
 }
 
 export async function recordPromptContext(
@@ -133,6 +170,8 @@ export async function recordPromptContext(
      * the prompt so the meter's tools row and total stay right.
      */
     nativeToolSchemas?: boolean;
+    windowSource?: ContextWindowSource;
+    providerKind?: string;
   },
 ): Promise<NonNullable<AgentSession["context"]>> {
   const mcpTools = opts.tools.filter((tool) => isMcpToolName(tool.name));
@@ -140,14 +179,18 @@ export async function recordPromptContext(
   const otherTools = opts.tools.filter(
     (tool) => !isMcpToolName(tool.name) && !isSpawnAgentToolName(tool.name),
   );
-  const schemaChars = opts.nativeToolSchemas ? toolCatalogChars(otherTools) : 0;
+  // Native schemas travel outside the system text: count each tool's full JSON schema. In text
+  // mode the one-line catalog is already inside `system`.
+  const toolChars = (rows: typeof opts.tools) =>
+    opts.nativeToolSchemas ? toolSchemaChars(rows) : toolCatalogChars(rows);
+  const schemaChars = opts.nativeToolSchemas ? toolSchemaChars(opts.tools) : 0;
   const parts = collectPromptContextParts({
     systemChars: assembled.system.length + schemaChars,
-    toolsChars: toolCatalogChars(otherTools),
+    toolsChars: toolChars(otherTools),
     rulesChars: opts.rulesChars,
     skillsChars: opts.skillsChars,
-    mcpChars: toolCatalogChars(mcpTools),
-    subagentChars: toolCatalogChars(subagentTools),
+    mcpChars: toolChars(mcpTools),
+    subagentChars: toolChars(subagentTools),
     repoChars: assembled.cacheBlocks.reduce((n, block) => n + block.length, 0),
     conversationChars: opts.conversationChars,
   });
@@ -157,17 +200,24 @@ export async function recordPromptContext(
     assembled.cacheBlocks.reduce((n, block) => n + block.length, 0) +
     (assembled.volatilePrefix?.length ?? 0) +
     assembled.messages.reduce((n, message) => n + messageChars(message), 0);
+  const meta = {
+    ...(opts.windowSource ? { windowSource: opts.windowSource } : {}),
+    ...(opts.providerKind ? { providerKind: opts.providerKind } : {}),
+    ...(isCliProviderKind(opts.providerKind) ? { cli: true } : {}),
+  };
   const context = buildContextBreakdown({
     window: opts.window,
     reserved: opts.reserved,
     charsPerToken: opts.charsPerToken,
     parts,
+    ...meta,
   });
   svc.promptStats.set(sessionId, {
     chars,
     parts,
     window: opts.window,
     reserved: opts.reserved,
+    ...meta,
   });
   const session = await svc.store.mutateSession(sessionId, (current) => {
     current.context = context;
@@ -201,6 +251,9 @@ export async function applyUsage(
           measuredUsed: input,
           cachedInputTokens: msg?.usage?.cachedInputTokens ?? ev.cachedInputTokens,
           parts: stats.parts,
+          windowSource: stats.windowSource,
+          providerKind: stats.providerKind,
+          cli: stats.cli,
         });
       }
     }
@@ -222,7 +275,10 @@ export async function appendDelta(
     sessionId,
     (current) => {
       const msg = current.messages.find((m) => m.id === messageId);
-      if (msg) msg.content += delta;
+      if (msg) {
+        if (delta && !msg.content) msg.firstTokenAt = new Date().toISOString();
+        msg.content += delta;
+      }
     },
     { persist: "later" },
   );

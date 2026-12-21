@@ -15,7 +15,15 @@ import { api } from "@/lib/api";
 import { Modal } from "@/components/layout/Modal";
 import { AgentRows } from "@/components/workers/AgentRows";
 
-export function WorkersModal({ session, onClose }: { session: AgentSession; onClose: () => void }) {
+export function WorkersModal({
+  session,
+  onClose,
+  initialPrompt,
+}: {
+  initialPrompt?: string;
+  session: AgentSession;
+  onClose: () => void;
+}) {
   const { state, dispatch } = useStore();
   const providers = state.config?.providers ?? [];
   const host = sessionRuntime(session) === "host";
@@ -25,7 +33,7 @@ export function WorkersModal({ session, onClose }: { session: AgentSession; onCl
   );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const prompt = lastUserPrompt(session.messages);
+  const prompt = initialPrompt ?? lastUserPrompt(session.messages);
   const count = rows.length;
   const [winners, setWinners] = useState<WorkerPickStat[]>([]);
   const providerName = (id: string) => providers.find((p) => p.id === id)?.name ?? id;
@@ -68,9 +76,10 @@ export function WorkersModal({ session, onClose }: { session: AgentSession; onCl
       <h2 id="workers-title">Run in parallel</h2>
       <p className="modal-lead">
         {host
-          ? `Run the last prompt on ${count} agents, each in its own git worktree and branch off this checkout. Mix providers and CLIs (Claude Code, Codex, …), then merge the one you want from the board.`
-          : `Snapshot this workspace and run the last prompt on ${count} isolated Docker containers. Keep one, archive the rest.`}
+          ? `Run this prompt on ${count} agents, each in its own git worktree and branch off this checkout. Mix providers and CLIs (Claude Code, Codex, …), then merge the one you want from the board.`
+          : `Snapshot this workspace and run this prompt on ${count} isolated Docker containers. Keep one, archive the rest.`}
       </p>
+      {initialPrompt && <blockquote className="race-prompt">{initialPrompt}</blockquote>}
       {winners.length ? (
         <div className="workers-compare-bar" data-testid="workers-past-winners">
           <span className="hint">

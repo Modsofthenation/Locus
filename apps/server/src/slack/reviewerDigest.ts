@@ -7,6 +7,12 @@
  */
 import {
   formatSlackDigest,
+  formatSlackSpotChecks,
+  formatSlackRecommendations,
+  slackReviewerRecommendations,
+  summarizeSlackReviewStats,
+  pickSlackSpotChecks,
+  type SlackSpotCheck,
   formatSlackStaleNudge,
   matchesDismissedFinding,
   parsePullUrl,
@@ -35,6 +41,7 @@ import type { SlackReviewerContext } from "./reviewerDeps.js";
 import { autoReviewRepoList } from "./reviewerAutoReview.js";
 import {
   legacyReviewedSha,
+  recordReviewerStats,
   reviewerStateFor,
   SKIP_THREAD_KEY,
   type ReviewedEntry,
@@ -211,13 +218,88 @@ export async function postSlackDigest(
   if (scheduled) digest.lastDate = slackLocalDate(new Date(ctx.now()));
   // An accuracy-watch drop since the last digest goes at the end, even with no PR to list.
   const watchNote = rs.accuracyWatch?.digestNote;
-  const text = [formatSlackDigest(pulls, ctx.now()), watchNote].filter(Boolean).join("\n\n");
+  const spotChecks = slackDigestSpotChecks(ctx, reviewer, rs);
+  const spotText = formatSlackSpotChecks(spotChecks, (pick) =>
+    pick.threadTs ? slackArchiveLink(reviewer.channelId, pick.threadTs) : undefined,
+  );
+  const tips = slackDigestTips(ctx, reviewer, rs);
+  const text = [
+    formatSlackDigest(pulls, ctx.now()),
+    spotText,
+    formatSlackRecommendations(tips),
+    watchNote,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
   if (!text) return { posted: false, pulls: 0, reason: "No open PRs to list" };
   const ts = await ctx.postToChannel(reviewer, text);
   if (!ts) return { posted: false, pulls: pulls.length, text, reason: "Slack refused the post" };
   digest.lastTs = ts;
   if (watchNote) delete rs.accuracyWatch!.digestNote;
+  markSpotChecks(rs, spotChecks, ctx.now());
+  for (const tip of tips) (digest.tips ??= {})[tip.id] = new Date(ctx.now()).toISOString();
   return { posted: true, ts, pulls: pulls.length, text };
+}
+
+/**
+ * Findings for the digest to ask about (`digest.spotChecks`): from PRs with a watched review
+ * thread, where a `#N 👍` reply is counted, picked at random but the same for the same day.
+ */
+export function slackDigestSpotChecks(
+  ctx: Pick<SlackReviewerContext, "now">,
+  reviewer: SlackReviewer,
+  rs: ReviewerState,
+): SlackSpotCheck[] {
+  const count = reviewer.digest.spotChecks ?? 0;
+  if (count <= 0) return [];
+  const candidates = Object.entries(rs.threads ?? {}).flatMap(([key, thread]) => {
+    const entry = rs.reviewed[key];
+    const pr = parsePullUrl(thread.url);
+    return entry && pr
+      ? [{ key, label: slackReviewPullLabel(pr), url: thread.url, threadTs: thread.ts, entry }]
+      : [];
+  });
+  return pickSlackSpotChecks(candidates, {
+    count,
+    seed: `${reviewer.id}:${slackLocalDate(new Date(ctx.now()))}`,
+    now: ctx.now(),
+  });
+}
+
+/** A tip is repeated in the digest at most this often. */
+export const SLACK_DIGEST_TIP_EVERY_MS = 7 * 24 * 60 * 60_000;
+
+/** Feature tips for the digest: at most one, and none shown in the last week. */
+export function slackDigestTips(
+  ctx: Pick<SlackReviewerContext, "now">,
+  reviewer: SlackReviewer,
+  rs: ReviewerState,
+): ReturnType<typeof slackReviewerRecommendations> {
+  const stats = summarizeSlackReviewStats(rs.stats, { now: ctx.now() });
+  return slackReviewerRecommendations(reviewer, stats)
+    .filter((tip) => {
+      const shown = rs.digest?.tips?.[tip.id];
+      return !shown || ctx.now() - Date.parse(shown) >= SLACK_DIGEST_TIP_EVERY_MS;
+    })
+    .slice(0, 1);
+}
+
+/** Remember what was asked, so votes on exactly these findings count as the sample. */
+function markSpotChecks(rs: ReviewerState, picks: SlackSpotCheck[], now: number): void {
+  if (!picks.length) return;
+  const at = new Date(now).toISOString();
+  for (const pick of picks) {
+    const entry = rs.reviewed[pick.key];
+    if (!entry) continue;
+    const ids = entry.spotCheck?.sha === pick.sha ? entry.spotCheck.ids : [];
+    entry.spotCheck = { sha: pick.sha, ids: [...new Set([...ids, pick.id])], at };
+  }
+  recordReviewerStats(rs, { spotChecks: { asked: picks.length } }, now);
+}
+
+/** A link to a Slack message that opens in the user's workspace. */
+export function slackArchiveLink(channelId: string, ts: string): string {
+  return `https://slack.com/archives/${channelId}/p${ts.replace(".", "")}`;
 }
 
 /** Post today's digest when it is due. True when state changed. */

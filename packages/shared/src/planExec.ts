@@ -69,3 +69,36 @@ export function execCommandsAreReadOnly(args?: Record<string, unknown>): boolean
     })
   );
 }
+
+/** The test runner of a plain Node project (the bundled sample runs `node --test`). */
+const NODE_TEST = /^node\s+--test\b/i;
+/** A path that leaves the checkout: absolute, home-relative or climbing out with `..`. */
+const LEAVES_CHECKOUT = /(?:^|[\s=:'"])(?:\/|~|[A-Za-z]:[\\/])|(?:^|[\s/\\'"=])\.\.(?:[\\/]|$|\s)/;
+
+function staysInCheckout(text: string): boolean {
+  return !LEAVES_CHECKOUT.test(text);
+}
+
+/**
+ * Exec a sandboxed attempt may run without asking: reads (ls, cat, rg, git diff/status) and
+ * test runs (npm test, node --test), all relative to its own checkout. No absolute, `~` or `..`
+ * paths, no `cwd` outside the checkout, so it cannot read the rest of the machine.
+ */
+export function execIsCheckoutReadOrTest(args?: Record<string, unknown>): boolean {
+  const cwd = typeof args?.cwd === "string" ? args.cwd.trim() : "";
+  if (cwd && !staysInCheckout(cwd)) return false;
+  const commands = execCommandsFromArgs(args ?? {});
+  return (
+    commands.length > 0 &&
+    commands.every((command) => {
+      const text = command.replace(/\s+/g, " ").trim();
+      if (!staysInCheckout(text)) return false;
+      if (isPlanSafeExec(text)) return true;
+      if (SHELL_EXPAND.test(text) || REDIRECT_WRITE.test(text)) return false;
+      const parts = text.split(/\s*(?:&&|\|\||;|\||&)\s*/).filter(Boolean);
+      return (
+        parts.length > 0 && parts.every((part) => NODE_TEST.test(part) || isPlanSafeExecPart(part))
+      );
+    })
+  );
+}

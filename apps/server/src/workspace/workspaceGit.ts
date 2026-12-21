@@ -1,4 +1,5 @@
 import { execFile, execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdtemp, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -538,15 +539,29 @@ export async function workspaceGitStageHunk(
   root: string,
   patch: string,
   unstage = false,
+  discard = false,
 ): Promise<WorkspaceGitStatus> {
-  const body = patch.trim();
+  const body = patch;
+  if (discard) {
+    const current = await workspaceGitHunks(root);
+    if (
+      unstage ||
+      !current.some((h) => !h.staged && h.patch === body) ||
+      /^(new file mode|deleted file mode|rename from|rename to|old mode|new mode) /m.test(body)
+    )
+      throw new Error("This hunk changed or cannot be safely reversed. Reload the review.");
+  }
   if (!body.startsWith("diff --git ")) throw new Error("Invalid hunk patch");
-  const file = join(tmpdir(), `locus-hunk-${process.pid}-${Date.now()}.patch`);
-  await writeFile(file, body.endsWith("\n") ? body : `${body}\n`);
+  const file = join(tmpdir(), `locus-hunk-${randomUUID()}.patch`);
+  await writeFile(file, body.endsWith("\n") ? body : `${body}\n`, { flag: "wx", mode: 0o600 });
   try {
     await git(
       root,
-      unstage ? ["apply", "--cached", "--reverse", "--", file] : ["apply", "--cached", "--", file],
+      discard
+        ? ["apply", "--reverse", "--", file]
+        : unstage
+          ? ["apply", "--cached", "--reverse", "--", file]
+          : ["apply", "--cached", "--", file],
     );
   } finally {
     await unlink(file).catch(() => undefined);

@@ -127,7 +127,11 @@ describe("plan usage access", () => {
     act(() => {
       (host.querySelector(".model-picker-combined-toggle") as HTMLButtonElement).click();
     });
-    expect(document.body.textContent).toContain("Codex CLI · 55% used");
+    const codexRow = document.querySelector(".model-menu-provider[aria-label='Codex CLI']");
+    expect(codexRow?.querySelector(".model-menu-provider-name")?.textContent).toContain(
+      "Codex CLI",
+    );
+    expect(codexRow?.querySelector(".model-picker-usage")?.textContent).toBe("55% used");
     const item = [...document.querySelectorAll("button")].find(
       (el) => el.textContent === "Plan usage…",
     );

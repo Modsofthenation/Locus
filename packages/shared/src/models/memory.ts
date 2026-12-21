@@ -153,11 +153,13 @@ export function applyRemember(
 }
 
 export function sessionOffersRemember(session: {
+  chatLibrary?: { temporary?: boolean };
   kind?: string;
   automationId?: string;
   persistMemory?: boolean;
   runtime?: string;
 }): boolean {
+  if (session.chatLibrary?.temporary) return false;
   if (
     session.kind === "design" ||
     session.kind === "game" ||

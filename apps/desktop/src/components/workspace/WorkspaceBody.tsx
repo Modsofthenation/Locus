@@ -1,4 +1,6 @@
 import {
+  Component,
+  Suspense,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -7,6 +9,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
+import { restartFrontend } from "@/lib/crash";
 import { useStackedWorkspace } from "@/lib/useStackedWorkspace";
 
 export const CHAT_SPLIT_KEY = "locus.chatSplit";
@@ -65,6 +68,58 @@ export function saveChatSplit(key: string, value: number) {
   } catch {
     /* ignore quota / private mode */
   }
+}
+
+function ReloadWorkspace() {
+  return (
+    <p>
+      Save any open edits before reloading.{" "}
+      <button className="btn small" type="button" onClick={() => restartFrontend()}>
+        Reload app
+      </button>
+    </p>
+  );
+}
+
+// React.lazy caches rejected imports. Remounting the same module cannot fetch a new build.
+class IdePane extends Component<{ name: string; children: ReactNode }> {
+  state = { failed: false };
+
+  static getDerivedStateFromError(error: unknown) {
+    if (
+      !(error instanceof Error) ||
+      !/dynamically imported module|importing a module script|loading chunk|unable to preload css/i.test(
+        error.message,
+      )
+    )
+      throw error;
+    return { failed: true };
+  }
+
+  render() {
+    const { name, children } = this.props;
+    if (this.state.failed) {
+      return (
+        <div role="alert">
+          Could not load {name}.<ReloadWorkspace />
+        </div>
+      );
+    }
+    return <Suspense fallback={<WorkspaceLoading name={name} />}>{children}</Suspense>;
+  }
+}
+
+export function WorkspaceLoading({ name = "workspace" }: { name?: string }) {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSlow(true), 15000);
+    return () => window.clearTimeout(timer);
+  }, []);
+  return (
+    <div className="workspace-loading" role="status">
+      Loading {name}…{slow && <ReloadWorkspace />}
+    </div>
+  );
 }
 
 export function WorkspaceBody(props: {
@@ -180,6 +235,11 @@ export function WorkspaceBody(props: {
     .filter(Boolean)
     .join(" ");
 
+  // Keep a pending module from suspending the entire workspace on a section switch.
+  const chat = props.variant === "ide" ? <IdePane name="chat">{props.chat}</IdePane> : props.chat;
+  const preview =
+    props.variant === "ide" ? <IdePane name="editor">{props.preview}</IdePane> : props.preview;
+
   const percent = Math.round(frac * 100);
   const gutterLabel = editorFirst ? "Resize editor and chat" : "Resize chat and preview";
   const valueText = editorFirst ? `${percent}% editor` : `${percent}% chat`;
@@ -209,10 +269,10 @@ export function WorkspaceBody(props: {
     >
       {editorFirst ? (
         <div id="files-pane" className="body-files" tabIndex={-1}>
-          {props.preview}
+          {preview}
         </div>
       ) : (
-        props.chat
+        chat
       )}
       {hasSplit ? (
         <div
@@ -231,10 +291,10 @@ export function WorkspaceBody(props: {
         />
       ) : null}
       {editorFirst ? (
-        props.chat
+        chat
       ) : props.preview ? (
         <div id="files-pane" className="body-files" tabIndex={-1}>
-          {props.preview}
+          {preview}
         </div>
       ) : null}
     </div>

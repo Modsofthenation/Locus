@@ -1,8 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import {
+  cachedSharePercent,
   contextFillLevel,
   contextPartMeta,
   contextSnapshot,
+  contextWindowSourceLabel,
+  isCliProviderKind,
+  providerKindLabel,
   formatCompactNotice,
   formatContextPercent,
   formatContextUsage,
@@ -56,8 +60,23 @@ export function placeContextPop(opts: {
 
 export function ContextMeter(props: {
   session: Pick<AgentSession, "model" | "context" | "charsPerToken" | "lastCompact" | "usage">;
+  preview?: {
+    percentage: number;
+    usage: string;
+    used: number;
+    limit: number;
+    /** Estimated tokens in the unsent draft (and pins). */
+    draft?: number;
+    /** Output tokens the provider holds back from the window. */
+    reserved?: number;
+    inspect: () => void;
+  };
   kind?: string;
   baseUrl?: string;
+  /** Provider name for the source line (falls back to a label for the kind). */
+  providerName?: string;
+  /** Per-model window overrides from Settings, used before the first prompt is measured. */
+  contextWindows?: Record<string, number>;
   canClear?: boolean;
   onClear?: () => void;
   /** Start a new chat on the same workspace (the /fork action), offered when context is nearly full. */
@@ -78,6 +97,8 @@ export function ContextMeter(props: {
     model: props.session.model,
     kind: props.kind,
     baseUrl: props.baseUrl,
+    name: props.providerName,
+    contextWindows: props.contextWindows,
     context: props.session.context,
     charsPerToken: props.session.charsPerToken,
   });
@@ -89,7 +110,20 @@ export function ContextMeter(props: {
   const usage = formatContextUsage(breakdown.used, breakdown.window, {
     measured: breakdown.measured,
   });
-  const cachedTokens = breakdown.cachedInputTokens ?? props.session.usage?.cachedInputTokens;
+  // Only the last prompt's cache hit says anything about this context; lifetime totals do not.
+  const cachedTokens = breakdown.cachedInputTokens;
+  const cachedShare = cachedSharePercent(cachedTokens, breakdown.used);
+  const kindForLabel = breakdown.providerKind ?? props.kind;
+  const cli = breakdown.cli ?? isCliProviderKind(kindForLabel);
+  const sourceName = providerKindLabel(kindForLabel) ?? props.providerName;
+  const sourceLine = [
+    sourceName,
+    breakdown.used > 0 ? (breakdown.measured ? "measured" : "estimated") : undefined,
+    contextWindowSourceLabel(breakdown.windowSource),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const headlinePercent = props.preview ? `${props.preview.percentage}%` : percent;
 
   useEffect(() => {
     if (!open) return;
@@ -163,7 +197,8 @@ export function ContextMeter(props: {
   const width =
     place?.width ??
     contextPopWidth(typeof window === "undefined" ? CONTEXT_POP_WIDTH : window.innerWidth);
-  if (percent === "0%") return null;
+  const { preview } = props;
+  if (percent === "0%" && !preview) return null;
 
   const popStyle: CSSProperties = {
     position: "fixed",
@@ -186,20 +221,49 @@ export function ContextMeter(props: {
       <button
         ref={chip}
         type="button"
-        className="context-meter-chip"
-        aria-label="Context usage"
+        className={preview ? "desk-ring" : "context-meter-chip"}
+        style={
+          preview
+            ? {
+                background:
+                  "conic-gradient(var(--accent) " + preview.percentage + "%, var(--line) 0)",
+              }
+            : undefined
+        }
+        aria-label={
+          (percent === "0%" ? "Inspect context" : "Context usage") +
+          (preview ? " · " + preview.percentage + "%" : "")
+        }
+        aria-description={
+          preview
+            ? percent +
+              " context used by conversation · " +
+              preview.usage +
+              " including draft and reserved output"
+            : undefined
+        }
         aria-expanded={open}
         title={
-          nearlyFull
-            ? "Context window nearly full: older turns will be compacted. Start a new chat to keep answers sharp."
-            : "Context window"
+          preview
+            ? "Including draft and reserved output · " + preview.usage
+            : nearlyFull
+              ? "Context window nearly full: older turns will be compacted. Start a new chat to keep answers sharp."
+              : "Context window"
         }
-        onClick={() => setOpen((value) => !value)}
+        onClick={() =>
+          percent === "0%" && preview ? preview.inspect() : setOpen((value) => !value)
+        }
       >
-        <ContextBar parts={parts} window={breakdown.window} />
-        <span className="context-meter-label" data-testid="context-meter-label">
-          {nearlyFull ? `Context ${percent} full` : `${percent} context`}
-        </span>
+        {preview ? (
+          <span>{preview.percentage}%</span>
+        ) : (
+          <>
+            <ContextBar parts={parts} window={breakdown.window} />
+            <span className="context-meter-label" data-testid="context-meter-label">
+              {nearlyFull ? `Context ${percent} full` : `${percent} context`}
+            </span>
+          </>
+        )}
       </button>
       {nearlyFull && props.onNewChat ? (
         <button
@@ -232,17 +296,56 @@ export function ContextMeter(props: {
             </button>
           </div>
           <div className="context-meter-summary">
-            <span>{percent} Full</span>
-            <span>{usage}</span>
+            <span data-testid="context-headline">{headlinePercent} full</span>
+            <span>{formatTokenCount(breakdown.window)} window</span>
           </div>
+          <p className="context-meter-source" data-testid="context-source">
+            {sourceLine}
+          </p>
+          <dl className="context-estimate">
+            <div>
+              <dt>Last prompt</dt>
+              <dd>{usage}</dd>
+            </div>
+            {preview?.draft ? (
+              <div>
+                <dt>Draft</dt>
+                <dd>+{formatTokenCount(preview.draft)}</dd>
+              </div>
+            ) : null}
+            {(preview?.reserved ?? breakdown.reserved) > 0 ? (
+              <div>
+                <dt>Reserved output</dt>
+                <dd>+{formatTokenCount(preview?.reserved ?? breakdown.reserved)}</dd>
+              </div>
+            ) : null}
+            {preview ? (
+              <div>
+                <dt>Remaining</dt>
+                <dd>{formatTokenCount(Math.max(0, preview.limit - preview.used))}</dd>
+              </div>
+            ) : null}
+          </dl>
           {cachedTokens ? (
             <p className="context-meter-cache" data-testid="context-cache">
-              Cache {formatTokenCount(cachedTokens)}
+              Cached {formatTokenCount(cachedTokens)}
+              {cachedShare != null ? ` (${cachedShare}% of prompt)` : ""}
             </p>
           ) : null}
           {props.session.lastCompact ? (
             <p className="context-meter-cache" data-testid="context-compact">
               {formatCompactNotice(props.session.lastCompact)}
+            </p>
+          ) : null}
+          {cli ? (
+            <p className="context-meter-note" data-testid="context-cli-note">
+              {sourceName ?? "This CLI"} compacts its own history. CLI overhead is its own system
+              prompt, tools, MCP and rules.
+            </p>
+          ) : null}
+          {breakdown.windowSource === "fallback" ? (
+            <p className="context-meter-note" data-testid="context-window-assumed">
+              Unknown model: set its window in Settings → Providers.
             </p>
           ) : null}
           <ContextBar parts={parts} window={breakdown.window} large />
@@ -263,6 +366,17 @@ export function ContextMeter(props: {
             </ul>
           ) : (
             <p className="context-meter-empty">No prompt tokens yet</p>
+          )}
+          {preview && (
+            <button
+              className="btn small context-inspect"
+              onClick={() => {
+                setOpen(false);
+                preview.inspect();
+              }}
+            >
+              Inspect context and pins
+            </button>
           )}
           {nearlyFull && props.onNewChat ? (
             <button

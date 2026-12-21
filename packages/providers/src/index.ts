@@ -7,6 +7,19 @@ export {
   type OneShotTraceEvent,
 } from "./oneShot.js";
 export { listProviderModels, testProvider } from "./models.js";
+export {
+  SELF_TEST_PROMPT,
+  SELF_TEST_TOKEN,
+  diagnoseSelfTest,
+  isCliAgentProvider,
+  selfTestProvider,
+} from "./selfTest.js";
+export {
+  selfTestReport,
+  type ProviderSelfTest,
+  type SelfTestFinding,
+  type SelfTestStep,
+} from "@locus/shared";
 export { buildSystemPrompt, buildSystemPromptParts } from "./prompt.js";
 export { streamOpenAiCompatible, toOpenAi, DEFAULT_OPENAI_MAX_TOKENS } from "./openai.js";
 export { streamAnthropic, toAnthropic, toAnthropicSystem } from "./anthropic.js";
@@ -89,7 +102,9 @@ export {
   codexMcpEnabledTools,
   CODEX_GIT_MCP_TOOLS,
   CODEX_REVIEW_MCP_TOOLS,
+  parseCodexRolloutContext,
 } from "./codexCli.js";
+export { fetchReportedContextWindow } from "./reportedWindow.js";
 export {
   streamKiroCli,
   checkKiroCli,
@@ -143,6 +158,8 @@ export type {
   CodexCliSpawner,
   CodexCliSpawnHandle,
   CodexCliSpawnRequest,
+  CodexUsage,
+  CodexRolloutContext,
 } from "./codexCli.js";
 export type { KiroCliEvent, KiroCliHealth, KiroCliAuthMode, KiroCliSpawner } from "./kiroCli.js";
 export type {

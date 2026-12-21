@@ -1199,6 +1199,43 @@ describe("confidence, category and line ranges", () => {
     });
   });
 
+  it("finds the JSON object past stray braces in the prose before it", () => {
+    const json = '{"verdict":"approve","summary":"Fine.","comments":[]}';
+    // An unbalanced `{` used to swallow the rest of the reply: "no JSON object".
+    expect(
+      sr.firstJsonObject(`The handler opens \`function () {\` and never closes.\n${json}`),
+    ).toBe(json);
+    // A balanced `{placeholder}` that isn't JSON is passed over for the real object.
+    expect(sr.firstJsonObject(`Uses {name} in the template.\n${json}`)).toBe(json);
+    expect(parseSlackReviewResult(`Note {x}\n${json}`).summary).toBe("Fine.");
+    // Nothing parses: the first balanced object, so the error says it was not valid JSON.
+    expect(sr.firstJsonObject("a {b} c")).toBe("{b}");
+    expect(() => parseSlackReviewResult("a {b} c")).toThrow("not valid JSON");
+    expect(() => parseSlackReviewResult("no braces")).toThrow("no JSON object");
+  });
+
+  it("merges the parts that answered when one couldn't be read", () => {
+    const part = (summary: string, verdict: string) =>
+      parseSlackReviewResult(
+        JSON.stringify({
+          verdict,
+          summary,
+          comments: [{ path: "a.ts", line: 4, severity: "minor", body: summary }],
+        }),
+      );
+    const merged = sr.mergeSlackReviewResults([
+      part("One.", "approve"),
+      undefined,
+      part("Three.", "approve"),
+    ]);
+    expect(merged.comments.map((row) => row.body)).toEqual(["One.", "Three."]);
+    expect(merged.summary).toBe(
+      "Part 1 of 3: One.\nPart 2 of 3: not reviewed, its reply couldn't be read.\nPart 3 of 3: Three.",
+    );
+    // Files nobody read can't be approved.
+    expect(merged.verdict).toBe("comment");
+  });
+
   it("normalizes minConfidence and skipCategories", () => {
     expect(parseSlackReviewer({ channelId: "C1" })).toMatchObject({
       minConfidence: "low",

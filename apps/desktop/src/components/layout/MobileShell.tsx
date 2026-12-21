@@ -1,4 +1,11 @@
 import {
+  parentChatCalls,
+  isChatSubagent,
+  chatSubagent,
+  currentSubagent,
+  agentLabel,
+} from "@/lib/chatSubagents";
+import {
   Fragment,
   lazy,
   Suspense,
@@ -20,7 +27,6 @@ import {
   formatAskUserReply,
   isAskUserToolName,
   isHiddenChatMessage,
-  isSpawnAgentToolName,
   isTaskListToolName,
   resolveThemeRef,
   parseChatDensity,
@@ -32,17 +38,12 @@ import {
   isImageBuildWaiting,
   localModelWaitHint,
   localModelWaitLabel,
-  matchSubagent,
-  findLiveSubagent,
   parseDockerImage,
   patchFilesFromTool,
-  parseSubagentKind,
-  formatSubagentKind,
   operatorVisibleText,
   sessionRuntime,
   canClearChat,
   CLEAR_CHAT_CONFIRM,
-  subagentStatusLabel,
   subagentViewMessages,
   showThoughtTraces,
   t,
@@ -152,7 +153,7 @@ import { askConfirm } from "@/lib/dialog";
 import { showNotice } from "@/lib/notice";
 import { PatchCard, ToolPatch } from "@/components/chat/PatchCard";
 import { CloneProgressCard, ImageBuildCard } from "@/components/chat/CloneProgressCard";
-import { SubagentCard } from "@/components/chat/SubagentCard";
+import { SubagentCard, SubagentStatus } from "@/components/chat/SubagentCard";
 import { ThinkingTrace } from "@/components/chat/ThinkingTrace";
 import { NewMessagesDivider } from "@/components/chat/NewMessagesDivider";
 import { MobileDesignCanvas, MobileDesignList } from "@/components/design/MobileDesign";
@@ -245,7 +246,7 @@ function isMobileInlineTool(call: ToolCall, tools: ChatMessage[]): boolean {
   return (
     !patchFilesFromTool(call.name, call.arguments, result).length &&
     call.name !== "git_pr" &&
-    !isSpawnAgentToolName(call.name)
+    !isChatSubagent(call)
   );
 }
 
@@ -254,6 +255,8 @@ function isMobileGroupableTool(call: ToolCall): boolean {
 }
 
 function MobileToolActivityList(props: {
+  replyId: string;
+  active: boolean;
   calls: ToolCall[];
   tools: ChatMessage[];
   session: AgentSession;
@@ -322,7 +325,7 @@ function MobileToolActivityList(props: {
     inline = [];
   };
 
-  for (const call of props.calls) {
+  for (const call of props.viewing ? props.calls : parentChatCalls(props.calls)) {
     if (isTaskListToolName(call.name)) {
       flushInline();
       continue;
@@ -347,18 +350,15 @@ function MobileToolActivityList(props: {
     }
     flushInline();
     const result = mobileToolResult(call, props.tools);
-    if (!props.viewing && isSpawnAgentToolName(call.name)) {
-      const agent = matchSubagent(props.session.subagents, call) ?? {
-        id: call.id,
-        task:
-          typeof call.arguments.task === "string" && call.arguments.task.trim()
-            ? call.arguments.task.trim()
-            : "Subagent",
-        status: call.finishedAt ? (call.error ? "error" : "done") : "running",
-        lastLine: result,
-        kind: parseSubagentKind(call.arguments.kind),
-        toolCallId: call.id,
-      };
+    if (!props.viewing && isChatSubagent(call)) {
+      const agent = chatSubagent(
+        call,
+        props.replyId,
+        props.active,
+        props.session.subagents,
+        result,
+        props.calls,
+      );
       nodes.push(<SubagentCard key={call.id} agent={agent} onOpen={props.onOpenSubagent} />);
     } else if (patchFilesFromTool(call.name, call.arguments, result).length) {
       nodes.push(
@@ -1677,8 +1677,14 @@ function MobileChat(props: { session: AgentSession; onBack: () => void }) {
   }, [canvasFocus]);
   const thread = useRef<HTMLDivElement>(null);
   const sending = useRef(false);
-  const liveSubagent = openSubagent ? findLiveSubagent(session.subagents, openSubagent) : undefined;
-  const viewing = liveSubagent ?? openSubagent ?? null;
+  const viewing = openSubagent
+    ? currentSubagent(
+        openSubagent,
+        session.subagents,
+        session.messages,
+        busy || session.status === "running",
+      )
+    : null;
   const turning = viewing ? viewing.status === "running" : busy || session.status === "running";
   const thoughtTraces = showThoughtTraces({
     surface: session.surface,
@@ -1800,11 +1806,15 @@ function MobileChat(props: { session: AgentSession; onBack: () => void }) {
         <div className="mobile-top-title">
           <h1>{viewing ? viewing.task : session.title}</h1>
           <p className="mobile-kicker">
-            {viewing
-              ? `${formatSubagentKind(viewing.kind ?? "explore")} subagent · ${subagentStatusLabel(viewing.status)}`
-              : browser
-                ? "Browser"
-                : sessionStatusLabel(session)}
+            {viewing ? (
+              <>
+                {agentLabel(viewing)} subagent · <SubagentStatus agent={viewing} />
+              </>
+            ) : browser ? (
+              "Browser"
+            ) : (
+              sessionStatusLabel(session)
+            )}
           </p>
         </div>
         <span className="mobile-top-actions">
@@ -2072,6 +2082,8 @@ function MobileChat(props: { session: AgentSession; onBack: () => void }) {
                       />
                     ) : null}
                     <MobileToolActivityList
+                      replyId={message.id}
+                      active={turning && message === session.messages.at(-1)}
                       calls={calls}
                       tools={tools}
                       session={session}

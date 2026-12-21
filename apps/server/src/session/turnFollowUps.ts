@@ -39,6 +39,7 @@ import {
   generationQualityNeedsHuman,
 } from "@locus/shared";
 import { now, type SessionInternals } from "./sessionInternals.js";
+import { latestGamePlaytest } from "./gameReview.js";
 
 export async function leftoverAdherenceNudge(
   svc: SessionInternals,
@@ -234,12 +235,16 @@ export async function applyGenerationQuality(
   session: AgentSession,
 ): Promise<void> {
   if (!isCanvasSession(session) || session.needsHuman) return;
-  const html = (await svc.design.readCanvas(sessionId).catch(() => ({ html: null }))).html;
-  const kind = isGameSession(session) ? "game" : isAssetSession(session) ? "asset" : "design";
+  const canvas = (await svc.design.readCanvas(sessionId).catch(() => ({ html: null }))).html;
+  const isGame = isGameSession(session);
+  const kind = isGame ? "game" : isAssetSession(session) ? "asset" : "design";
+  // Games read index.html plus game.js, and the latest playtest gates runtime errors.
+  const html = isGame ? await svc.gameSource(sessionId, canvas) : canvas;
   const message = generationQualityNeedsHuman({
     kind,
     html,
     assetSlugs: (session.assetRefs ?? []).map((row) => row.slug),
+    playtest: isGame ? latestGamePlaytest(session.messages) : undefined,
   });
   if (!message) return;
   await svc.traces.write({
