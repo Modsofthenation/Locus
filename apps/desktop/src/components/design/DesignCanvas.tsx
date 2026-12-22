@@ -132,35 +132,31 @@ import {
   keepPosePrompt,
   livingAssetBrief,
   DESIGN_REPO_CONTEXT_PATH,
-  CANVAS_FRAME_SRCDOC_ATTR,
   canvasShouldServeHttp,
   canvasFilesPreviewUrl,
   canvasHttpFrameSrc,
-  canvasIframeSandbox,
   firstOversizeAttachment,
   type DesignPalette,
   type DesignViewport,
   type DesignTune,
+  type AgentSession,
+  type DesignAuditIssue,
+  DEFAULT_DESIGN_TYPOGRAPHY,
+  DESIGN_AUDIT_TARGET_PX,
+  MAX_DESIGN_COMMENT_GROUP,
+  formatDesignAuditReport,
+  formatStyleChangePrompt,
+  openDesignPins,
+  parseDesignAuditIssues,
+  parseInspectorBox,
+  parseInspectorStyles,
+  summarizeDesignAudit,
+  summarizeDesignPins,
 } from "@locus/shared";
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-  type RefObject,
-} from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api } from "@/lib/api";
-import {
-  canvasSeqFromDocument,
-  isCanvasPaintReady,
-  pickCanvasHtml,
-  stampCanvasSeq,
-} from "@/lib/canvasHtml";
+import { isCanvasPaintReady, pickCanvasHtml } from "@/lib/canvasHtml";
 import { finishCanvasSrcDoc, paintCanvasHtml } from "@/lib/canvasPaint";
-import { canvasFrameSrc, isCanvasFrameReady, postCanvasFrameHtml } from "@/lib/canvasFrame";
 import { useStore } from "@/state/store";
 import { matchModKey } from "@/lib/shortcuts";
 import { useDeferredCollapse } from "@/lib/useDeferredCollapse";
@@ -168,9 +164,34 @@ import { useWorkspaceFullscreen } from "@/lib/useWorkspaceFullscreen";
 import { WorkspaceFullscreenButton } from "@/components/workspace/WorkspaceFullscreenButton";
 import { DesignPalettePicker } from "./DesignPalettePicker";
 import { DesignSystemPicker } from "./DesignSystemPicker";
+import { DesignStudio } from "./DesignStudio";
 import { DesignInspector, type CanvasInspectPick } from "./DesignInspector";
 import { DesignVariantsStrip } from "./DesignVariantsStrip";
 import { PresentBar } from "./DesignPresentBar";
+import { CANVAS_READY_FALLBACK_MS, CanvasPreview } from "./CanvasPreview";
+import { useCanvasHistory } from "./useCanvasHistory";
+import { postCanvasTool, requestCanvasTool } from "./canvasBridge";
+import { DesignHistoryPanel } from "./DesignHistoryPanel";
+import { DesignChecksPanel } from "./DesignChecksPanel";
+import { DesignCommentsPanel } from "./DesignCommentsPanel";
+import { DesignTokensPanel } from "./DesignTokensPanel";
+import {
+  AllViewportsView,
+  CANVAS_ZOOMS,
+  CUSTOM_WIDTH_MAX,
+  CUSTOM_WIDTH_MIN,
+  DesignCompareView,
+  ZoomedFrame,
+  clampCustomWidth,
+  fitScale,
+  formatCanvasZoom,
+  parseCanvasZoom,
+  useElementSize,
+  type CanvasZoom,
+  type CompareMode,
+} from "./DesignStageViews";
+
+export { CANVAS_READY_FALLBACK_MS, isCanvasHostHidden } from "./CanvasPreview";
 import { GameStudioPanel } from "../game/GameStudioPanel";
 import { AssetStylePicker } from "@/components/assets/AssetStylePicker";
 import { GameStylePicker } from "@/components/game/GameStylePicker";
@@ -220,7 +241,19 @@ interface CanvasPick {
   text: string;
   id: string;
   className: string;
+  /** Precise CSS path (nth-of-type) from the canvas pick hook. */
+  path?: string;
+  styles?: unknown;
+  box?: unknown;
+  /** Shift / Cmd / Ctrl-click: add to (or remove from) a multi-selection. */
+  multi?: boolean;
+  /** False when a multi-click removed the element from the selection. */
+  selected?: boolean;
 }
+
+type DesignSidePanel = "history" | "checks" | "tokens" | "comments";
+
+type CanvasCompareSource = { kind: "history"; at: number } | { kind: "variant"; id: string };
 
 function isCanvasPick(data: unknown): data is CanvasPick {
   if (!data || typeof data !== "object") return false;
@@ -258,6 +291,18 @@ function isCanvasEdit(data: unknown): data is CanvasEdit {
   );
 }
 
+/** The last thing the operator asked for, skipping canvas comment boilerplate. */
+function lastOperatorPrompt(messages: Array<{ role: string; content: string }> | undefined) {
+  for (let i = (messages?.length ?? 0) - 1; i >= 0; i -= 1) {
+    const row = messages![i]!;
+    if (row.role !== "user") continue;
+    const text = row.content.trim();
+    if (!text || /^(Design|Preview) comment on /.test(text)) continue;
+    return text;
+  }
+  return undefined;
+}
+
 function actionError(err: unknown, fallback: string): string {
   return err instanceof Error && err.message.trim() ? err.message : fallback;
 }
@@ -277,422 +322,6 @@ function downloadBlob(blob: Blob, filename: string): void {
   window.setTimeout(() => URL.revokeObjectURL(url), 1500);
 }
 
-type CanvasSnapshot = { html: string; palette: DesignPalette; tune?: DesignTune };
-
-type CanvasPage = {
-  raw: string;
-  html: string;
-  key: number;
-  seq: number;
-  httpSrc?: string;
-  httpIsolated?: boolean;
-};
-type SlotId = "a" | "b";
-
-/** Promote a pending iframe if locus-canvas-ready never arrives (HTTP unique-origin, truncated HTML). */
-export const CANVAS_READY_FALLBACK_MS = 1600;
-
-function makeCanvasPage(
-  raw: string,
-  key: number,
-  seq: number,
-  httpBase?: string,
-  httpIsolated?: boolean,
-): CanvasPage {
-  return {
-    raw,
-    html: httpBase ? raw : stampCanvasSeq(raw, seq),
-    key,
-    seq,
-    httpSrc: httpBase,
-    httpIsolated,
-  };
-}
-
-function otherSlot(id: SlotId): SlotId {
-  return id === "a" ? "b" : "a";
-}
-
-function isCanvasReady(data: unknown): data is { type: "locus-canvas-ready"; seq: number } {
-  if (!data || typeof data !== "object") return false;
-  const row = data as Record<string, unknown>;
-  return row.type === "locus-canvas-ready" && typeof row.seq === "number";
-}
-
-/** Chromium skips srcdoc loads created while an ancestor is opacity:0 or unlaid-out. */
-export function isCanvasHostHidden(node: Element | null): boolean {
-  let el: HTMLElement | null = node instanceof HTMLElement ? node : null;
-  while (el) {
-    const inline = el.style;
-    if (inline.display === "none" || inline.visibility === "hidden" || inline.opacity === "0") {
-      return true;
-    }
-    const style = getComputedStyle(el);
-    if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") {
-      return true;
-    }
-    el = el.parentElement;
-  }
-  return false;
-}
-
-function canvasHostHasBox(node: HTMLElement): boolean {
-  const { width, height } = node.getBoundingClientRect();
-  return width >= 2 && height >= 2;
-}
-
-function CanvasPreview(props: {
-  srcDoc: string;
-  httpSrc?: string;
-  httpIsolated?: boolean;
-  paintReady: boolean;
-  pageKey: string;
-  viewport: Viewport;
-  width: number;
-  height?: number;
-  phoneId?: string;
-  pageBg?: string;
-  frameRef: RefObject<HTMLIFrameElement | null>;
-  onReady?: (pageKey: string) => void;
-  readyNonce?: number;
-}) {
-  const seqRef = useRef(1);
-  const keyRef = useRef(1);
-  const latestRaw = useRef(props.srcDoc);
-  latestRaw.current = props.srcDoc;
-  const latestHttp = useRef(props.httpSrc);
-  latestHttp.current = props.httpSrc;
-  const latestIsolated = useRef(props.httpIsolated);
-  latestIsolated.current = props.httpIsolated;
-  const boxRef = useRef<HTMLDivElement | null>(null);
-  const needsReload = useRef(false);
-  const [pages, setPages] = useState<{ a: CanvasPage | null; b: CanvasPage | null }>(() => ({
-    a: props.paintReady
-      ? makeCanvasPage(props.srcDoc, 1, 1, props.httpSrc, props.httpIsolated)
-      : null,
-    b: null,
-  }));
-  const [frontSlot, setFrontSlot] = useState<SlotId | null>(null);
-  const [pendingSlot, setPendingSlot] = useState<SlotId | null>(props.paintReady ? "a" : null);
-  const [ready, setReady] = useState(false);
-  const [page, setPage] = useState(props.pageKey);
-  const [canMount, setCanMount] = useState(false);
-  const [boot, setBoot] = useState({ a: 0, b: 0 });
-  const pagesRef = useRef(pages);
-  const pendingSlotRef = useRef(pendingSlot);
-  pagesRef.current = pages;
-  pendingSlotRef.current = pendingSlot;
-
-  const front = frontSlot ? pages[frontSlot] : null;
-  const pending = pendingSlot ? pages[pendingSlot] : null;
-
-  if (page !== props.pageKey) {
-    setPage(props.pageKey);
-    setReady(false);
-    if (props.paintReady && props.srcDoc !== front?.raw) {
-      seqRef.current += 1;
-      keyRef.current += 1;
-      const target = frontSlot ? otherSlot(frontSlot) : (pendingSlot ?? "a");
-      setPages((current) => ({
-        ...current,
-        [target]: makeCanvasPage(
-          props.srcDoc,
-          keyRef.current,
-          seqRef.current,
-          props.httpSrc,
-          props.httpIsolated,
-        ),
-      }));
-      setPendingSlot(target);
-    }
-  }
-
-  function markPendingReady() {
-    if (!pendingSlotRef.current) return;
-    setReady(true);
-  }
-
-  function markReady(seq: number) {
-    const loading = pendingSlotRef.current ? pagesRef.current[pendingSlotRef.current] : null;
-    if (!loading) return;
-    // seq 0 is what the preview guard posts when currentScript is missing.
-    if (seq !== 0 && loading.seq !== seq) return;
-    setReady(true);
-  }
-
-  function injectFrame(frame: HTMLIFrameElement) {
-    if (frame.getAttribute("data-canvas-http") === "1") return;
-    postCanvasFrameHtml(frame.contentWindow, frame.getAttribute(CANVAS_FRAME_SRCDOC_ATTR) ?? "");
-  }
-
-  function framePosted(frame: HTMLIFrameElement, source: MessageEventSource | null): boolean {
-    if (!source) return false;
-    try {
-      return Boolean(frame.contentWindow && source === frame.contentWindow);
-    } catch {
-      return false;
-    }
-  }
-
-  useLayoutEffect(() => {
-    function onMessage(event: MessageEvent) {
-      const root = boxRef.current;
-      if (!root || !event.source) return;
-      if (isCanvasReady(event.data)) {
-        let matched = false;
-        for (const frame of root.querySelectorAll("iframe")) {
-          if (!framePosted(frame, event.source)) continue;
-          matched = true;
-          if (frame.classList.contains("is-pending")) {
-            markPendingReady();
-            return;
-          }
-          markReady(event.data.seq);
-          return;
-        }
-        // Unique-origin sandboxes sometimes wrap contentWindow so strict
-        // equality fails. A pending page still needs the ready ping.
-        if (!matched && pendingSlotRef.current) {
-          markPendingReady();
-          markReady(event.data.seq);
-        }
-        return;
-      }
-      for (const frame of root.querySelectorAll("iframe")) {
-        if (!framePosted(frame, event.source)) continue;
-        if (isCanvasFrameReady(event.data)) {
-          injectFrame(frame);
-          return;
-        }
-      }
-    }
-    window.addEventListener("message", onMessage);
-
-    const node = boxRef.current;
-    let cancelled = false;
-    let raf = 0;
-    function arm() {
-      if (cancelled) return;
-      if (node && isCanvasHostHidden(node)) {
-        raf = requestAnimationFrame(arm);
-        return;
-      }
-      setCanMount(true);
-    }
-    arm();
-
-    return () => {
-      cancelled = true;
-      cancelAnimationFrame(raf);
-      window.removeEventListener("message", onMessage);
-    };
-  }, []);
-
-  useLayoutEffect(() => {
-    if (!canMount) return;
-    const node = boxRef.current;
-    if (!node) return;
-    const ro =
-      typeof ResizeObserver === "function"
-        ? new ResizeObserver(() => {
-            if (!canvasHostHasBox(node)) {
-              needsReload.current = true;
-              return;
-            }
-            if (!needsReload.current) return;
-            needsReload.current = false;
-            setReady(false);
-            const slot = pendingSlotRef.current;
-            if (slot) setBoot((current) => ({ ...current, [slot]: current[slot] + 1 }));
-          })
-        : null;
-    ro?.observe(node);
-    if (!canvasHostHasBox(node)) needsReload.current = true;
-    return () => ro?.disconnect();
-  }, [canMount]);
-
-  useEffect(() => {
-    if (props.srcDoc === front?.raw && (props.httpSrc ?? "") === (front?.httpSrc ?? "")) {
-      setReady(false);
-      setPendingSlot(null);
-      return;
-    }
-    if (!props.paintReady) return;
-    if (props.srcDoc === pending?.raw && (props.httpSrc ?? "") === (pending?.httpSrc ?? "")) return;
-    if (ready) return;
-    // Do not rewrite srcDoc on an in-flight iframe once a page is already on
-    // screen. Chromium often ignores later srcdoc assignments until a click.
-    // latestRaw is applied when this pending page promotes.
-    if (pending && front) return;
-    seqRef.current += 1;
-    const seq = seqRef.current;
-    const target = frontSlot ? otherSlot(frontSlot) : (pendingSlot ?? "a");
-    setPages((current) => ({
-      ...current,
-      [target]: makeCanvasPage(
-        props.srcDoc,
-        frontSlot ? ++keyRef.current : (current[target]?.key ?? ++keyRef.current),
-        seq,
-        props.httpSrc,
-        props.httpIsolated,
-      ),
-    }));
-    setPendingSlot(target);
-  }, [
-    props.srcDoc,
-    props.httpSrc,
-    props.paintReady,
-    front,
-    pending,
-    frontSlot,
-    pendingSlot,
-    ready,
-  ]);
-
-  useEffect(() => {
-    if (!ready || !pendingSlot || !pending) return;
-    const id = requestAnimationFrame(() => {
-      const queued = latestRaw.current !== pending.raw ? latestRaw.current : null;
-      if (queued) {
-        seqRef.current += 1;
-        keyRef.current += 1;
-        const nextPage = makeCanvasPage(
-          queued,
-          keyRef.current,
-          seqRef.current,
-          latestHttp.current,
-          latestIsolated.current,
-        );
-        if (frontSlot) {
-          // Remount the pending slot behind the current front instead of
-          // flashing the stale snapshot.
-          setPages((current) => ({ ...current, [pendingSlot]: nextPage }));
-          setBoot((current) => ({ ...current, [pendingSlot]: current[pendingSlot] + 1 }));
-          setReady(false);
-          return;
-        }
-        // No front yet: promote the loaded page in place, then load queued
-        // onto the other slot. setBoot here would remount the only visible iframe.
-        const next = otherSlot(pendingSlot);
-        setFrontSlot(pendingSlot);
-        setPages((current) => ({ ...current, [next]: nextPage }));
-        setPendingSlot(next);
-        setReady(false);
-        return;
-      }
-      setFrontSlot(pendingSlot);
-      setPendingSlot(null);
-      setReady(false);
-    });
-    return () => cancelAnimationFrame(id);
-  }, [ready, pending, pendingSlot, frontSlot]);
-
-  useEffect(() => {
-    const root = boxRef.current;
-    if (!root) return;
-    for (const frame of root.querySelectorAll("iframe")) injectFrame(frame);
-  }, [pages, boot, canMount]);
-
-  useEffect(() => {
-    if (!pendingSlot || ready) return;
-    const id = window.setTimeout(() => markPendingReady(), CANVAS_READY_FALLBACK_MS);
-    return () => window.clearTimeout(id);
-  }, [pendingSlot, ready, pending?.key]);
-
-  useEffect(() => {
-    if (!props.paintReady) {
-      props.onReady?.(props.pageKey);
-      return;
-    }
-    if (pending) return;
-    if (front?.raw !== props.srcDoc) return;
-    props.onReady?.(props.pageKey);
-  }, [
-    props.paintReady,
-    props.pageKey,
-    props.srcDoc,
-    props.onReady,
-    props.readyNonce,
-    pending,
-    front,
-  ]);
-
-  function onPendingLoad(event: { currentTarget: HTMLIFrameElement }) {
-    const frame = event.currentTarget;
-    injectFrame(frame);
-    // HTTP canvases skip the canvas-frame runner. Unique-origin sandbox hides
-    // contentDocument, so load itself means the page (and preview guard) ran.
-    if (frame.getAttribute("data-canvas-http") === "1") {
-      markPendingReady();
-      return;
-    }
-    const doc = frame.contentDocument;
-    const seq = canvasSeqFromDocument(doc);
-    if (seq != null) {
-      markReady(seq);
-      return;
-    }
-    // about:blank has an accessible empty document and must not promote.
-    // A unique-origin sandbox hides contentDocument. The runner has loaded;
-    // wait for the nested canvas to post locus-canvas-ready.
-    if (!doc) return;
-    if (!doc.querySelector("[data-locus-preview-guard]")) return;
-    markPendingReady();
-  }
-
-  const showFrames = canMount && (pages.a || pages.b);
-
-  return (
-    <div
-      ref={boxRef}
-      className="design-frame"
-      data-viewport={props.viewport}
-      data-phone={props.phoneId}
-      style={{
-        width: Math.min(props.width, 1600),
-        ...(props.height ? { height: props.height } : {}),
-        ...(props.pageBg ? { ["--canvas-page-bg" as string]: props.pageBg } : {}),
-      }}
-    >
-      <div className="design-frame-pages">
-        {showFrames
-          ? (["a", "b"] as const).map((id) => {
-              const slotPage = pages[id];
-              if (!slotPage) return null;
-              const isFront = frontSlot === id;
-              const isPending = pendingSlot === id;
-              return (
-                <iframe
-                  key={`canvas-${id}-${slotPage.key}-${boot[id]}`}
-                  ref={(node) => {
-                    if (isFront || (!frontSlot && isPending)) props.frameRef.current = node;
-                  }}
-                  className={
-                    isFront
-                      ? "is-front"
-                      : isPending
-                        ? `is-pending${ready ? " is-ready" : ""}${frontSlot ? "" : " is-solo"}`
-                        : "is-idle"
-                  }
-                  title="Design canvas"
-                  sandbox={canvasIframeSandbox(Boolean(slotPage.httpSrc && slotPage.httpIsolated))}
-                  src={
-                    slotPage.httpSrc
-                      ? `${slotPage.httpSrc}${slotPage.httpSrc.includes("?") ? "&" : "?"}c=${slotPage.seq}`
-                      : canvasFrameSrc()
-                  }
-                  data-srcdoc={slotPage.httpSrc ? undefined : slotPage.html}
-                  data-canvas-http={slotPage.httpSrc ? "1" : undefined}
-                  onLoad={isPending ? onPendingLoad : undefined}
-                />
-              );
-            })
-          : null}
-      </div>
-    </div>
-  );
-}
-
 export function DesignCanvas() {
   const { state, dispatch } = useStore();
   const showRail = useDeferredCollapse(state.vmCollapsed);
@@ -700,6 +329,7 @@ export function DesignCanvas() {
   const vm =
     state.vms.find((v) => v.id === session?.vmId) ??
     state.vms.find((v) => v.sessionId === session?.id);
+  const [editorId, setEditorId] = useState<string>();
   const [html, setHtml] = useState<string | null>(null);
   const [htmlOwnerId, setHtmlOwnerId] = useState<string | undefined>(session?.id);
   const [swapLoading, setSwapLoading] = useState(false);
@@ -776,15 +406,24 @@ export function DesignCanvas() {
   const [canvasError, setCanvasError] = useState<string | null>(null);
   const [inspecting, setInspecting] = useState(false);
   const [inspectPick, setInspectPick] = useState<CanvasInspectPick | null>(null);
-  const [historyAt, setHistoryAt] = useState(-1);
-  const historyAtRef = useRef(-1);
-  historyAtRef.current = historyAt;
   const [exportingPng, setExportingPng] = useState(false);
+  const [panel, setPanel] = useState<DesignSidePanel | null>(null);
+  const [zoom, setZoom] = useState<CanvasZoom>("auto");
+  const [customWidth, setCustomWidth] = useState<number | undefined>();
+  const [allViews, setAllViews] = useState(false);
+  const [syncScroll, setSyncScroll] = useState(true);
+  const [compare, setCompare] = useState<CanvasCompareSource | null>(null);
+  const [compareMode, setCompareMode] = useState<CompareMode>("side");
+  const [compareDoc, setCompareDoc] = useState<{ label: string; srcDoc: string } | null>(null);
+  const [multiPicks, setMultiPicks] = useState<Array<{ selector: string; text: string }>>([]);
+  const [auditIssues, setAuditIssues] = useState<DesignAuditIssue[] | null>(null);
+  const [auditRunning, setAuditRunning] = useState(false);
+  const [panelBusy, setPanelBusy] = useState(false);
+  const [measureZoomHost, zoomHost] = useElementSize<HTMLDivElement>();
   const pendingIterate = useRef<string | null>(null);
   const frame = useRef<HTMLIFrameElement>(null);
   const selectedIdRef = useRef(session?.id);
   const recordWait = useRef<number | null>(null);
-  const history = useRef<CanvasSnapshot[]>([]);
   const sessionId = session?.id;
   selectedIdRef.current = sessionId;
   const liveHtml = sessionId ? state.canvasHtml[sessionId] : undefined;
@@ -803,34 +442,25 @@ export function DesignCanvas() {
   const paletteQueue = useRef(Promise.resolve());
   const paletteRef = useRef(palette);
   paletteRef.current = palette;
+  /* Optimistic "None" palette: the canvas renders exactly as the model wrote it. */
+  const [paletteOff, setPaletteOffState] = useState(Boolean(session?.paletteOff));
+  const paletteOffEpoch = useRef(0);
+  const paletteOffPending = useRef(0);
   const htmlRef = useRef(html);
   htmlRef.current = html;
   const tuneRef = useRef(session?.designTune);
   tuneRef.current = session?.designTune;
+  const webDesign = Boolean(session && !isGameSession(session) && !isAssetSession(session));
+  const canvasHistory = useCanvasHistory({
+    sessionId: htmlOwnerId === sessionId ? sessionId : undefined,
+    enabled: webDesign,
+    html: htmlOwnerId === sessionId ? html : null,
+    palette,
+    tune: session?.designTune,
+    turning: Boolean(turning || working),
+    lastPrompt: lastOperatorPrompt(session?.messages),
+  });
 
-  function pushHistory() {
-    const current = htmlRef.current;
-    if (!current?.trim()) return;
-    const snap: CanvasSnapshot = {
-      html: current,
-      palette: paletteRef.current,
-      tune: tuneRef.current,
-    };
-    const stack = history.current.slice(0, Math.max(0, historyAtRef.current) + 1);
-    const last = stack[stack.length - 1];
-    if (
-      last &&
-      last.html === snap.html &&
-      JSON.stringify(last.palette) === JSON.stringify(snap.palette) &&
-      JSON.stringify(last.tune) === JSON.stringify(snap.tune)
-    ) {
-      return;
-    }
-    stack.push(snap);
-    if (stack.length > 40) stack.shift();
-    history.current = stack;
-    setHistoryAt(stack.length - 1);
-  }
   const liveHtmlRef = useRef(liveHtml);
   const htmlSessionId = useRef<string | undefined>(sessionId);
   const prevSessionId = useRef(sessionId);
@@ -863,14 +493,13 @@ export function DesignCanvas() {
     setPlayLinkCopied(false);
     setStudioOpen(false);
     setStudio(null);
+    setEditorId(undefined);
     setReleaseLines(null);
     setGeneratingKind(null);
     setGamepadOn(false);
     setExportingZip(false);
     setExportingPng(false);
     setAssetExport(null);
-    history.current = [];
-    setHistoryAt(-1);
     if (recordWait.current != null) {
       window.clearTimeout(recordWait.current);
       recordWait.current = null;
@@ -910,6 +539,16 @@ export function DesignCanvas() {
     setIsolatePart("all");
     setCompareOn(false);
     setCompareHtml(null);
+    setPanel(null);
+    setZoom("auto");
+    setCustomWidth(undefined);
+    setAllViews(false);
+    setCompare(null);
+    setCompareDoc(null);
+    setMultiPicks([]);
+    setAuditIssues(null);
+    setAuditRunning(false);
+    setPanelBusy(false);
     setViewSlots({});
     setSourcePreviews({});
     pendingIterate.current = null;
@@ -927,6 +566,9 @@ export function DesignCanvas() {
     pendingPalette.current = 0;
     paletteQueue.current = Promise.resolve();
     setPalette(resolveDesignPalette(session?.palette));
+    paletteOffEpoch.current += 1;
+    paletteOffPending.current = 0;
+    setPaletteOffState(Boolean(session?.paletteOff));
     if (sessionId && isGameSession(session ?? {})) {
       void Promise.resolve()
         .then(() => api.workspaceFile(sessionId, GAME_LAST_RUN_PATH))
@@ -1001,13 +643,6 @@ export function DesignCanvas() {
   }, [liveHtml, sessionId]);
 
   useEffect(() => {
-    if (!html?.trim() || history.current.length) return;
-    history.current = [{ html, palette: paletteRef.current, tune: tuneRef.current }];
-    setHistoryAt(0);
-    historyAtRef.current = 0;
-  }, [html, sessionId]);
-
-  useEffect(() => {
     if (pendingPalette.current) return;
     setPalette(resolveDesignPalette(session?.palette));
   }, [
@@ -1018,6 +653,35 @@ export function DesignCanvas() {
     session?.palette?.primary,
     session?.palette?.accent,
   ]);
+
+  useEffect(() => {
+    if (paletteOffPending.current) return;
+    setPaletteOffState(Boolean(session?.paletteOff));
+  }, [session?.paletteOff]);
+
+  function setPaletteOff(next: boolean) {
+    if (!session || next === paletteOff) return;
+    const id = session.id;
+    const epoch = paletteOffEpoch.current;
+    paletteOffPending.current += 1;
+    setPaletteOffState(next);
+    void api
+      .patchSession(id, { paletteOff: next })
+      .then((updated) => {
+        if (paletteOffEpoch.current !== epoch) return;
+        dispatch({ type: "session", session: updated });
+      })
+      .catch((err) => {
+        if (paletteOffEpoch.current !== epoch) return;
+        setPaletteOffState(!next);
+        setCanvasError(actionError(err, "Could not update palette"));
+      })
+      .finally(() => {
+        if (paletteOffEpoch.current === epoch) {
+          paletteOffPending.current = Math.max(0, paletteOffPending.current - 1);
+        }
+      });
+  }
 
   useEffect(() => {
     if (!sessionId) return;
@@ -1066,6 +730,8 @@ export function DesignCanvas() {
   const mobile = session ? isMobileDesignSession(session) : false;
   const viewport: Viewport = mobile ? "phone" : responsiveViewport;
   const phone = designPhoneDevice(phoneId);
+  const auditMinTarget =
+    viewport === "phone" ? DESIGN_AUDIT_TARGET_PX.phone : DESIGN_AUDIT_TARGET_PX.desktop;
 
   useEffect(() => {
     function onMessage(event: MessageEvent) {
@@ -1078,8 +744,23 @@ export function DesignCanvas() {
           id: pick.id,
           className: pick.className,
           text: pick.text,
+          path: typeof pick.path === "string" ? pick.path : undefined,
+          styles: parseInspectorStyles(pick.styles),
+          box: parseInspectorBox(pick.box),
         });
         if (inspecting && !commenting) return;
+        if (pick.multi) {
+          // Shift-click builds a selection; the bar above the canvas comments on all of it.
+          const selector =
+            typeof pick.path === "string" && pick.path ? pick.path : pickSelector(pick);
+          setMultiPicks((current) => {
+            const without = current.filter((row) => row.selector !== selector);
+            if (pick.selected === false) return without;
+            return [...without, { selector, text: pick.text }].slice(-MAX_DESIGN_COMMENT_GROUP);
+          });
+          return;
+        }
+        setMultiPicks([]);
         const id = sessionId;
         void api
           .designComment(id, {
@@ -1103,7 +784,7 @@ export function DesignCanvas() {
       if (editing && isCanvasEdit(event.data)) {
         const pick = event.data;
         const id = sessionId;
-        pushHistory();
+        canvasHistory.mark("edit", `Text: ${pick.text.slice(0, 48)}`);
         void api
           .editCanvasText(id, {
             selector: pickSelector(pick),
@@ -1128,6 +809,16 @@ export function DesignCanvas() {
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
   }, [commenting, editing, inspecting, dispatch, sessionId, viewport]);
+
+  useEffect(() => {
+    if (commenting) return;
+    setMultiPicks([]);
+  }, [commenting]);
+
+  useEffect(() => {
+    if (inspecting) return;
+    postCanvasTool(frame.current, { type: "locus-tools-style-reset" });
+  }, [inspecting]);
 
   const previewHtml = htmlOwnerId === sessionId ? pickCanvasHtml(liveHtml, html, turning) : html;
   const canvasId = htmlOwnerId ?? sessionId;
@@ -1171,10 +862,12 @@ export function DesignCanvas() {
       },
       systems: state.designSystems,
       palette,
+      paletteOff,
     });
   }, [
     previewHtml,
     palette,
+    paletteOff,
     game,
     assets,
     canvasId,
@@ -1249,6 +942,79 @@ export function DesignCanvas() {
   const httpSrc = httpFrame?.src;
   const httpIsolated = httpFrame?.isolated;
 
+  // Re-run design checks once the canvas settles (badge + Checks panel).
+  const auditKey =
+    webDesign && !working && srcDoc ? `${canvasId}:${srcDoc.length}:${viewport}:${allViews}` : "";
+  useEffect(() => {
+    if (!auditKey) return;
+    const id = window.setTimeout(() => void runAudit(), 1500);
+    return () => window.clearTimeout(id);
+    // runAudit reads the live frame; the key captures what should trigger it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [auditKey, paintEpoch]);
+
+  const compareStep =
+    compare?.kind === "history" ? canvasHistory.history.steps[compare.at] : undefined;
+  useEffect(() => {
+    if (!compare || !session) {
+      setCompareDoc(null);
+      return;
+    }
+    const sid = session.id;
+    let cancelled = false;
+    const paint = (raw: string, label: string, stepPalette?: DesignPalette, tune?: DesignTune) => {
+      const painted = paintCanvasHtml({
+        html: raw,
+        session: {
+          id: sid,
+          kind: session.kind,
+          palette: stepPalette ?? session.palette,
+          designSystemId: session.designSystemId,
+          designTune: tune ?? session.designTune,
+        },
+        systems: state.designSystems,
+        palette: stepPalette ?? palette,
+      });
+      return {
+        label,
+        srcDoc: finishCanvasSrcDoc(painted, {
+          session: { id: sid, kind: session.kind },
+          interaction: false,
+          filesBase: `/api/sessions/${encodeURIComponent(sid)}/canvas-files/`,
+        }),
+      };
+    };
+    if (compare.kind === "history") {
+      const step = compareStep;
+      setCompareDoc(
+        step
+          ? paint(step.html, `v${compare.at + 1} · ${step.label}`, step.palette, step.tune)
+          : null,
+      );
+      return;
+    }
+    const variant = (session.designVariants ?? []).find((row) => row.id === compare.id);
+    void Promise.resolve()
+      .then(() => api.workspaceFile(sid, `.locus-variants/${compare.id}.html`))
+      .then((file) => {
+        if (cancelled || selectedIdRef.current !== sid) return;
+        if (!file?.content?.trim()) {
+          setCompareDoc(null);
+          setCanvasError("That variant has no saved HTML to compare");
+          return;
+        }
+        setCompareDoc(paint(file.content, variant?.name ?? "Variant"));
+      })
+      .catch(() => {
+        if (!cancelled) setCanvasError("Could not load that variant");
+      });
+    return () => {
+      cancelled = true;
+    };
+    // Repaint when the compared step or the design system changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [compare, compareStep, session?.id, state.designSystems]);
+
   function exportHtml() {
     if (!paintedHtml?.trim()) return;
     const blob = new Blob([paintedHtml], { type: "text/html;charset=utf-8" });
@@ -1256,11 +1022,10 @@ export function DesignCanvas() {
   }
 
   async function restoreHistory(at: number) {
-    const snap = history.current[at];
     const id = sessionId;
-    if (!snap || !id) return;
-    setHistoryAt(at);
-    historyAtRef.current = at;
+    const snap = canvasHistory.historyRef.current.steps[at];
+    if (!snap || !id || at === canvasHistory.historyRef.current.at) return;
+    canvasHistory.moveTo(at);
     setPalette(snap.palette);
     try {
       await api.saveWorkspaceFile(id, "index.html", snap.html);
@@ -1277,6 +1042,160 @@ export function DesignCanvas() {
     } catch (err) {
       if (selectedIdRef.current !== id) return;
       setCanvasError(actionError(err, "Could not restore that step"));
+    } finally {
+      // Let the restored html / palette / tune settle before recording again.
+      window.setTimeout(() => {
+        if (selectedIdRef.current === id) canvasHistory.doneRestoring();
+      }, 400);
+    }
+  }
+
+  function changePalette(next: DesignPalette) {
+    if (!sessionId) return;
+    canvasHistory.mark("palette");
+    pendingPalette.current += 1;
+    setPalette(next);
+    const id = sessionId;
+    const epoch = paletteEpoch.current;
+    paletteQueue.current = paletteQueue.current
+      .catch(() => undefined)
+      .then(async () => {
+        try {
+          const updated = await api.patchSession(id, { palette: next });
+          if (paletteEpoch.current !== epoch) return;
+          dispatch({ type: "session", session: updated });
+        } catch {
+          /* next queued change still runs */
+        } finally {
+          if (paletteEpoch.current === epoch) pendingPalette.current -= 1;
+        }
+      });
+  }
+
+  function togglePanel(next: DesignSidePanel) {
+    setPanel((current) => (current === next ? null : next));
+  }
+
+  /** Run an action that returns the updated session; errors land in the canvas error bar. */
+  async function sessionAction(
+    run: (id: string) => Promise<AgentSession>,
+    fallback: string,
+  ): Promise<void> {
+    const id = sessionId;
+    if (!id) return;
+    setPanelBusy(true);
+    try {
+      const updated = await run(id);
+      if (selectedIdRef.current !== id) return;
+      dispatch({ type: "session", session: updated });
+      setCanvasError(null);
+    } catch (err) {
+      if (selectedIdRef.current !== id) return;
+      setCanvasError(actionError(err, fallback));
+    } finally {
+      if (selectedIdRef.current === id) setPanelBusy(false);
+    }
+  }
+
+  function commentOnSelection() {
+    const picks = multiPicks;
+    if (!picks.length) return;
+    void sessionAction(
+      (id) =>
+        api.designCommentGroup(id, {
+          selectors: picks.map((row) => row.selector),
+          texts: picks.map((row) => row.text),
+          viewport: viewport === "landscape" ? "tablet" : viewport,
+        }),
+      "Could not pin those comments",
+    ).then(() => {
+      dispatch({
+        type: "compose",
+        text:
+          picks.length === 1 ? `On ${picks[0]!.selector}: ` : `On these ${picks.length} elements: `,
+      });
+      setMultiPicks([]);
+      postCanvasTool(frame.current, { type: "locus-tools-clear-selection" });
+      setCommenting(false);
+    });
+  }
+
+  function clearSelection() {
+    setMultiPicks([]);
+    postCanvasTool(frame.current, { type: "locus-tools-clear-selection" });
+  }
+
+  function focusSelector(selector: string) {
+    if (!selector || selector === "html") return;
+    postCanvasTool(frame.current, { type: "locus-tools-focus", selector });
+  }
+
+  async function runAudit() {
+    if (!frame.current) return;
+    const id = sessionId;
+    setAuditRunning(true);
+    const issues = await requestCanvasTool(
+      frame.current,
+      (n) => ({ type: "locus-tools-audit", id: n, opts: { minTarget: auditMinTarget } }),
+      "locus-tools-audit-result",
+      (data) => parseDesignAuditIssues(data.issues),
+    );
+    if (selectedIdRef.current !== id) return;
+    setAuditRunning(false);
+    if (issues) setAuditIssues(issues);
+  }
+
+  function askAgentToFixChecks() {
+    if (!auditIssues?.length) return;
+    dispatch({
+      type: "compose",
+      text: `Fix these design check issues on the ${viewport === "landscape" ? "tablet" : viewport} canvas, then run playwright again:\n${formatDesignAuditReport(
+        auditIssues,
+        20,
+      )
+        .split("\n")
+        .slice(1)
+        .join("\n")}`,
+    });
+  }
+
+  async function applyStyles(selector: string, styles: Record<string, string>) {
+    canvasHistory.mark("style", `Style: ${selector.slice(0, 40)}`);
+    postCanvasTool(frame.current, { type: "locus-tools-style-reset" });
+    await sessionAction(
+      (id) => api.applyCanvasStyle(id, { selector, styles }),
+      "Could not apply that style",
+    );
+  }
+
+  async function applyToken(name: string, value: string) {
+    canvasHistory.mark("tokens", `Token ${name}`);
+    await sessionAction(
+      (id) => api.setCanvasToken(id, { name, value }),
+      "Could not set that token",
+    );
+  }
+
+  async function saveTokensAsSystem(
+    name: string,
+    tune: { spacePx: number; radiusPx: number; fontPx: number },
+  ) {
+    const base = resolveDesignSystem(session?.designSystemId, state.designSystems);
+    try {
+      await api.createDesignSystem({
+        name,
+        summary: `Saved from the “${session?.title ?? "design"}” canvas`,
+        palette,
+        radiusPx: tune.radiusPx,
+        spacePx: tune.spacePx,
+        typography: { ...(base?.typography ?? DEFAULT_DESIGN_TYPOGRAPHY), basePx: tune.fontPx },
+      });
+      const catalog = await api.designSystems();
+      dispatch({ type: "designSystemList", systems: catalog.systems });
+      setCanvasError(null);
+    } catch (err) {
+      setCanvasError(actionError(err, "Could not save the design system"));
+      throw err;
     }
   }
 
@@ -1412,7 +1331,7 @@ export function DesignCanvas() {
 
   function patchTune(next: DesignTune) {
     if (!sessionId) return;
-    pushHistory();
+    canvasHistory.mark("tune");
     const id = sessionId;
     void api
       .patchSession(id, { designTune: next })
@@ -2502,13 +2421,12 @@ export function DesignCanvas() {
       if (typing(event.target)) return;
       if (!matchModKey(event, "z") && !matchModKey(event, "z", true)) return;
       event.preventDefault();
+      const { at, steps } = canvasHistory.historyRef.current;
       if (matchModKey(event, "z", true)) {
-        if (historyAtRef.current < history.current.length - 1) {
-          void restoreHistory(historyAtRef.current + 1);
-        }
+        if (at >= 0 && at < steps.length - 1) void restoreHistory(at + 1);
         return;
       }
-      if (historyAtRef.current >= 1) void restoreHistory(historyAtRef.current - 1);
+      if (at >= 1) void restoreHistory(at - 1);
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -2537,6 +2455,7 @@ export function DesignCanvas() {
   }
 
   const viewports = game ? GAME_VIEWPORTS : VIEWPORTS;
+  const pinCounts = summarizeDesignPins(session.designPins);
   const activeViewport = viewports.find((item) => item.id === viewport);
   const width = mobile ? phone.width : (activeViewport?.width ?? 1280);
   const frameHeight = mobile
@@ -2544,6 +2463,48 @@ export function DesignCanvas() {
     : viewport === "landscape"
       ? GAME_LANDSCAPE.height
       : undefined;
+  const auditSummary = auditIssues ? summarizeDesignAudit(auditIssues) : null;
+  const sidePanelOpen = webDesign && !presenting && (Boolean(panel) || inspecting);
+  const showAllViews = webDesign && allViews && !mobile && !presenting;
+  const frameWidth = webDesign && !mobile && customWidth ? customWidth : width;
+  // A custom width needs real pixels; Responsive would just shrink it back to the pane.
+  const effectiveZoom: CanvasZoom =
+    webDesign && !mobile && !presenting ? (zoom === "auto" && customWidth ? "fit" : zoom) : "auto";
+  const zoomed = effectiveZoom !== "auto";
+  const zoomScale =
+    effectiveZoom === "auto"
+      ? 1
+      : effectiveZoom === "fit"
+        ? fitScale(frameWidth, zoomHost.width)
+        : effectiveZoom;
+  const zoomedHeight = Math.max(200, (zoomHost.height || 900) / zoomScale);
+  const canvasPreview = srcDoc ? (
+    <CanvasPreview
+      srcDoc={srcDoc}
+      httpSrc={httpSrc}
+      httpIsolated={httpIsolated}
+      paintReady={isCanvasPaintReady(previewHtml ?? "")}
+      pageKey={canvasId ?? ""}
+      viewport={viewport}
+      width={frameWidth}
+      height={zoomed ? (frameHeight ?? zoomedHeight) : frameHeight}
+      exactWidth={zoomed}
+      phoneId={mobile ? phone.id : undefined}
+      pageBg={paletteOff ? undefined : palette.bg}
+      frameRef={frame}
+      onReady={onCanvasReady}
+      readyNonce={paintEpoch}
+    />
+  ) : null;
+  const mainPreview = zoomed ? (
+    <div className="design-zoom-host" ref={measureZoomHost} data-testid="design-zoom-host">
+      <ZoomedFrame scale={zoomScale} width={frameWidth} height={frameHeight ?? zoomedHeight}>
+        {canvasPreview}
+      </ZoomedFrame>
+    </div>
+  ) : (
+    canvasPreview
+  );
   const agent = session.promotedAgentId
     ? state.sessions.find((row) => row.id === session.promotedAgentId)
     : undefined;
@@ -2580,6 +2541,28 @@ export function DesignCanvas() {
     <aside
       className={`vm-pane design-pane${working ? " is-working" : ""}${playMode ? " is-play-mode" : ""}${presenting ? " is-presenting" : ""}${assets ? " is-asset" : ""}${canvasFs.isFullscreen ? ` ${canvasFs.className}` : ""}`}
     >
+      {webDesign && editorId === session.id && html && htmlOwnerId === session.id && (
+        <DesignStudio
+          key={session.id}
+          source={html}
+          paint={{ session, systems: state.designSystems, palette, paletteOff }}
+          session={session.id}
+          variants={session.designVariants ?? []}
+          busy={working}
+          close={() => setEditorId(undefined)}
+          save={async (next) => {
+            const id = session.id;
+            const current = await api.canvas(id);
+            if (current.html !== html || selectedIdRef.current !== id)
+              throw Error("Canvas changed. Reopen Studio before applying.");
+            await api.saveWorkspaceFile(id, "index.html", next);
+            if (selectedIdRef.current !== id) return;
+            canvasHistory.mark("style", "Apply studio board");
+            dispatch({ type: "canvas", sessionId: id, html: next });
+            setHtml(next);
+          }}
+        />
+      )}
       <div className="vm-toolbar">
         <span className="vm-status" title={`Canvas status: ${canvasMeta}`}>
           <span
@@ -2673,26 +2656,9 @@ export function DesignCanvas() {
               <DesignPalettePicker
                 compact
                 palette={palette}
-                onChange={(next) => {
-                  pushHistory();
-                  pendingPalette.current += 1;
-                  setPalette(next);
-                  const id = session.id;
-                  const epoch = paletteEpoch.current;
-                  paletteQueue.current = paletteQueue.current
-                    .catch(() => undefined)
-                    .then(async () => {
-                      try {
-                        const updated = await api.patchSession(id, { palette: next });
-                        if (paletteEpoch.current !== epoch) return;
-                        dispatch({ type: "session", session: updated });
-                      } catch {
-                        /* next queued change still runs */
-                      } finally {
-                        if (paletteEpoch.current === epoch) pendingPalette.current -= 1;
-                      }
-                    });
-                }}
+                off={paletteOff}
+                onOffChange={setPaletteOff}
+                onChange={changePalette}
               />
             )}
           </div>
@@ -2710,19 +2676,75 @@ export function DesignCanvas() {
               onChange={setPhoneId}
             />
           ) : (
-            <div className="control-cluster" role="group" aria-label="Viewport">
-              {viewports.map((item) => (
+            <>
+              <div className="control-cluster" role="group" aria-label="Viewport">
+                {viewports.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={`btn small ${viewport === item.id && !allViews ? "on" : ""}`}
+                    aria-pressed={viewport === item.id && !allViews}
+                    onClick={() => {
+                      setAllViews(false);
+                      setResponsiveViewport(item.id);
+                    }}
+                  >
+                    {item.label}
+                  </button>
+                ))}
                 <button
-                  key={item.id}
                   type="button"
-                  className={`btn small ${viewport === item.id ? "on" : ""}`}
-                  aria-pressed={viewport === item.id}
-                  onClick={() => setResponsiveViewport(item.id)}
+                  className={`btn small ${allViews ? "on" : ""}`}
+                  aria-pressed={allViews}
+                  disabled={!html?.trim()}
+                  title="Desktop, tablet and phone side by side, scrolling together"
+                  onClick={() => setAllViews((v) => !v)}
                 >
-                  {item.label}
+                  All
                 </button>
-              ))}
-            </div>
+              </div>
+              {allViews ? (
+                <button
+                  type="button"
+                  className={`btn small ghost ${syncScroll ? "on" : ""}`}
+                  aria-pressed={syncScroll}
+                  title="Scroll all viewports together"
+                  onClick={() => setSyncScroll((v) => !v)}
+                >
+                  Sync scroll
+                </button>
+              ) : (
+                <div className="design-toolbar-zoom" role="group" aria-label="Zoom">
+                  <Select
+                    className="design-zoom-select"
+                    compact
+                    ariaLabel="Canvas zoom"
+                    value={String(zoom)}
+                    options={CANVAS_ZOOMS.map((z) => ({
+                      value: String(z),
+                      label: formatCanvasZoom(z),
+                    }))}
+                    onChange={(value) => setZoom(parseCanvasZoom(value))}
+                  />
+                  <input
+                    className="design-width-input"
+                    type="number"
+                    inputMode="numeric"
+                    min={CUSTOM_WIDTH_MIN}
+                    max={CUSTOM_WIDTH_MAX}
+                    step={10}
+                    placeholder={String(activeViewport?.width ?? 1280)}
+                    value={customWidth ?? ""}
+                    aria-label="Canvas width in px"
+                    title="Custom width in px (empty uses the viewport)"
+                    onChange={(event) => {
+                      const raw = event.target.value.trim();
+                      setCustomWidth(raw ? clampCustomWidth(Number(raw)) : undefined);
+                    }}
+                  />
+                </div>
+              )}
+            </>
           )}
           {game && mobile ? (
             <Select
@@ -3148,18 +3170,18 @@ export function DesignCanvas() {
                   <button
                     type="button"
                     className="btn small ghost design-toolbar-mode"
-                    disabled={historyAt < 1}
+                    disabled={!canvasHistory.canUndo}
                     title="Undo (Ctrl/Cmd+Z)"
-                    onClick={() => void restoreHistory(historyAt - 1)}
+                    onClick={() => void restoreHistory(canvasHistory.history.at - 1)}
                   >
                     Undo
                   </button>
                   <button
                     type="button"
                     className="btn small ghost design-toolbar-mode"
-                    disabled={historyAt < 0 || historyAt >= history.current.length - 1}
+                    disabled={!canvasHistory.canRedo}
                     title="Redo (Shift+Ctrl/Cmd+Z)"
-                    onClick={() => void restoreHistory(historyAt + 1)}
+                    onClick={() => void restoreHistory(canvasHistory.history.at + 1)}
                   >
                     Redo
                   </button>
@@ -3167,6 +3189,38 @@ export function DesignCanvas() {
               )}
             </>
           )}
+          {webDesign ? (
+            <div className="control-cluster design-toolbar-panels" role="group" aria-label="Panels">
+              {(
+                [
+                  ["history", "History", null],
+                  ["checks", "Checks", auditSummary?.errors || null],
+                  ["tokens", "Tokens", null],
+                  ["comments", "Comments", pinCounts.open || null],
+                ] as const
+              ).map(([id, label, badge]) => (
+                <button
+                  key={id}
+                  type="button"
+                  className={`btn small ghost ${panel === id ? "on" : ""}`}
+                  aria-pressed={panel === id}
+                  disabled={!html?.trim() && id !== "comments"}
+                  data-testid={`design-panel-${id}`}
+                  onClick={() => togglePanel(id)}
+                >
+                  {label}
+                  {badge ? (
+                    <span
+                      className={`design-badge${id === "checks" ? " is-bad" : ""}`}
+                      aria-label={id === "checks" ? `${badge} errors` : `${badge} open`}
+                    >
+                      {badge}
+                    </span>
+                  ) : null}
+                </button>
+              ))}
+            </div>
+          ) : null}
           {game || assets ? null : (
             <button
               type="button"
@@ -3185,6 +3239,14 @@ export function DesignCanvas() {
             toggleClassName="btn icon ghost"
             wide
           >
+            {webDesign && (
+              <MenuItem
+                disabled={!html || working || htmlOwnerId !== session.id}
+                onClick={() => setEditorId(session.id)}
+              >
+                Open design studio
+              </MenuItem>
+            )}
             <div className="design-toolbar-overflow-modes">
               {assets ? null : (
                 <>
@@ -3224,14 +3286,14 @@ export function DesignCanvas() {
                   {game ? null : (
                     <>
                       <MenuItem
-                        disabled={historyAt < 1}
-                        onClick={() => void restoreHistory(historyAt - 1)}
+                        disabled={!canvasHistory.canUndo}
+                        onClick={() => void restoreHistory(canvasHistory.history.at - 1)}
                       >
                         Undo
                       </MenuItem>
                       <MenuItem
-                        disabled={historyAt < 0 || historyAt >= history.current.length - 1}
-                        onClick={() => void restoreHistory(historyAt + 1)}
+                        disabled={!canvasHistory.canRedo}
+                        onClick={() => void restoreHistory(canvasHistory.history.at + 1)}
                       >
                         Redo
                       </MenuItem>
@@ -3264,6 +3326,54 @@ export function DesignCanvas() {
               )}
               <MenuSep />
             </div>
+            {webDesign ? (
+              <>
+                {(
+                  [
+                    ["history", "History"],
+                    ["checks", "Design checks"],
+                    ["tokens", "Tokens"],
+                    ["comments", "Comments"],
+                  ] as const
+                ).map(([id, label]) => (
+                  <MenuItem key={id} pressed={panel === id} onClick={() => togglePanel(id)}>
+                    {label}
+                  </MenuItem>
+                ))}
+                <MenuItem
+                  disabled={!canvasHistory.canUndo}
+                  pressed={compare?.kind === "history"}
+                  onClick={() =>
+                    setCompare((current) =>
+                      current?.kind === "history"
+                        ? null
+                        : { kind: "history", at: canvasHistory.history.at - 1 },
+                    )
+                  }
+                >
+                  Compare with previous step
+                </MenuItem>
+                {(session.designVariants ?? [])
+                  .filter((row) => row.id !== session.activeVariantId)
+                  .slice(0, 6)
+                  .map((row) => (
+                    <MenuItem
+                      key={`compare-${row.id}`}
+                      pressed={compare?.kind === "variant" && compare.id === row.id}
+                      onClick={() =>
+                        setCompare((current) =>
+                          current?.kind === "variant" && current.id === row.id
+                            ? null
+                            : { kind: "variant", id: row.id },
+                        )
+                      }
+                    >
+                      Compare with {row.name}
+                    </MenuItem>
+                  ))}
+                <MenuSep />
+              </>
+            ) : null}
             <div className="canvas-menu-field">
               <label htmlFor="canvas-variant">Variant</label>
               <Select
@@ -3804,9 +3914,10 @@ export function DesignCanvas() {
                 value={palette.primary}
                 onChange={(event) => {
                   const next = { ...palette, primary: event.target.value };
+                  setPaletteOff(false);
                   const id = session.id;
                   const epoch = paletteEpoch.current;
-                  pushHistory();
+                  canvasHistory.mark("palette");
                   pendingPalette.current += 1;
                   setPalette(next);
                   void api
@@ -4088,366 +4199,508 @@ export function DesignCanvas() {
           </button>
         </div>
       ) : null}
-      {inspecting && !game && !assets ? (
-        <DesignInspector
-          pick={inspectPick}
-          pins={session.designPins ?? []}
-          onSelectPin={(pin) =>
-            dispatch({
-              type: "compose",
-              text: `On ${pin.selector}${pin.text ? ` (${pin.text})` : ""}: `,
-            })
-          }
-        />
-      ) : null}
-      <div
-        className={`design-stage ${commenting ? "commenting" : ""} ${editing ? "editing" : ""} ${inspecting ? "inspecting" : ""} ${mobile ? "is-phone" : ""}${viewport === "landscape" ? " is-landscape" : ""}${game && aspectLock ? " is-aspect-lock" : ""}${playMode ? " is-play" : ""}${working ? " is-working" : ""}${assets ? " is-asset" : ""}${dropHint ? " is-asset-drop" : ""}${!game && !assets && (viewport === "phone" || viewport === "tablet") ? " has-device-frame" : ""}`}
-        aria-busy={swapping || working}
-        onWheel={
-          assets && html?.trim()
-            ? (event) => {
-                event.preventDefault();
-                applyAssetZoom(stepAssetZoom(assetZoom, event.deltaY < 0 ? "in" : "out"));
-              }
-            : undefined
-        }
-        onDragOver={
-          assets
-            ? (event) => {
-                if (event.dataTransfer?.types?.includes("Files")) {
+      <div className="design-workbench">
+        <div
+          className={`design-stage ${commenting ? "commenting" : ""} ${editing ? "editing" : ""} ${inspecting ? "inspecting" : ""} ${mobile ? "is-phone" : ""}${viewport === "landscape" ? " is-landscape" : ""}${game && aspectLock ? " is-aspect-lock" : ""}${playMode ? " is-play" : ""}${working ? " is-working" : ""}${assets ? " is-asset" : ""}${dropHint ? " is-asset-drop" : ""}${!game && !assets && (viewport === "phone" || viewport === "tablet") ? " has-device-frame" : ""}`}
+          aria-busy={swapping || working}
+          onWheel={
+            assets && html?.trim()
+              ? (event) => {
                   event.preventDefault();
-                  setDropHint(true);
+                  applyAssetZoom(stepAssetZoom(assetZoom, event.deltaY < 0 ? "in" : "out"));
                 }
-              }
-            : undefined
-        }
-        onDragLeave={assets ? () => setDropHint(false) : undefined}
-        onDrop={
-          assets
-            ? (event) => {
-                const incoming = filesFromDataTransfer(event.dataTransfer);
-                setDropHint(false);
-                if (!incoming.length) return;
-                event.preventDefault();
-                void dropAssetPhotos(incoming);
-              }
-            : undefined
-        }
-      >
-        {swapping ? (
-          <div
-            className="design-swap-overlay"
-            data-testid="design-swap-overlay"
-            role="status"
-            aria-live="polite"
-          >
-            <div className="design-swap-spinner" aria-hidden />
-            <p>Loading canvas…</p>
-          </div>
-        ) : null}
-        {!swapping && working && (srcDoc || building) ? (
-          <div
-            className="design-working-chip"
-            data-testid="design-working"
-            role="status"
-            aria-live="polite"
-          >
-            <span className="working-dots" aria-hidden="true">
-              <span />
-              <span />
-              <span />
-            </span>
-            <span>
-              {assets
-                ? assetWorkingChip({
-                    html: previewHtml,
-                    stats: studioStats,
-                    working: true,
-                    guestComingUp,
-                    building,
-                  }) || "Generating…"
-                : building
-                  ? "Building image…"
-                  : guestComingUp
-                    ? "Starting container…"
-                    : previewHtml?.trim()
-                      ? "Updating canvas…"
-                      : "Agent is working…"}
-            </span>
-          </div>
-        ) : null}
-        {srcDoc ? (
-          <>
-            {playMode ? (
-              <button type="button" className="game-play-exit" onClick={() => enterPlay(false)}>
-                Exit play · Esc
-              </button>
-            ) : null}
-            {presenting ? (
-              <PresentBar
-                variants={session.designVariants ?? []}
-                activeId={session.activeVariantId}
-                onStep={stepPresentVariant}
-                onExit={() => enterPresent(false)}
-              />
-            ) : null}
-            {assets ? (
-              <>
-                <div className="asset-stats-card" role="status" aria-label="Mesh stats">
-                  <div>
-                    Topology{" "}
-                    <strong>
-                      {studioStats?.topology === "quad"
-                        ? "Quad"
-                        : studioStats?.topology === "triangle"
-                          ? "Triangle"
-                          : assetBuild.topology === "high-detail"
-                            ? "High detail"
-                            : "Smart"}
-                    </strong>
-                  </div>
-                  <div>
-                    Faces{" "}
-                    <strong className={facesOverBudget ? "is-bad" : ""}>
-                      {faceCount != null ? faceCount.toLocaleString() : "—"}
-                    </strong>
-                    <span className={`asset-stats-budget${facesOverBudget ? " is-over" : ""}`}>
-                      {" "}
-                      / {assetPolyBudgetFaces(assetBuild.polyBudget).toLocaleString()}
-                    </span>
-                  </div>
-                  <div>
-                    Health <strong>{formatAssetMeshHealth(studioStats)}</strong>
-                  </div>
-                  <div>
-                    Vertices{" "}
-                    <strong>
-                      {studioStats?.verts != null ? studioStats.verts.toLocaleString() : "—"}
-                    </strong>
-                  </div>
-                  <div>
-                    Printability{" "}
-                    <strong
-                      className={
-                        studioStats?.printable === true
-                          ? "is-ok"
-                          : studioStats?.printable === false
-                            ? "is-bad"
-                            : assetBuild.printable
-                              ? "is-target"
-                              : ""
-                      }
-                    >
-                      {studioStats?.printable === true
-                        ? "Ready"
-                        : studioStats?.printable === false
-                          ? "Open"
-                          : assetBuild.printable
-                            ? "Target"
-                            : "Off"}
-                    </strong>
-                  </div>
-                  <div className="asset-stats-units" role="group" aria-label="Units">
-                    Scale{" "}
-                    <strong>
-                      {studioStats?.scale != null
-                        ? `${studioStats.scale}${formatAssetUnitsLabel(assetUnits)}`
-                        : formatAssetUnitsLabel(assetUnits)}
-                    </strong>
-                    {ASSET_UNITS.map((id) => (
-                      <button
-                        key={id}
-                        type="button"
-                        className={`btn small ${assetUnits === id ? "on" : ""}`}
-                        aria-pressed={assetUnits === id}
-                        title={`Display scale in ${formatAssetUnitsLabel(id)}`}
-                        onClick={() => {
-                          setAssetUnits(id);
-                          postGame({ type: "locus-asset-units", units: id });
-                        }}
-                      >
-                        {formatAssetUnitsLabel(id)}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <div className="asset-stage-rail">
-                  <span className="asset-cluster-label">Source</span>
-                  <AssetDropWell
-                    compact
-                    files={viewSlots}
-                    previews={sourcePreviews}
-                    onChange={setViewSlots}
-                    onDropFiles={(incoming, slot) => void dropAssetPhotos(incoming, slot)}
-                  />
-                  <button
-                    type="button"
-                    className={`btn small ghost ${onionOn ? "on" : ""}`}
-                    aria-pressed={onionOn}
-                    disabled={!sourcePreviews.front && !viewSlots.front}
-                    title="Overlay the source photo on the mesh"
-                    onClick={() => setOnionOn((v) => !v)}
-                  >
-                    Onion
-                  </button>
-                  {onionOn ? (
-                    <label className="asset-onion-opacity">
-                      Overlay
-                      <input
-                        type="range"
-                        min={10}
-                        max={80}
-                        value={Math.round(onionOpacity * 100)}
-                        aria-label="Onion-skin opacity"
-                        title="Onion-skin opacity"
-                        onChange={(event) => setOnionOpacity(Number(event.target.value) / 100)}
-                      />
-                    </label>
-                  ) : null}
-                </div>
-                {onionOn && sourcePreviews.front ? (
-                  <img
-                    className="asset-onion"
-                    alt=""
-                    src={sourcePreviews.front}
-                    style={{ opacity: onionOpacity }}
-                  />
-                ) : null}
-                {dropHint ? (
-                  <div className="asset-drop-hint" role="status">
-                    Drop a photo to retarget albedo or add a side view
-                  </div>
-                ) : null}
-              </>
-            ) : null}
-            {assets && compareOn && compareHtml ? (
-              <div className="asset-stage-split is-compare">
-                <iframe
-                  className="asset-compare-frame"
-                  title="Previous generate"
-                  sandbox="allow-same-origin"
-                  srcDoc={compareHtml}
+              : undefined
+          }
+          onDragOver={
+            assets
+              ? (event) => {
+                  if (event.dataTransfer?.types?.includes("Files")) {
+                    event.preventDefault();
+                    setDropHint(true);
+                  }
+                }
+              : undefined
+          }
+          onDragLeave={assets ? () => setDropHint(false) : undefined}
+          onDrop={
+            assets
+              ? (event) => {
+                  const incoming = filesFromDataTransfer(event.dataTransfer);
+                  setDropHint(false);
+                  if (!incoming.length) return;
+                  event.preventDefault();
+                  void dropAssetPhotos(incoming);
+                }
+              : undefined
+          }
+        >
+          {swapping ? (
+            <div
+              className="design-swap-overlay"
+              data-testid="design-swap-overlay"
+              role="status"
+              aria-live="polite"
+            >
+              <div className="design-swap-spinner" aria-hidden />
+              <p>Loading canvas…</p>
+            </div>
+          ) : null}
+          {!swapping && working && (srcDoc || building) ? (
+            <div
+              className="design-working-chip"
+              data-testid="design-working"
+              role="status"
+              aria-live="polite"
+            >
+              <span className="working-dots" aria-hidden="true">
+                <span />
+                <span />
+                <span />
+              </span>
+              <span>
+                {assets
+                  ? assetWorkingChip({
+                      html: previewHtml,
+                      stats: studioStats,
+                      working: true,
+                      guestComingUp,
+                      building,
+                    }) || "Generating…"
+                  : building
+                    ? "Building image…"
+                    : guestComingUp
+                      ? "Starting container…"
+                      : previewHtml?.trim()
+                        ? "Updating canvas…"
+                        : "Agent is working…"}
+              </span>
+            </div>
+          ) : null}
+          {srcDoc ? (
+            <>
+              {playMode ? (
+                <button type="button" className="game-play-exit" onClick={() => enterPlay(false)}>
+                  Exit play · Esc
+                </button>
+              ) : null}
+              {presenting ? (
+                <PresentBar
+                  variants={session.designVariants ?? []}
+                  activeId={session.activeVariantId}
+                  onStep={stepPresentVariant}
+                  onExit={() => enterPresent(false)}
                 />
-                <CanvasPreview
+              ) : null}
+              {assets ? (
+                <>
+                  <div className="asset-stats-card" role="status" aria-label="Mesh stats">
+                    <div>
+                      Topology{" "}
+                      <strong>
+                        {studioStats?.topology === "quad"
+                          ? "Quad"
+                          : studioStats?.topology === "triangle"
+                            ? "Triangle"
+                            : assetBuild.topology === "high-detail"
+                              ? "High detail"
+                              : "Smart"}
+                      </strong>
+                    </div>
+                    <div>
+                      Faces{" "}
+                      <strong className={facesOverBudget ? "is-bad" : ""}>
+                        {faceCount != null ? faceCount.toLocaleString() : "—"}
+                      </strong>
+                      <span className={`asset-stats-budget${facesOverBudget ? " is-over" : ""}`}>
+                        {" "}
+                        / {assetPolyBudgetFaces(assetBuild.polyBudget).toLocaleString()}
+                      </span>
+                    </div>
+                    <div>
+                      Health <strong>{formatAssetMeshHealth(studioStats)}</strong>
+                    </div>
+                    <div>
+                      Vertices{" "}
+                      <strong>
+                        {studioStats?.verts != null ? studioStats.verts.toLocaleString() : "—"}
+                      </strong>
+                    </div>
+                    <div>
+                      Printability{" "}
+                      <strong
+                        className={
+                          studioStats?.printable === true
+                            ? "is-ok"
+                            : studioStats?.printable === false
+                              ? "is-bad"
+                              : assetBuild.printable
+                                ? "is-target"
+                                : ""
+                        }
+                      >
+                        {studioStats?.printable === true
+                          ? "Ready"
+                          : studioStats?.printable === false
+                            ? "Open"
+                            : assetBuild.printable
+                              ? "Target"
+                              : "Off"}
+                      </strong>
+                    </div>
+                    <div className="asset-stats-units" role="group" aria-label="Units">
+                      Scale{" "}
+                      <strong>
+                        {studioStats?.scale != null
+                          ? `${studioStats.scale}${formatAssetUnitsLabel(assetUnits)}`
+                          : formatAssetUnitsLabel(assetUnits)}
+                      </strong>
+                      {ASSET_UNITS.map((id) => (
+                        <button
+                          key={id}
+                          type="button"
+                          className={`btn small ${assetUnits === id ? "on" : ""}`}
+                          aria-pressed={assetUnits === id}
+                          title={`Display scale in ${formatAssetUnitsLabel(id)}`}
+                          onClick={() => {
+                            setAssetUnits(id);
+                            postGame({ type: "locus-asset-units", units: id });
+                          }}
+                        >
+                          {formatAssetUnitsLabel(id)}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="asset-stage-rail">
+                    <span className="asset-cluster-label">Source</span>
+                    <AssetDropWell
+                      compact
+                      files={viewSlots}
+                      previews={sourcePreviews}
+                      onChange={setViewSlots}
+                      onDropFiles={(incoming, slot) => void dropAssetPhotos(incoming, slot)}
+                    />
+                    <button
+                      type="button"
+                      className={`btn small ghost ${onionOn ? "on" : ""}`}
+                      aria-pressed={onionOn}
+                      disabled={!sourcePreviews.front && !viewSlots.front}
+                      title="Overlay the source photo on the mesh"
+                      onClick={() => setOnionOn((v) => !v)}
+                    >
+                      Onion
+                    </button>
+                    {onionOn ? (
+                      <label className="asset-onion-opacity">
+                        Overlay
+                        <input
+                          type="range"
+                          min={10}
+                          max={80}
+                          value={Math.round(onionOpacity * 100)}
+                          aria-label="Onion-skin opacity"
+                          title="Onion-skin opacity"
+                          onChange={(event) => setOnionOpacity(Number(event.target.value) / 100)}
+                        />
+                      </label>
+                    ) : null}
+                  </div>
+                  {onionOn && sourcePreviews.front ? (
+                    <img
+                      className="asset-onion"
+                      alt=""
+                      src={sourcePreviews.front}
+                      style={{ opacity: onionOpacity }}
+                    />
+                  ) : null}
+                  {dropHint ? (
+                    <div className="asset-drop-hint" role="status">
+                      Drop a photo to retarget albedo or add a side view
+                    </div>
+                  ) : null}
+                </>
+              ) : null}
+              {assets && compareOn && compareHtml ? (
+                <div className="asset-stage-split is-compare">
+                  <iframe
+                    className="asset-compare-frame"
+                    title="Previous generate"
+                    sandbox="allow-same-origin"
+                    srcDoc={compareHtml}
+                  />
+                  <CanvasPreview
+                    srcDoc={srcDoc}
+                    httpSrc={httpSrc}
+                    httpIsolated={httpIsolated}
+                    paintReady={isCanvasPaintReady(previewHtml ?? "")}
+                    pageKey={canvasId ?? ""}
+                    viewport={viewport}
+                    width={width}
+                    height={frameHeight}
+                    phoneId={mobile ? phone.id : undefined}
+                    pageBg={paletteOff ? undefined : palette.bg}
+                    frameRef={frame}
+                    onReady={onCanvasReady}
+                    readyNonce={paintEpoch}
+                  />
+                </div>
+              ) : showAllViews ? (
+                <AllViewportsView
                   srcDoc={srcDoc}
                   httpSrc={httpSrc}
                   httpIsolated={httpIsolated}
                   paintReady={isCanvasPaintReady(previewHtml ?? "")}
                   pageKey={canvasId ?? ""}
-                  viewport={viewport}
-                  width={width}
-                  height={frameHeight}
-                  phoneId={mobile ? phone.id : undefined}
-                  pageBg={palette.bg}
+                  pageBg={paletteOff ? undefined : palette.bg}
                   frameRef={frame}
                   onReady={onCanvasReady}
                   readyNonce={paintEpoch}
+                  syncScroll={syncScroll}
                 />
-              </div>
-            ) : (
-              <CanvasPreview
-                srcDoc={srcDoc}
-                httpSrc={httpSrc}
-                httpIsolated={httpIsolated}
-                paintReady={isCanvasPaintReady(previewHtml ?? "")}
-                pageKey={canvasId ?? ""}
-                viewport={viewport}
-                width={width}
-                height={frameHeight}
-                phoneId={mobile ? phone.id : undefined}
-                pageBg={palette.bg}
-                frameRef={frame}
-                onReady={onCanvasReady}
-                readyNonce={paintEpoch}
-              />
-            )}
-            {mobile ? (
-              <div className="design-frame-caption">{formatPhoneDeviceCaption(phone)}</div>
-            ) : (
-              <div className="canvas-foot">
-                <span>
-                  {previewHtml?.trim() ? "index.html" : "waiting"} • {width} × {frameHeight ?? 900}
-                </span>
-                <span>{session.dockerImage ?? "locus/agent:0.1"} /workspace</span>
-              </div>
-            )}
-          </>
-        ) : (
-          <div
-            className={`design-empty${building ? " has-progress" : ""}${working && !building ? " is-working" : ""}`}
-          >
-            {building && imageProgress ? (
-              <>
-                <ImageBuildCard progress={imageProgress} title={imageBuildStartNote()} />
-                <p>
-                  First start builds the agent image. This can take several minutes — the card
-                  tracks docker build steps.
-                </p>
-              </>
-            ) : working ? (
-              <div
-                className="design-empty-wait"
-                data-testid="design-working"
-                role="status"
-                aria-live="polite"
-              >
-                <div className="design-swap-spinner" aria-hidden />
-                <span className="working-dots" aria-hidden="true">
-                  <span />
-                  <span />
-                  <span />
-                </span>
-                <strong>
-                  {assets
-                    ? assetWorkingChip({
-                        html: previewHtml,
-                        stats: studioStats,
-                        working: true,
-                        guestComingUp,
-                        building,
-                      }) || (guestComingUp ? "Starting the container" : "Tracing silhouette…")
-                    : guestComingUp
-                      ? "Starting the container"
-                      : "Agent is working"}
-                </strong>
-                {assets ? (
-                  <ol className="asset-pipeline" aria-label="Generate pipeline">
-                    {(["silhouette", "hull", "texture", "rig"] as const).map((stage) => (
-                      <li
-                        key={stage}
-                        className={
-                          inferAssetPipeline(previewHtml, studioStats) === stage ? "is-current" : ""
-                        }
-                      >
-                        {stage === "silhouette"
-                          ? "Silhouette"
-                          : stage === "hull"
-                            ? "Hull"
-                            : stage === "texture"
-                              ? "Texture"
-                              : "Rig"}
-                      </li>
-                    ))}
-                  </ol>
-                ) : (
+              ) : compareDoc && webDesign ? (
+                <DesignCompareView
+                  mode={compareMode}
+                  label={compareDoc.label}
+                  srcDoc={compareDoc.srcDoc}
+                  pageBg={paletteOff ? undefined : palette.bg}
+                  onMode={setCompareMode}
+                  onClose={() => setCompare(null)}
+                >
+                  {mainPreview}
+                </DesignCompareView>
+              ) : (
+                mainPreview
+              )}
+              {multiPicks.length ? (
+                <div className="design-multi-bar" role="toolbar" aria-label="Selection">
+                  <span>
+                    <strong>{multiPicks.length}</strong> selected
+                  </span>
+                  <button
+                    type="button"
+                    className="btn small"
+                    disabled={panelBusy}
+                    onClick={commentOnSelection}
+                  >
+                    Comment on {multiPicks.length === 1 ? "it" : `all ${multiPicks.length}`}
+                  </button>
+                  <button type="button" className="btn small ghost" onClick={clearSelection}>
+                    Clear
+                  </button>
+                </div>
+              ) : null}
+              {mobile ? (
+                <div className="design-frame-caption">{formatPhoneDeviceCaption(phone)}</div>
+              ) : (
+                <div className="canvas-foot">
+                  <span>
+                    {previewHtml?.trim() ? "index.html" : "waiting"} •{" "}
+                    {showAllViews
+                      ? "1280 · 768 · 390"
+                      : `${frameWidth} × ${frameHeight ?? (zoomed ? Math.round(zoomedHeight) : 900)}`}
+                    {zoomed && !showAllViews ? ` • ${Math.round(zoomScale * 100)}%` : ""}
+                  </span>
+                  <span>{session.dockerImage ?? "locus/agent:0.1"} /workspace</span>
+                </div>
+              )}
+            </>
+          ) : (
+            <div
+              className={`design-empty${building ? " has-progress" : ""}${working && !building ? " is-working" : ""}`}
+            >
+              {building && imageProgress ? (
+                <>
+                  <ImageBuildCard progress={imageProgress} title={imageBuildStartNote()} />
                   <p>
-                    {guestComingUp
-                      ? "The canvas fills when the agent writes /workspace/index.html."
-                      : "The agent is working. The canvas fills when it writes /workspace/index.html."}
+                    First start builds the agent image. This can take several minutes — the card
+                    tracks docker build steps.
                   </p>
-                )}
-              </div>
-            ) : (
-              <p>
-                {assets
-                  ? "Drop a photo on the stage or describe a subject in chat. The canvas renders /workspace/index.html."
-                  : game
-                    ? "Describe a playable loop in chat. The canvas renders /workspace/index.html."
-                    : "Describe a prototype in chat. The canvas renders /workspace/index.html."}
-              </p>
-            )}
-          </div>
-        )}
+                </>
+              ) : working ? (
+                <div
+                  className="design-empty-wait"
+                  data-testid="design-working"
+                  role="status"
+                  aria-live="polite"
+                >
+                  <div className="design-swap-spinner" aria-hidden />
+                  <span className="working-dots" aria-hidden="true">
+                    <span />
+                    <span />
+                    <span />
+                  </span>
+                  <strong>
+                    {assets
+                      ? assetWorkingChip({
+                          html: previewHtml,
+                          stats: studioStats,
+                          working: true,
+                          guestComingUp,
+                          building,
+                        }) || (guestComingUp ? "Starting the container" : "Tracing silhouette…")
+                      : guestComingUp
+                        ? "Starting the container"
+                        : "Agent is working"}
+                  </strong>
+                  {assets ? (
+                    <ol className="asset-pipeline" aria-label="Generate pipeline">
+                      {(["silhouette", "hull", "texture", "rig"] as const).map((stage) => (
+                        <li
+                          key={stage}
+                          className={
+                            inferAssetPipeline(previewHtml, studioStats) === stage
+                              ? "is-current"
+                              : ""
+                          }
+                        >
+                          {stage === "silhouette"
+                            ? "Silhouette"
+                            : stage === "hull"
+                              ? "Hull"
+                              : stage === "texture"
+                                ? "Texture"
+                                : "Rig"}
+                        </li>
+                      ))}
+                    </ol>
+                  ) : (
+                    <p>
+                      {guestComingUp
+                        ? "The canvas fills when the agent writes /workspace/index.html."
+                        : "The agent is working. The canvas fills when it writes /workspace/index.html."}
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <p>
+                  {assets
+                    ? "Drop a photo on the stage or describe a subject in chat. The canvas renders /workspace/index.html."
+                    : game
+                      ? "Describe a playable loop in chat. The canvas renders /workspace/index.html."
+                      : "Describe a prototype in chat. The canvas renders /workspace/index.html."}
+                </p>
+              )}
+            </div>
+          )}
+        </div>
+        {sidePanelOpen ? (
+          <aside className="design-side-panel" aria-label="Canvas panels">
+            <button
+              type="button"
+              className="btn small ghost design-side-close"
+              aria-label="Close panel"
+              title="Close panel"
+              onClick={() => {
+                setPanel(null);
+                setInspecting(false);
+              }}
+            >
+              ✕
+            </button>
+            {inspecting ? (
+              <DesignInspector
+                pick={inspectPick}
+                pins={openDesignPins(session.designPins)}
+                busy={panelBusy || turning}
+                onSelectPin={(pin) => {
+                  focusSelector(pin.selector);
+                  dispatch({
+                    type: "compose",
+                    text: `On ${pin.selector}${pin.text ? ` (${pin.text})` : ""}: `,
+                  });
+                }}
+                onPreviewStyles={(selector, styles) =>
+                  Object.keys(styles).length
+                    ? postCanvasTool(frame.current, { type: "locus-tools-style", selector, styles })
+                    : postCanvasTool(frame.current, { type: "locus-tools-style-reset" })
+                }
+                onApplyStyles={applyStyles}
+                onAskAgent={(selector, styles) => {
+                  postCanvasTool(frame.current, { type: "locus-tools-style-reset" });
+                  dispatch({ type: "compose", text: formatStyleChangePrompt(selector, styles) });
+                }}
+              />
+            ) : null}
+            {panel === "history" ? (
+              <DesignHistoryPanel
+                history={canvasHistory.history}
+                busy={swapping || turning}
+                compareAt={compare?.kind === "history" ? compare.at : null}
+                onRestore={(at) => void restoreHistory(at)}
+                onCompare={(at) => setCompare(at == null ? null : { kind: "history", at })}
+              />
+            ) : panel === "checks" ? (
+              <DesignChecksPanel
+                issues={auditIssues}
+                running={auditRunning}
+                viewportLabel={
+                  allViews
+                    ? "Desktop"
+                    : (VIEWPORTS.find((row) => row.id === viewport)?.label ?? "Desktop")
+                }
+                minTarget={auditMinTarget}
+                onRun={() => void runAudit()}
+                onFocus={(issue) => focusSelector(issue.selector)}
+                onAskAgent={askAgentToFixChecks}
+              />
+            ) : panel === "tokens" ? (
+              <DesignTokensPanel
+                html={previewHtml}
+                palette={palette}
+                tune={{ spacePx, radiusPx, fontPx }}
+                busy={panelBusy || turning}
+                onPaletteRole={(role, hex) => {
+                  setPaletteOff(false);
+                  changePalette({ ...palette, [role]: hex });
+                }}
+                onTune={(next) =>
+                  patchTune({
+                    ...session.designTune,
+                    spacePx: next.spacePx ?? spacePx,
+                    radiusPx: next.radiusPx ?? radiusPx,
+                    fontPx: next.fontPx ?? fontPx,
+                  })
+                }
+                onPreviewToken={(name, value) =>
+                  postCanvasTool(frame.current, { type: "locus-tools-token-preview", name, value })
+                }
+                onApplyToken={applyToken}
+                onSaveSystem={(name) => saveTokensAsSystem(name, { spacePx, radiusPx, fontPx })}
+              />
+            ) : panel === "comments" ? (
+              <DesignCommentsPanel
+                pins={session.designPins ?? []}
+                busy={panelBusy}
+                onFocus={(pin) => focusSelector(pin.selector)}
+                onReply={(pin) => {
+                  focusSelector(pin.selector);
+                  dispatch({
+                    type: "compose",
+                    text: `On ${pin.selector}${pin.text ? ` (${pin.text})` : ""}: `,
+                  });
+                }}
+                onStatus={(pin, status) =>
+                  void sessionAction(
+                    (id) => api.setDesignPinStatus(id, pin.id!, status),
+                    "Could not update that comment",
+                  )
+                }
+                onDelete={(pin) =>
+                  void sessionAction(
+                    (id) => api.deleteDesignPin(id, pin.id!),
+                    "Could not delete that comment",
+                  )
+                }
+                onClearResolved={() =>
+                  void sessionAction(
+                    (id) => api.deleteDesignPin(id, "resolved"),
+                    "Could not clear resolved comments",
+                  )
+                }
+              />
+            ) : null}
+          </aside>
+        ) : null}
       </div>
       {game || assets ? null : (
         <DesignVariantsStrip

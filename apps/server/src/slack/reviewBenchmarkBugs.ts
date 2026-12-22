@@ -76,6 +76,7 @@ export async function findSlackBenchmarkLaterBugs(input: {
   >;
   budget: SlackBenchmarkBugBudget;
   windowDays?: number;
+  onReadFailure?: () => void;
 }): Promise<SlackBenchmarkBugHit[]> {
   const { pull } = input;
   if (pull.state !== "merged" || !pull.mergedAt || !pull.baseRef) return [];
@@ -122,6 +123,7 @@ export async function findSlackBenchmarkLaterBugs(input: {
     const files = await input.history
       .commitFiles(input.account, input.pr, parent, commit.sha)
       .catch(() => undefined);
+    if (!files) input.onReadFailure?.();
     if (!files?.length) continue;
     const touched = slackLaterBugHits({ prFiles: pull.files, fixFiles: files });
     if (touched.length) {

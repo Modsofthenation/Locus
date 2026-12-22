@@ -52,6 +52,10 @@ export interface ReviewedEntry {
   summary?: string;
   /** Head SHA of the last review that ran to the end. A follow-up can diff from here. */
   reviewedSha?: string;
+  dashboard?: { channel: string; thread: string; ts: string; as: string };
+  riskSummary?: string;
+  contracts?: string[];
+  impact?: string[];
   /** Findings the author dismissed in the thread ("won't fix #2"). Never raised again. */
   dismissed?: SlackPriorFinding[];
   /** Newest PR comment already checked for "won't fix" replies on the forge. */
@@ -64,6 +68,11 @@ export interface ReviewedEntry {
   missCursor?: string;
   /** The merge gate status last set on this PR (`mergeGate`), so an unchanged one isn't sent again. */
   gate?: { sha: string; state: SlackGateState; description: string };
+  /**
+   * The last finished review was partial (`partialReviews`): at head `sha`, these files' parts
+   * failed. The next review sends them whole, whatever changed since.
+   */
+  partial?: { sha: string; files: string[] };
   /** The stacked layer the last finished review saw (`stackedPrs`), for the retarget check. */
   stack?: SlackReviewStackMemo;
   /** Findings of the last review a digest asked people to rate (`digest.spotChecks`). */
@@ -109,6 +118,7 @@ export interface FeedbackEntry {
 }
 
 export interface ReviewerState {
+  monitoring?: Record<string, { at: string; failures: number }>;
   channelId: string;
   /** Newest Slack ts already scanned. */
   cursor?: string;
@@ -173,6 +183,21 @@ export interface ReviewerState {
    * findings and the ones dismissed, which the branch's PR treats as dismissed too.
    */
   localBranches?: Record<string, SlackLocalBranchRecord>;
+  /**
+   * Model replies of a review that hasn't finished yet, by PR key (`reviewCheckpoint.ts`), so a
+   * re-run after a failure reuses the parts already done instead of paying for them again.
+   * Cleared when a review of the PR finishes.
+   */
+  checkpoints?: Record<string, ReviewCheckpoint>;
+}
+
+/** The model replies one unfinished review of a PR got, for one head SHA. */
+export interface ReviewCheckpoint {
+  headSha: string;
+  /** When the newest reply was saved; a checkpoint older than a day is not reused. */
+  at: string;
+  /** By `reviewCheckpointKey` (the prompt, provider and model the reply answered). */
+  replies: Record<string, { text: string; lookups: number }>;
 }
 
 /** `autoReview` polling state for one reviewer. */
@@ -194,6 +219,8 @@ export interface QueuedJob {
   fullRereview?: boolean;
   options?: SlackReviewRequestOptions;
   force?: boolean;
+  /** Restarts that have put this job back in the queue so far. */
+  replays?: number;
   at: string;
 }
 
@@ -201,6 +228,8 @@ export interface StateFile {
   reviewers: Record<string, ReviewerState>;
   /** Reviews queued or running when state was last saved. Replayed on start. */
   queue?: QueuedJob[];
+  /** Thread questions queued or being answered when state was last saved. Replayed on start. */
+  answers?: QueuedAnswer[];
   /** The last runs, newest first, so Recent reviews survives a restart. */
   runs?: SlackReviewRun[];
 }
@@ -274,6 +303,13 @@ export interface ReviewJob {
   fixLoop?: { round: number };
   /** Review before the PR: a local branch or diff, with no PR on the forge yet. */
   local?: SlackLocalReviewJob;
+  /**
+   * Set when the job is queued and kept by its retry: marks the review it posts on the forge, so
+   * a retry after a post whose answer was lost doesn't post the same review twice.
+   */
+  postKey?: string;
+  /** How many times a restart has put this job back in the queue (`restore`). */
+  replays?: number;
 }
 
 export interface AnswerJob {
@@ -285,6 +321,26 @@ export interface AnswerJob {
   threadTs: string;
   question: string;
   asker?: string;
+  /** Asked in Reviews → Chats, not in Slack: the reply quotes the question. */
+  fromApp?: boolean;
+  /** Its entry in the state's `answers` queue, so a restart can ask it again. */
+  queueId?: string;
+  /** How many times a restart has put this question back in the queue. */
+  replays?: number;
+}
+
+/** A question in a review thread, queued or being answered when state was saved. */
+export interface QueuedAnswer {
+  id: string;
+  reviewerId: string;
+  url: string;
+  channelId: string;
+  threadTs: string;
+  question: string;
+  asker?: string;
+  fromApp?: boolean;
+  replays?: number;
+  at: string;
 }
 
 export const MAX_REVIEWED_PER_REVIEWER = 500;
@@ -297,6 +353,12 @@ export const MAX_ANSWERS_PER_THREAD = 10;
 export const MAX_FEEDBACK_PER_REVIEWER = 500;
 /** A queued review older than this when the server starts is dropped, not replayed. */
 export const QUEUE_REPLAY_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+/**
+ * A queued review is put back at most this many times. One that was still running at each of
+ * them may be what stops the server (out of memory on a huge diff), so it is dropped, not retried
+ * forever.
+ */
+export const MAX_QUEUE_REPLAYS = 2;
 /** Watched-thread key suffix for a skip reply on a second post of a PR (`<pr key> skip:<ts>`). */
 export const SKIP_THREAD_KEY = " skip:";
 

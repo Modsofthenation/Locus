@@ -46,6 +46,10 @@ export interface SlackReviewVotes {
 
 /** One finished review, as `GET /api/slack/reviewers/runs` returns it. */
 export interface SlackReviewRun {
+  elapsedMs?: number;
+  riskScore?: number;
+  riskSummary?: string;
+  completeness?: "partial" | "complete";
   reviewerId: string;
   pr: string;
   url: string;
@@ -64,13 +68,28 @@ export interface SlackReviewRun {
   /** The final Slack message, so 👍 / 👎 on it can be counted. */
   resultTs?: string;
   votes?: SlackReviewVotes;
+  /**
+   * A partial review (`partialReviews`): some parts of a split PR failed and the rest were posted.
+   * `missed` are the 1-based part numbers, `files` the paths those parts held.
+   */
+  partial?: { parts: number; missed: number[]; files: string[] };
   /** Server-internal: the failure looked temporary, so the service retries once. Never saved. */
   retryable?: boolean;
+  /** Server-internal: how long the provider said to wait before trying again. Never saved. */
+  retryAfterMs?: number;
   /** Slack channel and thread root the review was discussed in, so the chat can be opened. */
   channelId?: string;
   threadTs?: string;
   /** Trace of the model's thinking and tool calls for this run (`GET /api/slack/reviewers/traces/:id`). */
   traceId?: string;
+  /** The conversation this run belongs to in Reviews → Chats. Added when runs are read, not saved. */
+  conversationId?: string;
+  /** The question this run answered, who asked it, and whether it came from Reviews → Chats. */
+  question?: string;
+  asker?: string;
+  fromApp?: boolean;
+  /** The answer it gave. */
+  answer?: string;
   /** Blocker / major findings double-checked before posting (`verifyFindings`), and what changed. */
   verification?: SlackReviewVerification;
   /** Earlier findings a follow-up review found fixed. */
@@ -141,6 +160,13 @@ export interface SlackReviewActive {
   dryRun?: boolean;
   /** Live trace of the model's thinking and tool calls, once the run has started. */
   traceId?: string;
+  /** The conversation it belongs to in Reviews → Chats. Unset for replays, which have none. */
+  conversationId?: string;
+  /** A benchmark, preview or shadow replay: not part of any conversation. */
+  replay?: boolean;
+  question?: string;
+  asker?: string;
+  fromApp?: boolean;
 }
 
 /** A review chat the reviewer still watches for "re-review", dismissals and questions. */

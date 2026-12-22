@@ -128,6 +128,7 @@ export async function patchMeta(
       | "liveChrome"
       | "playbook"
       | "palette"
+      | "paletteOff"
       | "designSystemId"
       | "assetStyleId"
       | "gameStyleId"
@@ -243,6 +244,7 @@ export async function patchMeta(
     if (!parsed) throw new Error("Invalid color palette");
     next.palette = parsed;
   }
+  if (typeof patch.paletteOff === "boolean") next.paletteOff = patch.paletteOff || undefined;
   if (patch.designSystemId === null) next.designSystemId = undefined;
   else if (typeof patch.designSystemId === "string") {
     const id = patch.designSystemId.trim();
@@ -317,15 +319,22 @@ export async function patchMeta(
         text: typeof item.text === "string" ? item.text.trim() : "",
         status: isPlanStepStatus(item.status) ? item.status : undefined,
         owner: item.owner === "operator" || item.owner === "model" ? item.owner : undefined,
+        ...(typeof item.sourceId === "string" && item.sourceId.trim()
+          ? { sourceId: item.sourceId.trim().slice(0, 120) }
+          : {}),
       }))
       .filter((item) => item.text);
-    next.plan = items.length
-      ? {
-          items,
-          messageId: patch.plan.messageId,
-          phase: patch.plan.phase === "proposed" ? "proposed" : "accepted",
-        }
-      : undefined;
+    const { files, risks } = session.plan ?? {};
+    next.plan =
+      items.length || files?.length || risks?.length
+        ? {
+            items,
+            files,
+            risks,
+            messageId: patch.plan.messageId,
+            phase: patch.plan.phase === "proposed" ? "proposed" : "accepted",
+          }
+        : undefined;
   }
   if (patch.chatLibrary) {
     const { folder, tags, bookmarks, teamPlan } = patch.chatLibrary;
@@ -469,6 +478,7 @@ export async function patchMeta(
     isCanvasSession(session) &&
     session.status !== "running" &&
     (next.palette !== undefined ||
+      patch.paletteOff === false ||
       next.designSystemId !== undefined ||
       next.designTune !== undefined)
   ) {

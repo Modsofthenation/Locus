@@ -9,6 +9,9 @@ import {
   type BrainSummary,
 } from "@locus/shared";
 
+export type InboxBrain = Pick<BrainSummary, "inboxCount"> &
+  Partial<Pick<BrainSummary, "updatedAt">>;
+
 export type NeedsYouItem = {
   key: string;
   sessionId?: string;
@@ -22,6 +25,19 @@ export type NeedsYouItem = {
   detail: string;
   at?: string;
 };
+
+// Keys identify queue positions. A fresh run or a new stop in the same chat must resurface.
+// Call IDs can repeat across chats, and the display key depends on their ordering.
+export function inboxDismissalId(row: NeedsYouItem & { runId?: string; kind?: string }): string {
+  return JSON.stringify([
+    row.callId ? "approval" : row.key,
+    row.sessionId,
+    row.callId,
+    row.runId,
+    row.at,
+    row.key === "brain:inbox" || row.kind === "automation" ? row.detail : undefined,
+  ]);
+}
 
 /** Tool waits that can Approve / Deny without an answer (not ask_user). */
 export function isBatchableApproval(name: string): boolean {
@@ -64,7 +80,8 @@ export function sessionHasNeedsYou(session: AgentSession): boolean {
 export function needsYouItems(
   sessions: AgentSession[],
   boards?: BoardSummary[],
-  brain?: Pick<BrainSummary, "inboxCount"> | null,
+  brain?: InboxBrain | null,
+  dismissedInbox?: string[],
 ): NeedsYouItem[] {
   const out: NeedsYouItem[] = [];
   const seen = new Set<string>();
@@ -107,7 +124,7 @@ export function needsYouItems(
         sessionId: session.id,
         title: session.title,
         detail: reason,
-        at,
+        at: at ?? session.updatedAt,
       });
     }
   }
@@ -129,11 +146,14 @@ export function needsYouItems(
     out.push({
       key: "brain:inbox",
       section: "brain",
+      at: brain?.updatedAt,
       title: "Brain",
       detail: inbox === 1 ? "1 graph correction" : `${inbox} graph corrections`,
     });
   }
-  return out;
+  if (!dismissedInbox?.length) return out;
+  const hidden = new Set(dismissedInbox);
+  return out.filter((item) => !hidden.has(inboxDismissalId(item)));
 }
 
 export function needsYouSessions(sessions: AgentSession[]): AgentSession[] {
@@ -143,11 +163,15 @@ export function needsYouSessions(sessions: AgentSession[]): AgentSession[] {
 export function needsYouCount(
   sessions: AgentSession[],
   boards?: BoardSummary[],
-  brain?: Pick<BrainSummary, "inboxCount"> | null,
+  brain?: InboxBrain | null,
+  dismissedInbox?: string[],
 ): number {
-  return (
-    needsYouSessions(sessions).length +
-    boardNeedsYouItems(boards ?? []).length +
-    (brain?.inboxCount ?? 0)
-  );
+  const items = needsYouItems(sessions, boards, brain, dismissedInbox);
+  const chats = new Set<string>();
+  let count = 0;
+  for (const item of items) {
+    if (item.sessionId) chats.add(item.sessionId);
+    else count += item.section === "brain" ? (brain?.inboxCount ?? 0) : 1;
+  }
+  return chats.size + count;
 }

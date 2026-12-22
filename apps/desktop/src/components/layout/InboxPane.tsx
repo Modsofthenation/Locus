@@ -33,9 +33,15 @@ import {
   stepInboxFocus,
   type ApprovalPreview,
 } from "@/lib/inboxDecision";
-import { isBatchableApproval } from "@/lib/needsYou";
+import { inboxDismissalId, isBatchableApproval } from "@/lib/needsYou";
+import type { SwarmTarget } from "@/lib/agentSwarm";
 import { inboxRowLabel, openInboxRow, type InboxRow } from "@/lib/inboxList";
-import { selectNeedsYou } from "@/lib/needsYouSummary";
+import {
+  rowDismissalIds,
+  runDismissalId,
+  selectNeedsYou,
+  updateDismissedInbox,
+} from "@/lib/needsYouSummary";
 import { previewText } from "@/lib/previewText";
 import { showErrorNotice } from "@/lib/notice";
 import {
@@ -59,6 +65,7 @@ import { verifyFailure, verifyFailureLabel, verifyRetryPrompt } from "@/lib/veri
 import { useStore, type Action } from "@/state/store";
 import { AgentSwarm } from "./AgentSwarm";
 import { SampleTaskButton } from "@/components/settings/SampleTaskButton";
+import { InboxDismissals } from "./InboxDismissals";
 import { EmptyHero } from "./EmptyHero";
 import { IconPlus } from "./Icons";
 import { ModelUsagePanel } from "./ModelUsagePanel";
@@ -514,13 +521,14 @@ export function InboxPane() {
   const needs = useMemo(
     () =>
       selectNeedsYou({
+        dismissedInbox: state.dismissedInbox,
         sessions,
         boards: state.boards,
         brain: state.brain,
         automations: state.automations,
         runs: state.runs,
       }),
-    [sessions, state.boards, state.brain, state.automations, state.runs],
+    [sessions, state.boards, state.brain, state.automations, state.runs, state.dismissedInbox],
   );
   const rows = useMemo(
     () => queueRows(needs.rows, sessions, state.runs),
@@ -549,6 +557,37 @@ export function InboxPane() {
     [current, preview?.batchable, rows, sessions],
   );
   const waitingIds = needs.sessionIds;
+  // What the swarm can restore: dismissed chats, and job runs not already counted by their chat.
+  const swarmDismissed = useMemo(() => {
+    const chatRows = needs.dismissed.filter((row) => row.sessionId);
+    const chats = new Set(chatRows.map((row) => row.sessionId));
+    const runs = state.runs.filter((run) => needs.dismissedRunIds.has(run.id));
+    const jobRows = needs.dismissed.filter(
+      (row) => row.runId && needs.dismissedRunIds.has(row.runId),
+    );
+    return {
+      count: chats.size + runs.filter((run) => !chats.has(run.sessionId)).length,
+      ids: [
+        ...[...chatRows, ...jobRows].flatMap(rowDismissalIds),
+        ...runs.map((run) => runDismissalId(run.id)),
+      ],
+    };
+  }, [needs.dismissed, needs.dismissedRunIds, state.runs]);
+  const dismissSwarm = (change: { hide?: string[]; restore?: string[] }) =>
+    dispatch({
+      type: "dismissedInbox",
+      ids: updateDismissedInbox(state.dismissedInbox, state, change),
+    });
+  const dismissFromSwarm = (targets: SwarmTarget[]) =>
+    dismissSwarm({
+      hide: targets.flatMap((target) =>
+        target.type === "session"
+          ? needs.rows.filter((row) => row.sessionId === target.id).map(inboxDismissalId)
+          : target.type === "run"
+            ? [runDismissalId(target.runId)]
+            : [],
+      ),
+    });
   const failure = current?.key.startsWith("h:") ? verifyFailure(session) : undefined;
   const failureLabel = failure ? verifyFailureLabel(failure) : undefined;
   const [retrying, setRetrying] = useState(false);
@@ -810,6 +849,10 @@ export function InboxPane() {
       <AgentSwarm
         sessions={sessions}
         waitingIds={waitingIds}
+        dismissedRunIds={needs.dismissedRunIds}
+        dismissedCount={swarmDismissed.count}
+        onDismiss={dismissFromSwarm}
+        onRestoreDismissed={() => dismissSwarm({ restore: swarmDismissed.ids })}
         slackActive={slack.active}
         runs={state.runs}
         automations={state.automations}
@@ -883,6 +926,7 @@ export function InboxPane() {
                         </button>
                       </div>
                     ) : null}
+                    <InboxDismissals {...needs} disabled={busy} />
                   </header>
                   <div className="dash-triage">
                     <div
@@ -1041,6 +1085,8 @@ export function InboxPane() {
                     <kbd>Enter</kbd> open
                   </p>
                 </>
+              ) : needs.dismissed.length ? (
+                <InboxDismissals {...needs} />
               ) : (
                 <EmptyHero
                   pose="rest"

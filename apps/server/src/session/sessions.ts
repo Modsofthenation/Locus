@@ -72,6 +72,8 @@ import {
   canClearChat,
   clearSessionConversation,
   advancePlanOnTool,
+  mirrorsPlan,
+  taskListFromPlan,
   stickyAllowEntry,
   alwaysAskMinusSticky,
   policyAllowsHostAgents,
@@ -259,6 +261,7 @@ import { loadRepoSkills, loadWorkspaceMemoryRows } from "../workspace/workspaceM
 import { DesignCanvas, EMPTY_CANVAS_NOTE } from "../design/designCanvas.js";
 import { AgentCanvases } from "./agentCanvases.js";
 import { launchCdpCanvasBrowser, runDesignPlaywright } from "../design/designPlaywright.js";
+import { deleteDesignHistory } from "../design/designHistoryStore.js";
 import { writeWorkspaceFile, writeWorkspaceBytes } from "../workspace/workspaceFiles.js";
 import {
   unpackWorkerMirror,
@@ -1404,6 +1407,7 @@ export class SessionService {
     await rm(join(this.store.dataDir, "traces", `${sessionId}.jsonl`), { force: true }).catch(
       () => undefined,
     );
+    await deleteDesignHistory(this.store.dataDir, sessionId);
     this.clearThinking(sessionId);
     this.repoMapCache.delete(sessionId);
     dropWorkspaceIndex(indexCacheDir(this.store.dataDir, sessionId));
@@ -2792,6 +2796,7 @@ export class SessionService {
       instructions: session.instructions,
       playbook: session.playbook,
       palette: session.palette,
+      paletteOff: session.paletteOff,
       designSystemId: session.designSystemId,
       assetStyleId: session.assetStyleId,
       gameStyleId: session.gameStyleId,
@@ -4547,6 +4552,7 @@ export class SessionService {
       requireHtml: design,
       assetStats: isAssetSession(session),
       gameDrive: isGameSession(session),
+      designAudit: design && !isAssetSession(session) && !isGameSession(session),
       ...(isGameSession(session) && wantsGameBalance(session.messages)
         ? {
             balanceSeeds: gameBalanceSeeds(session.designTune?.seed ?? 0),
@@ -5022,6 +5028,7 @@ export class SessionService {
         | "liveChrome"
         | "playbook"
         | "palette"
+        | "paletteOff"
         | "designSystemId"
         | "assetStyleId"
         | "gameStyleId"
@@ -5071,6 +5078,9 @@ export class SessionService {
     >,
   ): Promise<AgentSession> {
     const session = await this.store.mutateSession(id, (current) => {
+      if ("plan" in patch && !("taskList" in patch) && mirrorsPlan(current)) {
+        current.taskList = patch.plan ? taskListFromPlan(patch.plan) : undefined;
+      }
       Object.assign(current, patch);
     });
     if (!session) throw new Error(`Session not found: ${id}`);

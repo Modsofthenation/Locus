@@ -9,6 +9,7 @@ import type { ReviewProductionRead } from "./reviewerProduction.js";
 import type { ReviewFlagsRead } from "./reviewerFlags.js";
 import type { ReviewCoverageRead } from "./reviewCoverage.js";
 import {
+  formatSlackPartFindings,
   mergeSlackRepoFixes,
   noteSlackShadowOutcome,
   reviewPlural,
@@ -25,6 +26,7 @@ import {
   type SlackAnalyzerHit,
   type SlackFindingAnchor,
   type SlackPriorFinding,
+  type SlackReviewComment,
   type SlackReviewPullInfo,
   type SlackReviewResult,
   type SlackReviewRun,
@@ -46,6 +48,7 @@ import type { SlackReviewTraceRecorder } from "./reviewTrace.js";
 import type { ReviewCheckout } from "./reviewCheckout.js";
 import type { ReviewDocsDriftRead } from "./reviewDocsDrift.js";
 import type { SlackReviewerContext, SlackReviewerForge } from "./reviewerDeps.js";
+import { clearReviewCheckpoint } from "./reviewCheckpoint.js";
 import type { CiFailuresRead } from "./reviewCiFailures.js";
 import {
   MAX_FEEDBACK_PER_REVIEWER,
@@ -85,6 +88,9 @@ export type ReviewRunFields = Omit<SlackReviewRun, keyof ReviewRunBase | "at">;
 
 /** Set when the job is picked up. */
 export interface ReviewStart {
+  startedAt?: number;
+  dashboard?: ReviewedEntry["dashboard"];
+  intelligence?: import("./reviewIntelligence.js").ReviewIntelligence;
   readonly job: ReviewJob;
   readonly pr: ParsedPullUrl;
   readonly label: string;
@@ -162,7 +168,9 @@ export interface ReviewWithContext extends ReviewConfigured {
 export interface ReviewPlanned extends ReviewWithContext {
   readonly cliLimit: number;
   budget: ReturnType<typeof slackReviewDiffBudget>;
-  readonly incremental: { since: string; files: ReviewPull["files"] } | undefined;
+  /** `missed`: files a partial last review didn't get to, sent whole with the new changes. */
+  readonly incremental:
+    { since: string; files: ReviewPull["files"]; missed?: string[] } | undefined;
   diff: CompactDiff;
   parts: CompactDiff[];
   readonly anchorOf: SlackFindingAnchor;
@@ -202,6 +210,10 @@ export interface ReviewModelRan extends ReviewPrepared {
   ) => ReturnType<ReviewConfigured["effective"]["minSeverityFor"]>;
   readonly specialists: SpecialistRun | undefined;
   readonly texts: string[];
+  /** `partialReviews`: the parts that failed and were left out, when any did. */
+  readonly partial: SlackReviewRun["partial"];
+  /** Why each of those parts failed, in the same order. */
+  readonly partialReasons: string[];
   readonly usage: TokenUsage & { cacheWriteTokens?: number };
   usd: number | undefined;
   readonly notes: string[];
@@ -246,6 +258,13 @@ export async function finishReview(
   const full: SlackReviewRun = {
     ...base,
     ...run.resolvedRun,
+    ...(run.startedAt !== undefined ? { elapsedMs: Math.max(0, ctx.now() - run.startedAt) } : {}),
+    ...(result || fields.partial || fields.findings
+      ? { completeness: fields.partial ? ("partial" as const) : ("complete" as const) }
+      : {}),
+    ...(run.intelligence
+      ? { riskScore: run.intelligence.score, riskSummary: run.intelligence.summary }
+      : {}),
     ...fields,
     at: new Date(ctx.now()).toISOString(),
   };
@@ -276,12 +295,29 @@ export async function finishReview(
       sha,
       at: full.at,
       outcome: fields.outcome,
+      ...(run.dashboard || before?.dashboard
+        ? { dashboard: run.dashboard ?? before?.dashboard }
+        : {}),
+      ...(result && run.intelligence
+        ? {
+            riskSummary: run.intelligence.summary,
+            contracts: run.intelligence.keys,
+            impact: run.intelligence.impact,
+          }
+        : !result && before?.riskSummary
+          ? {
+              riskSummary: before.riskSummary,
+              contracts: before.contracts ?? [],
+              impact: before.impact ?? [],
+            }
+          : {}),
       url: job.url,
       ...(author ? { author } : {}),
       ...(title ? { title: title.slice(0, 200) } : {}),
       ...kept,
       ...(reviewedSha ? { reviewedSha } : {}),
       ...(before?.dismissed?.length ? { dismissed: before.dismissed } : {}),
+      ...partialMemo(fields, before, sha, Boolean(result)),
       ...stackMemo(run, before, Boolean(result)),
     };
     const rounds = result ? slackReviewRounds(before) + 1 : before?.rounds;
@@ -292,6 +328,8 @@ export async function finishReview(
     }
     dirty = true;
   }
+  // Finished one way or another: an earlier failed run's saved replies are no longer needed.
+  if (fields.outcome !== "failed" && clearReviewCheckpoint(rs, pr)) dirty = true;
   if (result?.resolved?.length) {
     // Fixed by the author: count it by category and confidence, and remember it for the repo.
     recordReviewerStats(rs, slackReviewFindingStats(result.resolved, "resolved"), ctx.now());
@@ -333,6 +371,20 @@ export async function finishReview(
     await reactToReview(ctx, job, reviewer.reactionMap.failed);
   }
   return full;
+}
+
+/**
+ * A partial review remembers the files it missed at its head; a full one forgets them; a skip
+ * keeps what the last finished review missed.
+ */
+function partialMemo(
+  fields: ReviewRunFields,
+  before: ReviewedEntry | undefined,
+  sha: string,
+  finished: boolean,
+): { partial?: { sha: string; files: string[] } } {
+  if (!finished) return before?.partial ? { partial: before.partial } : {};
+  return fields.partial?.files.length ? { partial: { sha, files: fields.partial.files } } : {};
 }
 
 /**
@@ -390,8 +442,9 @@ export async function unreactWorking(
 
 /**
  * A large PR reviewed in parts: post what one part found as soon as it finishes, so the thread
- * shows every part, not only the merged result at the end. A reply that doesn't parse is left
- * to the merged result to report.
+ * shows every part, not only the merged result at the end. With `postPartFindings` the part's
+ * comments are listed too (`{findings}`). A reply that doesn't parse is left to the merged result
+ * to report.
  */
 export async function sayPartDone(
   ctx: Pick<SlackReviewerContext, "say">,
@@ -399,9 +452,11 @@ export async function sayPartDone(
   index: number,
   parts: CompactDiff[],
   text: string,
-  settle: (text: string, shown: CompactDiff) => { findings: unknown[]; summary: string },
+  settle: (text: string, shown: CompactDiff) => { findings: SlackReviewComment[]; summary: string },
+  /** `postPartFindings`: list the part's comments under its line. */
+  postFindings = false,
 ): Promise<void> {
-  let settled: { findings: unknown[]; summary: string };
+  let settled: { findings: SlackReviewComment[]; summary: string };
   try {
     settled = settle(text, parts[index]!);
   } catch (err) {
@@ -419,6 +474,7 @@ export async function sayPartDone(
       (shown.truncated.length ? ` (${shown.truncated.length} truncated)` : ""),
     comments: reviewPlural(settled.findings.length, "comment"),
     summary: slackReviewPartSummary(settled.summary),
+    findings: postFindings ? formatSlackPartFindings(settled.findings) : "",
   });
 }
 

@@ -359,6 +359,7 @@ export function sessionCreateBase(
     webSearch: input.webSearch === true ? true : undefined,
     liveChrome: input.liveChrome === true ? true : undefined,
     palette: opts.palette,
+    paletteOff: input.paletteOff === true ? true : undefined,
     designSystemId: opts.designSystemId,
     assetStyleId: opts.assetStyleId,
     gameStyleId: opts.gameStyleId,

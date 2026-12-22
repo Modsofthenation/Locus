@@ -3553,6 +3553,14 @@ describe("designIterateUnchangedNeedsHuman", () => {
 });
 
 describe("formatDesignCanvasSnapshot", () => {
+  it("informs agent turns of Studio locks without copying arbitrary attributes", () => {
+    const snapshot = formatDesignCanvasSnapshot(
+      '<div data-locus-lock="layout"><p data-locus-lock="everything"></p><p data-locus-lock="garbage"></p></div>',
+    );
+    expect(snapshot).toContain("Studio locks (2)");
+    expect(snapshot).not.toContain("garbage");
+    expect(formatDesignCanvasSnapshot(DISTINCT)).not.toContain("Studio locks");
+  });
   it("summarizes type, tokens, and generic fingerprints without dumping the page", () => {
     const snap = formatDesignCanvasSnapshot(DISTINCT);
     expect(snap).toMatch(/Design canvas snapshot/);

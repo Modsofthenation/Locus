@@ -1,3 +1,4 @@
+import { ContextDrops, contextMime } from "./ContextDrops";
 import { useChatScroll } from "./useChatScroll";
 import { jumpToLatestLabel, pinThreadToLatest } from "@/lib/threadScroll";
 import { DraftOptions } from "./DraftOptions";
@@ -13,7 +14,8 @@ import { ChatDesk, defaults, type DeskPage, type Options } from "./ChatDesk";
 import { LocalDictation } from "./LocalDictation";
 import "./chat-ux.css";
 import { SelectionActions, type DiscussionSeed } from "./ReplyActions";
-import { DiscussionReport, type Report } from "./DiscussionReport";
+import { useReviewReports } from "./useReviewReports";
+import { DiscussionReport } from "./DiscussionReport";
 import { Discussion } from "./Discussion";
 import { ChatLibrary } from "./ChatLibrary";
 import { ComposerStudio } from "./ComposerStudio";
@@ -164,6 +166,8 @@ import { Tooltip } from "@/components/layout/Tooltip";
 import {
   readLiveComposerDraft as readDraft,
   resetComposerDrafts,
+  clearAllComposerDrafts,
+  clearComposerDraft,
   writeLiveComposerDraft as writeDraft,
 } from "@/lib/composerDrafts";
 import {
@@ -221,7 +225,8 @@ export function ChatPane({ chatSlot }: { chatSlot?: HTMLDivElement | null }) {
     productMode: state.config?.productMode,
   });
   const sessionId = session?.id;
-  const [text, setText] = useState(() => readDraft(sessionId).text);
+  const ephemeral = !!session?.chatLibrary?.temporary;
+  const [text, setText] = useState(() => readDraft(sessionId, ephemeral).text);
   const [busy, setBusy] = useState(false);
   const [page, show] = useState<DeskPage | null>(null);
   const [artifact, choose] = useState("");
@@ -235,7 +240,10 @@ export function ChatPane({ chatSlot }: { chatSlot?: HTMLDivElement | null }) {
   function change(next: Partial<Options>) {
     const updated = { ...options, ...next };
     setOptions(updated);
-    savePref("desk", updated);
+    if (!savePref("desk", updated)) {
+      setSendError("Could not save chat settings.");
+    }
+    if (next.restoreText === false) clearAllComposerDrafts();
     if (next.followTheme !== undefined) window.dispatchEvent(new Event("locus-chat-settings"));
   }
   const previousStatus = useRef({ id: sessionId, status: session?.status });
@@ -273,7 +281,7 @@ export function ChatPane({ chatSlot }: { chatSlot?: HTMLDivElement | null }) {
   const [assetHits, setAssetHits] = useState<Array<AssetMentionItem | HostSessionMentionItem>>([]);
   const [mentionIndex, setMentionIndex] = useState(0);
   const [repoSkills, setRepoSkills] = useState<AgentSkill[]>([]);
-  const [files, setFiles] = useState<File[]>(() => readDraft(sessionId).files);
+  const [files, setFiles] = useState<File[]>(() => readDraft(sessionId, ephemeral).files);
   const [sendError, setSendError] = useState<string | null>(null);
   const [confirmAction, setConfirmAction] = useState<
     | null
@@ -290,9 +298,10 @@ export function ChatPane({ chatSlot }: { chatSlot?: HTMLDivElement | null }) {
   const [openSubagent, setOpenSubagent] = useState<SubagentLive | null>(null);
   const [panel, setPanel] = useState<ConversationPanel | null>(null);
   const [marks, setMarks] = useState<string[]>(() => readBookmarks(sessionId));
-  const [mode, setMode] = useState<ActivityMode>(() => pref("mode", "Standard"));
+  const [mode, setMode] = useState<ActivityMode>(() => pref("mode", "Clean"));
   const [compact, setCompact] = useState(() => pref("compact", false));
-  const [report, retain] = useState<Report>();
+  const reviews = useReviewReports(sessionId, ephemeral, setSendError);
+  const { report, clear: clearReviews } = reviews;
   const [seed, setSeed] = useState<DiscussionSeed>();
   const discuss = useCallback((next: DiscussionSeed) => {
     setSeed(next);
@@ -385,6 +394,8 @@ export function ChatPane({ chatSlot }: { chatSlot?: HTMLDivElement | null }) {
 
   const draftRef = useRef({ text: "", files: [] as File[] });
   const prevSessionId = useRef<string | undefined>(undefined);
+  const wasTemporary = useRef(ephemeral);
+  const [draftSession, loadedDraft] = useState(sessionId);
   const allowEmptyDraftWrite = useRef(false);
   const actionRefs = useRef({
     editLast: () => {},
@@ -520,7 +531,7 @@ export function ChatPane({ chatSlot }: { chatSlot?: HTMLDivElement | null }) {
   const [sourceId, setSourceId] = useState("");
   const [excerpt, setExcerpt] = useState("");
   const [selection, setSelection] = useState("");
-  const ephemeral = !!session?.chatLibrary?.temporary;
+
   useEffect(() => {
     const select = () => {
       const range = window.getSelection();
@@ -720,7 +731,6 @@ export function ChatPane({ chatSlot }: { chatSlot?: HTMLDivElement | null }) {
     selectedRef.current = "";
     setJumpId(undefined);
     resetOptions();
-    retain(undefined);
     setSeed(undefined);
     setDeck(null);
     show(null);
@@ -731,7 +741,7 @@ export function ChatPane({ chatSlot }: { chatSlot?: HTMLDivElement | null }) {
     setPins(pref("pins." + sessionId, []));
     setQuote(pref("quote." + sessionId, ""));
     setIncludeFocus(pref(workspaceKey, true));
-  }, [sessionId, workspaceKey]);
+  }, [sessionId, workspaceKey, ephemeral]);
   const remoteMarks = session?.chatLibrary?.bookmarks;
   useEffect(() => {
     const shared = pref("sync." + sessionId, false);
@@ -788,8 +798,12 @@ export function ChatPane({ chatSlot }: { chatSlot?: HTMLDivElement | null }) {
   useEffect(() => {
     const textarea = box.current;
     const prev = prevSessionId.current;
-    if (prev && prev !== sessionId) writeDraft(prev, draftRef.current, "clear");
-    const restored = readDraft(sessionId);
+    if (prev && prev !== sessionId)
+      writeDraft(prev, draftRef.current, "clear", wasTemporary.current);
+    wasTemporary.current = ephemeral;
+    loadedDraft(sessionId);
+    if (ephemeral && sessionId) clearComposerDraft(sessionId);
+    const restored = readDraft(sessionId, ephemeral);
     setText(restored.text);
     setFiles(restored.files);
     setRecording(false);
@@ -806,20 +820,20 @@ export function ChatPane({ chatSlot }: { chatSlot?: HTMLDivElement | null }) {
         typeof live === "string" ? { ...draftRef.current, text: live } : draftRef.current;
       draftRef.current = current;
       // Strict Mode remounts with empty state first; never wipe a stored draft on unmount.
-      writeDraft(prevSessionId.current, current, "keep");
+      writeDraft(prevSessionId.current, current, "keep", ephemeral);
     };
-  }, [sessionId]);
+  }, [sessionId, ephemeral]);
 
   useEffect(() => {
-    if (!sessionId) return;
+    if (!sessionId || draftSession !== sessionId) return;
     if (text || files.length) {
       allowEmptyDraftWrite.current = true;
-      writeDraft(sessionId, { text, files }, "keep");
+      writeDraft(sessionId, { text, files }, "keep", ephemeral);
       return;
     }
     if (!allowEmptyDraftWrite.current) return;
     writeDraft(sessionId, { text, files }, "clear");
-  }, [sessionId, text, files]);
+  }, [sessionId, text, files, ephemeral, draftSession, options.restoreText]);
 
   const prevClearCount = useRef({ id: undefined as string | undefined, n: 0 });
   useEffect(() => {
@@ -836,7 +850,7 @@ export function ChatPane({ chatSlot }: { chatSlot?: HTMLDivElement | null }) {
     if (prev.n > 0 && n === 0) {
       forgetDraft(sessionId);
       recoveries.delete(sessionId);
-      retain(undefined);
+      clearReviews();
       resetOptions();
       positions.delete(sessionId);
       setRecovery(undefined);
@@ -856,7 +870,7 @@ export function ChatPane({ chatSlot }: { chatSlot?: HTMLDivElement | null }) {
       setOpenSubagent(null);
     }
     prevClearCount.current = { id: sessionId, n };
-  }, [sessionId, session?.messages.length]);
+  }, [sessionId, session?.messages.length, clearReviews]);
 
   useEffect(() => {
     if (!sessionId) {
@@ -986,6 +1000,19 @@ export function ChatPane({ chatSlot }: { chatSlot?: HTMLDivElement | null }) {
       )
         return;
       const meta = event.metaKey || event.ctrlKey;
+      if (
+        meta &&
+        event.shiftKey &&
+        event.key.toLowerCase() === "r" &&
+        excerpt &&
+        sourceId &&
+        !viewing
+      ) {
+        event.preventDefault();
+        insert("> Reply to [" + sourceId + "]\n> " + excerpt.replaceAll("\n", "\n> ") + "\n\n");
+        window.getSelection()?.removeAllRanges();
+        return;
+      }
       if (meta && event.key.toLowerCase() === "f") {
         if (event.shiftKey) return;
         if (event.target instanceof Element && event.target.closest(".workspace-editor")) return;
@@ -1006,7 +1033,7 @@ export function ChatPane({ chatSlot }: { chatSlot?: HTMLDivElement | null }) {
     }
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [openSubagent, findOpen]);
+  }, [openSubagent, findOpen, excerpt, sourceId, viewing, insert]);
 
   async function send(confirmed = false) {
     if (!session || viewing || sending.current) return;
@@ -1738,6 +1765,15 @@ export function ChatPane({ chatSlot }: { chatSlot?: HTMLDivElement | null }) {
           setDrag(false);
       }}
       onDragOver={(event) => {
+        if (
+          !viewing &&
+          event.dataTransfer?.types?.some(
+            (t) => t === contextMime || t === "application/x-locus-chat",
+          )
+        ) {
+          event.preventDefault();
+          return;
+        }
         if (!viewing && event.dataTransfer?.types?.includes("Files")) {
           event.preventDefault();
           setDrag(true);
@@ -1746,6 +1782,25 @@ export function ChatPane({ chatSlot }: { chatSlot?: HTMLDivElement | null }) {
       onDrop={(event) => {
         setDrag(false);
         if (viewing) return;
+        const dropped = event.dataTransfer.getData?.(contextMime);
+        const chat = event.dataTransfer.getData?.("application/x-locus-chat");
+        if (dropped || chat) {
+          event.preventDefault();
+          const source = chat ? state.sessions.find((s) => s.id === chat) : undefined;
+          const reply = source?.messages
+            .filter((m) => m.role === "assistant" && !isHiddenChatMessage(m) && m.content.trim())
+            .at(-1);
+          if (dropped) insert(dropped);
+          else if (reply)
+            insert(
+              "> Reply to [" +
+                reply.id +
+                "]\n> " +
+                operatorVisibleText(reply.role, reply.content).replaceAll("\n", "\n> "),
+            );
+          else setSendError("No reply available in this chat.");
+          return;
+        }
         const entries = Array.from(event.dataTransfer.items ?? [])
           .map((item) => item.webkitGetAsEntry?.())
           .filter((e): e is FileSystemEntry => !!e);
@@ -1776,6 +1831,7 @@ export function ChatPane({ chatSlot }: { chatSlot?: HTMLDivElement | null }) {
         setFiles((rows) => mergeComposerFiles(rows, incoming));
       }}
 
+      data-activity={mode}
       data-density={compact ? "compact" : "comfortable"}
       id="chat-pane"
       tabIndex={-1}
@@ -1974,6 +2030,20 @@ export function ChatPane({ chatSlot }: { chatSlot?: HTMLDivElement | null }) {
                 );
               }}
             />
+            {findActiveId && (
+              <span className="find-excerpt">
+                {(() => {
+                  const m = messages.find((m) => m.id === findActiveId);
+                  if (!m) return "";
+                  const value = operatorVisibleText(m.role, m.content);
+                  const start = Math.max(
+                    0,
+                    value.toLowerCase().indexOf(findQuery.trim().toLowerCase()) - 40,
+                  );
+                  return (start ? "…" : "") + value.slice(start, start + 120);
+                })()}
+              </span>
+            )}
             {findQuery.trim() ? (
               <span className="chat-find-count" role="status">
                 {findHits.length
@@ -2127,7 +2197,7 @@ export function ChatPane({ chatSlot }: { chatSlot?: HTMLDivElement | null }) {
               <Discussion
                 key={`Discussion:${session.id}`}
                 seed={seed}
-                retain={retain}
+                retain={reviews.keep}
                 session={session}
                 text={text}
                 providers={state.config?.providers ?? []}
@@ -2140,11 +2210,46 @@ export function ChatPane({ chatSlot }: { chatSlot?: HTMLDivElement | null }) {
             )}
             {report?.sessionId === session.id && (
               <DiscussionReport
+                key={reviews.index}
                 report={report}
+                history={reviews.reports}
+                active={reviews.index}
+                select={reviews.select}
                 insert={insert}
-                close={() => retain(undefined)}
+                jump={controls.jump}
+                update={reviews.update}
+                close={reviews.dismiss}
                 compare={(text) => discuss({ text, mode: "Consensus" })}
               />
+            )}
+            {turnStatus === "Stopped" && !turning && (
+              <div className="chat-row">
+                <strong>Task stopped</strong>
+                {turnOutcome && (
+                  <span>
+                    {turnOutcome.files.length} files changed ·{" "}
+                    {turnOutcome.checks?.filter((c) => c.passed && !c.outdated).length ?? 0} current
+                    checks passed
+                  </span>
+                )}
+                <button
+                  type="button"
+                  className="btn small"
+                  onClick={() =>
+                    insert(
+                      "Inspect the current workspace and previous results before resuming the interrupted request. Do not repeat completed steps or external actions. Verify remaining work.",
+                    )
+                  }
+                >
+                  Draft resume request
+                </button>
+                <button type="button" className="btn small" onClick={() => show("Review")}>
+                  Review changes
+                </button>
+                <button type="button" className="btn small" onClick={() => setTurnStatus("")}>
+                  Dismiss
+                </button>
+              </div>
             )}
             {recovery && (
               <div className="chat-row">
@@ -2292,6 +2397,11 @@ export function ChatPane({ chatSlot }: { chatSlot?: HTMLDivElement | null }) {
                   }}
                 />
               )}
+              {options.advanced && lastUser && !turning && (
+                <button type="button" onClick={() => setDeck("discussion")}>
+                  Roundtable
+                </button>
+              )}
               {options.advanced && runningPeers > 0 ? (
                 <button
                   onClick={() => show("Agents")}
@@ -2300,6 +2410,11 @@ export function ChatPane({ chatSlot }: { chatSlot?: HTMLDivElement | null }) {
                   Agents · {runningPeers}
                 </button>
               ) : null}
+              {percentage >= 85 && (
+                <button type="button" onClick={() => controls.open({ kind: "handover" })}>
+                  Context ≈ {percentage}% · Prepare handover
+                </button>
+              )}
               {draftCost != null && draftCost > 0 && (
                 <small title="Estimated input for this draft only. Excludes history, output and files.">
                   Draft ≈ {formatUsd(draftCost)}
@@ -2401,7 +2516,14 @@ export function ChatPane({ chatSlot }: { chatSlot?: HTMLDivElement | null }) {
                 removeFile={(file) => setFiles((rows) => rows.filter((f) => f !== file))}
               />
             )}
-            {session.plan ? <PlanCard session={session} /> : null}
+            {session.plan ? (
+              <PlanCard
+                key={session.id + ":" + (session.plan.messageId ?? "")}
+                session={session}
+                onStop={stop}
+                stopping={stopping}
+              />
+            ) : null}
             {editing ? (
               <p className="plan-arm composer-editing" data-testid="composer-editing" role="status">
                 <span>
@@ -2731,6 +2853,7 @@ export function ChatPane({ chatSlot }: { chatSlot?: HTMLDivElement | null }) {
                   ))}
                 </div>
               )}
+              <ContextDrops text={text} replace={setText} />
               <ComposerTextarea
                 textareaRef={box}
                 value={text}
@@ -2748,7 +2871,9 @@ export function ChatPane({ chatSlot }: { chatSlot?: HTMLDivElement | null }) {
                             ? "Describe a change, or click Comment on the canvas…"
                             : swarmMode
                               ? "Message the team…"
-                              : "Message the agent…"
+                              : turnOutcome?.checks?.some((c) => !c.passed)
+                                ? "Investigate the failed checks…"
+                                : "Message the agent…"
                 }
                 onChange={(value) => {
                   historyPosition.current.index = -1;
@@ -2934,6 +3059,11 @@ export function ChatPane({ chatSlot }: { chatSlot?: HTMLDivElement | null }) {
                   }
                 }}
               />
+              {turning && !viewing && (
+                <small className="steer-hint">
+                  {options.enter ? "Enter" : "Ctrl/⌘+Enter"} steers now · Alt+Enter queues next
+                </small>
+              )}
               <div className="composer-bar">
                 <ComposerAddButton
                   title={
@@ -3164,7 +3294,7 @@ export function ChatPane({ chatSlot }: { chatSlot?: HTMLDivElement | null }) {
                         aria-label="Queue"
                         onClick={() => void queueFollowup()}
                       >
-                        Queue
+                        Queue next
                       </button>
                     </Tooltip>
                   ) : null}

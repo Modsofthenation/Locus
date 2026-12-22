@@ -208,6 +208,24 @@ export function SlackReviewerVerifyFields(props: {
   return (
     <>
       <SettingsToggleRow
+        label="Adapt reviews to risk"
+        hint="Use incident history, consumer matches and the diff to vary specialist passes and verification. High risk can add model calls. Critical changes require human approval."
+        on={!!reviewer.adaptiveReview}
+        onChange={(adaptiveReview) => onPatch({ adaptiveReview })}
+      />
+      <SettingsToggleRow
+        label="Use validated shadow models per repository"
+        hint="Allow a same-provider model with at least 10 paired PRs and 10 human comments in 30 days, comparable results and at least 10% lower cost. Explicit routes take priority."
+        on={!!reviewer.shadowRouting}
+        onChange={(shadowRouting) => onPatch({ shadowRouting })}
+      />
+      <SettingsToggleRow
+        label="Keep a live summary in the Slack thread"
+        hint="Update a separate status message after each review. Findings and their votes stay on the original replies."
+        on={!!reviewer.livingSummary}
+        onChange={(livingSummary) => onPatch({ livingSummary })}
+      />
+      <SettingsToggleRow
         label="Double-check findings before posting"
         hint="One small extra call, only when a review has a finding to check: each is checked against the code around its line, and dropped or downgraded when the code doesn't back it up. An unsure one marked low confidence drops a level. The verdict follows what's left, so a false major no longer requests changes. If the check fails, the findings are posted as they are."
         on={reviewer.verifyFindings}
@@ -329,6 +347,9 @@ export function SlackReviewerAccuracy(props: {
       byCategory[key],
     ]),
   );
+  const originRows = breakdownRows(
+    Object.entries(stats.byOrigin ?? {}).map(([key, row]) => [key.replace(/^origin /, ""), row]),
+  );
   const confidenceRows = breakdownRows(
     SLACK_REVIEW_CONFIDENCES.map((key) => [key, byConfidence[key]]),
   );
@@ -426,6 +447,15 @@ export function SlackReviewerAccuracy(props: {
             />
           ) : null}
         </div>
+        {originRows.length ? (
+          <details>
+            <summary>Results by repository, model, check and matching path</summary>
+            <p className="hint">
+              One finding can have several sources. Matching paths show which instructions applied.
+            </p>
+            <AccuracyTable label="Source" rows={originRows} votes={votes} />
+          </details>
+        ) : null}
         {severityRows.length || categoryRows.length || confidenceRows.length ? (
           <div className="slack-accuracy-tables">
             <AccuracyTable label="Severity" rows={severityRows} votes={votes} />

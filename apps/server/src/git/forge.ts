@@ -139,6 +139,17 @@ export class ForgeClient {
     return this.adapter(account).postReview(account, owner, repo, number, { ...input, body });
   }
 
+  /** Bodies of the pull's reviews; [] on forges that can't list them. Throws on a failed read. */
+  async reviewBodies(
+    account: GitForgeAccount,
+    owner: string,
+    repo: string,
+    number: number,
+  ): Promise<string[]> {
+    const adapter = this.adapter(account);
+    return adapter.reviewBodies ? adapter.reviewBodies(account, owner, repo, number) : [];
+  }
+
   async merge(account: GitForgeAccount, owner: string, repo: string, number: number) {
     return this.adapter(account).merge(account, owner, repo, number);
   }

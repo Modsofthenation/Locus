@@ -54,6 +54,12 @@ export function chapters(messages: ChatMessage[]) {
   }
   return groups.map(({ prompt, messages }, index) => ({
     prompt,
+    reply: [...messages].reverse().find((m) => m.role === "assistant" && m.content.trim()),
+    decisions: messages
+      .filter((m) => m.role === "user" || m.role === "assistant")
+      .map((m) => operatorVisibleText(m.role, m.content))
+      .filter((t) => /\b(decided|agreed|must|never|always|decision)\b/i.test(t))
+      .map((t) => t.slice(0, 350)),
     title: operatorVisibleText(prompt.role, prompt.content).trim().slice(0, 120) || "Attachment",
     outcome:
       index === groups.length - 1 ? undefined : latestTurnOutcome({ messages, status: "idle" }),

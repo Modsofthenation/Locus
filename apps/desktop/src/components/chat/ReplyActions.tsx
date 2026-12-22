@@ -2,12 +2,13 @@ import { useContext, useEffect, useRef, useState } from "react";
 import { ConversationContext } from "./ConversationControls";
 
 export type DiscussionSeed = {
+  messageId?: string;
   text: string;
   mode: "Solo" | "Team" | "Debate" | "Consensus" | "Review";
   roles?: string[];
 };
 
-export function ReplyActions({ text }: { text: string }) {
+export function ReplyActions({ text, messageId }: { text: string; messageId?: string }) {
   const ctx = useContext(ConversationContext);
   const [reading, setReading] = useState(false);
   const speech = useRef<SpeechSynthesisUtterance | null>(null);
@@ -78,6 +79,7 @@ export function ReplyActions({ text }: { text: string }) {
               onClick={() =>
                 ctx.discuss?.({
                   mode,
+                  messageId,
                   text: brief + "\n\nQuoted answer:\n" + text,
                   roles: mode === "Team" ? ["Security", "Performance"] : undefined,
                 })
@@ -119,13 +121,18 @@ export function SelectionActions({
   }
   return (
     <div className="chat-row selection-actions" onMouseDown={(e) => e.preventDefault()}>
-      <button type="button" className="btn small" onClick={() => draft("")}>
+      <button
+        type="button"
+        className="btn small"
+        title="Reply to selection (Ctrl/⌘+Shift+R)"
+        onClick={() => draft("")}
+      >
         Reply to selection
       </button>
       <button
         type="button"
         className="btn small"
-        onClick={() => discuss({ mode: "Solo", text: quote + "\n\n" })}
+        onClick={() => discuss({ mode: "Solo", messageId: id, text: quote + "\n\n" })}
       >
         Ask separately
       </button>

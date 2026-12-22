@@ -1,6 +1,7 @@
 import type { Hono } from "hono";
 import {
   exportSlackReviewTrace,
+  SLACK_REVIEW_CHAT_MAX_RUNS,
   gifLookupAllowed,
   parseSlackPostAs,
   slackMediaResponseHeaders,
@@ -72,6 +73,43 @@ export function registerSlackRoutes(
       "Content-Disposition": `attachment; filename="${file.filename}"`,
       "Cache-Control": "no-store",
     });
+  });
+
+  /**
+   * Review conversations for Reviews → Chats, newest first: one reviewer on one PR in one Slack
+   * thread. `?limit=` (default 50), `?reviewer=<id>`, `?q=` matches the PR (`owner/repo#n`).
+   */
+  app.get("/api/slack/reviewers/conversations", async (c) => {
+    if (!reviewers) return c.json({ conversations: [], total: 0 });
+    const limit = Math.floor(Number(c.req.query("limit")));
+    return c.json(
+      await reviewers.conversations({
+        ...(limit > 0 ? { limit: Math.min(limit, SLACK_REVIEW_CHAT_MAX_RUNS) } : {}),
+        reviewerId: c.req.query("reviewer"),
+        query: c.req.query("q"),
+      }),
+    );
+  });
+
+  /** One conversation: its finished runs oldest first, and what is queued or running in it. */
+  app.get("/api/slack/reviewers/conversations/:conversationId", async (c) => {
+    const found = await reviewers?.conversation(c.req.param("conversationId"));
+    return found ? c.json(found) : c.json({ error: "No such review conversation" }, 404);
+  });
+
+  /** Ask the reviewer about its review: `{ "text" }`. The answer is posted in the Slack thread. */
+  app.post("/api/slack/reviewers/conversations/:conversationId/ask", async (c) => {
+    if (!reviewers) return c.json({ error: "Slack reviewers are not running" }, 503);
+    const body = (await c.req.json().catch(() => ({}))) as { text?: unknown };
+    try {
+      await reviewers.askInConversation(
+        c.req.param("conversationId"),
+        typeof body.text === "string" ? body.text : "",
+      );
+      return c.json({ ok: true });
+    } catch (err) {
+      return c.json({ error: errorMessage(err) }, 400);
+    }
   });
 
   app.post("/api/slack/reviewers/:id/run", async (c) => {

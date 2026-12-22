@@ -130,20 +130,46 @@ export async function pollOutcomeWatch(
     rs.outcomeWatch = kept;
     dirty = true;
   }
+  for (const key of Object.keys(rs.monitoring ?? {})) {
+    if (!kept.some((e) => e.url === key)) {
+      delete rs.monitoring![key];
+      dirty = true;
+    }
+  }
   if (!reviewer.outcomeWatch.enabled) return dirty;
   for (const entry of dueSlackOutcomeWatches(rs.outcomeWatch, now)) {
     entry.nextCheck = new Date(now + SLACK_OUTCOME_CHECK_MS).toISOString();
     dirty = true;
     const pr = parsePullUrl(entry.url);
     if (!pr) continue;
+    let degraded = false;
+    const fail = () => {
+      if (degraded) return;
+      degraded = true;
+      const failures = (rs.monitoring?.[entry.url]?.failures ?? 0) + 1;
+      (rs.monitoring ??= {})[entry.url] = { at: new Date(now).toISOString(), failures };
+      entry.nextCheck = new Date(
+        now + Math.min(SLACK_OUTCOME_CHECK_MS, 900000 * 2 ** Math.min(5, failures - 1)),
+      ).toISOString();
+    };
     const pull = await host.readPull(pr).catch(() => undefined);
-    if (!pull) continue;
+    if (!pull) {
+      fail();
+      continue;
+    }
     const hits = reviewer.outcomeWatch.commits
-      ? await laterBugs(host, config, pr, pull, entry.mergedAt).catch(() => [])
+      ? await laterBugs(host, config, pr, pull, entry.mergedAt, fail).catch(() => {
+          fail();
+          return [];
+        })
       : [];
     const issues = reviewer.outcomeWatch.sentry
-      ? await newSentryIssues(host, reviewer, config, pr, pull, entry.mergedAt).catch(() => [])
+      ? await newSentryIssues(host, reviewer, config, pr, pull, entry.mergedAt, fail).catch(() => {
+          fail();
+          return [];
+        })
       : [];
+    if (!degraded && rs.monitoring) delete rs.monitoring[entry.url];
     const freshHits = hits.filter((hit) => !entry.seen.includes(hit.sha));
     const freshIssues = issues.filter((issue) => !entry.seen.includes(`sentry:${issue.shortId}`));
     if (!freshHits.length && !freshIssues.length) continue;
@@ -208,6 +234,7 @@ async function laterBugs(
   pr: ParsedPullUrl,
   pull: Omit<PullRequestDetail, "repoId">,
   mergedAt: string,
+  onReadFailure: () => void,
 ): Promise<SlackBenchmarkBugHit[]> {
   const history = forgeBenchmarkHistory(host.forge);
   if (!history) return [];
@@ -222,6 +249,7 @@ async function laterBugs(
     pull: merged,
     budget: { diffs: SLACK_OUTCOME_DIFFS_PER_CHECK },
     windowDays,
+    onReadFailure,
   });
 }
 
@@ -232,6 +260,7 @@ async function newSentryIssues(
   pr: ParsedPullUrl,
   pull: Omit<PullRequestDetail, "repoId">,
   mergedAt: string,
+  onReadFailure: () => void,
 ): Promise<Array<SlackProductionIssue & { firstSeen?: string }>> {
   const rows = config.integrations ?? [];
   if (!rows.some((row) => row.kind === "sentry" && integrationHasToken(row))) return [];
@@ -257,6 +286,7 @@ async function newSentryIssues(
       const got = await client
         .call("sentry_search", { ...search.args }, rows)
         .catch(() => ({ ok: false, output: "" }));
+      if (!got.ok) onReadFailure();
       return got.ok
         ? (parseSlackOutcomeSentryIssues(got.output, search.files, mergedAt) ?? [])
         : [];

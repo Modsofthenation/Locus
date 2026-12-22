@@ -3,6 +3,8 @@ import { withGameChromeHook, withGameFeelCss } from "./gameCanvas.js";
 import { withPlayBooth } from "./gameStudio.js";
 import type { DesignTune } from "./designTune.js";
 import type { DesignComment } from "./designComment.js";
+import { CANVAS_SELECTOR_FN, DESIGN_AUDIT_FN } from "./designAudit.js";
+import { INSPECTOR_STYLE_PROPS } from "./designTokens.js";
 
 export const PREFERRED_PREVIEW_PORTS = [
   5173, 4173, 3000, 3001, 8080, 8000, 5000, 4321, 4000, 80, 443,
@@ -114,21 +116,213 @@ export function guessListenPorts(command: string): number[] {
   return uniquePreviewPorts(found);
 }
 
+const INSPECT_PROPS_JSON = JSON.stringify(INSPECTOR_STYLE_PROPS);
+
+/**
+ * Comment / inspect mode. Click posts the element with its computed styles and box model;
+ * shift-click (or Cmd/Ctrl-click) adds to a multi-selection. A hover outline shows the target.
+ */
 const PICK_HOOK = `<script data-locus-pick-hook>
 (function(){
+  ${CANVAS_SELECTOR_FN}
+  var PROPS = ${INSPECT_PROPS_JSON};
+  var selected = [];
+  var layer = document.createElement("div");
+  layer.setAttribute("data-locus-tools-ui", "");
+  layer.style.cssText = "position:fixed;inset:0;pointer-events:none;z-index:2147483645";
+  var hover = document.createElement("div");
+  hover.style.cssText = "position:fixed;pointer-events:none;border:1.5px dashed #e08a4c;border-radius:2px;display:none;box-sizing:border-box";
+  layer.appendChild(hover);
+  function mount(){ if (!layer.parentNode && document.body) document.body.appendChild(layer); }
+  function place(box, el){
+    var r = el.getBoundingClientRect();
+    box.style.left = r.left + "px"; box.style.top = r.top + "px";
+    box.style.width = r.width + "px"; box.style.height = r.height + "px";
+    box.style.display = r.width || r.height ? "block" : "none";
+  }
+  var marks = [];
+  function redraw(){
+    mount();
+    while (marks.length > selected.length) layer.removeChild(marks.pop());
+    while (marks.length < selected.length) {
+      var m = document.createElement("div");
+      m.style.cssText = "position:fixed;pointer-events:none;border:2px solid #e08a4c;background:rgba(224,138,76,.12);border-radius:2px;box-sizing:border-box";
+      layer.appendChild(m);
+      marks.push(m);
+    }
+    for (var i = 0; i < selected.length; i++) place(marks[i], selected[i]);
+  }
+  function px(v){ var n = parseFloat(v); return isFinite(n) ? n : 0; }
+  function describe(el){
+    var cs = getComputedStyle(el);
+    var styles = {};
+    for (var i = 0; i < PROPS.length; i++) {
+      var p = PROPS[i];
+      if (p === "padding" || p === "margin") {
+        styles[p] = [cs[p + "Top"], cs[p + "Right"], cs[p + "Bottom"], cs[p + "Left"]].join(" ");
+      } else if (p === "border") {
+        styles[p] = cs.borderTopWidth + " " + cs.borderTopStyle + " " + cs.borderTopColor;
+      } else if (p === "border-radius") {
+        styles[p] = cs.borderTopLeftRadius;
+      } else {
+        styles[p] = cs.getPropertyValue(p);
+      }
+    }
+    var r = el.getBoundingClientRect();
+    return {
+      styles: styles,
+      box: {
+        width: r.width, height: r.height,
+        margin: [px(cs.marginTop), px(cs.marginRight), px(cs.marginBottom), px(cs.marginLeft)],
+        padding: [px(cs.paddingTop), px(cs.paddingRight), px(cs.paddingBottom), px(cs.paddingLeft)],
+        border: [px(cs.borderTopWidth), px(cs.borderRightWidth), px(cs.borderBottomWidth), px(cs.borderLeftWidth)]
+      }
+    };
+  }
+  function owned(el){ return el && el.closest && el.closest("[data-locus-tools-ui],[data-locus-pin]"); }
+  document.addEventListener("mouseover", function(e){
+    var el = e.target;
+    if (!el || !el.tagName || owned(el) || el === document.documentElement) { hover.style.display = "none"; return; }
+    mount(); place(hover, el);
+  }, true);
+  document.addEventListener("mouseleave", function(){ hover.style.display = "none"; });
+  // Shift-click builds a selection: keep the browser from also selecting text.
+  document.addEventListener("mousedown", function(e){ if (e.shiftKey || e.metaKey || e.ctrlKey) e.preventDefault(); }, true);
+  window.addEventListener("scroll", redraw, { passive: true });
+  window.addEventListener("resize", redraw);
+  window.addEventListener("message", function(e){
+    if (e.source !== parent || !e.data) return;
+    if (e.data.type === "locus-tools-clear-selection") { selected = []; redraw(); }
+  });
   document.addEventListener("click", function(e){
     e.preventDefault();
     e.stopPropagation();
     var el = e.target;
-    if (!el || !el.tagName) return;
+    if (!el || !el.tagName || owned(el)) return;
+    var multi = Boolean(e.shiftKey || e.metaKey || e.ctrlKey);
+    if (multi) {
+      var at = selected.indexOf(el);
+      if (at >= 0) selected.splice(at, 1); else selected.push(el);
+    } else {
+      selected = [el];
+    }
+    redraw();
+    var info = describe(el);
     parent.postMessage({
       type: "locus-design-pick",
       tag: String(el.tagName).toLowerCase(),
       text: String(el.innerText || "").trim().slice(0, 80),
       id: el.id || "",
-      className: typeof el.className === "string" ? el.className : ""
+      className: typeof el.className === "string" ? el.className : "",
+      path: locusSelector(el),
+      styles: info.styles,
+      box: info.box,
+      multi: multi,
+      selected: multi && selected.indexOf(el) < 0 ? false : true
     }, "*");
   }, true);
+})();
+</script>`;
+
+/**
+ * Always on for web design canvases: design checks, focus an element, live style and token
+ * previews, and scroll sync between viewports. Only the parent frame can drive it.
+ */
+const TOOLS_HOOK = `<script data-locus-tools-hook>
+(function(){
+  if (window.__locusTools) return;
+  window.__locusTools = true;
+  ${CANVAS_SELECTOR_FN}
+  ${DESIGN_AUDIT_FN}
+  var styled = null;
+  var syncing = false, applying = false, queued = false;
+  function find(s){ try { return s ? document.querySelector(s) : null; } catch (err) { return null; } }
+  function reply(msg){ try { parent.postMessage(msg, "*"); } catch (err) {} }
+  function restore(){
+    if (!styled) return;
+    if (styled.prev == null) styled.el.removeAttribute("style"); else styled.el.setAttribute("style", styled.prev);
+    styled = null;
+  }
+  function flash(el){
+    var r = el.getBoundingClientRect();
+    var box = document.createElement("div");
+    box.setAttribute("data-locus-tools-ui", "");
+    box.style.cssText = "position:fixed;pointer-events:none;z-index:2147483646;border:2px solid #e5484d;border-radius:3px;box-shadow:0 0 0 4px rgba(229,72,77,.25);transition:opacity .4s";
+    function at(){ var q = el.getBoundingClientRect(); box.style.left = q.left - 3 + "px"; box.style.top = q.top - 3 + "px"; box.style.width = q.width + 6 + "px"; box.style.height = q.height + 6 + "px"; }
+    at();
+    document.body.appendChild(box);
+    var t = setInterval(at, 50);
+    setTimeout(function(){ box.style.opacity = "0"; }, 1400);
+    setTimeout(function(){ clearInterval(t); if (box.parentNode) box.parentNode.removeChild(box); }, 1900);
+  }
+  function tokens(){
+    var names = {};
+    function walk(rules){
+      for (var i = 0; rules && i < rules.length; i++) {
+        var rule = rules[i];
+        if (rule.cssRules && !rule.selectorText) { walk(rule.cssRules); continue; }
+        if (!rule.style || !/(^|,)\\s*(:root|html)\\s*(,|$)/.test(rule.selectorText || "")) continue;
+        for (var j = 0; j < rule.style.length; j++) {
+          var n = rule.style[j];
+          if (n.indexOf("--") === 0) names[n] = true;
+        }
+      }
+    }
+    for (var s = 0; s < document.styleSheets.length; s++) {
+      try { walk(document.styleSheets[s].cssRules); } catch (err) {}
+    }
+    var cs = getComputedStyle(document.documentElement);
+    var out = [];
+    for (var name in names) out.push({ name: name, value: cs.getPropertyValue(name).trim() });
+    return out.slice(0, 120);
+  }
+  window.addEventListener("message", function(e){
+    var d = e.data;
+    if (e.source !== parent || !d || typeof d.type !== "string" || d.type.indexOf("locus-tools-") !== 0) return;
+    if (d.type === "locus-tools-audit") {
+      var issues = [];
+      try { issues = locusDesignAudit(d.opts || {}); } catch (err) {}
+      reply({ type: "locus-tools-audit-result", id: d.id, issues: issues });
+    } else if (d.type === "locus-tools-focus") {
+      var el = find(d.selector);
+      if (!el) { reply({ type: "locus-tools-focus-missing", selector: d.selector }); return; }
+      try { el.scrollIntoView({ block: "center", behavior: "smooth" }); } catch (err) { el.scrollIntoView(); }
+      setTimeout(function(){ flash(el); }, 250);
+    } else if (d.type === "locus-tools-style") {
+      restore();
+      var target = find(d.selector);
+      if (!target || !d.styles) return;
+      styled = { el: target, prev: target.getAttribute("style") };
+      for (var k in d.styles) {
+        if (d.styles[k]) target.style.setProperty(k, String(d.styles[k]), "important");
+      }
+    } else if (d.type === "locus-tools-style-reset") {
+      restore();
+    } else if (d.type === "locus-tools-tokens") {
+      reply({ type: "locus-tools-tokens-result", id: d.id, tokens: tokens() });
+    } else if (d.type === "locus-tools-token-preview") {
+      if (typeof d.name === "string" && d.name.indexOf("--") === 0) {
+        if (d.value) document.documentElement.style.setProperty(d.name, String(d.value));
+        else document.documentElement.style.removeProperty(d.name);
+      }
+    } else if (d.type === "locus-tools-sync") {
+      syncing = Boolean(d.on);
+    } else if (d.type === "locus-tools-scroll") {
+      var max = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+      applying = true;
+      window.scrollTo(0, Math.max(0, Math.min(1, Number(d.ratio) || 0)) * max);
+      setTimeout(function(){ applying = false; }, 120);
+    }
+  });
+  window.addEventListener("scroll", function(){
+    if (!syncing || applying || queued) return;
+    queued = true;
+    requestAnimationFrame(function(){
+      queued = false;
+      var max = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
+      reply({ type: "locus-tools-scrolled", ratio: Math.max(0, Math.min(1, window.scrollY / max)) });
+    });
+  }, { passive: true });
 })();
 </script>`;
 
@@ -166,6 +360,12 @@ export function withPickHook(html: string): string {
   return `${html}${PICK_HOOK}`;
 }
 
+export function withCanvasToolsHook(html: string): string {
+  if (html.includes("data-locus-tools-hook")) return html;
+  if (/<\/body>/i.test(html)) return html.replace(/<\/body>/i, `${TOOLS_HOOK}</body>`);
+  return `${html}${TOOLS_HOOK}`;
+}
+
 export function withEditHook(html: string): string {
   if (html.includes("data-locus-edit-hook")) return html;
   if (/<\/body>/i.test(html)) return html.replace(/<\/body>/i, `${EDIT_HOOK}</body>`);
@@ -174,7 +374,7 @@ export function withEditHook(html: string): string {
 
 export function withPinHook(html: string, pins: DesignComment[] = []): string {
   const rows = pins
-    .filter((pin) => pin.selector.trim())
+    .filter((pin) => pin.selector.trim() && pin.status !== "resolved")
     .slice(0, 24)
     .map((pin, index) => ({
       id: pin.id || String(index + 1),
@@ -326,6 +526,7 @@ export function decorateCanvasHtml(html: string, opts?: CanvasFileDecorate): str
   }
   if (opts?.playToken) out = withPlayBooth(out, opts.playToken);
   if (opts?.assets) out = withAssetChromeHook(out);
+  if (!opts?.game && !opts?.assets && opts?.guard !== false) out = withCanvasToolsHook(out);
   if (opts?.pins?.length) out = withPinHook(out, opts.pins);
   if (opts?.edit) return withEditHook(out);
   if (opts?.pick) return withPickHook(out);

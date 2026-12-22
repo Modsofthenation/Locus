@@ -8,6 +8,15 @@ On a new install they stay out of the rail's **More** menu. Turn them on in **Se
 
 Composer first, then **Or start from** pills (Landing page, App dashboard, Slide deck, One-pager, Mobile screen). A linked repo on create is **read-only design context** — the agent reads UI and tokens and does not commit or open PRs. Chat plus a live HTML canvas (Desktop / Tablet / Phone, Comment, Export, **Promote to agent**). **Save variant** snapshots the live HTML; **Design systems** reuse a named palette across canvases (`locus design variant` / `locus design systems`). Promote writes `DESIGN.md` into a Vite + React, Next.js, Astro, or static scaffold. The Design sidebar shows a preview of each canvas. **Where** can be a LAN worker — the canvas is still `/workspace/index.html` on that bind-mount. Thin briefs get a short questionnaire before the first canvas. **Present** shows the prototype alone, full screen, for a review or demo; ← / → step through saved variants and Esc exits.
 
+Web canvases (not Game, Assets or mobile) get a few more tools:
+
+- **History** keeps up to 40 canvas steps per session (agent turns, palette, Tune, text edits, style and token changes) in `~/.locus/design-history/<session>.json`, so Undo / Redo survive a reload. Scrub the list to restore any step, or **Compare** it with the live canvas side by side or as a slider.
+- **Zoom** (Responsive, Fit, 50–200%) and a custom width in px. **All** shows Desktop, Tablet and Phone side by side, scrolling together.
+- **Inspect** shows the element's path, box model and computed styles. Edit a value to preview it, then **Apply** (written into a `data-locus-overrides` style block in `index.html`) or **Ask agent** to make the change in the source.
+- **Checks** run in the canvas: contrast against WCAG AA, missing alt text, unlabelled fields and buttons, tap targets under 24px (44px on Phone), horizontal overflow, missing `lang` or `<title>`, skipped headings. Click one to highlight it; **Ask agent to fix** sends the list. The same list is added to the agent's Playwright check after each turn.
+- **Tokens** edits the canvas's CSS custom properties and the palette, shows text contrast for the palette's pairs, and **Save as design system** reuses them elsewhere.
+- **Comments** are threads: each is open or resolved. A pin is resolved by the agent when the turn after it changed the canvas, and only open pins go into the agent's prompt and `DESIGN.md`. Shift-click several elements in Comment mode to pin one note on all of them.
+
 <table>
 <tr>
 <td align="center" valign="top" width="50%"><img src="docs/screenshots/design_empty.png" alt="Design empty state"><br>Empty</td>
@@ -17,6 +26,20 @@ Composer first, then **Or start from** pills (Landing page, App dashboard, Slide
 <td align="center" valign="top" colspan="2"><img src="docs/screenshots/design_settings.png" alt="Design settings"><br>Settings</td>
 </tr>
 </table>
+
+### Design studio
+
+With a saved design open, choose **Canvas actions → Open design studio**. Studio edits a local draft. Editing mode disables scripts, embedded frames and external stylesheets. **Live preview** uses the isolated canvas runner to test inline scripts and the session palette on the selected board or at all three device widths. Return to editing mode to change the draft. Use the regular canvas for designs that require external modules or the dedicated HTTP preview. Designs built entirely by JavaScript may have no editable layers.
+
+- Click a layer or right-click an element to select it. Shift-click adds more. Double-click a text layer to focus the editor. Drag the move and resize controls or use **P** for padding and **M** for margins. Hold Alt to measure gaps or bypass snapping. Drop a PNG, JPEG or WebP on an image to replace it.
+- Drag layer names to reorder. Drag artboard names to arrange boards. Hold Space and drag to pan, press F to fit, or open the command menu with Ctrl/Cmd+K. Choose **Link to** on an element, then **Prototype** to follow links between boards. Studio autosaves board HTML, names, positions, widths, links, zoom and the selected board in this browser’s IndexedDB per design. Wait for **Saved locally** before reloading. Undo history and unaccepted suggestions are temporary. Deleting a board removes links to it.
+- **Devices** previews three widths. The style scope applies CSS at phone widths below 600 px, tablet widths from 600 to 1023 px, or desktop widths from 1024 px. Text changes affect every size. The theme and test-content menus only affect the preview. Theme appearance depends on the page's styles.
+- **Ask AI** sends a layer description and instruction to the session's inline-edit provider. With no selection the entire board is in scope. Choose a smaller section if the description exceeds 16,000 characters. **Explore 3 directions** makes three parallel requests. Screenshot import and critique send the selected reference or a screenshot of the saved design to the configured provider and need vision support. CLI-only providers cannot run inline edits.
+- Studio checks returned layer IDs, properties and AI locks before showing changes. Locks constrain Studio AI edits to the source properties in the chosen categories. Nearby content may still reflow. Manual edits are unrestricted. Ordinary agent turns receive lock guidance in the canvas snapshot. They can still edit the file directly. Studio flags changes inside previously locked elements on reopening. This check compares saved HTML and cannot detect visual changes from shared stylesheets. **Regenerate section** replaces the subtree and requires all affected layers to be unlocked. Use the comparison slider and dismiss individual fixes before **Apply selected**.
+- Save named checkpoints for this design and reusable HTML components across designs in local browser storage. The latest 30 of each are kept, subject to storage limits. Components can depend on the source page's CSS. PNG export uses the static preview and may omit external resources.
+- **Apply board** saves the active board as `index.html`, including Studio layer identifiers, locks and responsive rules. Studio closes and retains alternatives locally. If another tool changes the canvas, reopen Studio to compare **Latest canvas** with the previous boards. Export important drafts before clearing browser storage or switching devices.
+
+[Editing](screenshots/studio_editing.png) · [Saved boards](screenshots/studio_boards.png) · [Responsive layouts](screenshots/studio_devices.png) · [Interactive preview](screenshots/studio_live.png) · [Review with sample suggestions](screenshots/studio_review.png)
 
 ## Games
 

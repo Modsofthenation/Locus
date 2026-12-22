@@ -59,6 +59,7 @@ export const SLACK_SLASH_REVIEW_HELP =
 
 /** One PR row on the Home tab. */
 export interface SlackHomePull {
+  partial?: boolean;
   label: string;
   url: string;
   title?: string;
@@ -104,7 +105,7 @@ function rowText(row: SlackHomePull): string {
       ? "no open findings"
       : "";
   const thread = row.threadUrl ? ` · <${row.threadUrl}|thread>` : "";
-  return `<${row.url}|${escape(row.label)}>${title}\n${[counts, `by ${escape(row.reviewer)}`].filter(Boolean).join(" · ")}${thread}`;
+  return `<${row.url}|${escape(row.label)}>${title}\n${[row.partial ? "partial review" : "", counts, `by ${escape(row.reviewer)}`].filter(Boolean).join(" · ")}${thread}`;
 }
 
 /** The Block Kit `home` view for one person. */

@@ -142,6 +142,7 @@ export const SLACK_REPO_REVIEW_PROMPT_MAX = 4_000;
 const REPO_CONFIG_KEYS = new Set([
   "ignorePaths",
   "pathPrompts",
+  "businessRules",
   "minSeverity",
   "skipCategories",
   "guidelineFiles",
@@ -207,18 +208,36 @@ export function parseSlackRepoReviewConfig(
   const severity =
     typeof value.minSeverity === "string" ? value.minSeverity.trim().toLowerCase() : "";
   const prompt = typeof value.prompt === "string" ? value.prompt.trim() : "";
+  const invariant = (rule: string) =>
+    "Business invariant: " +
+    rule +
+    ". Check changed behavior and regression tests against this invariant.";
+  const rules = list("businessRules", 20).map(invariant);
   const licenses = parseSlackRepoLicensePolicy(value.dependencyLicenses);
   return {
     config: {
       path,
       ignorePaths: list("ignorePaths"),
-      pathPrompts: repoPathPrompts(value.pathPrompts),
+      pathPrompts: [
+        ...repoPathPrompts(value.pathPrompts),
+        ...repoPathPrompts(value.businessRules).map((row) => ({
+          ...row,
+          prompt: invariant(row.prompt),
+        })),
+      ],
       ...((SLACK_REVIEW_SEVERITIES as readonly string[]).includes(severity)
         ? { minSeverity: severity as SlackReviewSeverity }
         : {}),
       skipCategories: parseSlackReviewCategories(list("skipCategories")),
       guidelineFiles: parseSlackGuidelineFiles(list("guidelineFiles")),
-      ...(prompt ? { prompt: prompt.slice(0, SLACK_REPO_REVIEW_PROMPT_MAX) } : {}),
+      ...(prompt || rules.length
+        ? {
+            prompt: [prompt, ...rules]
+              .filter(Boolean)
+              .join("\n")
+              .slice(0, SLACK_REPO_REVIEW_PROMPT_MAX),
+          }
+        : {}),
       ...(licenses && (licenses.deny.length || licenses.allow.length)
         ? { dependencyLicenses: licenses }
         : {}),

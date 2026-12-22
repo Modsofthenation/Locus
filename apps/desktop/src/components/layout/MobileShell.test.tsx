@@ -1155,6 +1155,27 @@ describe("MobileShell", () => {
     expect(api.resolveApproval).toHaveBeenNthCalledWith(2, "s1", "c3", "denied");
   });
 
+  it("clears and restores the Needs you tab and its dot", () => {
+    render({
+      sessions: [
+        session({ needsHuman: "Choose a branch" }),
+        session({ id: "s2", needsHuman: "Choose a remote" }),
+      ],
+    });
+    const tab = [...host.querySelectorAll<HTMLButtonElement>(".mobile-tab")].find((btn) =>
+      btn.textContent?.includes("Needs you"),
+    )!;
+    act(() => tab.click());
+    const button = (label: string) =>
+      [...host.querySelectorAll("button")].find((b) => b.textContent === label);
+    act(() => button("Dismiss all")!.click());
+    expect(tab.querySelector(".mobile-tab-dot")).toBeNull();
+    expect(host.textContent).not.toContain("Choose a branch");
+    act(() => button("Restore dismissed (2)")!.click());
+    expect(tab.querySelector(".mobile-tab-dot")).toBeTruthy();
+    expect(host.textContent).toContain("Choose a remote");
+  });
+
   it("dismisses a human gate from Needs you without opening the chat", async () => {
     const gated = session({
       id: "s2",

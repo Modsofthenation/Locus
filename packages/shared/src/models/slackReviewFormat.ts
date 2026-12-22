@@ -204,16 +204,29 @@ const SLACK_FINDING_LINE_MAX = 160;
  */
 export function formatSlackReviewFindings(findings: SlackReviewComment[]): string {
   if (!findings.length) return "";
-  const rows = findings.map((row, i) => {
-    const body = row.body.replace(/\s+/g, " ").trim();
-    const short =
-      body.length > SLACK_FINDING_LINE_MAX ? `${body.slice(0, SLACK_FINDING_LINE_MAX - 1)}…` : body;
-    // Slack link syntax in the model's text would turn into links: `<` and `>` are escaped.
-    const safe = short.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-    const tags = slackFindingTags(row);
-    return `${row.id ?? i + 1}. *${row.severity}*${tags.length ? ` _${tags.join(", ")}_` : ""} \`${slackFindingWhere(row)}\` ${safe}`;
-  });
+  const rows = findings.map((row, i) => `${row.id ?? i + 1}. ${slackFindingRow(row)}`);
   return `\n${rows.join("\n")}`;
+}
+
+/**
+ * `{findings}` on a part's `partDone` line (`postPartFindings`): a bulleted list (with a leading
+ * newline), or "" when there are none. Bullets, not numbers: "won't fix #n" refers to the final
+ * reply's merged list.
+ */
+export function formatSlackPartFindings(findings: SlackReviewComment[]): string {
+  if (!findings.length) return "";
+  return `\n${findings.map((row) => `• ${slackFindingRow(row)}`).join("\n")}`;
+}
+
+/** One finding on one line: severity, tags, where, and the body shortened and escaped. */
+function slackFindingRow(row: SlackReviewComment): string {
+  const body = row.body.replace(/\s+/g, " ").trim();
+  const short =
+    body.length > SLACK_FINDING_LINE_MAX ? `${body.slice(0, SLACK_FINDING_LINE_MAX - 1)}…` : body;
+  // Slack link syntax in the model's text would turn into links: `<` and `>` are escaped.
+  const safe = short.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const tags = slackFindingTags(row);
+  return `*${row.severity}*${tags.length ? ` _${tags.join(", ")}_` : ""} \`${slackFindingWhere(row)}\` ${safe}`;
 }
 
 /** `{dismissed}`: "#2 (`src/a.ts:12`)" or "#1 (`a.ts:3`) and #3 (`b.ts`)". */

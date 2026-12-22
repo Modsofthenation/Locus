@@ -127,6 +127,13 @@ export function LiveProgress({
           <strong>{operatorVisibleText(turn[0].role, turn[0].content).slice(0, 160)}</strong>
         )}
         <div>{label}</div>
+        {calls.length > 0 && (
+          <div>
+            {calls.filter((c) => c.finishedAt).length} finished ·{" "}
+            {calls.filter((c) => toolCallState(c) === "running").length} running ·{" "}
+            {calls.filter((c) => toolCallState(c) === "failed").length} errors
+          </div>
+        )}
         {quiet >= 60 && (
           <div>
             {!connected
@@ -211,7 +218,7 @@ export function LiveProgress({
                 .join(" → ")}{" "}
               · All operations
             </summary>
-            {calls.map((c) => (
+            {[...calls].reverse().map((c) => (
               <div key={c.id}>
                 {toolCallState(c)} · {toolActivitySummary([c])} ·{" "}
                 {formatTurnDuration(
@@ -318,6 +325,8 @@ export function ResponseTools({ content, messageId }: { content: string; message
             <button
               key={path}
               className="btn small chat-response-file"
+              draggable
+              onDragStart={(e) => e.dataTransfer.setData("application/x-locus-context", "@" + path)}
               title={`Open ${path} in the editor`}
               aria-label={`Open file ${path}`}
               onClick={() => {

@@ -97,9 +97,10 @@ export function formatPromoteBrief(session: {
     }
   }
   if (answers.length) parts.push("", "## Interview", "", answers.join("\n\n"));
-  if (session.designPins?.length) {
+  const openPins = (session.designPins ?? []).filter((pin) => pin.status !== "resolved");
+  if (openPins.length) {
     parts.push("", "## Comments");
-    for (const pin of session.designPins) {
+    for (const pin of openPins) {
       parts.push(`- ${pin.viewport} \`${pin.selector}\`${pin.text ? `: ${pin.text}` : ""}`);
     }
   }

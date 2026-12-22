@@ -5,13 +5,12 @@ import {
   type Automation,
   type AutomationRun,
   type BoardSummary,
-  type BrainSummary,
   type ProductMode,
 } from "@locus/shared";
 import type { Dispatch } from "react";
 import type { Action } from "@/state/store";
 import { rememberBrainInbox } from "./brainViewPrefs";
-import { needsYouItems } from "./needsYou";
+import { needsYouItems, type InboxBrain } from "./needsYou";
 
 export type InboxKind = "session" | "board" | "brain" | "automation";
 
@@ -53,13 +52,13 @@ export function inboxRowLabel(
 export function buildInboxRows(opts: {
   sessions: AgentSession[];
   boards?: BoardSummary[];
-  brain?: Pick<BrainSummary, "inboxCount"> | null;
+  brain?: InboxBrain | null;
   automations?: Automation[];
   runs?: AutomationRun[];
 }): InboxRow[] {
   const rows: InboxRow[] = needsYouItems(opts.sessions, opts.boards, opts.brain).map((row) => {
     if (row.section === "brain") {
-      return { key: row.key, kind: "brain", title: row.title, detail: row.detail };
+      return { key: row.key, kind: "brain", title: row.title, detail: row.detail, at: row.at };
     }
     if (row.boardId) {
       return {

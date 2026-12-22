@@ -27,6 +27,8 @@ import {
 // Result
 
 export interface SlackReviewComment {
+  /** Server-assigned attribution for the accuracy ledger, never parsed from model output. */
+  attribution?: string[];
   path: string;
   /** New-file line, or the last line of a range. 0 = no line. Dismissals and anchors key on it. */
   line: number;

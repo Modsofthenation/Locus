@@ -90,6 +90,7 @@ type SwarmView = keyof typeof VIEWS;
 /** Views shown as tabs; the rest sit behind "More views" until one is picked. */
 const PRIMARY_VIEWS: SwarmView[] = ["Hive", "Race"];
 const MAX_CANVAS_H = 380;
+const DISMISS_TITLE = "Hide on this device without resolving";
 
 /**
  * Scouts for an empty hive: loose, nameless flocks drifting around it so first-run Home shows
@@ -196,6 +197,10 @@ function SwarmOptions(props: {
   view?: ReactNode;
   onRecord?: () => void;
   onWall?: () => void;
+  waiting: number;
+  onDismissAll?: () => void;
+  dismissed: number;
+  onRestore?: () => void;
   onHide?: () => void;
 }) {
   const { open, setOpen, ref } = usePopover();
@@ -276,6 +281,26 @@ function SwarmOptions(props: {
               ) : null}
             </>
           ) : null}
+          {props.onDismissAll ? (
+            <button
+              type="button"
+              className="swarm-options-item"
+              title={DISMISS_TITLE}
+              onClick={act(props.onDismissAll)}
+            >
+              Dismiss waiting ({props.waiting})
+            </button>
+          ) : null}
+          {props.onRestore && props.dismissed ? (
+            <button
+              type="button"
+              className="swarm-options-item"
+              data-testid="swarm-restore"
+              onClick={act(props.onRestore)}
+            >
+              Restore dismissed ({props.dismissed})
+            </button>
+          ) : null}
           {props.onHide ? (
             <button
               type="button"
@@ -302,6 +327,7 @@ function RosterRow(props: {
   onHover: (key: string | null) => void;
   onOpen?: (target: SwarmTarget) => void;
   onPin: (key: string) => void;
+  onDismiss?: (targets: SwarmTarget[]) => void;
   onSession?: (session: AgentSession) => void;
 }) {
   const { row } = props;
@@ -401,6 +427,17 @@ function RosterRow(props: {
         >
           ⓘ
         </button>
+        {row.phase === "needs-you" && row.target && props.onDismiss ? (
+          <button
+            type="button"
+            className="swarm-roster-pin"
+            aria-label={`Dismiss: ${row.title}`}
+            title={DISMISS_TITLE}
+            onClick={() => props.onDismiss!([row.target!])}
+          >
+            ×
+          </button>
+        ) : null}
       </div>
       {actions}
     </div>
@@ -446,6 +483,13 @@ export function AgentSwarm(props: {
   waitingIds: Set<string | undefined>;
   slackActive?: SlackReviewActive[];
   runs?: AutomationRun[];
+  /** Job runs waiting on you that were dismissed. */
+  dismissedRunIds?: Set<string>;
+  /** How many waiting runs are dismissed, for the restore action. */
+  dismissedCount?: number;
+  /** Hide waiting runs on this device without resolving them. */
+  onDismiss?: (targets: SwarmTarget[]) => void;
+  onRestoreDismissed?: () => void;
   automations?: Automation[];
   onOpen?: (target: SwarmTarget) => void;
   /** A chat changed by an action taken from the swarm (an approval or an answer). */
@@ -491,6 +535,7 @@ export function AgentSwarm(props: {
         waitingIds: props.waitingIds,
         slackActive: props.slackActive,
         runs: props.runs,
+        dismissedRunIds: props.dismissedRunIds,
         automations: props.automations,
         now,
         rates,
@@ -500,6 +545,7 @@ export function AgentSwarm(props: {
       props.waitingIds,
       props.slackActive,
       props.runs,
+      props.dismissedRunIds,
       props.automations,
       now,
       rates,
@@ -627,6 +673,14 @@ export function AgentSwarm(props: {
   const simRows = dormant ? DORMANT_ROWS : rows;
   const needsYou = all.filter((row) => row.phase === "needs-you").length;
   const live = all.filter(isLive).length - needsYou;
+  const { onDismiss, onRestoreDismissed } = props;
+  const dismissAll =
+    onDismiss && needsYou
+      ? () =>
+          onDismiss(
+            all.flatMap((row) => (row.phase === "needs-you" && row.target ? [row.target] : [])),
+          )
+      : undefined;
   const alertLevels = useMemo(() => {
     const out = new Map<string, "warn" | "danger">();
     for (const [key, list] of alertsByKey) out.set(key, list[0]!.level);
@@ -1063,15 +1117,32 @@ export function AgentSwarm(props: {
                   : undefined
               }
               onWall={dormant ? undefined : toggleWall}
+              waiting={needsYou}
+              onDismissAll={dismissAll}
+              dismissed={props.dismissedCount ?? 0}
+              onRestore={onRestoreDismissed}
               onHide={full ? undefined : toggleHidden}
             />
           )}
         </div>
       </header>
       {fullRef.current && needsYou ? (
-        <p className="swarm-banner" role="status" data-testid="swarm-banner">
-          {needsYou === 1 ? "1 run needs you" : `${needsYou} runs need you`}
-        </p>
+        <div className="swarm-banner">
+          <p role="status" data-testid="swarm-banner">
+            {needsYou === 1 ? "1 run needs you" : `${needsYou} runs need you`}
+          </p>
+          {dismissAll && !showWall ? (
+            <button
+              type="button"
+              className="btn small ghost"
+              data-testid="swarm-dismiss-all"
+              title={DISMISS_TITLE}
+              onClick={dismissAll}
+            >
+              {needsYou === 1 ? "Dismiss" : "Dismiss all"}
+            </button>
+          ) : null}
+        </div>
       ) : null}
       {!firstRun && (
         <div className="swarm-console" hidden={collapsed || showWall} id="dash-swarm-controls">
@@ -1342,6 +1413,7 @@ export function AgentSwarm(props: {
                       onHover={setHot}
                       onOpen={props.onOpen}
                       onPin={togglePin}
+                      onDismiss={onDismiss}
                       onSession={props.onSessionUpdate}
                     />
                   )}

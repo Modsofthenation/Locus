@@ -30,6 +30,18 @@ export function TurnErrorCard({
   const delay = info.kind === "rate_limit" ? retryDelay(raw) : 0;
   const until = delay && createdAt ? Date.parse(createdAt) + delay * 1000 : 0;
   const [now, tick] = useState(Date.now);
+  const [scheduled, schedule] = useState<number>();
+  useEffect(() => {
+    if (scheduled === undefined) return;
+    if (!onRetry || scheduled !== until) {
+      schedule(undefined);
+      return;
+    }
+    if (now >= scheduled) {
+      schedule(undefined);
+      onRetry();
+    }
+  }, [now, scheduled, until, onRetry]);
   const waiting = !!onRetry && until > now;
   useEffect(() => {
     if (!waiting) return;
@@ -44,6 +56,16 @@ export function TurnErrorCard({
       <p className="turn-error-hint">{info.hint}</p>
       {actions ? (
         <div className="turn-error-actions">
+          {waiting && (
+            <button
+              className="btn small"
+              type="button"
+              title="Stays active while this error card is open. Rewind still requires confirmation."
+              onClick={() => schedule(scheduled ? undefined : until)}
+            >
+              {scheduled ? "Cancel automatic retry" : "Retry automatically once"}
+            </button>
+          )}
           {onRetry ? (
             <button type="button" className="btn small" disabled={waiting} onClick={onRetry}>
               {waiting ? "Retry in " + Math.ceil((until - now) / 1000) + "s" : "Retry"}
@@ -58,7 +80,7 @@ export function TurnErrorCard({
               Prepare shorter handover
             </button>
           )}
-          {controls && info.kind === "network" && (
+          {controls && (info.kind === "network" || info.kind === "rate_limit") && (
             <button
               className="btn small"
               type="button"
@@ -72,7 +94,14 @@ export function TurnErrorCard({
             </button>
           )}
           {onSwitchModel ? (
-            <button type="button" className="btn small ghost" onClick={onSwitchModel}>
+            <button
+              type="button"
+              className="btn small ghost"
+              onClick={() => {
+                schedule(undefined);
+                onSwitchModel();
+              }}
+            >
               Switch model
             </button>
           ) : null}

@@ -1,3 +1,4 @@
+import { toolCallState, type ToolCall } from "@locus/shared";
 /** Overlay scrollbar for the chat thread: a dashed thumb on the left edge. */
 
 export const CHAT_SCROLL_MIN_THUMB = 56;
@@ -64,9 +65,12 @@ export type ChatTurnMark = {
   top: number;
   prompt: string;
   reply: string;
+  event?: "failed" | "edit" | "approval";
 };
 
-type TurnRow = { message: { id: string; role: string; content: string } };
+type TurnRow = {
+  message: { id: string; role: string; content: string; toolCalls?: ToolCall[]; steer?: boolean };
+};
 
 const TURN_SNIPPET_MAX = 220;
 
@@ -102,7 +106,7 @@ export function chatTurnMarks(
   for (let i = 0; i < rows.length; i++) {
     const m = rows[i]!.message;
     if (opts.skip?.(m.id)) continue;
-    if (m.role === "user") {
+    if (m.role === "user" && !m.steer) {
       const prompt = chatTurnSnippet(m.content);
       if (!prompt) continue;
       marks.push({ id: m.id, top: offsets[i] ?? 0, prompt, reply: "" });
@@ -110,6 +114,12 @@ export function chatTurnMarks(
     }
     const last = marks[marks.length - 1];
     if (last && m.role === "assistant") {
+      for (const c of m.toolCalls ?? []) {
+        const state = toolCallState(c);
+        if (state === "approval" || state === "failed") last.event = state;
+        else if (!last.event && /^(file_write|apply_patch|code_rename)$/.test(c.name))
+          last.event = "edit";
+      }
       const reply = chatTurnSnippet(replyText(m.role, m.content));
       if (reply) last.reply = reply;
     }

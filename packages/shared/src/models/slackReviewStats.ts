@@ -89,6 +89,7 @@ export interface SlackReviewStatsDay {
   up?: number;
   down?: number;
   /** Findings by category ("none" without one): posted, dismissed by reason, resolved, 👍 / 👎. */
+  byOrigin?: Record<string, SlackReviewFindingCounts>;
   byCategory?: Partial<Record<SlackReviewCategoryKey, SlackReviewFindingCounts>>;
   /** The same by confidence; a finding without one counts as `medium`. */
   byConfidence?: Partial<Record<SlackReviewConfidence, SlackReviewFindingCounts>>;
@@ -149,6 +150,7 @@ export interface SlackReviewerStats {
   downgraded: number;
   votes: { up: number; down: number };
   /** Per category with any events in the window (`none`: findings without a category). */
+  byOrigin?: Partial<Record<string, SlackReviewFindingSummary>>;
   byCategory: Partial<Record<SlackReviewCategoryKey, SlackReviewFindingSummary>>;
   /** Per confidence with any events in the window. */
   byConfidence: Partial<Record<SlackReviewConfidence, SlackReviewFindingSummary>>;
@@ -253,14 +255,19 @@ export function addSlackReviewStats(
  * `sign` -1 takes a count back, as when someone changes their vote.
  */
 export function slackReviewFindingStats(
-  findings: Array<Pick<SlackReviewComment, "severity" | "category" | "confidence">>,
+  findings: Array<Pick<SlackReviewComment, "severity" | "category" | "confidence" | "attribution">>,
   event: SlackReviewFindingEvent,
   sign: 1 | -1 = 1,
 ): SlackReviewStatsDelta {
+  const byOrigin: Record<string, SlackReviewFindingCounts> = {};
   const byCategory: NonNullable<SlackReviewStatsDay["byCategory"]> = {};
   const byConfidence: NonNullable<SlackReviewStatsDay["byConfidence"]> = {};
   const findingVotes: NonNullable<SlackReviewStatsDay["findingVotes"]> = {};
   for (const row of findings) {
+    for (const label of row.attribution ?? []) {
+      const bucket = (byOrigin["origin " + label] ??= {});
+      bucket[event] = (bucket[event] ?? 0) + sign;
+    }
     const category = (byCategory[row.category ?? SLACK_REVIEW_NO_CATEGORY] ??= {});
     category[event] = (category[event] ?? 0) + sign;
     const confidence = (byConfidence[row.confidence ?? "medium"] ??= {});
@@ -272,6 +279,7 @@ export function slackReviewFindingStats(
   }
   if (!findings.length) return {};
   return {
+    ...(Object.keys(byOrigin).length ? { byOrigin } : {}),
     byCategory,
     byConfidence,
     ...(Object.keys(findingVotes).length ? { findingVotes } : {}),
@@ -534,6 +542,7 @@ export function summarizeSlackReviewStats(
     rejected: sumSeverities(total.rejected),
     downgraded: total.downgraded ?? 0,
     votes: { up: total.up ?? 0, down: total.down ?? 0 },
+    ...(total.byOrigin ? { byOrigin: summarizeFindingGroups(total.byOrigin) } : {}),
     byCategory: summarizeFindingGroups(total.byCategory),
     byConfidence: summarizeFindingGroups(total.byConfidence),
     findingVotes: summarizeFindingVotes(total.findingVotes),

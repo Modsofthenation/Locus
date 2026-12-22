@@ -52,7 +52,9 @@ export async function leftoverAdherenceNudge(
     const system = resolveDesignSystem(session.designSystemId, systems);
     const issues = enforceDesignAdherence(html, {
       kit: Boolean(system?.kit),
-      palette: resolveDesignPalette(session.palette ?? system?.palette),
+      palette: session.paletteOff
+        ? undefined
+        : resolveDesignPalette(session.palette ?? system?.palette),
       tokenCss: system ? designTokenCssVars(applyDesignTune(system, session.designTune)) : "",
       tokens: system?.tokens,
     }).issues;
@@ -86,7 +88,9 @@ export async function appendDesignAdherence(
     const system = resolveDesignSystem(session.designSystemId, systems);
     const enforced = enforceDesignAdherence(canvas.html, {
       kit: Boolean(system?.kit),
-      palette: resolveDesignPalette(session.palette ?? system?.palette),
+      palette: session.paletteOff
+        ? undefined
+        : resolveDesignPalette(session.palette ?? system?.palette),
       tokenCss: system ? designTokenCssVars(applyDesignTune(system, session.designTune)) : "",
       tokens: system?.tokens,
     });

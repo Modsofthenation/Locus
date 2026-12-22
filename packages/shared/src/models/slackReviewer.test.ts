@@ -867,6 +867,17 @@ describe("review context, thread replies and feedback", () => {
         { id: 2, path: "b.ts", line: 0, severity: "nit", body: "y".repeat(300) },
       ]),
     ).toMatch(/^\n1\. \*major\* `a\.ts:3` Use &lt;@U1&gt; &amp; `x`\n2\. \*nit\* `b\.ts` y+…$/);
+    expect(sr.slackMissedFilesList(["a.ts"])).toBe("`a.ts`");
+    expect(sr.slackMissedFilesList(["a.ts", "b`x.ts", "c.ts", "d.ts", "e.ts"])).toBe(
+      "`a.ts`, `b'x.ts`, `c.ts` and 2 more",
+    );
+    expect(sr.formatSlackPartFindings([])).toBe("");
+    expect(
+      sr.formatSlackPartFindings([
+        { id: 4, path: "a.ts", line: 3, severity: "major", body: "Use <@U1>" },
+        { path: "b.ts", line: 0, severity: "nit", body: "tidy" },
+      ]),
+    ).toBe("\n• *major* `a.ts:3` Use &lt;@U1&gt;\n• *nit* `b.ts` tidy");
     expect(
       sr.formatSlackDismissed([
         { id: 1, path: "a.ts", line: 3, severity: "major", body: "x" },

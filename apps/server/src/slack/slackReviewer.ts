@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import {
   activeSlackReviewers,
@@ -26,6 +27,11 @@ import {
   type SlackReviewerStatusTemplates,
   type SlackReviewActive,
   type SlackReviewTrace,
+  type SlackReviewConversation,
+  type SlackReviewConversationList,
+  SLACK_REVIEW_CHAT_PAGE,
+  SLACK_REVIEW_CHAT_QUESTION_MAX,
+  SLACK_REVIEW_TRACE_LIMITS,
   type SlackReviewRun,
   type SlackReviewRunsResponse,
   type SlackReviewerApiLogResponse,
@@ -82,12 +88,14 @@ import type {
 import {
   type ReviewerState,
   type ThreadEntry,
+  type QueuedAnswer,
   type QueuedJob,
   type StateFile,
   type ReviewJob,
   type SlackReviewPin,
   type AnswerJob,
   MAX_RECENT_RUNS,
+  MAX_QUEUE_REPLAYS,
   QUEUE_REPLAY_MAX_AGE_MS,
   THREAD_WATCH_MS,
   reviewerStateFor,
@@ -107,6 +115,7 @@ import { pollAutoReview } from "./reviewerAutoReview.js";
 import { handleSlashReview, slackReviewerHomeView } from "./reviewerHome.js";
 import { slackReviewerSarif } from "./reviewerCodeScanning.js";
 import { scanMentions, type MentionPoke } from "./reviewerMentions.js";
+import { ReviewConversationStore, reviewConversationId } from "./reviewConversations.js";
 import { ReviewerApiLog } from "./reviewerApiLog.js";
 import { SlackReviewBenchmarks } from "./reviewBenchmark.js";
 import { pollOutcomeWatch } from "./reviewerOutcomes.js";
@@ -178,8 +187,14 @@ const TICK_MS = 5_000;
 /** Status lines this process posted, so a reviewer never answers itself. */
 const MAX_OWN_POSTS = 500;
 const DEFAULT_RETRY_DELAY_MS = 30_000;
+/** A provider wait up to this long is sat out in the review's slot. */
+const MAX_INLINE_RETRY_WAIT_MS = 2 * 60_000;
+/** Up to this long, the retry is queued for later and the slot freed; beyond it, nobody retries. */
+const MAX_SCHEDULED_RETRY_MS = 60 * 60_000;
 /** Lane id suffix for shadow runs (`<reviewer id>#shadow`). */
 const SHADOW_LANE = "#shadow";
+/** Lane id suffix for benchmark replays (`<reviewer id>#benchmark`). */
+const BENCHMARK_LANE = "#benchmark";
 /** First wait after Slack says "ratelimited"; doubles up to `RATE_LIMIT_BACKOFF_MAX_MS`. */
 const RATE_LIMIT_BACKOFF_MS = 60_000;
 const RATE_LIMIT_BACKOFF_MAX_MS = 10 * 60_000;
@@ -239,11 +254,20 @@ export class SlackReviewerService {
   private activeSeq = 0;
   /** Traces of runs in progress, so Settings can watch one live. Saved to disk when it ends. */
   private readonly liveTraces = new Map<string, SlackReviewTraceRecorder>();
+  private conversationsCache: ReviewConversationStore | undefined;
   private readonly forge: SlackReviewerForge;
   private readonly quota: ReviewQuotaReader;
   private readonly complete: SlackReviewerComplete;
   /** No Slack reads before this time: Slack said "ratelimited". */
   private backoffUntil = 0;
+  /** State file saves: failures since start, the last one, and the last that worked. */
+  private readonly stateSaves: {
+    failures: number;
+    okAt?: number;
+    lastError?: { at: number; message: string };
+  } = { failures: 0 };
+  /** Retries waiting for the time the provider named (`reviewWithRetry`). */
+  private readonly retryTimers = new Set<ReturnType<typeof setTimeout>>();
   private backoffMs = 0;
   /** Last time Socket Mode delivered a message event for a watched channel. */
   private lastEventAt = 0;
@@ -465,6 +489,8 @@ export class SlackReviewerService {
   }
 
   stop(): void {
+    for (const timer of this.retryTimers) clearTimeout(timer);
+    this.retryTimers.clear();
     if (this.timer) clearInterval(this.timer);
     this.timer = undefined;
     this.unsubscribe?.();
@@ -511,9 +537,11 @@ export class SlackReviewerService {
       this.recent = state.runs.slice(0, MAX_RECENT_RUNS);
     const queued = state.queue ?? [];
     state.queue = [];
-    if (!queued.length) return 0;
+    const questions = state.answers ?? [];
+    delete state.answers;
+    if (!queued.length && !questions.length) return 0;
     const config = await this.store.loadConfig();
-    let replayed = 0;
+    let replayed = await this.restoreAnswers(questions, config);
     for (const row of queued) {
       if (this.now() - Date.parse(row.at) > QUEUE_REPLAY_MAX_AGE_MS) continue;
       const reviewer = activeSlackReviewers(config.slackReviewers).find(
@@ -521,7 +549,16 @@ export class SlackReviewerService {
       );
       const pr = parsePullUrl(row.url);
       if (!reviewer || !pr) continue;
+      const replays = (row.replays ?? 0) + 1;
+      if (replays > MAX_QUEUE_REPLAYS) {
+        await this.postText(
+          { reviewer, channelId: row.channelId, messageTs: row.messageTs },
+          `:warning: The server restarted ${reviewPlural(replays, "time")} while ${slackReviewPullLabel(pr)} was waiting or under review, so it isn't being tried again. Post the link again to review it.`,
+        );
+        continue;
+      }
       void this.enqueue({
+        replays,
         reviewer,
         pr,
         url: row.url,
@@ -537,6 +574,44 @@ export class SlackReviewerService {
       replayed++;
     }
     await this.saveState().catch(() => undefined);
+    return replayed;
+  }
+
+  /**
+   * Put back the thread questions that were waiting or being answered when the process stopped,
+   * with the same age and replay limits as reviews. Returns how many were queued again.
+   */
+  private async restoreAnswers(rows: QueuedAnswer[], config: LocusConfig): Promise<number> {
+    let replayed = 0;
+    for (const row of rows) {
+      if (this.now() - Date.parse(row.at) > QUEUE_REPLAY_MAX_AGE_MS) continue;
+      const reviewer = activeSlackReviewers(config.slackReviewers).find(
+        (item) => item.id === row.reviewerId && item.channelId === row.channelId,
+      );
+      const pr = parsePullUrl(row.url);
+      if (!reviewer || !pr) continue;
+      const replays = (row.replays ?? 0) + 1;
+      if (replays > MAX_QUEUE_REPLAYS) {
+        await this.postText(
+          { reviewer, channelId: row.channelId, messageTs: row.threadTs },
+          `:warning: The server restarted ${reviewPlural(replays, "time")} before this question was answered, so it isn't being tried again. Ask again in this thread.`,
+        );
+        continue;
+      }
+      this.enqueueAnswer({
+        reviewer,
+        pr,
+        url: row.url,
+        channelId: row.channelId,
+        threadTs: row.threadTs,
+        question: row.question,
+        ...(row.asker ? { asker: row.asker } : {}),
+        ...(row.fromApp ? { fromApp: true } : {}),
+        queueId: row.id,
+        replays,
+      });
+      replayed++;
+    }
     return replayed;
   }
 
@@ -615,7 +690,11 @@ export class SlackReviewerService {
       const entry = run.resultTs
         ? state.reviewers[run.reviewerId]?.feedback?.[run.resultTs]
         : undefined;
-      return entry ? { ...run, votes: { up: entry.up, down: entry.down } } : { ...run };
+      return {
+        ...run,
+        conversationId: reviewConversationId(run),
+        ...(entry ? { votes: { up: entry.up, down: entry.down } } : {}),
+      };
     });
     const feedback: Record<string, SlackReviewerFeedback> = {};
     for (const [id, rs] of Object.entries(state.reviewers)) {
@@ -776,6 +855,11 @@ export class SlackReviewerService {
     return join(this.store.dataDir, "slack-reviewers", "traces");
   }
 
+  /** Benchmark, preview and shadow replays, so a sweep never prunes a real review's trace. */
+  private get replayTracesDir(): string {
+    return join(this.store.dataDir, "slack-reviewers", "replay-traces");
+  }
+
   /**
    * A run's trace: the model's prompt, reasoning, tool calls with their output, and reply. Live
    * (still growing) while the run is going, from disk after. Undefined when unknown or pruned.
@@ -783,7 +867,77 @@ export class SlackReviewerService {
   async trace(id: string): Promise<SlackReviewTrace | undefined> {
     const live = this.liveTraces.get(id);
     if (live) return { ...live.trace, steps: [...live.trace.steps], live: true };
-    return loadSlackReviewTrace(this.tracesDir, id);
+    return (
+      (await loadSlackReviewTrace(this.tracesDir, id)) ??
+      (await loadSlackReviewTrace(this.replayTracesDir, id))
+    );
+  }
+
+  /** Every kept run, grouped for Reviews → Chats. Seeded once with the runs already in the state. */
+  private async conversationStore(): Promise<ReviewConversationStore> {
+    if (this.conversationsCache) return this.conversationsCache;
+    const { runs } = await this.loadState();
+    if (!this.conversationsCache) {
+      const store = new ReviewConversationStore(join(this.store.dataDir, "slack-reviewers"));
+      store.seed(runs ?? []);
+      this.conversationsCache = store;
+    }
+    return this.conversationsCache;
+  }
+
+  /** Review conversations, newest first (`GET /api/slack/reviewers/conversations`). */
+  async conversations(
+    opts: { limit?: number; reviewerId?: string; query?: string } = {},
+  ): Promise<SlackReviewConversationList> {
+    const store = await this.conversationStore();
+    return store.list(this.activeRuns(), { ...opts, limit: opts.limit ?? SLACK_REVIEW_CHAT_PAGE });
+  }
+
+  /** One conversation with all its runs, and why it can't take a question when it can't. */
+  async conversation(id: string): Promise<SlackReviewConversation | undefined> {
+    const store = await this.conversationStore();
+    const found = store.get(id, this.activeRuns());
+    if (!found) return undefined;
+    const target = await this.replyTarget(found);
+    return "blocked" in target ? { ...found, replyBlocked: target.blocked } : found;
+  }
+
+  /** Who would answer a question in this conversation, or why nobody can. */
+  private async replyTarget(
+    row: Pick<SlackReviewConversation, "reviewerId" | "url" | "channelId" | "threadTs">,
+  ): Promise<
+    | { reviewer: SlackReviewer; pr: ParsedPullUrl; channelId: string; threadTs: string }
+    | { blocked: string }
+  > {
+    if (!row.channelId || !row.threadTs)
+      return { blocked: "This review has no Slack thread, so the reviewer can't answer in it." };
+    const pr = parsePullUrl(row.url);
+    if (!pr) return { blocked: "This review isn't of a pull request." };
+    const { slackReviewers } = await this.store.loadConfig();
+    const reviewer = activeSlackReviewers(slackReviewers).find(
+      (item) => item.id === row.reviewerId && item.channelId === row.channelId,
+    );
+    if (!reviewer)
+      return { blocked: "This reviewer is off, removed, or now watches another channel." };
+    if (!reviewer.answerQuestions)
+      return { blocked: "Turn on answering questions for this reviewer to ask about its reviews." };
+    return { reviewer, pr, channelId: row.channelId, threadTs: row.threadTs };
+  }
+
+  /**
+   * Ask the reviewer a question from Reviews → Chats. It is answered like one asked in Slack, and
+   * the answer is posted in the review's thread under the question. Throws when it can't be asked.
+   */
+  async askInConversation(id: string, text: string): Promise<void> {
+    const question = text.trim();
+    if (!question) throw new Error("Write a question first");
+    if (question.length > SLACK_REVIEW_CHAT_QUESTION_MAX)
+      throw new Error(`Keep the question under ${SLACK_REVIEW_CHAT_QUESTION_MAX} characters`);
+    const found = (await this.conversationStore()).get(id, this.activeRuns());
+    if (!found) throw new Error("No such review conversation");
+    const target = await this.replyTarget(found);
+    if ("blocked" in target) throw new Error(target.blocked);
+    this.enqueueAnswer({ ...target, url: found.url, question, fromApp: true });
   }
 
   /** Start a run's trace and show it on its "In progress" row. */
@@ -804,13 +958,18 @@ export class SlackReviewerService {
   private async closeTrace(
     trace: SlackReviewTraceRecorder,
     run?: SlackReviewRun,
+    replay = false,
   ): Promise<SlackReviewRun | undefined> {
     if (!this.liveTraces.has(trace.id)) return run;
     if (run?.model) trace.setModel(run.model);
     this.liveTraces.delete(trace.id);
     // Skips and failures before the model call have nothing to show: keep the disk for real ones.
     if (!trace.trace.steps.length) return run;
-    const saved = await saveSlackReviewTrace(this.tracesDir, trace.finish()).then(
+    const saved = await saveSlackReviewTrace(
+      replay ? this.replayTracesDir : this.tracesDir,
+      trace.finish(),
+      replay ? SLACK_REVIEW_TRACE_LIMITS.maxReplayFiles : SLACK_REVIEW_TRACE_LIMITS.maxFiles,
+    ).then(
       () => true,
       () => false,
     );
@@ -839,7 +998,15 @@ export class SlackReviewerService {
     const run = this.saving.then(async () => {
       this.pendingSave = undefined;
       if (!this.state) return;
-      await this.stateStore.save(this.state);
+      try {
+        await this.stateStore.save(this.state);
+        this.stateSaves.okAt = this.now();
+      } catch (err) {
+        // Most callers carry on without the save; counted here so Health and metrics show it.
+        this.stateSaves.failures += 1;
+        this.stateSaves.lastError = { at: this.now(), message: errorText(err) };
+        throw err;
+      }
     });
     this.pendingSave = run;
     this.saving = run.catch(() => undefined);
@@ -1173,6 +1340,15 @@ export class SlackReviewerService {
       benchmarkCases: async () =>
         (await this.benchmarks.listSets(reviewer.id)).reduce((sum, row) => sum + row.cases, 0),
       ...(await this.gateErrorFor(reviewer.id)),
+      ...(this.stateSaveFailing()
+        ? {
+            stateSaveError: {
+              at: new Date(this.stateSaves.lastError!.at).toISOString(),
+              message: this.stateSaves.lastError!.message,
+              failures: this.stateSaves.failures,
+            },
+          }
+        : {}),
       channelPollSec: Math.round((this.deps.channelPollMs ?? polling.channelSec * 1000) / 1000),
       forge: this.forge,
       cliSandboxProblem: (provider) => {
@@ -1312,7 +1488,14 @@ export class SlackReviewerService {
           webhooksLive: this.webhooksLive(reviewer.id),
         };
       }),
+      { stateSaveFailures: this.stateSaves.failures },
     );
+  }
+
+  /** The last state save failed, and none has worked since. */
+  private stateSaveFailing(): boolean {
+    const last = this.stateSaves.lastError;
+    return Boolean(last && (this.stateSaves.okAt === undefined || this.stateSaves.okAt < last.at));
   }
 
   /** Webhooks reached this reviewer within the last hour. */
@@ -1520,7 +1703,11 @@ export class SlackReviewerService {
         if (!slots.running && !slots.waiting.length && this.lanes.get(reviewerId) === slots)
           this.lanes.delete(reviewerId);
         // Shadow runs start only once the reviewer's live work is done.
-        if (!reviewerId.endsWith(SHADOW_LANE) && !this.lanes.has(reviewerId))
+        if (
+          !reviewerId.endsWith(SHADOW_LANE) &&
+          !reviewerId.endsWith(BENCHMARK_LANE) &&
+          !this.lanes.has(reviewerId)
+        )
           this.shadowService?.pump(reviewerId);
       });
     this.tasks.add(next);
@@ -1544,7 +1731,12 @@ export class SlackReviewerService {
     finish: () => void;
   } {
     const id = ++this.activeSeq;
-    this.active.set(id, { ...row, status: "queued", since: new Date(this.now()).toISOString() });
+    this.active.set(id, {
+      ...row,
+      ...(row.replay ? {} : { conversationId: reviewConversationId(row) }),
+      status: "queued",
+      since: new Date(this.now()).toISOString(),
+    });
     return {
       start: (traceId?: string) => {
         const entry = this.active.get(id);
@@ -1562,9 +1754,16 @@ export class SlackReviewerService {
   private enqueue(job: ReviewJob, done?: (run: SlackReviewRun) => void): Promise<void> {
     const key = `${job.reviewer.id}:${slackReviewPullKey(job.pr)}${job.dryRun ? ":dry" : ""}${job.pin ? `@${job.pin.headSha}` : ""}${job.shadowId ? `#${job.shadowId}` : ""}${job.local ? `~${job.local.id}` : ""}`;
     if (this.pending.has(key)) return this.pendingRuns.get(key) ?? Promise.resolve();
+    // Kept by the retry, so a retried post can find the review an earlier attempt left.
+    job.postKey ??= randomUUID();
     const prKey = slackReviewPullKey(job.pr);
     // Shadow runs have a lane of their own, one at a time, so a live review never waits for one.
-    const lane = job.shadowId ? `${job.reviewer.id}${SHADOW_LANE}` : job.reviewer.id;
+    // Benchmark replays too, so a sweep of cases never holds up a PR someone is waiting on.
+    const lane = job.shadowId
+      ? `${job.reviewer.id}${SHADOW_LANE}`
+      : job.pin
+        ? `${job.reviewer.id}${BENCHMARK_LANE}`
+        : job.reviewer.id;
     const limit = job.shadowId ? 1 : job.reviewer.maxConcurrentReviews;
     this.pending.add(key);
     const tracked = this.track({
@@ -1576,6 +1775,7 @@ export class SlackReviewerService {
         ? { channelId: job.channelId, threadTs: job.messageTs }
         : {}),
       ...(job.dryRun ? { dryRun: true } : {}),
+      ...(job.pin ? { replay: true } : {}),
     });
     const saved = this.saveQueued(job);
     const ahead = this.inFlight.get(job.reviewer.id) ?? 0;
@@ -1599,7 +1799,7 @@ export class SlackReviewerService {
           this.observeRun(job.reviewer.id, reviewed, (this.now() - started) / 1000);
         }
         const run = withThread(
-          (await this.closeTrace(trace, reviewed)) ?? reviewed,
+          (await this.closeTrace(trace, reviewed, Boolean(job.pin))) ?? reviewed,
           job.channelId,
           job.messageTs,
         );
@@ -1608,7 +1808,7 @@ export class SlackReviewerService {
         done?.(run);
         void this.afterLiveRun(job, run);
       } finally {
-        await this.closeTrace(trace);
+        await this.closeTrace(trace, undefined, Boolean(job.pin));
         this.pending.delete(key);
         this.pendingRuns.delete(key);
         tracked.finish();
@@ -1640,11 +1840,52 @@ export class SlackReviewerService {
         ...(job.fullRereview ? { fullRereview: true } : {}),
         ...(job.options ? { options: job.options } : {}),
         ...(job.force ? { force: true } : {}),
+        ...(job.replays ? { replays: job.replays } : {}),
         at: new Date(this.now()).toISOString(),
       });
     }
     await this.saveState().catch(() => undefined);
     return true;
+  }
+
+  /** Save a thread question in the state's `answers` queue before it runs, so a restart asks it again. */
+  private async saveQueuedAnswer(job: AnswerJob): Promise<void> {
+    job.queueId ??= randomUUID();
+    try {
+      const state = await this.loadState();
+      const answers = (state.answers ??= []);
+      if (!answers.some((row) => row.id === job.queueId)) {
+        answers.push({
+          id: job.queueId,
+          reviewerId: job.reviewer.id,
+          url: job.url,
+          channelId: job.channelId,
+          threadTs: job.threadTs,
+          question: job.question,
+          ...(job.asker ? { asker: job.asker } : {}),
+          ...(job.fromApp ? { fromApp: true } : {}),
+          ...(job.replays ? { replays: job.replays } : {}),
+          at: new Date(this.now()).toISOString(),
+        });
+      }
+      await this.saveState();
+    } catch {
+      /* Only a restart's replay is lost: the question is still answered now. */
+    }
+  }
+
+  /** The question was answered (or failed): it leaves the `answers` queue. */
+  private async dropQueuedAnswer(id: string | undefined): Promise<void> {
+    if (!id) return;
+    try {
+      const state = await this.loadState();
+      if (!state.answers?.some((row) => row.id === id)) return;
+      state.answers = state.answers.filter((row) => row.id !== id);
+      if (!state.answers.length) delete state.answers;
+      await this.saveState();
+    } catch {
+      /* A stale entry is replayed at most `MAX_QUEUE_REPLAYS` times. */
+    }
   }
 
   /**
@@ -1659,10 +1900,32 @@ export class SlackReviewerService {
     if (first.outcome !== "failed" || job.dryRun || !first.reason || !first.retryable) {
       return first;
     }
-    const delay = this.deps.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS;
+    const label = slackReviewPullLabel(job.pr);
+    const hint = first.retryAfterMs;
+    if (hint && hint > MAX_SCHEDULED_RETRY_MS) {
+      // Hours away (a plan quota): a retry before then would only fail again.
+      trace?.note(`Not retrying: the provider asked to wait ${formatWait(hint)}`);
+      await this.postText(
+        job,
+        `:hourglass: The provider asked to wait ${formatWait(hint)} before the next try. Reply *retry* in this thread after that.`,
+      );
+      return first;
+    }
+    if (hint && hint > MAX_INLINE_RETRY_WAIT_MS) {
+      // Minutes away: free the slot for other PRs and come back when the provider is ready.
+      const at = new Date(this.now() + hint).toISOString().slice(11, 16);
+      trace?.note(`Retrying at ${at} UTC, when the provider asked`);
+      await this.postText(
+        job,
+        `:repeat: That looked temporary, but the provider asked to wait ${formatWait(hint)}. Trying ${label} again at ${at} UTC.`,
+      );
+      this.retryLater(hint, { ...job, retry: true });
+      return first;
+    }
+    const delay = Math.max(this.deps.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS, hint ?? 0);
     await this.postText(
       job,
-      `:repeat: That looked temporary. Trying ${slackReviewPullLabel(job.pr)} once more in ${Math.round(delay / 1000)}s.`,
+      `:repeat: That looked temporary. Trying ${label} once more in ${Math.round(delay / 1000)}s.`,
     );
     await (this.deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))))(delay);
     trace?.note(`Retrying after a temporary failure: ${first.reason}`);
@@ -1673,6 +1936,21 @@ export class SlackReviewerService {
     return second;
   }
 
+  /** Queue `job` again after `ms` (the provider's wait). Lost on restart, like any timer. */
+  private retryLater(ms: number, job: ReviewJob): void {
+    const run = () => void this.enqueue(job).catch(() => undefined);
+    if (this.deps.later) {
+      this.deps.later(ms, run);
+      return;
+    }
+    const timer = setTimeout(() => {
+      this.retryTimers.delete(timer);
+      run();
+    }, ms);
+    timer.unref?.();
+    this.retryTimers.add(timer);
+  }
+
   private enqueueAnswer(job: AnswerJob): void {
     const tracked = this.track({
       reviewerId: job.reviewer.id,
@@ -1681,24 +1959,30 @@ export class SlackReviewerService {
       kind: "answer",
       channelId: job.channelId,
       threadTs: job.threadTs,
+      question: job.question,
+      ...(job.asker ? { asker: job.asker } : {}),
+      ...(job.fromApp ? { fromApp: true } : {}),
     });
     const slot = {
       reviewerId: job.reviewer.id,
       key: slackReviewPullKey(job.pr),
       limit: job.reviewer.maxConcurrentReviews,
     };
+    const saved = this.saveQueuedAnswer(job);
     void this.chain(slot, async () => {
       const trace = this.openTrace(
         { reviewerId: job.reviewer.id, pr: slackReviewPullLabel(job.pr), kind: "answer" },
         tracked,
       );
       try {
+        await saved;
         const answered = await answerQuestion(this.ctx, job, trace);
         this.observeRun(job.reviewer.id, answered);
         const run = (await this.closeTrace(trace, answered)) ?? answered;
         await this.remember(withThread(run, job.channelId, job.threadTs));
       } finally {
         await this.closeTrace(trace);
+        await this.dropQueuedAnswer(job.queueId);
         tracked.finish();
       }
     });
@@ -1730,8 +2014,15 @@ export class SlackReviewerService {
 
   /** Keep a run for Recent reviews (saved, so it survives a restart) and drop its queue entry. */
   private async remember(run: SlackReviewRun, job?: ReviewJob): Promise<void> {
-    const { retryable: _drop, ...row } = run;
+    const { retryable: _drop, retryAfterMs: _wait, ...row } = run;
+    // Opened before the run joins the state, so a first seed doesn't add it twice.
+    const conversations = await this.conversationStore().catch(() => undefined);
     this.recent.unshift(row);
+    try {
+      conversations?.add(row);
+    } catch {
+      /* Only Reviews → Chats misses this run. */
+    }
     this.recent.length = Math.min(this.recent.length, MAX_RECENT_RUNS);
     if (run.dryRun && !job) return;
     const state = await this.loadState();
@@ -1835,4 +2126,14 @@ function autoReviewFingerprint(rs: {
     .map(([key, row]) => `${key}:${row.ready ? 1 : 0}:${row.updatedAt ?? ""}`)
     .sort()
     .join("|");
+}
+
+/** "45s", "12 min", "2 h 5 min". */
+function formatWait(ms: number): string {
+  if (ms < 90_000) return `${Math.max(1, Math.round(ms / 1000))}s`;
+  const minutes = Math.round(ms / 60_000);
+  if (minutes < 60) return `${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  return rest ? `${hours} h ${rest} min` : `${hours} h`;
 }

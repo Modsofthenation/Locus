@@ -4151,6 +4151,10 @@ describe("ChatPane", () => {
         {
           ...session,
           status: "idle",
+          taskList: [
+            { id: "t1", text: "Rewrite scripts/build-iso.sh", status: "pending" },
+            { id: "t2", text: "Convert package lists to Ubuntu names", status: "pending" },
+          ],
           plan: {
             phase: "proposed",
             items: [
@@ -4196,10 +4200,11 @@ describe("ChatPane", () => {
       ],
       vms: [{ ...vm, status: "ready" }],
     });
+    expect(host.querySelector("[data-testid='task-list']")).toBeNull();
     expect(host.querySelector("[data-testid='plan-card']")).toBeTruthy();
     expect(
-      [...host.querySelectorAll("[data-testid='plan-card'] input[type='text']")].map(
-        (input) => (input as HTMLInputElement).value,
+      [...host.querySelectorAll("[data-testid='plan-card'] .plan-text")].map(
+        (input) => input.textContent,
       ),
     ).toEqual(["Rewrite scripts/build-iso.sh", "Convert package lists to Ubuntu names"]);
     expect(host.textContent).toContain("Ubuntu 26.04.1 base — scope");

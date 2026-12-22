@@ -214,6 +214,7 @@ export type SlackDigestWaitingOn = "ci" | "author" | "rereview" | "reviewers" | 
 
 /** One PR as the digest sees it, from the reviewer's state and one forge read. */
 export interface SlackDigestPull {
+  partial?: boolean;
   /** `slackReviewPullKey`. */
   key: string;
   url: string;
@@ -245,7 +246,10 @@ export function slackDigestWaitingOn(pull: SlackDigestPull): SlackDigestWaitingO
   const out: SlackDigestWaitingOn[] = [];
   if (pull.ciFailing) out.push("ci");
   const reviewed =
-    pull.outcome !== undefined && pull.outcome !== "skipped" && pull.outcome !== "failed";
+    !pull.partial &&
+    pull.outcome !== undefined &&
+    pull.outcome !== "skipped" &&
+    pull.outcome !== "failed";
   if (!reviewed && pull.open === 0) out.push("review");
   else if (pull.open > 0) out.push(pull.newCommits ? "rereview" : "author");
   else out.push("reviewers");
@@ -322,7 +326,9 @@ export function formatSlackDigestLine(pull: SlackDigestPull, now: number): strin
   if (pull.author) parts.push(`by ${slackText(pull.author)}`);
   const opened = Date.parse(pull.createdAt ?? "");
   if (Number.isFinite(opened)) parts.push(formatSlackDigestAge(Math.max(0, now - opened)));
-  parts.push(pull.outcome ? OUTCOME_LABEL[pull.outcome] : "not reviewed");
+  parts.push(
+    pull.partial ? "partial review" : pull.outcome ? OUTCOME_LABEL[pull.outcome] : "not reviewed",
+  );
   const counts: string[] = [];
   if (pull.blockers) counts.push(`${pull.blockers} blocker${pull.blockers === 1 ? "" : "s"}`);
   if (pull.majors) counts.push(`${pull.majors} major`);

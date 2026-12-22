@@ -261,6 +261,11 @@ export async function scanThreads(
       const rereview =
         full ||
         (mayRereview &&
+          !(
+            reviewer.answerQuestions &&
+            tagged &&
+            /review as (?:a )?dba/i.test(message.text ?? "")
+          ) &&
           (isSlackRereviewRequest(message.text) ||
             isSlackMentionReviewRequest(message.text, mentionIds)));
       if (rereview) {

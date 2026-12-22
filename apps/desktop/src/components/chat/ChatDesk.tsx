@@ -1,3 +1,4 @@
+import { dragContext } from "./ContextDrops";
 import { ChapterList } from "./ChatReview";
 import { Inbox } from "./Inbox";
 import { TeamPlan } from "./TeamPlan";
@@ -42,6 +43,7 @@ export const defaults = {
   panelWidth: 385,
   grace: 0,
   restoreFiles: false,
+  restoreText: true,
   followTheme: false,
   sticky: false,
   shortcut: "k",
@@ -661,6 +663,7 @@ export function ChatDesk({
                 </div>
                 <small>Alt + Shift + ↑ / ↓ to jump</small>
                 <ChapterList
+                  insert={insert}
                   session={session}
                   jump={(id) => {
                     jump(id);
@@ -727,7 +730,13 @@ export function ChatDesk({
                     </button>
                     <div className="desk-row">
                       <FileActions path={path} sessionId={session.id} />
-                      <button onClick={() => mention(path)}>Mention</button>
+                      <button
+                        draggable
+                        onDragStart={(e) => dragContext(e.dataTransfer, "@" + path)}
+                        onClick={() => mention(path)}
+                      >
+                        Mention
+                      </button>
                     </div>
                   </article>
                 ))}
@@ -1013,6 +1022,10 @@ export function ChatDesk({
                 {(
                   [
                     ["advanced", "Show advanced composer controls"],
+                    [
+                      "restoreText",
+                      "Save ordinary text drafts on this device (off clears saved drafts)",
+                    ],
                     ["restoreFiles", "Save attachment drafts on this device"],
                     ["sticky", "Keep the latest prompt visible"],
                     ["followTheme", "Match system light and dark mode"],

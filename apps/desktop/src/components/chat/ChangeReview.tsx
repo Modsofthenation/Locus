@@ -121,7 +121,16 @@ export function ChangeReview({
             {h.path} · {h.staged ? "Staged" : "Unstaged"}
           </label>
           <small>{h.header}</small>
-          <div className="review-diff">
+          <div
+            className="review-diff"
+            draggable
+            onDragStart={(e) =>
+              e.dataTransfer.setData(
+                "application/x-locus-context",
+                "[Review] " + h.path + "\n" + h.patch,
+              )
+            }
+          >
             {(split ? ["add", "del"] : ["none"]).map((exclude) => (
               <pre key={exclude} tabIndex={0}>
                 {h.lines

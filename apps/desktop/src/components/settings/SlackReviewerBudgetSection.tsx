@@ -110,6 +110,24 @@ export function SlackReviewerBudgetSection(props: {
           onChange={(splitLargePrs) => onPatch({ splitLargePrs })}
         />
       ) : null}
+      {reviewer.splitLargePrs && (!reviewer.unlimitedTokens || preview?.cli) ? (
+        <SettingsToggleRow
+          label="Post each part's comments as it finishes"
+          hint="Each part's message in the thread also lists the comments that part found, so feedback arrives part by part instead of only at the end. These are unverified until the final reply, which still lists the merged, numbered comments (for won't fix #n); the PR review is posted once at the end."
+          on={reviewer.postPartFindings}
+          testId={`slack-reviewer-part-findings-${reviewer.id}`}
+          onChange={(postPartFindings) => onPatch({ postPartFindings })}
+        />
+      ) : null}
+      {reviewer.splitLargePrs && (!reviewer.unlimitedTokens || preview?.cli) ? (
+        <SettingsToggleRow
+          label="Post a partial review when a part fails"
+          hint="When one part's model call fails (after its retry), the other parts carry on and their comments are posted, marked as a partial review that names the files left out. It never approves, and the merge gate stays pending. Reply retry in the thread, or push new commits, and the next review covers the missed files. Off: one failed part fails the whole review."
+          on={reviewer.partialReviews}
+          testId={`slack-reviewer-partial-${reviewer.id}`}
+          onChange={(partialReviews) => onPatch({ partialReviews })}
+        />
+      ) : null}
       <ListField
         label="Also ignore these paths"
         value={reviewer.ignorePaths}

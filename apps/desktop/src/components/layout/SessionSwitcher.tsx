@@ -16,7 +16,7 @@ import { exportSessionChat } from "@/lib/chatExport";
 import { liveDockerContainers, runStopContainers } from "@/lib/docker";
 import { defaultGoldenName, promptGoldenName } from "@/lib/goldenName";
 import { rememberBrainInbox } from "@/lib/brainViewPrefs";
-import { needsYouItems, needsYouSessions } from "@/lib/needsYou";
+import { needsYouItems } from "@/lib/needsYou";
 import {
   applyPaletteRecents,
   editorOwnsCommandK,
@@ -88,6 +88,7 @@ export function SessionSwitcher({
       containers: state.containers,
       slackConversations: state.slackConversations,
       automations: state.automations,
+      dismissedInbox: state.dismissedInbox,
       boards: state.boards,
       brain: state.brain,
       projects: state.projects,
@@ -123,6 +124,7 @@ export function SessionSwitcher({
     state.containers,
     state.slackConversations,
     state.automations,
+    state.dismissedInbox,
     state.boards,
     state.projects,
     state.setup,
@@ -421,11 +423,16 @@ export function SessionSwitcher({
       return;
     }
     if (id === "needs-you") {
-      const waiting = needsYouSessions(state.sessions);
-      const details = needsYouItems(state.sessions, state.boards, state.brain);
+      const details = needsYouItems(
+        state.sessions,
+        state.boards,
+        state.brain,
+        state.dismissedInbox,
+      );
+      const firstChat = details.find((row) => row.sessionId);
       const boardWait = details.find((row) => row.boardId);
       const brainWait = details.find((row) => row.section === "brain");
-      if (waiting[0]) dispatch({ type: "select", id: waiting[0].id });
+      if (firstChat?.sessionId) dispatch({ type: "select", id: firstChat.sessionId });
       else if (boardWait?.boardId)
         dispatch({
           type: "selectBoard",

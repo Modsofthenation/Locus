@@ -3,6 +3,7 @@
  * threads of fixed findings), the reactions, the final Slack reply with its buttons, the triage
  * detail, and `finishReview`.
  */
+import { refreshDashboard } from "./reviewIntelligence.js";
 import {
   formatSlackA11yLine,
   formatSlackCiFailureLines,
@@ -12,8 +13,10 @@ import {
   formatSlackReleaseNoteLine,
   reviewPlural,
   slackPriorFindings,
+  slackReviewPathPrompts,
   slackResolvedThreadPicker,
   slackReviewAuthorMention,
+  slackMissedFilesList,
   slackReviewOutcomeReaction,
   slackReviewSignals,
   type SlackReviewOutcome,
@@ -23,6 +26,7 @@ import {
 import type { PostReviewInput } from "../git/forgeAdapter.js";
 import {
   errorText,
+  ForgePostError,
   forgePostsInlineComments,
   postReviewWithFallback,
   suggestionStyle,
@@ -67,13 +71,41 @@ export async function postReviewResult(
     summary =
       `Not approving while CI is failing (${ci.failing.slice(0, 3).join(", ")}${ci.failing.length > 3 ? ", …" : ""}). ${summary}`.trim();
   }
+  // A partial review (`partialReviews`) never approves: the parts that failed vouch for nothing.
+  if (run.partial && outcome === "approved") outcome = "clean";
+  if (reviewer.adaptiveReview && (run.intelligence?.score ?? 0) >= 65 && outcome === "approved") {
+    outcome = "clean";
+    summary = "Critical risk. Human sign-off required. " + summary;
+  }
+  const partialNote = partialReviewNote(run);
   const reviewResult = {
-    findings: settled.findings,
+    findings: reviewer.adaptiveReview
+      ? settled.findings.map((f) => {
+          const repo = pr.host + "/" + pr.owner + "/" + pr.repo;
+          const labels = f.source
+            ? ["check " + f.source]
+            : [
+                "model " + modelLabel,
+                ...(f.passes ?? []).map((p) => "pass " + p),
+                ...slackReviewPathPrompts(reviewer, [f.path])
+                  .slice(0, 4)
+                  .map((p) => "path " + p.glob),
+              ];
+          return {
+            ...f,
+            attribution: [...new Set(labels.map((l) => repo + " · " + l.slice(0, 100)))],
+          };
+        })
+      : settled.findings,
     summary,
   };
 
   const suggested = await suggesting;
   if (suggested.note) run.trace?.note(suggested.note);
+  // New commits while the review ran: its comments stay on the commit it read, and it says so.
+  const movedTo = await headMovedTo(ctx, run);
+  const movedNote = movedTo ? headMovedNote(pull.headSha, movedTo) : undefined;
+  if (movedTo) run.trace?.note(`The PR moved to ${movedTo.slice(0, 7)} while the review ran`);
   // Cheap signals from what the review already read, for feature tips. Follow-ups see only the
   // new commits, so they don't count toward "large PR".
   const signals = slackReviewSignals({
@@ -98,6 +130,7 @@ export async function postReviewResult(
     ...(run.ciFailures.record ? { ciFailures: run.ciFailures.record } : {}),
     ...(run.docsDrift?.record ? { docsDrift: run.docsDrift.record } : {}),
     ...(run.coverage?.summary ? { coverage: run.coverage.summary } : {}),
+    ...(run.partial ? { partial: run.partial } : {}),
   };
   if (job.dryRun) {
     return finishReview(ctx, run, {
@@ -122,13 +155,16 @@ export async function postReviewResult(
         : "COMMENT";
     const footer = [
       `Automated review by Locus (${modelLabel}) of ${label} at ${pull.headSha.slice(0, 7)}${incremental ? `, changes since ${incremental.since.slice(0, 7)}` : ""}${checkout ? ", with the repo checked out" : ""}`,
+      ...(movedNote ? [movedNote.forge] : []),
       ...(count ? ['Reply "won\'t fix #n" in the Slack thread to dismiss a finding'] : []),
     ];
     try {
-      await postReviewWithFallback(ctx.forge, account, pr, {
+      const posted = await postReviewWithFallback(ctx.forge, account, pr, {
         event,
         // Part summaries are one per line: keep them apart in Markdown too.
-        summary: parts.length ? summary.replace(/\n/g, "\n\n") : summary,
+        summary:
+          (partialNote ? `${partialNote.forge}\n\n` : "") +
+          (parts.length ? summary.replace(/\n/g, "\n\n") : summary),
         inline: settled.inline,
         general: settled.general,
         footer,
@@ -143,7 +179,17 @@ export async function postReviewResult(
           ...dependencyForgeSection(run, account),
           ...(run.overlap.forge ? [run.overlap.forge] : []),
         ],
+        commitId: pull.headSha,
+        ...(job.postKey ? { postKey: job.postKey, checkPosted: Boolean(job.retry) } : {}),
       });
+      if (posted.alreadyPosted)
+        run.trace?.note(
+          "The review from the attempt before is already on the PR; not posting it again",
+        );
+      if (posted.foldedInline)
+        run.trace?.note(
+          "The forge wouldn't anchor a line, so every finding went in the review body",
+        );
       if (reviewer.resolveFixedThreads && resolvedPrior.length && ctx.forge.resolveReviewThreads) {
         // Fixed since the last review: close those comment threads so the PR shows what's left.
         await ctx.forge
@@ -158,6 +204,9 @@ export async function postReviewResult(
       }
     } catch (err) {
       await unreactWorking(ctx, job);
+      // A busy or unreachable forge is worth the one retry; the model replies are checkpointed,
+      // so it costs a forge call, not a review. A refusal (bad token, no access) isn't.
+      const transient = err instanceof ForgePostError && err.transient;
       const reason = `the review was written but posting it to the PR failed (${errorText(err)})`;
       await ctx.say(job, "failed", {
         reason,
@@ -172,6 +221,7 @@ export async function postReviewResult(
         usage,
         usd,
         comments: count,
+        ...(transient && !job.retry ? { retryable: true } : {}),
       });
     }
   } else if (outcome === "changesRequested") {
@@ -179,16 +229,32 @@ export async function postReviewResult(
   }
 
   await unreactWorking(ctx, job);
-  const done = slackReviewOutcomeReaction(outcome, reviewer.reactionMap, round);
+  await refreshDashboard(ctx, run, !!movedTo).catch(() => run.trace?.note("Summary unavailable"));
+  const done = run.partial
+    ? "warning"
+    : slackReviewOutcomeReaction(outcome, reviewer.reactionMap, round);
   if (done) await reactToReview(ctx, job, done);
   const resultTs = await ctx.say(
-    job,
+    outcome === "clean" &&
+      (run.partial || (reviewer.adaptiveReview && (run.intelligence?.score ?? 0) >= 65))
+      ? {
+          ...job,
+          reviewer: {
+            ...job.reviewer,
+            status: {
+              ...job.reviewer.status,
+              clean: "Review of {pr} · {progress}{summary}{risk}{reviewers}{overlaps}\n_{usage}_",
+            },
+          },
+        }
+      : job,
     outcome as keyof SlackReviewerStatusTemplates,
     {
       comments: reviewPlural(count, "comment"),
       // Part summaries go one per line under the headline.
       summary: withCiLines(
-        parts.length && summary.includes("\n") ? `\n${summary}` : summary,
+        (movedNote ? `\n${movedNote.slack}` : "") +
+          (parts.length && summary.includes("\n") ? `\n${summary}` : summary),
         formatSlackCiFailureLines(run.ciFailures.record, settled.findings),
       ),
       findings: formatSlackReviewFindings(settled.findings),
@@ -206,7 +272,9 @@ export async function postReviewResult(
       ),
       overlaps: run.overlap.line,
     },
-    slackReviewAuthorMention(reviewer, pull.author),
+    (partialNote ? partialNote.slack + "\n" : "") +
+      (reviewer.adaptiveReview && run.intelligence ? run.intelligence.summary + "\n" : "") +
+      slackReviewAuthorMention(reviewer, pull.author),
     finalReplyBlocks(reviewer, job, pull.headSha, settled.findings),
   );
   const triageDetail = reviewTriageDetail(reviewer, triage);
@@ -226,7 +294,7 @@ export async function postReviewResult(
     },
     pull.headSha,
     {
-      findings: slackPriorFindings(settled.findings, anchorOf),
+      findings: slackPriorFindings(reviewResult.findings, anchorOf),
       summary,
       ...(resolvedPrior.length ? { resolved: resolvedPrior } : {}),
     },
@@ -251,6 +319,53 @@ function finalReplyVars(
   const note = run.reviewer.releaseNotes ? formatSlackReleaseNoteLine(run.releaseNote) : "";
   const a11y = formatSlackA11yLine(run.visualRecord?.accessibility);
   return stack || note || a11y ? { ...vars, risk: `${vars.risk}${stack}${note}${a11y}` } : vars;
+}
+
+/**
+ * The line a partial review (`partialReviews`) leads with: which parts failed and why, the files
+ * they held, and how to get those reviewed. Undefined for a full review.
+ */
+export function partialReviewNote(
+  run: Pick<ReviewSettled, "partial" | "partialReasons">,
+): { slack: string; forge: string } | undefined {
+  const partial = run.partial;
+  if (!partial) return undefined;
+  const which =
+    partial.missed.length === 1
+      ? `part ${partial.missed[0]} of ${partial.parts} failed`
+      : `parts ${partial.missed.join(", ")} of ${partial.parts} failed`;
+  const reason = run.partialReasons[0] ? ` (${run.partialReasons[0]})` : "";
+  const files = partial.files.length
+    ? `, so ${slackMissedFilesList(partial.files)} ${partial.files.length === 1 ? "wasn't" : "weren't"} reviewed`
+    : "";
+  return {
+    slack: `:warning: *Partial review*: ${which}${reason}${files}. Reply *retry* in this thread to review ${partial.files.length === 1 ? "it" : "them"}; the next review after new commits covers ${partial.files.length === 1 ? "it" : "them"} too.`,
+    forge: `**Partial review**: ${which}${reason}${files}. The next review covers ${partial.files.length === 1 ? "it" : "them"}.`,
+  };
+}
+
+/**
+ * The PR's head now, when it is no longer the commit the review read. Undefined when it hasn't
+ * moved, can't be read, or the run has no live PR (dry run, benchmark, local branch).
+ */
+async function headMovedTo(
+  ctx: ReviewPipelineContext,
+  run: Pick<ReviewSettled, "job" | "pr" | "pull" | "account">,
+): Promise<string | undefined> {
+  const { job, pr, pull, account } = run;
+  if (job.dryRun || job.pin || job.local) return undefined;
+  const now = await ctx.forge.getPull(account, pr.owner, pr.repo, pr.number).catch(() => undefined);
+  return now?.headSha && now.headSha !== pull.headSha ? now.headSha : undefined;
+}
+
+/** What the thread and the PR are told when commits landed while the review ran. */
+export function headMovedNote(reviewed: string, now: string): { slack: string; forge: string } {
+  const at = reviewed.slice(0, 7);
+  const head = now.slice(0, 7);
+  return {
+    slack: `:arrows_counterclockwise: New commits landed while this ran: it reviewed \`${at}\`, and the PR is now at \`${head}\`. Its comments stay on \`${at}\`; reply *re-review* in this thread to review the new commits.`,
+    forge: `New commits landed while this ran: it reviewed ${at}, and the PR is now at ${head}`,
+  };
 }
 
 /** The `ciFailures` lines ("🔴 CI: `unit` failed — …") on their own lines after the summary. */

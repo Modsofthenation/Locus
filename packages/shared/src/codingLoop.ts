@@ -379,6 +379,8 @@ export function shouldNudgeSearchWander(obs: {
   prompt?: string;
   isCoding?: boolean;
   mutated?: boolean;
+  /** Ran tests or a build this turn: the model checked existing work instead of wandering. */
+  verified?: boolean;
   namedOps?: boolean;
   isReview?: boolean;
   searchRounds: number;
@@ -390,6 +392,7 @@ export function shouldNudgeSearchWander(obs: {
   return (
     Boolean(obs.isCoding) &&
     !obs.mutated &&
+    !obs.verified &&
     !obs.namedOps &&
     !obs.isReview &&
     !obs.planTurn &&

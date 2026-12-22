@@ -4,6 +4,7 @@
  * (`reviewPipelineModel.ts`), and posting (`reviewPipelinePost.ts`). Each stage takes the run
  * state from the one before (`reviewRun.ts`) and either hands it on or ends the review with a run.
  */
+import { validatedRoute } from "./reviewRouting.js";
 import {
   buildSlackReviewSystem,
   slackReviewPullKey,
@@ -18,6 +19,7 @@ import {
   linkedRepoPrompt,
   resolveRunSettings,
   skipReview,
+  unreactWorking,
   type ReviewConfigured,
   type ReviewGated,
   type ReviewPipelineContext,
@@ -59,6 +61,7 @@ export async function runReview(
   const { pr } = job;
   const label = slackReviewPullLabel(pr);
   const start: ReviewStart = {
+    startedAt: ctx.now(),
     job,
     pr,
     label,
@@ -72,6 +75,48 @@ export async function runReview(
     reviewer: job.reviewer,
     resolvedRun: {},
   };
+  try {
+    return await runReviewStages(ctx, start);
+  } catch (err) {
+    return failUnexpectedly(ctx, start, err);
+  }
+}
+
+/**
+ * A stage threw instead of ending the review with a run: say so in the thread, take the
+ * "reviewing now" reaction off, and record the failure, so nothing is left looking busy and the
+ * queue entry is dropped like any other finished review. Never throws.
+ */
+async function failUnexpectedly(
+  ctx: ReviewPipelineContext,
+  run: ReviewStart,
+  err: unknown,
+): Promise<SlackReviewRun> {
+  const reason = `something went wrong while reviewing (${errorText(err)})`;
+  run.trace?.note(`Failed unexpectedly: ${errorText(err)}`);
+  const { job } = run;
+  await unreactWorking(ctx, job).catch(() => undefined);
+  await ctx.say(job, "failed", { reason }).catch(() => undefined);
+  const sha = (run as Partial<Pick<ReviewGated, "pull">>).pull?.headSha;
+  try {
+    return await finishReview(ctx, run, { outcome: "failed", reason }, sha);
+  } catch {
+    return {
+      ...run.base,
+      ...run.resolvedRun,
+      outcome: "failed",
+      reason,
+      at: new Date(ctx.now()).toISOString(),
+    };
+  }
+}
+
+/** Every stage of one review, from the gates to the post. */
+async function runReviewStages(
+  ctx: ReviewPipelineContext,
+  start: ReviewStart,
+): Promise<SlackReviewRun> {
+  const { job, trace } = start;
   const gated = await gateReview(ctx, start);
   if ("done" in gated) return gated.done;
   // Merge gate: pending now, the result (or why there is none) once the review ends.
@@ -298,6 +343,31 @@ async function resolveReviewSettings(
   const withFile = Object.assign(run, { changedPaths, repoFile, linkedPrompt });
   const effective = resolveRunSettings(withFile);
   for (const note of effective.notes) trace?.note(note);
+  if (run.reviewer.shadowRouting && !job.options && !job.dryRun && !job.pin) {
+    const route = validatedRoute(job.reviewer, run.reviewerState.shadowRecords, pr, ctx.now());
+    if (route) {
+      const candidate = { ...run.reviewer, model: route.model };
+      const selected = pickReviewProvider(config, candidate);
+      if (
+        selected &&
+        selected.provider.id === candidate.providerId &&
+        selected.model === route.model &&
+        selected.provider.models.includes(route.model)
+      ) {
+        run.reviewer = candidate;
+        const note =
+          "Shadow route " +
+          route.model +
+          " · " +
+          route.sample +
+          " paired PRs · " +
+          Math.round(route.saving * 100) +
+          "% lower estimated cost";
+        trace?.note(note);
+        run.resolvedRun.effective = [...(run.resolvedRun.effective ?? []), note];
+      }
+    }
+  }
   const pick = pickReviewProvider(config, run.reviewer) ?? firstPick;
 
   const checkoutMode: ReviewConfigured["checkoutMode"] = run.reviewer.cloneRepo

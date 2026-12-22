@@ -69,7 +69,26 @@ export function OpenChatButton(props: {
       data-testid="slack-reviewer-open-chat"
       onClick={() => onOpenChat(channelId, threadTs)}
     >
-      Open chat
+      Open in Slack
+    </button>
+  );
+}
+
+/** Opens a run in Reviews → Chats. */
+export function ViewReviewButton(props: {
+  conversationId?: string;
+  onView?: (conversationId: string) => void;
+}) {
+  const { conversationId, onView } = props;
+  if (!conversationId || !onView) return null;
+  return (
+    <button
+      type="button"
+      className="btn small ghost slack-reviewer-view-chat"
+      data-testid="slack-reviewer-view-chat"
+      onClick={() => onView(conversationId)}
+    >
+      View chat
     </button>
   );
 }
@@ -90,6 +109,8 @@ export function SlackReviewRunRow(props: {
   run: SlackReviewRun;
   reviewerName?: string;
   onOpenChat?: (channelId: string, threadTs: string) => void;
+  /** Read this run in Reviews → Chats. */
+  onView?: (conversationId: string) => void;
 }) {
   const { run } = props;
   const approx = run.usage?.estimated ? "~" : "";
@@ -104,8 +125,12 @@ export function SlackReviewRunRow(props: {
     <li className={`slack-reviewer-run slack-reviewer-run-rich ${run.outcome}`}>
       <div className="slack-reviewer-run-main">
         <div className="slack-reviewer-run-primary">
-          <span className={`slack-reviewer-outcome ${run.outcome}`}>
-            {run.fixLoop ? "Verified a fix" : OUTCOME_LABELS[run.outcome]}
+          <span className={`slack-reviewer-outcome ${run.partial ? "failed" : run.outcome}`}>
+            {run.partial
+              ? "Partial review"
+              : run.fixLoop
+                ? "Verified a fix"
+                : OUTCOME_LABELS[run.outcome]}
           </span>
           <PrLink url={run.url} pr={run.pr} />
           <MetaLine
@@ -120,6 +145,7 @@ export function SlackReviewRunRow(props: {
                 : undefined,
               run.fixLoop ? fixLoopLine(run.fixLoop) : undefined,
               run.dryRun ? "dry run" : undefined,
+              run.riskSummary,
               run.reason,
             ]}
           />
@@ -129,6 +155,7 @@ export function SlackReviewRunRow(props: {
           parts={[run.model, tokens, cost, <Ago key="at" iso={run.at} />]}
         />
       </div>
+      <ViewReviewButton conversationId={run.conversationId} onView={props.onView} />
       <OpenChatButton
         channelId={run.channelId}
         threadTs={run.threadTs}

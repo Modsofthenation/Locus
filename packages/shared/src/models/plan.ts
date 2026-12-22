@@ -135,6 +135,8 @@ export interface PlanItem {
   text: string;
   status?: PlanStepStatus;
   owner?: PlanOwner;
+  /** The agent's own id for this step (Cursor todo id), so later status updates find it. */
+  sourceId?: string;
 }
 
 export interface SessionPlan {
@@ -246,14 +248,14 @@ function planStatusFromTask(status: TaskItem["status"]): PlanStepStatus {
   return "pending";
 }
 
-function normalizeStepText(text: string): string {
+export function normalizeStepText(text: string): string {
   return text
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, " ")
     .trim();
 }
 
-function nextPlanId(items: PlanItem[]): string {
+export function nextPlanId(items: PlanItem[]): string {
   const max = items.reduce((n, item) => Math.max(n, Number(item.id.slice(1)) || 0), 0);
   return `p${max + 1}`;
 }

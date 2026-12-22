@@ -272,6 +272,12 @@ async function harness(
         h.emit = undefined;
       };
     },
+    update: async (channel, ts, text) => {
+      const row = h.posts[Number(ts) - 501];
+      if (!row || row.channel !== channel) throw new Error("message_not_found");
+      row.text = text;
+      return { channelId: channel, ts, text };
+    },
     post: async (channel, text, threadTs, _gif, as, _broadcast, blocks, metadata) => {
       if (blocks?.length && h.rejectBlocks) throw new Error("invalid_blocks");
       h.posts.push({
@@ -430,6 +436,36 @@ async function prime(h: Harness): Promise<void> {
 }
 
 describe("SlackReviewerService", () => {
+  it("holds critical approvals and offers read-only QA and deployment actions", async () => {
+    const h = await harness({
+      adaptiveReview: true,
+      livingSummary: true,
+      interactiveButtons: true,
+      answerQuestions: true,
+      forgeMode: "verdict",
+      specialistPassesList: [],
+    });
+    h.pull.files = [
+      { path: "api/auth/migrations/up.sql", status: "added", patch: "@@ -0,0 +1 @@\n+SELECT 1;" },
+    ];
+    h.rounds = [
+      [
+        {
+          type: "text",
+          text: JSON.stringify({ verdict: "approve", summary: "Fine", comments: [] }),
+        },
+      ],
+    ];
+    await prime(h);
+    h.history.push(post("101.0", "https://github.com/acme/api/pull/7"));
+    await h.service.tick();
+    await h.service.idle();
+    expect(h.requests[0]?.messages[0]?.content).toContain("Critical risk");
+    expect(h.reviews[0]?.event).toBe("COMMENT");
+    expect(h.posts.at(-1)?.text).toContain("Human sign-off");
+    expect(JSON.stringify(h.posts.at(-1)?.blocks)).toContain("QA plan");
+    expect(JSON.stringify(h.posts.at(-1)?.blocks)).toContain("Deployment");
+  });
   it("primes on first look, then reviews new PR links with thread progress", async () => {
     const h = await harness();
     h.history.push(post("99.0", "old https://github.com/acme/api/pull/1"));
@@ -1941,6 +1977,56 @@ describe("helpers", () => {
       });
     });
 
+    it("keeps the review as a conversation that can be asked about from the app", async () => {
+      const h = await reviewedOnce(
+        { answerQuestions: true, answerToolRounds: 0 },
+        { integrations },
+      );
+      const [row] = (await h.service.conversations()).conversations;
+      expect(row).toMatchObject({ pr: "acme/api#7", threadTs: "101.0", reviews: 1, answers: 0 });
+      expect((await h.service.runsWithFeedback()).runs[0]!.conversationId).toBe(row!.id);
+      expect((await h.service.conversation(row!.id))!.replyBlocked).toBeUndefined();
+
+      h.reply.text = "It drops the session.";
+      await h.service.askInConversation(row!.id, "Why is <!channel> #1 major?");
+      const during = await h.service.conversation(row!.id);
+      expect(during!.active).toMatchObject([
+        { kind: "answer", question: "Why is <!channel> #1 major?", fromApp: true },
+      ]);
+      await h.service.idle();
+      // The thread never saw the question, so the answer quotes it, with mentions defused.
+      expect(h.posts.at(-1)).toMatchObject({
+        threadTs: "101.0",
+        text: ">_Asked in Locus:_ Why is &lt;!channel&gt; #1 major?\nIt drops the session.",
+      });
+      const chat = (await h.service.conversation(row!.id))!;
+      expect(chat.active).toEqual([]);
+      expect(chat.runs).toHaveLength(2);
+      expect(chat.runs[1]).toMatchObject({
+        outcome: "answered",
+        fromApp: true,
+        answer: "It drops the session.",
+      });
+      expect(await h.service.trace(chat.runs[1]!.traceId!)).toMatchObject({ kind: "answer" });
+
+      await expect(h.service.askInConversation(row!.id, "  ")).rejects.toThrow("Write a question");
+      await expect(h.service.askInConversation("nope", "hi")).rejects.toThrow("No such review");
+    });
+
+    it("won't take a question for a reviewer that doesn't answer, or a review with no thread", async () => {
+      const h = await reviewedOnce({ answerQuestions: false }, { integrations });
+      await h.service.reviewNow("r1", URL7, undefined, { dryRun: true });
+      const { conversations } = await h.service.conversations();
+      expect(conversations.map((row) => row.dryRun ?? false)).toEqual([true, false]);
+      const [dry, threaded] = conversations;
+      expect((await h.service.conversation(dry!.id))!.replyBlocked).toContain("no Slack thread");
+      const posts = h.posts.length;
+      await expect(h.service.askInConversation(threaded!.id, "Why?")).rejects.toThrow(
+        "Turn on answering questions",
+      );
+      expect(h.posts).toHaveLength(posts);
+    });
+
     it("answers tool-less with 0 rounds, for a CLI agent, or when the clone fails", async () => {
       const ask = async (h: Harness) => {
         h.replies.push(post("600.0", "<@UBOT> why is #1 major?", { threadTs: "101.0" }));
@@ -2498,6 +2584,92 @@ describe("reliability and learning", () => {
     expect(third.recentRuns().length).toBeGreaterThanOrEqual(2);
   });
 
+  it("asks a thread question again after a restart that cut it off", async () => {
+    const h = await harness(
+      { answerQuestions: true, answerToolRounds: 0 },
+      { integrations: [{ id: "s", kind: "slack", botUserId: "UBOT", userId: "UME" }] },
+    );
+    // Once `hang` is set, model calls never return, as if the process stopped mid-answer.
+    let hang = false;
+    const baseComplete = h.deps.complete!;
+    h.deps.complete = async function* (req, opts) {
+      if (hang) await new Promise(() => undefined);
+      yield* baseComplete(req, opts);
+    };
+    h.service = new SlackReviewerService(h.store, h.deps);
+    await prime(h);
+    h.history.push(post("101.0", "https://github.com/acme/api/pull/7"));
+    await h.service.tick();
+    await h.service.idle();
+    expect(h.reviews).toHaveLength(1);
+
+    hang = true;
+    h.replies.push(post("600.0", "<@UBOT> does anything still use b?", { threadTs: "101.0" }));
+    await h.service.tick();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(h.service.activeRuns().map((row) => row.kind)).toEqual(["answer"]);
+
+    hang = false;
+    h.reply = { text: "Nothing else reads b." };
+    const restarted = new SlackReviewerService(h.store, h.deps);
+    expect(await restarted.restore()).toBe(1);
+    await restarted.idle();
+    expect(h.posts.at(-1)).toMatchObject({ threadTs: "101.0", text: "Nothing else reads b." });
+    expect(restarted.recentRuns()[0]).toMatchObject({ outcome: "answered" });
+    // Answered: nothing left to replay.
+    expect(await new SlackReviewerService(h.store, h.deps).restore()).toBe(0);
+  });
+
+  it("stops replaying a review that was running at every restart", async () => {
+    const h = await harness();
+    await prime(h);
+    // Every model call hangs, like a review that takes the server down each time it runs.
+    h.deps.complete = async function* () {
+      await new Promise(() => undefined);
+    };
+    h.service = new SlackReviewerService(h.store, h.deps);
+    await h.service.tick();
+    h.history.push(post("101.0", "https://github.com/acme/api/pull/7"));
+    await h.service.tick();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    for (const expected of [1, 1, 0]) {
+      const restarted = new SlackReviewerService(h.store, h.deps);
+      expect(await restarted.restore()).toBe(expected);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    expect(h.posts.at(-1)).toMatchObject({ threadTs: "101.0" });
+    expect(h.posts.at(-1)!.text).toContain("isn't being tried again");
+    expect(await new SlackReviewerService(h.store, h.deps).restore()).toBe(0);
+  });
+
+  it("shows failed state saves in Health and metrics until a save works", async () => {
+    const h = await harness();
+    // A file where the state folder should be: every save fails, like a full or read-only disk.
+    await writeFile(join(h.store.dataDir, "slack-reviewers"), "");
+    await prime(h);
+    h.history.push(post("101.0", "https://github.com/acme/api/pull/7"));
+    await h.service.tick();
+    await h.service.idle();
+    // The review itself still ran and posted.
+    expect(h.reviews).toHaveLength(1);
+    const failing = (await h.service.health("r1"))!;
+    expect(failing.status).toBe("fail");
+    expect(failing.checks.find((row) => row.id === "state-save")).toMatchObject({
+      status: "fail",
+      title: "Reviewer state isn't being saved",
+    });
+    expect(await h.service.metricsText()).toMatch(
+      /^locus_reviewer_state_save_failures_total [1-9]/m,
+    );
+
+    await rm(join(h.store.dataDir, "slack-reviewers"));
+    h.history.push(post("102.0", "https://github.com/acme/api/pull/8"));
+    await h.service.tick();
+    await h.service.idle();
+    const healed = (await h.service.health("r1"))!;
+    expect(healed.checks.some((row) => row.id === "state-save")).toBe(false);
+  });
+
   it("retries a review once after a passing error, and says so", async () => {
     const h = await harness();
     h.failNext = ["529 overloaded_error"];
@@ -2509,6 +2681,56 @@ describe("reliability and learning", () => {
     expect(h.posts.some((row) => row.text.includes("Trying acme/api#7 once more"))).toBe(true);
     expect(h.service.recentRuns()[0]).toMatchObject({ outcome: "commented" });
     expect(h.service.recentRuns()[0]).not.toHaveProperty("retryable");
+  });
+
+  it("waits as long as the provider asks before the retry", async () => {
+    const h = await harness();
+    const waits: number[] = [];
+    h.deps.sleep = async (ms) => {
+      waits.push(ms);
+    };
+    h.service = new SlackReviewerService(h.store, h.deps);
+    h.failNext = ["429 rate_limit_error: Please try again in 45s"];
+    await prime(h);
+    h.history.push(post("101.0", "https://github.com/acme/api/pull/7"));
+    await h.service.tick();
+    await h.service.idle();
+    expect(waits).toEqual([45_000]);
+    expect(h.posts.some((row) => row.text.includes("once more in 45s"))).toBe(true);
+    expect(h.service.recentRuns()[0]).toMatchObject({ outcome: "commented" });
+  });
+
+  it("frees the slot and comes back later when the provider asks for minutes", async () => {
+    const h = await harness();
+    const later: Array<{ ms: number; fn: () => void }> = [];
+    h.deps.later = (ms, fn) => later.push({ ms, fn });
+    h.service = new SlackReviewerService(h.store, h.deps);
+    h.failNext = ["429 rate limit exceeded, try again in 5 minutes"];
+    await prime(h);
+    h.history.push(post("101.0", "https://github.com/acme/api/pull/7"));
+    await h.service.tick();
+    await h.service.idle();
+    expect(h.requests).toHaveLength(1);
+    expect(later.map((row) => row.ms)).toEqual([300_000]);
+    expect(h.posts.some((row) => row.text.includes("asked to wait 5 min"))).toBe(true);
+    expect(h.service.recentRuns()[0]).toMatchObject({ outcome: "failed" });
+
+    later[0]!.fn();
+    await h.service.idle();
+    expect(h.requests).toHaveLength(2);
+    expect(h.reviews).toHaveLength(1);
+    expect(h.service.recentRuns()[0]).toMatchObject({ outcome: "commented" });
+  });
+
+  it("doesn't retry when the provider's wait is hours, and says when to ask again", async () => {
+    const h = await harness();
+    h.failNext = ["429 usage limit reached, try again in 3 hours"];
+    await prime(h);
+    h.history.push(post("101.0", "https://github.com/acme/api/pull/7"));
+    await h.service.tick();
+    await h.service.idle();
+    expect(h.requests).toHaveLength(1);
+    expect(h.posts.at(-1)!.text).toContain("asked to wait 3 h before the next try");
   });
 
   it("doesn't retry an error that won't pass, and reviews again on 'retry' in the thread", async () => {
@@ -3089,11 +3311,162 @@ describe("reliability and learning", () => {
     expect(p2).toBeGreaterThan(p1);
     expect(texts.at(-1)).toContain("\nPart 1 of 2: A part.\nPart 2 of 2: B part.");
     expect(texts.at(-1)).toContain("Left 2 comments");
+    // Off by default: the part lines carry counts, not the comments themselves.
+    expect(texts[p1]).not.toContain("a3 is odd");
+
+    // postPartFindings: each part's line lists that part's comments as it finishes.
+    const live = await harness({
+      splitLargePrs: true,
+      postPartFindings: true,
+      maxDiffChars: 2_500,
+      maxFileChars: 2_400,
+    });
+    live.pull.files = h.pull.files;
+    live.rounds = rounds;
+    await prime(live);
+    live.history.push(post("101.0", "https://github.com/acme/api/pull/7"));
+    await live.service.tick();
+    await live.service.idle();
+    const liveTexts = live.posts.map((row) => row.text);
+    const l1 = liveTexts.findIndex((text) => text.includes("part 1 of 2 done"));
+    const l2 = liveTexts.findIndex((text) => text.includes("part 2 of 2 done"));
+    expect(liveTexts[l2]).toMatch(/\n• \*major\* `src\/b\.ts:4` b4 is broken/);
+    expect(liveTexts[l1]).toMatch(/\n• \*minor\* `src\/a\.ts:3` a3 is odd/);
+    expect(liveTexts[l1]).not.toContain("b4 is broken");
+    expect(liveTexts.at(-1)).toContain("Left 2 comments");
 
     const plain = await harness({ maxDiffChars: 2_500, maxFileChars: 2_400 });
     plain.pull.files = h.pull.files;
     await plain.service.reviewNow("r1", "https://github.com/acme/api/pull/7");
     expect(plain.requests).toHaveLength(1);
+  });
+
+  it("reuses the parts a failed run finished when the PR is reviewed again", async () => {
+    const big = (name: string) =>
+      ["@@ -1,1 +1,200 @@", ...Array.from({ length: 200 }, (_, i) => `+${name} ${i}`)].join("\n");
+    const h = await harness({ splitLargePrs: true, maxDiffChars: 2_500, maxFileChars: 2_400 });
+    h.pull.files = [
+      { path: "src/a.ts", status: "added", patch: big("a") },
+      { path: "src/b.ts", status: "added", patch: big("b") },
+    ];
+    const reply = (summary: string, path: string, body: string) => [
+      {
+        type: "text" as const,
+        text: JSON.stringify({
+          verdict: "comment",
+          summary,
+          comments: [{ path, line: 3, severity: "minor", body }],
+        }),
+      },
+    ];
+    // Request 1 answers part 1, request 2 (part 2) fails, request 3 is the re-run's part 2.
+    h.rounds = [
+      reply("A part.", "src/a.ts", "a3 is odd"),
+      reply("unused", "src/b.ts", "unused"),
+      reply("B part.", "src/b.ts", "b3 is odd"),
+    ];
+    h.failNext = ["", "401 invalid x-api-key"];
+    const failed = await h.service.reviewNow("r1", "https://github.com/acme/api/pull/7", "101.0");
+    expect(failed.outcome).toBe("failed");
+    expect(h.requests).toHaveLength(2);
+
+    const again = await h.service.reviewNow("r1", "https://github.com/acme/api/pull/7", "101.0");
+    expect(h.requests).toHaveLength(3);
+    expect(h.requests[2]!.messages[0]!.content).toContain("+ b 0");
+    expect(h.requests[2]!.messages[0]!.content).not.toContain("+ a 0");
+    expect(again.outcome).toBe("commented");
+    expect(again.findings?.map((row) => row.path).sort()).toEqual(["src/a.ts", "src/b.ts"]);
+    expect(h.posts.map((row) => row.text).join("\n")).toContain(
+      "Picking up where the last run stopped: reusing 1 of 2 parts, reviewing the other 1.",
+    );
+
+    // A finished review clears the checkpoint: a new commit starts from nothing.
+    h.pull.headSha = "f".repeat(40);
+    await h.service.reviewNow("r1", "https://github.com/acme/api/pull/7", "102.0");
+    expect(h.requests.length).toBeGreaterThan(3);
+  });
+
+  it("posts a partial review when a part fails, and reviews only the missed files on retry", async () => {
+    const big = (name: string) =>
+      ["@@ -1,1 +1,200 @@", ...Array.from({ length: 200 }, (_, i) => `+${name} ${i}`)].join("\n");
+    const files = [
+      { path: "src/a.ts", status: "added" as const, patch: big("a") },
+      { path: "src/b.ts", status: "added" as const, patch: big("b") },
+    ];
+    const reply = (verdict: string, summary: string, comments: unknown[]) => [
+      { type: "text" as const, text: JSON.stringify({ verdict, summary, comments }) },
+    ];
+    const settings = {
+      splitLargePrs: true,
+      partialReviews: true,
+      livingSummary: true,
+      maxDiffChars: 2_500,
+      maxFileChars: 2_400,
+    };
+    const h = await harness(settings);
+    h.pull.files = files;
+    // Request 1 answers part 1, request 2 (part 2) fails, request 3 is the retry of src/b.ts.
+    h.rounds = [
+      reply("comment", "A part.", [
+        { path: "src/a.ts", line: 3, severity: "minor", body: "a3 is odd" },
+      ]),
+      reply("comment", "unused", []),
+      reply("comment", "B part.", [
+        { path: "src/b.ts", line: 3, severity: "minor", body: "b3 is odd" },
+      ]),
+    ];
+    h.failNext = ["", "401 invalid x-api-key"];
+    await prime(h);
+    h.history.push(post("101.0", "https://github.com/acme/api/pull/7"));
+    await h.service.tick();
+    await h.service.idle();
+    expect(h.requests).toHaveLength(2);
+    const first = h.service.recentRuns()[0]!;
+    const dashboard = h.posts.find((p) => p.text.includes("Partial · retry missing files"));
+    expect(dashboard).toBeDefined();
+    expect(first).toMatchObject({
+      outcome: "commented",
+      completeness: "partial",
+      comments: 1,
+      partial: { parts: 2, missed: [2], files: ["src/b.ts"] },
+    });
+    const texts = h.posts.map((row) => row.text);
+    expect(
+      texts.some((text) => text.includes("part 2 of 2 failed") && text.includes("Carrying on")),
+    ).toBe(true);
+    expect(texts.at(-1)).toContain("*Partial review*: part 2 of 2 failed");
+    expect(texts.at(-1)).toContain("`src/b.ts` wasn't reviewed. Reply *retry*");
+    expect(h.reviews[0]!.body).toContain("**Partial review**");
+
+    h.replies.push(post("601.0", "retry", { threadTs: "101.0" }));
+    await h.service.tick();
+    await h.service.idle();
+    expect(h.requests).toHaveLength(3);
+    const retried = h.requests[2]!.messages[0]!.content as string;
+    expect(retried).toContain("+ b 0");
+    expect(retried).not.toContain("+ a 0");
+    expect(retried).toContain("1 file(s) that review couldn't get to (`src/b.ts`)");
+    const second = h.service.recentRuns()[0]!;
+    expect(second.outcome).toBe("commented");
+    expect(second.partial).toBeUndefined();
+    expect(second.completeness).toBe("complete");
+    expect(dashboard?.text).toContain("· complete");
+    expect(h.posts.at(-1)!.text).not.toContain("Partial review");
+
+    // Never an approval on what the other parts saw; every part failing still fails.
+    const verdict = await harness({ ...settings, forgeMode: "verdict" });
+    verdict.pull.files = files;
+    verdict.rounds = [reply("approve", "Fine.", [])];
+    verdict.failNext = ["", "401 invalid x-api-key"];
+    const run = await verdict.service.reviewNow("r1", "https://github.com/acme/api/pull/7");
+    expect(run.outcome).toBe("clean");
+    expect(verdict.reviews[0]!.event).toBe("COMMENT");
+
+    const none = await harness(settings);
+    none.pull.files = files;
+    none.failNext = ["401 invalid x-api-key", "401 invalid x-api-key"];
+    const failed = await none.service.reviewNow("r1", "https://github.com/acme/api/pull/7");
+    expect(failed.outcome).toBe("failed");
   });
 
   it("keeps the parts that answered when one part never gives JSON", async () => {
@@ -3266,6 +3639,132 @@ describe("reliability and learning", () => {
     expect(run.reason).toMatch(/LOCUS_CLI_SANDBOX=off/);
     expect(probes).toBe(1);
     expect(h.posts.some((row) => row.text.includes("once more"))).toBe(false);
+  });
+});
+
+describe("robust posting and failure handling", () => {
+  async function start(h: Harness): Promise<void> {
+    await prime(h);
+    h.history.push(post("101.0", "https://github.com/acme/api/pull/7"));
+    await h.service.tick();
+    await h.service.idle();
+  }
+
+  /** Swap forge methods, then build the service again so it wraps them. */
+  function withForge(h: Harness, patch: Partial<SlackReviewerForge>): void {
+    Object.assign(h.deps.forge!, patch);
+    h.service = new SlackReviewerService(h.store, h.deps);
+  }
+
+  it("fails a review that throws mid-stage in the thread, takes 👀 off, and leaves no queue entry", async () => {
+    const h = await harness({ reactions: true });
+    // Something no stage expects: the PR's file list is missing.
+    (h.pull as { files: unknown }).files = null;
+    await start(h);
+    expect(h.requests).toHaveLength(0);
+    const last = h.posts.at(-1)!;
+    expect(last.threadTs).toBe("101.0");
+    expect(last.text).toContain("something went wrong while reviewing");
+    expect(h.reacted).toContain("-eyes");
+    expect(h.service.recentRuns()[0]).toMatchObject({ outcome: "failed" });
+    const restarted = new SlackReviewerService(h.store, h.deps);
+    expect(await restarted.restore()).toBe(0);
+  });
+
+  it("reports a review the forge refused instead of calling it posted", async () => {
+    const h = await harness();
+    withForge(h, {
+      postReview: async () => ({ ok: false, output: "Bad credentials", httpStatus: 401 }),
+    });
+    await start(h);
+    expect(h.posts.at(-1)!.text).toContain(
+      "posting it to the PR failed (HTTP 401: Bad credentials)",
+    );
+    expect(h.service.recentRuns()[0]).toMatchObject({ outcome: "failed" });
+    // A refusal isn't temporary: one model call, no retry.
+    expect(h.requests).toHaveLength(1);
+  });
+
+  it("folds inline comments into the body only when the forge answers 422", async () => {
+    const h = await harness();
+    const bodies: PostReviewInput[] = [];
+    withForge(h, {
+      postReview: async (_a, _o, _r, _n, input) => {
+        bodies.push(input);
+        return input.comments?.length
+          ? { ok: false, output: "Unprocessable Entity", httpStatus: 422 }
+          : { ok: true, output: "" };
+      },
+    });
+    await start(h);
+    expect(bodies).toHaveLength(2);
+    expect(bodies[1]!.comments).toBeUndefined();
+    expect(bodies[1]!.body).toContain("B is wrong");
+    expect(h.service.recentRuns()[0]).toMatchObject({ outcome: "commented" });
+  });
+
+  it("pins inline comments to the reviewed commit and marks the body for retries", async () => {
+    const h = await harness();
+    await start(h);
+    expect(h.reviews[0]!.commitId).toBe("abc1234def");
+    expect(h.reviews[0]!.body).toMatch(/<!-- locus-review:[\w-]+ -->/);
+  });
+
+  it("retries a post the forge dropped, and doesn't post twice when the first went through", async () => {
+    const h = await harness();
+    const posted: string[] = [];
+    let attempts = 0;
+    withForge(h, {
+      postReview: async (_a, _o, _r, _n, input) => {
+        attempts += 1;
+        posted.push(input.body);
+        // The review lands, but the answer is lost on the way back.
+        if (attempts === 1) throw new Error("socket hang up");
+        return { ok: true, output: "" };
+      },
+      reviewBodies: async () => posted,
+    });
+    await start(h);
+    expect(h.posts.some((row) => row.text.includes("Trying acme/api#7 once more"))).toBe(true);
+    // The retry found its review on the PR and didn't post it again; the model ran once.
+    expect(attempts).toBe(1);
+    expect(h.requests).toHaveLength(1);
+    expect(h.service.recentRuns()[0]).toMatchObject({ outcome: "commented" });
+  });
+
+  it("retries a post the forge failed with a 502", async () => {
+    const h = await harness();
+    let attempts = 0;
+    withForge(h, {
+      postReview: async () => {
+        attempts += 1;
+        return attempts === 1
+          ? { ok: false, output: "Bad Gateway", httpStatus: 502 }
+          : { ok: true, output: "" };
+      },
+      reviewBodies: async () => [],
+    });
+    await start(h);
+    expect(attempts).toBe(2);
+    // The model reply was checkpointed, so the retry only posts.
+    expect(h.requests).toHaveLength(1);
+    expect(h.service.recentRuns()[0]).toMatchObject({ outcome: "commented" });
+  });
+
+  it("says so when new commits land while the review runs", async () => {
+    const h = await harness();
+    const read = h.deps.forge!.getPull;
+    withForge(h, {
+      getPull: async (...args) => {
+        const pull = await read(...args);
+        // The first read is the review's; by the time it posts the author has pushed.
+        return h.pullReads > 1 ? { ...pull, headSha: "fff9999aaa" } : pull;
+      },
+    });
+    await start(h);
+    expect(h.reviews[0]!.commitId).toBe("abc1234def");
+    expect(h.reviews[0]!.body).toContain("it reviewed abc1234, and the PR is now at fff9999");
+    expect(h.posts.at(-1)!.text).toContain("New commits landed while this ran");
   });
 });
 

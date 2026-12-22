@@ -22,6 +22,11 @@ function app(withReviewers = true): Hono {
   const hono = new Hono();
   const reviewers = {
     trace: async (id: string) => (id === ID ? trace : undefined),
+    conversations: async (opts: unknown) => ({ conversations: [], total: 0, opts }),
+    conversation: async (id: string) => (id === "c1" ? { id } : undefined),
+    askInConversation: async (_id: string, text: string) => {
+      if (!text) throw new Error("Write a question first");
+    },
   } as unknown as SlackReviewerService;
   registerSlackRoutes(
     hono,
@@ -54,5 +59,30 @@ describe("trace export route", () => {
     expect(missing.status).toBe(404);
     const off = await app(false).request(`/api/slack/reviewers/traces/${ID}/export`);
     expect(off.status).toBe(404);
+  });
+});
+
+describe("review conversation routes", () => {
+  const base = "/api/slack/reviewers/conversations";
+  const ask = (body: unknown, on = true) =>
+    app(on).request(`${base}/c1/ask`, { method: "POST", body: JSON.stringify(body) });
+
+  it("lists with a bounded limit and filters", async () => {
+    const res = await app().request(`${base}?limit=99999&reviewer=r1&q=api`);
+    expect(await res.json()).toMatchObject({
+      opts: { limit: 1000, reviewerId: "r1", query: "api" },
+    });
+    const plain = (await (await app().request(`${base}?limit=x`)).json()) as { opts: object };
+    expect(plain.opts).not.toHaveProperty("limit");
+  });
+
+  it("reads one, and takes a question or says why not", async () => {
+    expect((await app().request(`${base}/c1`)).status).toBe(200);
+    expect((await app().request(`${base}/nope`)).status).toBe(404);
+    expect((await ask({ text: "Why?" })).status).toBe(200);
+    const bad = await ask({ text: 5 });
+    expect(bad.status).toBe(400);
+    expect(await bad.json()).toEqual({ error: "Write a question first" });
+    expect((await ask({ text: "Why?" }, false)).status).toBe(503);
   });
 });

@@ -8,7 +8,7 @@
  *
  * - `reviewer:<id>`: one reviewer's state without its reviewed PRs
  * - `reviewed:<id>\u001f<pr key>`: one reviewed PR of one reviewer
- * - `queue`, `runs`: the saved queue and the recent runs
+ * - `queue`, `answers`, `runs`: the saved review queue, the saved thread questions, and the recent runs
  *
  * A `state.json` from an earlier version is imported on first load and renamed to
  * `state.json.migrated`, so downgrading still finds it. A database that can't be opened falls back
@@ -40,6 +40,7 @@ export function reviewerStateRows(state: StateFile): Map<string, string> {
     }
   }
   if (state.queue) rows.set("queue", JSON.stringify(state.queue));
+  if (state.answers) rows.set("answers", JSON.stringify(state.answers));
   if (state.runs) rows.set("runs", JSON.stringify(state.runs));
   return rows;
 }
@@ -69,6 +70,8 @@ export function reviewerStateFromRows(rows: Iterable<[string, string]>): StateFi
       reviewed.push([body.slice(0, at), body.slice(at + 1), parsed as ReviewedEntry]);
     } else if (key === "queue" && Array.isArray(parsed)) {
       state.queue = parsed as StateFile["queue"];
+    } else if (key === "answers" && Array.isArray(parsed)) {
+      state.answers = parsed as StateFile["answers"];
     } else if (key === "runs" && Array.isArray(parsed)) {
       state.runs = parsed as StateFile["runs"];
     }

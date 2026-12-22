@@ -37,3 +37,18 @@ describe("composerDrafts", () => {
     expect(readLiveComposerDraft("s1")).toEqual({ text: "", files: [] });
   });
 });
+
+it("keeps temporary and opted-out drafts in memory only", () => {
+  try {
+    writeLiveComposerDraft("tmp", { text: "private", files: [] }, "keep", true);
+    expect(readLiveComposerDraft("tmp", true).text).toBe("private");
+    expect(loadComposerDraft("tmp")).toBe("");
+    localStorage.setItem("locus.chat.desk", JSON.stringify({ restoreText: false }));
+    writeLiveComposerDraft("normal", { text: "offline", files: [] }, "keep");
+    expect(loadComposerDraft("normal")).toBe("");
+    expect(readLiveComposerDraft("normal").text).toBe("offline");
+  } finally {
+    localStorage.removeItem("locus.chat.desk");
+    resetComposerDrafts();
+  }
+});

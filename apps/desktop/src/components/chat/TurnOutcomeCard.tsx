@@ -1,3 +1,4 @@
+import { suggestedChecks } from "@/lib/chatEvidence";
 import { categories } from "@/lib/chatChecks";
 import { useContext } from "react";
 import { ConversationContext } from "./ConversationControls";
@@ -68,6 +69,12 @@ export function TurnOutcomeCard({
   const tests = turnTestsLabel(outcome.tests);
   const outdated = outcome.checks?.filter((c) => c.outdated) ?? [];
   const failedChecks = outcome.checks?.filter((c) => !c.passed).length ?? 0;
+  const requested = suggestedChecks(
+    outcome.files.map((f) => f.path),
+    outcome.request,
+  );
+  const missing = requested.filter((name) => !outcome.checks?.some((c) => c.category === name));
+  const unsupported = outcome.claimsTests && !tests?.ok;
   const shown = outcome.files.slice(0, FILES_SHOWN);
   const more = outcome.files.length - shown.length;
   const canReview = outcome.patches.length > 0 || outcome.files.length > 0;
@@ -86,12 +93,21 @@ export function TurnOutcomeCard({
       <header className="turn-outcome-head">
         <span className="turn-outcome-title">{turnOutcomeHeadline(outcome)}</span>
         {tests ? (
-          <span
+          <button
+            type="button"
+            title="Show recorded commands"
+            onClick={(event) => {
+              const details = event.currentTarget.closest("section")?.querySelector("details");
+              if (details) {
+                details.open = true;
+                details.focus();
+              }
+            }}
             className={`turn-outcome-tests ${tests.outdated ? "outdated" : tests.ok ? "ok" : "failed"}`}
             data-testid="turn-outcome-tests"
           >
             {tests.outdated ? "↻" : tests.ok ? "✓" : "✕"} {tests.text}
-          </span>
+          </button>
         ) : null}
         {outcome.verdict ? (
           <span
@@ -128,19 +144,24 @@ export function TurnOutcomeCard({
           </span>
         ) : null}
       </header>
+      {unsupported && <p role="status">The recorded commands do not confirm that tests passed.</p>}
       {(outcome.files.length > 0 || !!outcome.checks?.length) && (
         <details
           className="chat-verification"
+          tabIndex={-1}
           open={outdated.length > 0 || failedChecks > 0 || undefined}
         >
           <summary>
             Verification · {outdated.length > 0 && outdated.length + " outdated · "}
             {failedChecks > 0 ? failedChecks + " failed · " : ""}
-            {
-              categories.filter((name) => !outcome.checks?.some((c) => c.category === name)).length
-            }{" "}
-            unverified
+            {missing.length
+              ? missing.length +
+                (missing.length === 1 ? " suggested check not run" : " suggested checks not run")
+              : outcome.checks?.length
+                ? "View recorded results"
+                : "No checks recorded"}
           </summary>
+          <small>Suggestions use the request and file types. Only recorded commands count.</small>
           {categories.map((name) => {
             const runs = outcome.checks?.filter((c) => c.category === name);
             return runs?.length ? (
@@ -169,7 +190,24 @@ export function TurnOutcomeCard({
                 </details>
               ))
             ) : (
-              <div key={name}>{name} · Not verified</div>
+              <div key={name}>
+                {name} · {missing.includes(name) ? "Not run" : "Not applicable by default"}
+                {missing.includes(name) && controls && (
+                  <button
+                    type="button"
+                    className="btn small ghost"
+                    onClick={() =>
+                      controls.insert(
+                        "Check the current changes using the project's " +
+                          name.toLowerCase() +
+                          " workflow. Report the command, result and any limitations.",
+                      )
+                    }
+                  >
+                    Draft check
+                  </button>
+                )}
+              </div>
             );
           })}
         </details>
@@ -181,7 +219,24 @@ export function TurnOutcomeCard({
               <button
                 type="button"
                 className="link"
-                title={file.path}
+                draggable
+                onDragStart={(e) =>
+                  e.dataTransfer.setData("application/x-locus-context", "@" + file.path)
+                }
+                title={
+                  outcome.patches
+                    .filter((p) => p.path === file.path)
+                    .flatMap((p) =>
+                      p.hunks.flatMap((h) =>
+                        h.rows
+                          .filter((r) => r.kind !== "ctx")
+                          .map((r) => (r.kind === "add" ? "+ " : "− ") + r.text),
+                      ),
+                    )
+                    .slice(0, 10)
+                    .join("\n")
+                    .slice(0, 650) || file.path
+                }
                 onClick={() => onOpenPath(file.path)}
               >
                 <bdi dir="ltr">{file.path}</bdi>
@@ -199,6 +254,29 @@ export function TurnOutcomeCard({
         </ul>
       ) : null}
       <div className="turn-outcome-actions">
+        {controls && (failedChecks || outdated.length || missing.length) ? (
+          <button
+            type="button"
+            className="btn small"
+            onClick={() =>
+              controls.insert(
+                "Inspect the current changes and " +
+                  (failedChecks
+                    ? "investigate failed checks, fix confirmed problems and rerun them."
+                    : outdated.length
+                      ? "rerun outdated checks."
+                      : "verify relevant changes (" + missing.join(", ") + ").") +
+                  " Report evidence and remaining gaps.",
+              )
+            }
+          >
+            {failedChecks
+              ? "Investigate failures"
+              : outdated.length
+                ? "Recheck changes"
+                : "Draft verification"}
+          </button>
+        ) : null}
         {canReview ? (
           <button
             type="button"

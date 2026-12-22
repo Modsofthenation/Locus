@@ -36,6 +36,10 @@ import {
   type PlaywrightStep,
   type PlaywrightStepResult,
   type PlaywrightViewportName,
+  DESIGN_AUDIT_TARGET_PX,
+  designAuditEval,
+  formatDesignAuditReport,
+  parseDesignAuditIssues,
 } from "@locus/shared";
 
 export type CanvasBrowser = {
@@ -398,6 +402,8 @@ export async function runDesignPlaywright(input: {
   assetStats?: boolean;
   gameDrive?: boolean;
   driveWaitMs?: number;
+  /** Web design sessions: run contrast / label / tap-target / overflow checks on the page. */
+  designAudit?: boolean;
   /** Game sessions: extra seeded runs that drive `balanceSteps` after a passing main run. */
   balanceSeeds?: number[];
   balanceSteps?: string[];
@@ -548,6 +554,16 @@ export async function runDesignPlaywright(input: {
       const runtime = input.gameDrive
         ? formatGameRuntimeLines({ errors: runtimeErrors, before, balance })
         : [];
+      if (input.designAudit) {
+        const minTarget =
+          viewportName in DESIGN_AUDIT_TARGET_PX
+            ? DESIGN_AUDIT_TARGET_PX[viewportName as keyof typeof DESIGN_AUDIT_TARGET_PX]
+            : DESIGN_AUDIT_TARGET_PX.desktop;
+        const raw = await browser
+          .evaluate<unknown>(designAuditEval({ minTarget }))
+          .catch(() => undefined);
+        if (Array.isArray(raw)) runtime.push(formatDesignAuditReport(parseDesignAuditIssues(raw)));
+      }
       return {
         ok,
         output: runtime.length ? `${report}\n${runtime.join("\n")}` : report,

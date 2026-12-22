@@ -22,6 +22,9 @@ import {
   calibrateCharsPerToken,
   planFromCursorCreatePlan,
   isCursorCreatePlanTool,
+  isCursorUpdateTodosTool,
+  cursorTodosFromUpdate,
+  applyCursorTodos,
   DESIGN_CANVAS_PATH,
   cleanGitHeadName,
   cursorCloudReposFromSession,
@@ -486,6 +489,23 @@ export async function upsertCursorToolCall(
   if (ev.status === "completed" && isCursorCreatePlanTool(canonical.name)) {
     await svc.applyCursorCreatePlan(sessionId, replyId, canonical.arguments);
   }
+  if (ev.status === "completed" && !failed && isCursorUpdateTodosTool(canonical.name)) {
+    await applyCursorUpdateTodos(svc, sessionId, canonical.arguments, resultText);
+  }
+}
+
+/** Cursor tracks its plan with `updateTodos`; mirror its statuses onto the plan card and task list. */
+export async function applyCursorUpdateTodos(
+  svc: Pick<SessionInternals, "require" | "patch">,
+  sessionId: string,
+  args: Record<string, unknown> | undefined,
+  result: string | undefined,
+): Promise<void> {
+  const update = cursorTodosFromUpdate(args, result);
+  if (!update) return;
+  const session = await svc.require(sessionId);
+  const next = applyCursorTodos(session, update);
+  if (next) await svc.patch(sessionId, next);
 }
 
 /**

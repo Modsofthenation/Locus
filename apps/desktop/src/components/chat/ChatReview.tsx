@@ -84,7 +84,11 @@ export function CatchUp({
   );
 }
 
-export function ChapterList({ session, jump }: Navigation) {
+export function ChapterList({
+  session,
+  jump,
+  insert,
+}: Navigation & { insert?: (v: string) => void }) {
   const [expanded, expand] = useState(false);
   const rows = useMemo(
     () => (expanded ? chapters(session.messages) : []),
@@ -100,10 +104,21 @@ export function ChapterList({ session, jump }: Navigation) {
         value={query}
         onChange={(e) => search(e.target.value)}
       />
-      {rows.map(({ prompt, title, outcome, shots }, i) => {
+      {rows.map(({ prompt, title, outcome, shots, reply, decisions }, i) => {
+        const summary = reply ? operatorVisibleText(reply.role, reply.content).slice(0, 600) : "";
+        const pending =
+          i === rows.length - 1
+            ? (session.taskList ?? session.plan?.items ?? [])
+                .filter((t) => t.status !== "done")
+                .map((t) => t.text)
+            : [];
         const result = i === rows.length - 1 ? latestTurnOutcome(session) : outcome;
         const names = result?.files.map((f) => f.path) ?? [];
-        if (![title, ...names].some((s) => s.toLowerCase().includes(query.trim().toLowerCase())))
+        if (
+          ![title, summary, ...decisions, ...pending, ...names].some((s) =>
+            s.toLowerCase().includes(query.trim().toLowerCase()),
+          )
+        )
           return null;
         return (
           <details key={prompt.id}>
@@ -115,6 +130,36 @@ export function ChapterList({ session, jump }: Navigation) {
               · {title}
             </summary>
             <button onClick={() => jump(prompt.id)}>Go to request</button>
+            {reply && <button onClick={() => jump(reply.id)}>Go to reply</button>}
+            {summary && <p>{summary}</p>}
+            {!!decisions.length && (
+              <details>
+                <summary>Possible decisions and constraints</summary>
+                {decisions.map((s, i) => (
+                  <p key={i}>{s}</p>
+                ))}
+              </details>
+            )}
+            {!!pending.length && <p>Remaining · {pending.join(" · ")}</p>}
+            {insert && (
+              <button
+                onClick={() =>
+                  insert(
+                    [
+                      "Check the current workspace before continuing from this earlier exchange. Avoid repeating completed actions.",
+                      "Request",
+                      operatorVisibleText(prompt.role, prompt.content),
+                      "Reply excerpt",
+                      summary,
+                      ...names,
+                      ...pending,
+                    ].join("\n"),
+                  )
+                }
+              >
+                Continue from here in draft
+              </button>
+            )}
             {result && <p>{turnOutcomeHeadline(result)}</p>}
             {names.map((path) => (
               <div key={path}>{path}</div>

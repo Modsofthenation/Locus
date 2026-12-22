@@ -50,6 +50,11 @@ export interface PostReviewInput {
   body: string;
   event: "COMMENT" | "APPROVE" | "REQUEST_CHANGES";
   comments?: ReviewCommentInput[];
+  /**
+   * The commit the review was written against. GitHub, Gitea and Forgejo anchor inline comments
+   * there (`commit_id`), so a push while the review ran can't shift them onto other lines.
+   */
+  commitId?: string;
 }
 
 export interface CreatedPull {
@@ -172,13 +177,24 @@ export interface ForgeAdapter {
     number: number,
     input: PostIssueCommentInput,
   ): Promise<{ ok: boolean; output: string }>;
+  /** `httpStatus`: the HTTP status, where the forge's adapter reports it. */
   postReview(
     account: GitForgeAccount,
     owner: string,
     repo: string,
     number: number,
     input: PostReviewInput,
-  ): Promise<{ ok: boolean; output: string }>;
+  ): Promise<{ ok: boolean; output: string; httpStatus?: number }>;
+  /**
+   * The bodies of the reviews already on a pull, newest last (at most 100). Optional: GitHub,
+   * Gitea and Forgejo. Lets a retried post see that an earlier attempt went through after all.
+   */
+  reviewBodies?(
+    account: GitForgeAccount,
+    owner: string,
+    repo: string,
+    number: number,
+  ): Promise<string[]>;
   merge(
     account: GitForgeAccount,
     owner: string,

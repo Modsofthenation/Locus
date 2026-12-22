@@ -233,6 +233,44 @@ export function pickReviewProvider(
   return provider && model ? { provider, model, cli: false } : undefined;
 }
 
+/**
+ * A review the forge didn't take. `httpStatus` when the forge answered; `ambiguous` when the
+ * request failed on the way (dropped connection, timeout), so it may have been posted after all.
+ */
+export class ForgePostError extends Error {
+  constructor(
+    message: string,
+    readonly httpStatus?: number,
+    readonly ambiguous = false,
+  ) {
+    super(message);
+    this.name = "ForgePostError";
+  }
+
+  /** Worth one more try: the forge was busy or unreachable, not refusing the review. */
+  get transient(): boolean {
+    if (this.httpStatus !== undefined) return this.httpStatus === 429 || this.httpStatus >= 500;
+    return this.ambiguous;
+  }
+}
+
+/** Hidden in the review body so a retried post can tell its review is already on the PR. */
+export function reviewPostMarker(key: string): string {
+  return `<!-- locus-review:${key.replace(/[^\w.:-]/g, "").replace(/-{2,}/g, "-")} -->`;
+}
+
+/** Forges whose review bodies are Markdown that hides an HTML comment. */
+function hidesHtmlComments(account: GitForgeAccount): boolean {
+  return account.kind === "github" || account.kind === "gitea" || account.kind === "forgejo";
+}
+
+/**
+ * Post the review: inline comments when the forge takes them, every finding in the body when it
+ * won't anchor a line (422). Other refusals throw `ForgePostError`, so the run fails and says why
+ * instead of reporting a review nobody can see. With `postKey`, the body carries a hidden marker,
+ * and `checkPosted` first looks for that marker: an earlier attempt whose answer was lost may
+ * have gone through, and posting again would leave the review twice.
+ */
 export async function postReviewWithFallback(
   forge: SlackReviewerForge,
   account: GitForgeAccount,
@@ -249,8 +287,22 @@ export async function postReviewWithFallback(
     inlineComments?: boolean;
     /** Extra body sections after the findings (triage). */
     sections?: string[];
+    /** The head SHA the review read: inline comments anchor there. */
+    commitId?: string;
+    /** Same for every attempt at one review (its retry too), and only that review. */
+    postKey?: string;
+    /** Look for `postKey`'s marker on the PR before posting (a retry after a failed post). */
+    checkPosted?: boolean;
   },
-): Promise<void> {
+): Promise<{ alreadyPosted?: boolean; foldedInline?: boolean }> {
+  const marker =
+    input.postKey && hidesHtmlComments(account) ? reviewPostMarker(input.postKey) : undefined;
+  if (marker && input.checkPosted && forge.reviewBodies) {
+    const bodies = await forge
+      .reviewBodies(account, pr.owner, pr.repo, pr.number)
+      .catch(() => [] as string[]);
+    if (bodies.some((body) => body.includes(marker))) return { alreadyPosted: true };
+  }
   const findings = [...input.inline, ...input.general].sort((a, b) => (a.id ?? 0) - (b.id ?? 0));
   // Body-only: a suggestion block means nothing away from its line.
   const allInBody = () => findings.map(({ suggestion: _drop, ...row }) => row);
@@ -262,13 +314,31 @@ export async function postReviewWithFallback(
       footer: input.footer,
       progress: input.progress,
       ...(input.sections?.length ? { sections: input.sections } : {}),
-    });
+    }) + (marker ? `\n\n${marker}` : "");
+  const send = async (review: PostReviewInput): Promise<void> => {
+    let answer: Awaited<ReturnType<SlackReviewerForge["postReview"]>> | undefined;
+    try {
+      answer = await forge.postReview(account, pr.owner, pr.repo, pr.number, {
+        ...review,
+        ...(input.commitId ? { commitId: input.commitId } : {}),
+      });
+    } catch (err) {
+      const message = errorText(err);
+      const status = /\b([45]\d\d)\b/.exec(message)?.[1];
+      // A status in the error means the forge answered; anything else may have reached it.
+      throw new ForgePostError(message, status ? Number(status) : undefined, !status);
+    }
+    if (answer && answer.ok === false) {
+      const detail = answer.output.replace(/\s+/g, " ").trim().slice(0, 160);
+      throw new ForgePostError(
+        `HTTP ${answer.httpStatus ?? "error"}${detail ? `: ${detail}` : ""}`,
+        answer.httpStatus,
+      );
+    }
+  };
   if (input.inlineComments === false) {
-    await forge.postReview(account, pr.owner, pr.repo, pr.number, {
-      event: input.event,
-      body: body(allInBody()),
-    });
-    return;
+    await send({ event: input.event, body: body(allInBody()) });
+    return {};
   }
   const comments = input.inline.map((row) => ({
     path: row.path,
@@ -278,20 +348,58 @@ export async function postReviewWithFallback(
     body: formatSlackReviewComment(row, input.suggestionStyle),
   }));
   try {
-    await forge.postReview(account, pr.owner, pr.repo, pr.number, {
+    await send({
       event: input.event,
       body: body(input.general),
       ...(comments.length ? { comments } : {}),
     });
+    return {};
   } catch (err) {
-    if (!comments.length) throw err;
-    // A line the forge will not anchor (outdated diff) fails the whole review.
-    // Fold every finding into the body instead of losing it.
-    await forge.postReview(account, pr.owner, pr.repo, pr.number, {
-      event: input.event,
-      body: body(allInBody()),
-    });
+    // A line the forge will not anchor (outdated diff) fails the whole review with a 422.
+    // Fold every finding into the body instead of losing it; any other refusal is a failure.
+    if (!comments.length || !(err instanceof ForgePostError) || err.httpStatus !== 422) throw err;
+    await send({ event: input.event, body: body(allInBody()) });
+    return { foldedInline: true };
   }
+}
+
+const DURATION_UNITS: Array<[RegExp, number]> = [
+  [/^(?:ms|msecs?|milliseconds?)$/, 1],
+  [/^(?:s|secs?|seconds?)$/, 1000],
+  [/^(?:m|mins?|minutes?)$/, 60_000],
+  [/^(?:h|hrs?|hours?)$/, 3_600_000],
+  [/^(?:d|days?)$/, 86_400_000],
+];
+
+/**
+ * How long a provider's error says to wait: "Please try again in 20s", "retry after 2 minutes",
+ * "Retry-After: 30", "resets in 1h 30m", "try again in 2 hours 13 minutes". Undefined when it
+ * names no wait. A bare number after "retry-after" is seconds, as in the HTTP header.
+ */
+export function retryAfterHintMs(message: string): number | undefined {
+  const lead =
+    /(?:try again in|retry(?:ing)? (?:after|in)|retry-after:?|resets? in|available again in)\s+((?:\d+(?:\.\d+)?\s*[a-z]*[\s,]*(?:and\s+)?)+)/i.exec(
+      message,
+    );
+  if (!lead) return undefined;
+  let total = 0;
+  let matched = false;
+  for (const part of lead[1]!.matchAll(/(\d+(?:\.\d+)?)\s*([a-z]*)/gi)) {
+    const value = Number(part[1]);
+    const unit = part[2]!.toLowerCase();
+    const scale = unit
+      ? DURATION_UNITS.find(([pattern]) => pattern.test(unit))?.[1]
+      : /retry-after/i.test(lead[0]) && !matched
+        ? 1000
+        : undefined;
+    if (scale === undefined) {
+      if (unit) break;
+      continue;
+    }
+    total += value * scale;
+    matched = true;
+  }
+  return matched && total > 0 ? Math.round(total) : undefined;
 }
 
 export function errorText(err: unknown): string {

@@ -78,6 +78,7 @@ export function SessionSettings() {
   const [defaultSubagent, setDefaultSubagent] = useState<SubagentKind>("explore");
   const [maxUsd, setMaxUsd] = useState("");
   const [palette, setPalette] = useState<DesignPalette>(resolveDesignPalette(undefined));
+  const [paletteOff, setPaletteOff] = useState(false);
   const [designSystemId, setDesignSystemId] = useState("");
   const [assetStyleId, setAssetStyleId] = useState("");
   const [assetBuild, setAssetBuild] = useState<AssetBuild>(() => resolveAssetBuild());
@@ -127,6 +128,7 @@ export function SessionSettings() {
     setDefaultSubagent(sessionDefaultSubagent(session));
     setMaxUsd(session.maxUsd != null ? String(session.maxUsd) : "");
     setPalette(resolveDesignPalette(session.palette));
+    setPaletteOff(Boolean(session.paletteOff));
     setDesignSystemId(session.designSystemId ?? "");
     setAssetStyleId(session.assetStyleId ?? "");
     setAssetBuild(resolveAssetBuild(session.assetBuild));
@@ -185,6 +187,7 @@ export function SessionSettings() {
         defaultSubagent: isCanvasSession(current) ? undefined : defaultSubagent,
         maxUsd: maxUsd.trim() ? Number(maxUsd) : null,
         palette: isDesignSession(current) ? palette : undefined,
+        paletteOff: isDesignSession(current) ? paletteOff : undefined,
         designSystemId: isDesignSession(current) ? designSystemId || null : undefined,
         assetStyleId: isAssetSession(current) ? assetStyleId || null : undefined,
         assetBuild: isAssetSession(current) ? assetBuild : undefined,
@@ -389,7 +392,12 @@ export function SessionSettings() {
                       if (system) setPalette({ ...system.palette });
                     }}
                   />
-                  <DesignPalettePicker palette={palette} onChange={setPalette} />
+                  <DesignPalettePicker
+                    palette={palette}
+                    onChange={setPalette}
+                    off={paletteOff}
+                    onOffChange={setPaletteOff}
+                  />
                 </>
               ) : null}
               {isAssetSession(current) ? (

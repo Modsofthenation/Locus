@@ -1,3 +1,4 @@
+import { handleCodeBlock } from "@/lib/codeBlockActions";
 import {
   memo,
   useDeferredValue,
@@ -245,15 +246,6 @@ export function blockMarkdownImages(html: string): { html: string; blocked: numb
   return { html: next, blocked };
 }
 
-function copyMarkdownFence(event: ReactMouseEvent) {
-  const btn = (event.target as HTMLElement | null)?.closest(".md-copy");
-  if (!btn) return;
-  const pre = btn.closest(".md-code-wrap")?.querySelector("pre");
-  const text = pre?.textContent ?? "";
-  if (!text) return;
-  void navigator.clipboard.writeText(text).catch(() => undefined);
-}
-
 function wordAtOffset(text: string, offset: number): string {
   const at = Math.max(0, Math.min(offset, text.length));
   const left = text.slice(0, at).match(/[A-Za-z_$][\w$]*$/)?.[0] ?? "";
@@ -403,6 +395,10 @@ function WorkspaceExplorerFiles({
             type="button"
             data-path={node.path}
             className="workspace-tree-open"
+            draggable
+            onDragStart={(e) =>
+              e.dataTransfer.setData("application/x-locus-context", "@" + node.path)
+            }
             onClick={() => onOpenFile(node.path)}
             onPointerEnter={() => onPrefetchFile?.(node.path)}
             onMouseEnter={() => onPrefetchFile?.(node.path)}
@@ -3934,7 +3930,7 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
                 <div
                   className="workspace-markdown pr-md"
                   dangerouslySetInnerHTML={{ __html: markdownPreview.html }}
-                  onClick={copyMarkdownFence}
+                  onClick={(event) => handleCodeBlock(event.target)}
                 />
               </div>
             ) : showSvg ? (

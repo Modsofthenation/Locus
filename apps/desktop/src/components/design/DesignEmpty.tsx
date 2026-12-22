@@ -202,6 +202,7 @@ export function DesignEmpty({ surface = "design" }: { surface?: CanvasLaunchSurf
   const [playbook, setPlaybook] = useState("");
   const [allowedTools, setAllowedTools] = useState<ComputerUseToolName[]>([]);
   const [palette, setPalette] = useState<DesignPalette>({ ...DEFAULT_DESIGN_PALETTE });
+  const [paletteOff, setPaletteOff] = useState(false);
   const [designSystemId, setDesignSystemId] = useState<string>("");
   const [systemTouched, setSystemTouched] = useState(false);
   const [assetStyleId, setAssetStyleId] = useState<string>("");
@@ -631,7 +632,7 @@ export function DesignEmpty({ surface = "design" }: { surface?: CanvasLaunchSurf
         startVm: !hostChat || Boolean(sessionBackendId),
         playbook: launchPlaybook(),
         allowedTools: nativeProject ? undefined : allowedTools.length ? allowedTools : undefined,
-        ...(launch.showLook ? { palette } : {}),
+        ...(launch.showLook ? { palette, paletteOff: paletteOff || undefined } : {}),
         // Kits, styles and build settings shape the web canvas only.
         ...(nativeProject
           ? {}
@@ -994,7 +995,13 @@ export function DesignEmpty({ surface = "design" }: { surface?: CanvasLaunchSurf
                           if (system) setPalette({ ...system.palette });
                         }}
                       />
-                      <DesignPalettePicker compact palette={palette} onChange={setPalette} />
+                      <DesignPalettePicker
+                        compact
+                        palette={palette}
+                        onChange={setPalette}
+                        off={paletteOff}
+                        onOffChange={setPaletteOff}
+                      />
                     </div>
                   </OverflowMenu>
                 ) : (

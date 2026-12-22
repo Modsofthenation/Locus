@@ -231,6 +231,8 @@ export function ChatScrollIndicator(props: {
               <span
                 key={mark.id}
                 className={cls}
+                data-event={mark.event}
+                title={mark.event ? mark.event + " · " + mark.prompt : mark.prompt}
                 data-testid="chat-scroll-tick"
                 style={{
                   top,

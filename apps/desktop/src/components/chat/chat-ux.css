@@ -340,3 +340,165 @@
   color: var(--warning, var(--text));
   background: var(--bg-2);
 }
+
+/* Keep reading controls close to the content they affect. */
+#chat-pane[data-activity="Clean"] .msg.assistant .md-bubble {
+  line-height: 1.65;
+  padding-block: 6px;
+}
+#chat-pane[data-activity="Clean"] .turn-outcome {
+  background: transparent;
+  border-inline: none;
+  border-radius: 0;
+}
+#chat-pane[data-activity="Clean"] .tool-activity:not([open]) {
+  border-color: transparent;
+  background: transparent;
+}
+@media (hover: hover) and (pointer: fine) {
+  #chat-pane[data-activity="Clean"]
+    .msg:not(:hover, :focus-within)
+    .reply-actions:not([open])
+    > summary {
+    opacity: 0.68;
+  }
+}
+#chat-pane .thread-tick[data-event="failed"] {
+  background: var(--danger, #e77b72);
+  opacity: 1 !important;
+}
+#chat-pane .thread-tick[data-event="approval"] {
+  background: var(--accent);
+  opacity: 1 !important;
+}
+#chat-pane .thread-tick[data-event="edit"] {
+  background: var(--success, #54ad84);
+  opacity: 0.85 !important;
+}
+#chat-pane .find-excerpt {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 1;
+  color: var(--muted);
+}
+#chat-pane .steer-hint {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+  padding-inline: 12px;
+}
+.context-pill {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  background: var(--bg-1);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  overflow: hidden;
+}
+.context-pill button,
+.md-expand-code {
+  color: inherit;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  font: inherit;
+  padding: 4px 8px;
+}
+.context-pill button:hover,
+.md-expand-code:hover {
+  color: var(--accent);
+}
+.context-pill button:focus-visible {
+  outline-offset: -3px;
+}
+.context-drops {
+  max-height: 22vh;
+  overflow: auto;
+}
+.review-evidence pre,
+.context-drops pre {
+  max-height: 18vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+.review-evidence summary {
+  cursor: pointer;
+  padding: 5px 0;
+}
+.review-evidence details {
+  margin-left: 14px;
+}
+.pty-frame:has(.terminal-drag) {
+  position: relative;
+}
+.terminal-drag {
+  position: absolute;
+  top: 4px;
+  right: 16px;
+  z-index: 3;
+  cursor: grab;
+}
+.md-code-wrap:has(.md-expand-code) {
+  max-height: min(42vh, 440px);
+  overflow: auto;
+}
+.md-code-wrap.expanded-code {
+  max-height: 78vh;
+}
+.md-code-wrap:has(.md-expand-code) > .md-code-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+.md-code-wrap:has(.md-expand-code) > pre.md-code {
+  max-height: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  #chat-pane .turn-outcome {
+    animation: chat-result-in 0.18s ease-out;
+  }
+  @keyframes chat-result-in {
+    from {
+      opacity: 0;
+      transform: translateY(3px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  #chat-pane *,
+  #chat-pane *::before,
+  #chat-pane *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}
+.discussion-report .recommendation {
+  display: block;
+  white-space: normal;
+  text-align: left;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+.discussion-report select {
+  max-width: 100%;
+}
+#chat-pane button.turn-outcome-tests {
+  cursor: pointer;
+  font: inherit;
+  background: none;
+  border: none;
+  padding: 0;
+}
+#chat-pane button.turn-outcome-tests:hover {
+  text-decoration: underline;
+}

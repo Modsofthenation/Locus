@@ -69,6 +69,8 @@ describe("runWorkspaceInlineEdit", () => {
       extraHeaders: {},
     };
     async function* engine(req: CompleteRequest) {
+      expect(req.messages[0]?.screenshotBase64).toBe("iVBORw0KGgoAAA==");
+      expect(req.allowedTools).toEqual([]);
       expect(req.system).toMatch(/inline code edits/i);
       expect(req.messages[0]?.content).toContain("rename x to y");
       yield { type: "text" as const, text: "```ts\nconst y = 1;\n```" };
@@ -82,6 +84,7 @@ describe("runWorkspaceInlineEdit", () => {
         instruction: "rename x to y",
         start: 0,
         end: 12,
+        screenshotBase64: "iVBORw0KGgoAAA==",
         complete: engine,
       }),
     ).resolves.toEqual({ text: "const y = 1;" });

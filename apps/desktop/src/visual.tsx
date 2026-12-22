@@ -214,6 +214,79 @@ function stubApi(): void {
       },
     ],
   });
+  const reviewChat = {
+    id: "chat-482",
+    reviewerId: "r1",
+    pr: "acme/api#482",
+    url: "https://github.com/acme/api/pull/482",
+    channelId: "C1",
+    threadTs: "1763719440.000100",
+    updatedAt: "2026-11-21T10:04:00.000Z",
+    reviews: 1,
+    answers: 1,
+    outcome: "commented" as const,
+    preview: "Limiter is mounted after the auth router.",
+  };
+  api.slackReviewConversations = async () => ({
+    total: 2,
+    conversations: [
+      reviewChat,
+      {
+        id: "chat-479",
+        reviewerId: "r1",
+        pr: "acme/api#479",
+        url: "https://github.com/acme/api/pull/479",
+        updatedAt: "2026-11-21T09:51:00.000Z",
+        reviews: 1,
+        answers: 0,
+        outcome: "skipped",
+        preview: "it is a draft",
+      },
+    ],
+  });
+  api.slackReviewConversation = async () => ({
+    ...reviewChat,
+    active: [],
+    runs: [
+      {
+        reviewerId: "r1",
+        pr: "acme/api#482",
+        url: reviewChat.url,
+        outcome: "commented",
+        model: "gpt-4.1",
+        usage: { inputTokens: 10_240, outputTokens: 640 },
+        usd: 0.0256,
+        comments: 1,
+        summary: "Limiter is mounted after the auth router, so `/login` is not covered.",
+        riskSummary: "medium: touches login and request handling",
+        findings: [
+          {
+            id: 1,
+            path: "src/server.ts",
+            line: 15,
+            severity: "major",
+            category: "bug",
+            body: "Requests to `/login` are answered by the auth router first, so they are never limited.",
+            suggestion: "app.use(limit({ window: 60 }));\napp.use(authRouter);",
+          },
+        ],
+        at: "2026-11-21T10:04:00.000Z",
+        traceId: "3f2b8c1e-1d2a-4c3b-9e8f-0a1b2c3d4e5f",
+      },
+      {
+        reviewerId: "r1",
+        pr: "acme/api#482",
+        url: reviewChat.url,
+        outcome: "answered",
+        question: "Would moving it above the router limit health checks too?",
+        fromApp: true,
+        answer: "Yes. Mount it on `/login` only if you want health checks left alone.",
+        model: "gpt-4.1",
+        at: "2026-11-21T10:09:00.000Z",
+      },
+    ],
+  });
+  api.slackReviewAsk = async () => ({ ok: true });
   api.modelUsage = async () => ({
     since: "2026-11-21T08:00:00.000Z",
     models: [
@@ -351,7 +424,9 @@ function stubApi(): void {
     }) as never;
   api.setup = async () => null as never;
   api.canvas = async () => ({
-    html: "<html><body><h1>Hello</h1></body></html>",
+    html: params.has("studioExample")
+      ? await (await fetch("/studio-example.html")).text()
+      : "<html><body><h1>Hello</h1></body></html>",
     path: "/workspace/index.html",
     mtime: "2020-01-01T00:00:00.000Z",
   });
@@ -361,7 +436,7 @@ function stubApi(): void {
   api.checkUpdates = async () =>
     ({
       status: "unavailable",
-      current: "0.39.0",
+      current: "0.40.0",
       message: "No GitHub release found yet.",
     }) as never;
 }

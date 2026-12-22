@@ -12,6 +12,10 @@ Open **Home** and run the sample race to explore the views. The hive and roster 
 
 The hive uses pulses for thinking, expanding rings for tests and warnings, and moving dots for reads and writes. A partial arc shows context remaining. A slow tool can also trigger a stall warning if the configured interval passes without progress. Reported tool activity resets the silence timer. Some tools do not send heartbeats.
 
+## Dismiss waiting runs
+
+Select **×** beside a run that needs you to hide it, or **Dismiss all** in the full-screen banner. **⋯ → Dismiss waiting** does the same outside full screen. Dismissing applies to this device and resolves nothing: approvals and questions stay open in the chat, and a job run keeps its status. A new stop or a new run shows up again. **⋯ → Restore dismissed** brings hidden runs back. Home's **Needs you** list shares these dismissals.
+
 ## Compare attempts
 
 **Race** groups related attempts by their comparison group. A first passing test command is evidence about that command alone. Check the latest result, repeated failures, edited files and estimated spend before choosing. For worker groups, **Live diffs** refreshes changes every five seconds while open and flags identical nonempty diffs. **Compare attempts** opens the existing comparison board. **Stop all attempts** asks for confirmation and stops the running chats in the selected group.

@@ -1,12 +1,15 @@
 import { ASK_USER_MAX_QUESTIONS } from "./askUser.js";
 import {
   MAX_PLAN_ITEMS,
+  nextPlanId,
+  normalizeStepText,
   parsePlanFilesAndRisks,
   planFromAssistant,
   type PlanItem,
   type PlanStepStatus,
   type SessionPlan,
 } from "./plan.js";
+import { taskListFromPlan, type TaskItem, type TaskItemStatus } from "./workingState.js";
 
 export const CURSOR_CREATE_PLAN_TOOL = "createPlan";
 export const CURSOR_SWITCH_MODE_TOOL = "switchMode";
@@ -73,7 +76,12 @@ export function planFromCursorCreatePlan(
     if (items.length >= MAX_PLAN_ITEMS) break;
     const todo = cursorTodoItem(raw);
     if (!todo) continue;
-    items.push({ id: `p${items.length + 1}`, text: todo.text, status: todo.status });
+    items.push({
+      id: `p${items.length + 1}`,
+      text: todo.text,
+      status: todo.status,
+      ...(todo.id ? { sourceId: todo.id } : {}),
+    });
   }
   const planText =
     (typeof args.plan === "string" && args.plan) ||
@@ -138,7 +146,26 @@ export function askUserArgsFromCursorAskQuestion(
   return args ?? {};
 }
 
-function cursorTodoItem(raw: unknown): { text: string; status: PlanStepStatus } | undefined {
+function cursorTodoItem(
+  raw: unknown,
+): { id?: string; text: string; status: PlanStepStatus } | undefined {
+  const todo = cursorTodoUpdate(raw);
+  if (!todo?.text) return undefined;
+  return {
+    ...(todo.id ? { id: todo.id } : {}),
+    text: todo.text,
+    status: todo.status ?? "pending",
+  };
+}
+
+/** One row of a Cursor todo list. A merge update may carry only id and status. */
+export interface CursorTodo {
+  id?: string;
+  text?: string;
+  status?: PlanStepStatus;
+}
+
+function cursorTodoUpdate(raw: unknown): CursorTodo | undefined {
   if (typeof raw === "string") {
     const text = raw.trim();
     return text ? { text: text.slice(0, 400), status: "pending" } : undefined;
@@ -148,8 +175,120 @@ function cursorTodoItem(raw: unknown): { text: string; status: PlanStepStatus } 
   const text = [row.content, row.text, row.title, row.task].find(
     (value): value is string => typeof value === "string" && value.trim().length > 0,
   );
-  if (!text?.trim()) return undefined;
-  return { text: text.trim().slice(0, 400), status: cursorTodoStatus(row.status) };
+  const id = typeof row.id === "string" && row.id.trim() ? row.id.trim().slice(0, 120) : undefined;
+  if (!text && !id) return undefined;
+  return {
+    ...(id ? { id } : {}),
+    ...(text ? { text: text.trim().slice(0, 400) } : {}),
+    ...(row.status != null ? { status: cursorTodoStatus(row.status) } : {}),
+  };
+}
+
+/** Cursor's own todo tool (`updateTodos`; `todo_write` in some builds). */
+export function isCursorUpdateTodosTool(name: string): boolean {
+  const folded = foldToolName(name);
+  return folded === "updatetodos" || folded === "todowrite";
+}
+
+function todoRows(value: unknown): CursorTodo[] | undefined {
+  let parsed = value;
+  if (typeof parsed === "string") {
+    try {
+      parsed = JSON.parse(parsed) as unknown;
+    } catch {
+      return undefined;
+    }
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+  const todos = (parsed as { todos?: unknown }).todos;
+  if (!Array.isArray(todos)) return undefined;
+  return todos.map((row) => cursorTodoUpdate(row)).filter((row): row is CursorTodo => Boolean(row));
+}
+
+/**
+ * Read a completed `updateTodos` call. The result echoes the whole merged list, so prefer it;
+ * otherwise use the arguments, which with `merge: true` hold only the rows that changed.
+ */
+export function cursorTodosFromUpdate(
+  args: Record<string, unknown> | undefined,
+  result?: string,
+): { todos: CursorTodo[]; full: boolean } | undefined {
+  const fromResult = todoRows(result);
+  if (fromResult?.length) return { todos: fromResult, full: true };
+  const fromArgs = todoRows(args);
+  if (!fromArgs?.length) return undefined;
+  return { todos: fromArgs, full: args?.merge !== true };
+}
+
+function taskStatusFromPlan(status: PlanStepStatus | undefined): TaskItemStatus {
+  if (status === "done") return "done";
+  if (status === "skipped") return "cancelled";
+  if (status === "running") return "in_progress";
+  return "pending";
+}
+
+function findTodoMatch<T extends { text: string }>(
+  rows: T[],
+  todo: CursorTodo,
+  idOf: (row: T) => string | undefined,
+): T | undefined {
+  if (todo.id) {
+    const byId = rows.find((row) => idOf(row) === todo.id);
+    if (byId) return byId;
+  }
+  if (!todo.text) return undefined;
+  const key = normalizeStepText(todo.text);
+  return key ? rows.find((row) => normalizeStepText(row.text) === key) : undefined;
+}
+
+/**
+ * Fold a Cursor todo update into the session's plan card and task list. Steps are matched by
+ * Cursor's todo id first (createPlan keeps it as `sourceId`), then by text, because Cursor may
+ * reword a todo when it updates it. The plan is only touched when an update names one of its
+ * steps, so todos from later, unrelated work do not land on an old plan card.
+ */
+export function applyCursorTodos(
+  state: { plan?: SessionPlan; taskList?: TaskItem[] },
+  update: { todos: CursorTodo[]; full: boolean },
+): { plan?: SessionPlan; taskList?: TaskItem[] } | undefined {
+  if (!update.todos.length) return undefined;
+  const planItems = state.plan?.items ?? [];
+  const touchesPlan = update.todos.some((todo) =>
+    findTodoMatch(planItems, todo, (item) => item.sourceId),
+  );
+  if (state.plan && touchesPlan) {
+    const items = planItems.map((item) => ({ ...item }));
+    for (const todo of update.todos) {
+      const match = findTodoMatch(items, todo, (item) => item.sourceId);
+      if (match) {
+        if (todo.status) match.status = todo.status;
+        if (todo.id && !match.sourceId) match.sourceId = todo.id;
+        continue;
+      }
+      if (!todo.text || items.length >= MAX_PLAN_ITEMS) continue;
+      items.push({
+        id: nextPlanId(items),
+        text: todo.text,
+        status: todo.status ?? "pending",
+        ...(todo.id ? { sourceId: todo.id } : {}),
+      });
+    }
+    const plan = { ...state.plan, items };
+    return { plan, taskList: taskListFromPlan(plan) };
+  }
+  const tasks = update.full ? [] : (state.taskList ?? []).map((task) => ({ ...task }));
+  for (const todo of update.todos) {
+    const match = findTodoMatch(tasks, todo, (task) => task.id);
+    if (match) {
+      if (todo.status) match.status = taskStatusFromPlan(todo.status);
+      continue;
+    }
+    if (!todo.text || tasks.length >= 40) continue;
+    const id =
+      todo.id && !tasks.some((task) => task.id === todo.id) ? todo.id : `t${tasks.length + 1}`;
+    tasks.push({ id, text: todo.text, status: taskStatusFromPlan(todo.status) });
+  }
+  return { taskList: tasks };
 }
 
 function cursorTodoStatus(value: unknown): PlanStepStatus {

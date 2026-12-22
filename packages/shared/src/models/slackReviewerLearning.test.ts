@@ -46,6 +46,8 @@ describe("new reviewer settings", () => {
       learnFromDismissals: true,
       learnFromFixes: true,
       splitLargePrs: false,
+      postPartFindings: false,
+      partialReviews: false,
     });
     expect(parseSlackReviewer({ id: "r", channelId: "C1", learnFromFixes: false })).toMatchObject({
       learnFromFixes: false,
@@ -53,6 +55,9 @@ describe("new reviewer settings", () => {
     expect(
       parseSlackReviewer({ id: "r", channelId: "C1", splitLargePrs: true, ciLogs: false }),
     ).toMatchObject({ splitLargePrs: true, ciLogs: false });
+    expect(parseSlackReviewer({ id: "r", channelId: "C1", postPartFindings: true })).toMatchObject({
+      postPartFindings: true,
+    });
   });
 });
 

@@ -97,6 +97,9 @@ import {
   type UiShell,
 } from "@/lib/mobileShell";
 import { loadMobileAgentFilter, saveMobileAgentFilter } from "@/lib/sidebarPrefs";
+import { InboxDismissals } from "./InboxDismissals";
+import { findPendingCall } from "@/lib/inboxDecision";
+import { partitionInbox } from "@/lib/needsYouSummary";
 import { buildInboxRows, inboxKindLabel, type InboxRow } from "@/lib/inboxList";
 import { rememberBrainInbox } from "@/lib/brainViewPrefs";
 import { MobileBoardList, MobileBoardView } from "@/components/board/MobileBoard";
@@ -116,7 +119,7 @@ const SessionSwitcher = lazy(async () => ({
 const VncPane = lazy(async () => ({
   default: (await import("@/components/guest/VncPane")).VncPane,
 }));
-import { batchableApprovals, needsYouHumanItems, type NeedsYouItem } from "@/lib/needsYou";
+import { batchableApprovals, type NeedsYouItem } from "@/lib/needsYou";
 import {
   applyChatDensity,
   applyTheme,
@@ -404,14 +407,20 @@ export function MobileShell(props: { onShell: (shell: UiShell) => void }) {
   const designs = mobileDesigns(state.sessions);
   const games = mobileGames(state.sessions);
   const assets = mobileAssets(state.sessions);
-  const inbox = pendingApprovals(state.sessions);
-  const extraInbox = buildInboxRows({
+  const chats = new Map(sessions.map((session) => [session.id, session]));
+  const all = buildInboxRows({
     sessions: state.sessions,
     boards: state.boards,
     brain: state.brain,
     automations: state.automations,
     runs: state.runs,
-  }).filter((row) => row.kind === "board" || row.kind === "brain" || row.kind === "automation");
+  }).filter((row) => !row.callId || (row.sessionId && chats.has(row.sessionId)));
+  const inbox = partitionInbox(all, state.dismissedInbox);
+  const items = inbox.rows.flatMap(({ sessionId, callId, title }) => {
+    if (!sessionId || !callId) return [];
+    const pending = findPendingCall(chats.get(sessionId), callId);
+    return pending ? [{ sessionId, title, call: pending.call }] : [];
+  });
   const open = sessions.find((row) => row.id === openId);
   const designOpen = [...designs, ...games, ...assets].find((row) => row.id === designId);
   const codeRepo = state.repos.find((row) => row.id === codeRepoId);
@@ -638,8 +647,8 @@ export function MobileShell(props: { onShell: (shell: UiShell) => void }) {
             {tab === "slack" ? <MobileSlackList query={query} /> : null}
             {tab === "inbox" ? (
               <MobileInbox
-                items={inbox}
-                extra={extraInbox}
+                items={items}
+                inbox={inbox}
                 designs={designs}
                 repos={state.repos}
                 onOpen={(id) => openChat(id, true)}
@@ -703,7 +712,7 @@ export function MobileShell(props: { onShell: (shell: UiShell) => void }) {
               active={tab === "inbox"}
               onClick={() => goTab("inbox")}
               icon={<IconPencil />}
-              dot={inbox.length > 0 || sessions.some((row) => Boolean(row.needsHuman?.trim()))}
+              dot={inbox.rows.length > 0}
             />
             <TabButton
               label="More"
@@ -887,7 +896,7 @@ function MobileChatList(props: {
 
 function MobileInbox(props: {
   items: ReturnType<typeof pendingApprovals>;
-  extra: InboxRow[];
+  inbox: ReturnType<typeof partitionInbox>;
   designs: AgentSession[];
   repos: { id: string; name: string; openPullCount?: number }[];
   onOpen: (id: string) => void;
@@ -895,19 +904,21 @@ function MobileInbox(props: {
   onDesign: (id: string) => void;
   onRepo: (id: string) => void;
 }) {
-  const { state, dispatch } = useStore();
+  const { dispatch } = useStore();
   const reviewRepos = props.repos.filter((row) => (row.openPullCount ?? 0) > 0);
-  const humanGates = needsYouHumanItems(state.sessions);
+  const humanGates = props.inbox.rows.filter((row) => row.kind === "session" && !row.callId);
+  const extra = props.inbox.rows.filter((row) => row.kind !== "session");
   const batchable = batchableApprovals(props.items);
   const batchSessions = new Set(batchable.map((item) => item.sessionId)).size;
   const [batchBusy, setBatchBusy] = useState(false);
   const [batchError, setBatchError] = useState<string | null>(null);
   const empty =
+    !props.inbox.dismissed.length &&
     !props.items.length &&
     !humanGates.length &&
     !props.designs.length &&
     !reviewRepos.length &&
-    !props.extra.length;
+    !extra.length;
 
   async function decideAll(decision: "approved" | "denied") {
     if (batchBusy || batchable.length < 2) return;
@@ -939,6 +950,7 @@ function MobileInbox(props: {
   }
   return (
     <div className="mobile-inbox">
+      <InboxDismissals {...props.inbox} disabled={batchBusy} />
       {batchable.length > 1 ? (
         <div className="mobile-inbox-batch" data-testid="mobile-inbox-batch">
           <p className="hint">
@@ -1020,11 +1032,11 @@ function MobileInbox(props: {
           </ul>
         </section>
       ) : null}
-      {props.extra.length ? (
+      {extra.length ? (
         <section className="mobile-inbox-section">
           <h2 className="mobile-pr-heading">Also waiting</h2>
           <ul className="mobile-list">
-            {props.extra.map((row) => (
+            {extra.map((row) => (
               <li key={row.key}>
                 <button type="button" className="mobile-row" onClick={() => props.onExtra(row)}>
                   <span className="mobile-row-main">

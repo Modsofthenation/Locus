@@ -57,8 +57,10 @@ export const SLACK_REVIEW_TRACE_LIMITS = {
   maxArgs: 2_000,
   /** Characters kept of a tool call's output. */
   maxOutput: 6_000,
-  /** Trace files kept on disk; the oldest go first. */
-  maxFiles: 200,
+  /** Traces of reviews and answers kept on disk; the oldest go first. One per kept run. */
+  maxFiles: 1_000,
+  /** Traces of benchmark, preview and shadow replays, kept apart so they never push out reviews. */
+  maxReplayFiles: 200,
 } as const;
 
 /** Trace ids are UUIDs; anything else is refused before it reaches a file path. */

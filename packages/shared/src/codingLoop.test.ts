@@ -163,6 +163,7 @@ describe("coding loop walls", () => {
     expect(shouldNudgeSearchWander(wander)).toBe(true);
     expect(shouldNudgeSearchWander({ ...wander, searchRounds: 2 })).toBe(false);
     expect(shouldNudgeSearchWander({ ...wander, mutated: true })).toBe(false);
+    expect(shouldNudgeSearchWander({ ...wander, verified: true })).toBe(false);
     expect(shouldNudgeSearchWander({ ...wander, namedOps: true })).toBe(false);
     expect(shouldNudgeSearchWander({ ...wander, isReview: true })).toBe(false);
     expect(shouldNudgeSearchWander({ ...wander, searchRounds: 0, nudges: 1 })).toBe(true);

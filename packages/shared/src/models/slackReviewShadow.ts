@@ -85,6 +85,7 @@ export interface SlackShadowSide {
 
 /** One live review and the shadow runs of the same PR at the same head. */
 export interface SlackShadowRecord {
+  version?: string;
   id: string;
   /** PR key (`slackReviewPullKey`). */
   pr: string;

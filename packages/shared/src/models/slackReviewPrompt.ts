@@ -277,9 +277,21 @@ export interface SlackReviewPullInfo {
 
 export const SLACK_REVIEW_DESCRIPTION_MAX = 2_000;
 
+/** "`a.ts`, `b.ts` and 3 more": a few file names for a sentence. */
+export function slackMissedFilesList(files: string[], shown = 3): string {
+  const names = files.slice(0, shown).map((path) => `\`${path.replace(/`/g, "'")}\``);
+  const more = files.length - names.length;
+  return more > 0 ? `${names.join(", ")} and ${more} more` : names.join(", ");
+}
+
 export interface SlackReviewExtraContext {
   /** Head SHA of the previous review: the diff is only what changed since then. */
   incrementalSince?: string;
+  /**
+   * With `incrementalSince`: files the previous review couldn't get to (a part of a partial
+   * review failed), sent again whole even if they didn't change since.
+   */
+  incrementalMissed?: string[];
   /** `summarizeSlackReviewChecks().line`. */
   ci?: string;
   /** `buildSlackReviewLinkedIssues()`. */
@@ -335,7 +347,9 @@ export function buildSlackReviewUserMessage(
     `${diff.reviewed.length} file(s) shown${diff.truncated.length ? `, ${diff.truncated.length} truncated` : ""}${diff.omitted.length ? `, ${diff.omitted.length} omitted for budget` : ""}`,
     ...(extra.incrementalSince
       ? [
-          `The diff below is only what changed since your previous review at ${extra.incrementalSince.slice(0, 7)}; that review covered the rest of the PR. Line numbers are in the current head.`,
+          extra.incrementalMissed?.length
+            ? `The diff below is what changed since your previous review at ${extra.incrementalSince.slice(0, 7)} (if anything), plus ${extra.incrementalMissed.length} file(s) that review couldn't get to (${slackMissedFilesList(extra.incrementalMissed)}), which you haven't reviewed yet. That review covered the rest of the PR. Line numbers are in the current head.`
+            : `The diff below is only what changed since your previous review at ${extra.incrementalSince.slice(0, 7)}; that review covered the rest of the PR. Line numbers are in the current head.`,
         ]
       : []),
   ].join("\n");
@@ -572,6 +586,7 @@ export function buildSlackReviewLinkedIssues(
 
 /** One finding kept from the last review, so the next one can say whether it was fixed. */
 export interface SlackPriorFinding {
+  attribution?: string[];
   path: string;
   line: number;
   severity: SlackReviewSeverity;
@@ -622,6 +637,7 @@ export function slackPriorFindings(
         row.body.length > SLACK_PRIOR_BODY_MAX
           ? `${row.body.slice(0, SLACK_PRIOR_BODY_MAX)}…`
           : row.body,
+      ...(row.attribution ? { attribution: row.attribution } : {}),
       ...(anchor ? { anchor } : {}),
       ...(row.startLine ? { startLine: row.startLine } : {}),
       ...(row.suggestion && row.suggestion.length <= SLACK_PRIOR_SUGGESTION_MAX

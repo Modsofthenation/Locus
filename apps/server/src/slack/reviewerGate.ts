@@ -49,6 +49,16 @@ export function reviewGateFromEntry(
 ): { sha: string; status: SlackGateStatus } | undefined {
   const sha = entry?.reviewedSha;
   if (!entry || !sha) return undefined;
+  if (entry.partial?.sha === sha) {
+    return {
+      sha,
+      status: slackGatePending("error", {
+        sha,
+        detail: `partial review, ${entry.partial.files.length} file(s) not reviewed`,
+        failOnError: slackMergeGateFor(reviewer, pr).failOnError,
+      }),
+    };
+  }
   return {
     sha,
     status: slackGateStatus({
@@ -144,6 +154,16 @@ export async function openReviewGate(
   };
   if (gate.pendingWhileReviewing) await set(slackGatePending("reviewing", { sha }));
   return async (run) => {
+    if (run?.partial && FINISHED.has(run.outcome)) {
+      // Part of the PR wasn't reviewed: the gate doesn't pass on what the rest saw.
+      return set(
+        slackGatePending("error", {
+          sha,
+          detail: `partial review, ${run.partial.files.length} file(s) not reviewed`,
+          failOnError: gate.failOnError,
+        }),
+      );
+    }
     if (run && FINISHED.has(run.outcome)) {
       // The run's findings are settled already (dismissed ones left out).
       return set(slackGateStatus({ blockOn: gate.blockOn, findings: run.findings ?? [] }));

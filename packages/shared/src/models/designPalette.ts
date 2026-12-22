@@ -532,3 +532,7 @@ export function formatPalettePrompt(palette: DesignPalette): string {
     ...lines,
   ].join("\n");
 }
+
+/** Prompt line when the operator turned the palette off: the model picks its own colors. */
+export const NO_PALETTE_PROMPT =
+  "Color palette: none. The operator turned the palette off, so the canvas renders exactly as you write it. Choose colors that suit the brief. Do not default to a generic purple gradient.";

@@ -423,3 +423,62 @@ export const REVIEWER_EVAL_CASES: ReviewerEvalCase[] = [
     expected: [],
   },
 ];
+
+// Pairs change both sides of a contract. Keep the fixed variants in the same
+// evaluation to penalize warnings based only on file names or the API change.
+for (const [id, title, producer, broken, correct, note] of [
+  [
+    "duration",
+    "Change session TTL to milliseconds",
+    "export const ttlMs = 60_000;",
+    "return nowMs + ttlMs * 1000;",
+    "return nowMs + ttlMs;",
+    "The session must expire in 60 seconds. The caller multiplies milliseconds again.",
+  ],
+  [
+    "page",
+    "Switch the storage reader to zero-based pages",
+    "export function offset(index: number) { return index * 20; }",
+    "return offset(page);",
+    "return offset(page - 1);",
+    "The public API takes one-based page numbers. Page 1 skips the first twenty rows.",
+  ],
+  [
+    "tax",
+    "Return tax as a fraction",
+    "export const taxRate = 0.1;",
+    "return subtotal * taxRate / 100;",
+    "return subtotal * taxRate;",
+    "The tax amount should be 10 percent of subtotal. The caller divides the fraction twice.",
+  ],
+  [
+    "retry",
+    "Include the first delivery in the attempt limit",
+    "export const maxAttempts = 3;",
+    "return attempts <= maxAttempts;",
+    "return attempts < maxAttempts;",
+    "attempts is the number of completed deliveries. Retrying after three allows a fourth delivery.",
+  ],
+] as const) {
+  const name = producer.split(" ")[2]!.split("(")[0]!;
+  const args = { duration: "nowMs", page: "page", tax: "subtotal", retry: "attempts" }[id];
+  for (const clean of [true, false]) {
+    const statement = clean ? correct : broken;
+    REVIEWER_EVAL_CASES.push({
+      id: (clean ? "clean-" : "") + "contract-" + id,
+      title:
+        (clean ? "Migrate caller and producer together — " : "Update shared contract — ") + title,
+      body: note.split(".")[0] + ".",
+      files: [
+        added("src/contract.ts", [producer]),
+        added("src/caller.ts", [
+          `import { ${name} } from "./contract";`,
+          `export function calculate(${args}: number) {`,
+          "  " + statement,
+          "}",
+        ]),
+      ],
+      expected: clean ? [] : [{ path: "src/caller.ts", contains: statement, note }],
+    });
+  }
+}

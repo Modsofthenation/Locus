@@ -473,7 +473,7 @@ function renderMarkdown(text: string): string {
       const langAttr = lang ? ` data-lang="${lang}"` : "";
       // Header bar: language label on the left, Copy on the right — no extra line inside the block.
       const langLabel = lang ? `<span class="md-code-lang">${lang}</span>` : "";
-      const snippet = `<div class="md-code-wrap"><div class="md-code-head">${langLabel}<button type="button" class="md-copy" aria-label="Copy code">Copy</button></div><pre class="md-code"${langAttr}><code>${body}</code></pre></div>`;
+      const snippet = `<div class="md-code-wrap"><div class="md-code-head">${langLabel}${body.split("\n").length > 16 ? '<button type="button" class="md-expand-code" aria-expanded="false">Expand</button>' : ""}<button type="button" class="md-copy" aria-label="Copy code">Copy</button></div><pre class="md-code"${langAttr}><code>${body}</code></pre></div>`;
       fences.push(
         lang === "locus-form"
           ? `<details><summary>Form source</summary>${snippet}</details>`

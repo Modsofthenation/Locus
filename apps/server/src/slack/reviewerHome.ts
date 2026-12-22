@@ -124,6 +124,7 @@ export async function slackReviewerHomeView(
         label: slackReviewPullLabel(parsed),
         url,
         ...(entry.title ? { title: entry.title } : {}),
+        ...(entry.partial ? { partial: true } : {}),
         outcome: entry.outcome,
         at: entry.at,
         ...counts,
