@@ -140,6 +140,18 @@ describe("watchMergedPull", () => {
 });
 
 describe("pollOutcomeWatch", () => {
+  it("backs off unavailable reads then clears the warning on recovery", async () => {
+    const rs = state(),
+      r = reviewer();
+    watchMergedPull(rs, r, pr, pull, { url, now: merged + DAY });
+    const bad = host({});
+    bad.readPull = async () => undefined;
+    await pollOutcomeWatch(bad, r, rs, config);
+    expect(rs.monitoring?.[url]?.failures).toBe(1);
+    expect(Date.parse(rs.outcomeWatch![0]!.nextCheck) - bad.now()).toBe(900000);
+    await pollOutcomeWatch(host({ now: bad.now() + 900001 }), r, rs, config);
+    expect(rs.monitoring?.[url]).toBeUndefined();
+  });
   const fixSha = "f".repeat(40);
   const revertSha = "e".repeat(40);
   const commits: PullCommit[] = [

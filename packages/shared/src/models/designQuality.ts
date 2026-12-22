@@ -547,6 +547,17 @@ export function formatDesignCanvasSnapshot(html?: string | null): string {
     `- generic template: ${looksGenericDesign(text) ? "yes" : "no"}`,
     `- host fallback: ${looksHostFallbackCanvas(text) ? "yes" : "no"}`,
   ];
+  const locks = Array.from(
+    text.matchAll(/\bdata-locus-lock=["'](everything|styling|content|layout)["']/gi),
+    (m) => m[1],
+  );
+  if (locks.length) {
+    lines.push(
+      "- Studio locks (" +
+        locks.length +
+        "): preserve data-locus-layer and data-locus-lock attributes. Respect each lock on the entire subtree. Keep locked content, styling or layout unchanged, and leave everything-locked subtrees intact. Check shared CSS for indirect changes.",
+    );
+  }
   lines.push(
     text.trim()
       ? "Patch index.html in place. Call playwright after a write. Do not stop after the first paint. Do not rewrite the whole page if a small patch will do."

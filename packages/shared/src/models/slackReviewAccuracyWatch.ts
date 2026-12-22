@@ -36,6 +36,8 @@ export interface SlackAccuracyWatchResult {
   setId?: string;
   setName?: string;
   runId?: string;
+  sample?: number;
+  version?: string;
   recall?: number;
   precision?: number;
   usd?: number;
@@ -76,7 +78,8 @@ export function slackAccuracyWatchSignature(
   reviewer: Pick<
     SlackReviewer,
     "prompt" | "providerId" | "model" | "verifyProviderId" | "verifyModel"
-  >,
+  > &
+    Partial<SlackReviewer>,
 ): string {
   const text = JSON.stringify([
     reviewer.prompt,
@@ -84,6 +87,26 @@ export function slackAccuracyWatchSignature(
     reviewer.model ?? "",
     reviewer.verifyProviderId ?? "",
     reviewer.verifyModel ?? "",
+    reviewer.minConfidence,
+    reviewer.minSeverity,
+    reviewer.maxComments,
+    reviewer.skipCategories,
+    reviewer.pathPrompts,
+    reviewer.repoOverrides,
+    reviewer.ignorePaths,
+    reviewer.modelRoutes,
+    reviewer.verifyFindings,
+    reviewer.verifyScope,
+    reviewer.proveFindings,
+    reviewer.specialistPasses,
+    reviewer.specialistPassesList,
+    reviewer.specialistWhen,
+    reviewer.adaptiveReview,
+    reviewer.repoConfig,
+    reviewer.repoGuidelines,
+    reviewer.guidelineFiles,
+    reviewer.maxDiffChars,
+    reviewer.crossRepoImpact,
   ]);
   // FNV-1a: short and stable; only equality matters.
   let hash = 0x811c9dc5;
@@ -151,8 +174,11 @@ export function slackAccuracyWatchDrops(
 export function previousSlackAccuracyWatchResult(
   results: readonly SlackAccuracyWatchResult[] | undefined,
   setId: string,
+  version?: string,
 ): SlackAccuracyWatchResult | undefined {
-  return [...(results ?? [])].reverse().find((row) => row.status === "done" && row.setId === setId);
+  return [...(results ?? [])]
+    .reverse()
+    .find((row) => row.status === "done" && row.setId === setId && row.version === version);
 }
 
 /** A finished benchmark run's score as a watch result, with drops against `previous`. */
@@ -221,7 +247,7 @@ export function formatSlackAccuracyWatchAlert(
 ): string {
   const why =
     result.reason === "change" ? "after its prompt or model changed" : "on its scheduled run";
-  return `:chart_with_downwards_trend: *${reviewerName}* got less accurate ${why} on the benchmark${result.setName ? ` "${result.setName}"` : ""}: ${formatSlackAccuracyWatchDrops(result.drops ?? [])}. Compare the runs in Reviews → Reviewers → Benchmark.`;
+  return `:chart_with_downwards_trend: *${reviewerName}* got less accurate ${why} on the benchmark${result.setName ? ` "${result.setName}"` : ""}: ${formatSlackAccuracyWatchDrops(result.drops ?? [])}.${result.sample !== undefined ? ` Based on ${result.sample} cases.` : ""} Compare the runs in Reviews → Reviewers → Benchmark.`;
 }
 
 /** The digest line for a drop. */

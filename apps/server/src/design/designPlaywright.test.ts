@@ -359,3 +359,56 @@ describe("runDesignPlaywright", () => {
     expect(broken.output).not.toMatch(/balance seed=/);
   });
 });
+
+describe("design checks in the playwright report", () => {
+  function auditBrowser(issues: unknown, seen: string[]): CanvasBrowser {
+    const base = mockBrowser();
+    return {
+      ...base,
+      async evaluate<T>(expression: string): Promise<T> {
+        if (expression.includes("locusDesignAudit")) {
+          seen.push(expression);
+          return issues as T;
+        }
+        return base.evaluate<T>(expression);
+      },
+    };
+  }
+
+  it("appends design checks for web design canvases", async () => {
+    const seen: string[] = [];
+    const result = await runDesignPlaywright({
+      html: HTML,
+      url: "http://127.0.0.1:7420/api/sessions/s/canvas-files/",
+      args: { click: "#btn-deploy", viewport: "phone" },
+      designAudit: true,
+      browser: auditBrowser(
+        [
+          {
+            kind: "label",
+            severity: "error",
+            selector: "#name",
+            message: "Form field has no label.",
+          },
+          { kind: "target", severity: "warn", selector: "#btn-deploy", message: "Small." },
+        ],
+        seen,
+      ),
+    });
+    expect(result.output).toContain("Design checks: 1 error, 1 warning.");
+    expect(result.output).toContain("[error] Form label #name: Form field has no label.");
+    expect(seen[0]).toContain('{"minTarget":44}');
+  });
+
+  it("skips design checks unless asked", async () => {
+    const seen: string[] = [];
+    const result = await runDesignPlaywright({
+      html: HTML,
+      url: "http://127.0.0.1:7420/api/sessions/s/canvas-files/",
+      args: { click: "#btn-deploy" },
+      browser: auditBrowser([], seen),
+    });
+    expect(result.output).not.toContain("Design checks:");
+    expect(seen).toHaveLength(0);
+  });
+});

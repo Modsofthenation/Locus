@@ -115,6 +115,7 @@ export interface SlackBenchmarkFinding {
 export type SlackBenchmarkCaseStatus = "queued" | "running" | "done" | "failed" | "skipped";
 
 export interface SlackBenchmarkCaseResult {
+  baseSha?: string;
   caseId: string;
   pr: string;
   url: string;

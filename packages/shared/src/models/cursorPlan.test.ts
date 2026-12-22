@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { askUserItems } from "./askUser.js";
 import {
+  applyCursorTodos,
   askUserArgsFromCursorAskQuestion,
+  cursorTodosFromUpdate,
+  isCursorUpdateTodosTool,
   cursorSwitchedToPlan,
   isCursorAskQuestionTool,
   isCursorCreatePlanTool,
@@ -120,5 +123,111 @@ describe("Cursor plan protocol", () => {
         { name: "createPlan", arguments: { todos: ["Clone the repo", "Open a PR"] } },
       ])?.items.map((item) => item.text),
     ).toEqual(["Clone the repo", "Open a PR"]);
+  });
+});
+
+describe("Cursor updateTodos", () => {
+  const created = () =>
+    planFromCursorCreatePlan({
+      todos: [
+        { id: "tunnel-module", content: "Add siq_impl/tunnel.py", status: "TODO_STATUS_PENDING" },
+        {
+          id: "stack-stop",
+          content: "Stop and restore env from _stop_stack so a downed stack is not left advertised",
+          status: "TODO_STATUS_PENDING",
+        },
+      ],
+    })!;
+
+  it("keeps Cursor todo ids on createPlan steps", () => {
+    expect(created().items.map((item) => item.sourceId)).toEqual(["tunnel-module", "stack-stop"]);
+  });
+
+  it("recognizes the todo tool", () => {
+    expect(isCursorUpdateTodosTool("updateTodos")).toBe(true);
+    expect(isCursorUpdateTodosTool("todo_write")).toBe(true);
+    expect(isCursorUpdateTodosTool("createPlan")).toBe(false);
+  });
+
+  it("prefers the full list echoed in the result over merge arguments", () => {
+    const args = {
+      merge: true,
+      todos: [{ id: "stack-stop", status: "TODO_STATUS_COMPLETED" }],
+    };
+    expect(cursorTodosFromUpdate(args)).toEqual({
+      full: false,
+      todos: [{ id: "stack-stop", status: "done" }],
+    });
+    const result = JSON.stringify({
+      todos: [
+        { id: "tunnel-module", content: "Add siq_impl/tunnel.py", status: "TODO_STATUS_COMPLETED" },
+      ],
+    });
+    expect(cursorTodosFromUpdate(args, result)).toEqual({
+      full: true,
+      todos: [{ id: "tunnel-module", text: "Add siq_impl/tunnel.py", status: "done" }],
+    });
+    expect(cursorTodosFromUpdate({}, "not json")).toBeUndefined();
+  });
+
+  it("marks plan steps done by id even when Cursor rewords them", () => {
+    const plan = created();
+    const next = applyCursorTodos(
+      { plan },
+      {
+        full: false,
+        todos: [
+          {
+            id: "stack-stop",
+            text: "Stop and restore env from _stop_stack",
+            status: "done",
+          },
+          { id: "tunnel-module", status: "running" },
+        ],
+      },
+    );
+    expect(next?.plan?.items.map((item) => [item.text, item.status])).toEqual([
+      ["Add siq_impl/tunnel.py", "running"],
+      ["Stop and restore env from _stop_stack so a downed stack is not left advertised", "done"],
+    ]);
+    expect(next?.taskList?.map((task) => task.status)).toEqual(["in_progress", "done"]);
+  });
+
+  it("matches plan steps by text when ids are missing", () => {
+    const plan = { items: [{ id: "p1", text: "Run the tests", status: "pending" as const }] };
+    const next = applyCursorTodos(
+      { plan },
+      { full: true, todos: [{ text: "run the tests.", status: "done" }] },
+    );
+    expect(next?.plan?.items[0]).toMatchObject({ status: "done" });
+  });
+
+  it("leaves an unrelated plan alone and tracks the todos as tasks", () => {
+    const plan = created();
+    const next = applyCursorTodos(
+      { plan, taskList: [{ id: "t1", text: "Old row", status: "pending" }] },
+      { full: true, todos: [{ id: "other", text: "Something else", status: "running" }] },
+    );
+    expect(next?.plan).toBeUndefined();
+    expect(next?.taskList).toEqual([
+      { id: "other", text: "Something else", status: "in_progress" },
+    ]);
+  });
+
+  it("merges id-only updates into a task list without a plan", () => {
+    const next = applyCursorTodos(
+      { taskList: [{ id: "a", text: "First", status: "pending" }] },
+      {
+        full: false,
+        todos: [
+          { id: "a", status: "done" },
+          { id: "b", text: "Second" },
+        ],
+      },
+    );
+    expect(next?.taskList).toEqual([
+      { id: "a", text: "First", status: "done" },
+      { id: "b", text: "Second", status: "pending" },
+    ]);
   });
 });

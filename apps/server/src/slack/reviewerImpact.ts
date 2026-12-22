@@ -4,6 +4,7 @@
  * the saved recent runs. The text and timing are pure helpers in `@locus/shared`
  * (`slackReviewerImpact.ts`, `slackImpactReportDue` in `slackReviewerDigest.ts`).
  */
+import { weeklyPerformance } from "./reviewIntelligence.js";
 import {
   formatSlackImpactReport,
   slackImpactPulls,
@@ -93,7 +94,20 @@ export async function postSlackImpactReport(
   const impact = (rs.impactReport ??= {});
   if (scheduled) impact.lastWeek = slackIsoWeek(new Date(now));
   const reviews = input.week.reviews;
-  const text = formatSlackImpactReport(input);
+  const report = formatSlackImpactReport(input);
+  const outcomes = [input.week, input.prior].map((r) =>
+    r
+      ? `${r.resolved} resolved · ${r.dismissed["false-positive"]} false-positive dismissals · ${r.escaped?.missed ?? 0} possible misses after merge`
+      : "",
+  );
+  const text =
+    report &&
+    report +
+      (input.prior ? "\nThis week · " + outcomes[0] + "\nPrior week · " + outcomes[1] : "") +
+      weeklyPerformance(state.runs ?? [], reviewer.id, now) +
+      (Object.keys(rs.monitoring ?? {}).length
+        ? "\n:warning: Post-merge monitoring degraded. Retrying failed reads."
+        : "");
   if (!text) return { posted: false, reviews, reason: "No reviews in the last 7 days" };
   const ts = await ctx.postToChannel(reviewer, text);
   if (!ts) return { posted: false, reviews, text, reason: "Slack refused the post" };

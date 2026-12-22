@@ -34,7 +34,7 @@ import type { ReviewJob, AnswerJob, StateFile } from "./reviewerState.js";
 
 export type SlackReviewerSlack = Pick<SlackGateway, "peekHistory" | "replies" | "post" | "react"> &
   /** `upload` posts `visualCheck` screenshots in the thread; without it they aren't posted. */
-  Partial<Pick<SlackGateway, "upload">> &
+  Partial<Pick<SlackGateway, "upload" | "update">> &
   /** `status` and `reviewerProbe` are only for the setup health check. */
   Partial<
     Pick<
@@ -69,6 +69,7 @@ export type SlackReviewerForge = Pick<ForgeClient, "getPull" | "postReview"> &
       | "listRepos"
       | "reviewCommentReactions"
       | "reviewHistory"
+      | "reviewBodies"
       | "setCommitStatus"
       | "uploadSarif"
     >
@@ -121,6 +122,11 @@ export interface SlackReviewerDeps {
   retryDelayMs?: number;
   /** Sleep, for the retry wait. Tests swap this. */
   sleep?: (ms: number) => Promise<void>;
+  /**
+   * Run `fn` after `ms`, for a retry the provider asked to come back to later. Default: an
+   * unref'd timer the service cancels on `stop()`. Tests swap this.
+   */
+  later?: (ms: number, fn: () => void) => void;
   /** Base interval for `autoReview` listing open PRs, replacing Settings → Polling (tests). */
   autoReviewPollMs?: number;
   /** CLI sandbox probe, env and spawner for the default `complete`. Tests swap this. */

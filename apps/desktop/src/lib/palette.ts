@@ -39,7 +39,7 @@ import {
 } from "@locus/shared";
 import { featurePaletteItems } from "./discoverability";
 import { SHORTCUTS, shortcutHint } from "./shortcuts";
-import { needsYouCount, needsYouItems, needsYouSessions } from "./needsYou";
+import { needsYouCount, needsYouItems } from "./needsYou";
 import { SETTINGS_NAV_GROUPS, settingsNavLabel, type SettingsTab } from "./settingsNav";
 import { switchableSessions } from "./sessionSwitch";
 
@@ -99,6 +99,7 @@ export function paletteItems(input: {
   slackConversations?: SlackConversation[];
   automations?: Automation[];
   boards?: BoardSummary[];
+  dismissedInbox?: string[];
   brain?: BrainSummary | null;
   projects?: ProjectSummary[];
   setup?: SetupStatus | null;
@@ -308,11 +309,17 @@ export function paletteItems(input: {
       keywords: `${row.title} ${row.os} ${row.model} ${lastUserPrompt(row.messages) ?? ""} ${design ? "design canvas" : game ? "game playable" : assets ? "asset mesh rig 3d 2d" : ide ? "ide workspace host folder" : "agent"} jump`,
     });
   }
-  const waiting = needsYouSessions(input.sessions);
-  const waitingDetails = needsYouItems(input.sessions, input.boards, input.brain);
+  const waitingDetails = needsYouItems(
+    input.sessions,
+    input.boards,
+    input.brain,
+    input.dismissedInbox,
+  );
+  const waitingIds = new Set(waitingDetails.map((row) => row.sessionId));
+  const waiting = input.sessions.filter((row) => waitingIds.has(row.id));
   const boardWaiting = waitingDetails.filter((row) => row.boardId);
   const brainWaiting = waitingDetails.filter((row) => row.section === "brain");
-  const needsCount = needsYouCount(input.sessions, input.boards, input.brain);
+  const needsCount = needsYouCount(input.sessions, input.boards, input.brain, input.dismissedInbox);
   const waitingNames = [
     ...waiting.map((row) => row.title),
     ...boardWaiting.map((row) => row.title),

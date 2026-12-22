@@ -1,3 +1,4 @@
+import { pref } from "./chatWorkspace";
 import { MAX_CHAT_CHARS } from "@locus/shared";
 const PREFIX = "locus.composerDraft.";
 const MAX_CHARS = MAX_CHAT_CHARS;
@@ -5,22 +6,34 @@ const MAX_CHARS = MAX_CHAT_CHARS;
 type LiveComposerDraft = { text: string; files: File[] };
 const liveComposerDrafts = new Map<string, LiveComposerDraft>();
 
-export function readLiveComposerDraft(id: string | undefined): LiveComposerDraft {
+export function readLiveComposerDraft(
+  id: string | undefined,
+  temporary = false,
+): LiveComposerDraft {
   if (!id) return { text: "", files: [] };
   const mem = liveComposerDrafts.get(id);
   if (mem) return { text: mem.text, files: [...mem.files] };
-  return { text: loadComposerDraft(id), files: [] };
+  return {
+    text:
+      temporary || pref<{ restoreText?: boolean }>("desk", {}).restoreText === false
+        ? ""
+        : loadComposerDraft(id),
+    files: [],
+  };
 }
 
 export function writeLiveComposerDraft(
   id: string | undefined,
   current: LiveComposerDraft,
   empty: "keep" | "clear",
+  temporary = false,
 ): void {
   if (!id) return;
   if (current.text || current.files.length) {
     liveComposerDrafts.set(id, { text: current.text, files: [...current.files] });
-    saveComposerDraft(id, current.text);
+    if (temporary || pref<{ restoreText?: boolean }>("desk", {}).restoreText === false)
+      clearComposerDraft(id);
+    else saveComposerDraft(id, current.text);
     return;
   }
   if (empty === "keep") return;

@@ -4541,6 +4541,134 @@ describe("design sessions", () => {
     expect(canvas.html).toContain("New");
   });
 
+  it("persists canvas history, pins groups, edits styles and tokens, and resolves pins", async () => {
+    const ctx = await setup();
+    cleanup.push(ctx.dir);
+    const config = await ctx.store.loadConfig();
+    const created = await ctx.sessions.create({
+      os: "ubuntu",
+      templateId: config.templates.find((t) => t.os === "ubuntu")!.id,
+      kind: "design",
+      runtime: "docker",
+      dockerImage: "locus/agent",
+      providerId: config.providers[0]!.id,
+      model: config.providers[0]!.defaultModel,
+      startVm: true,
+    });
+    await waitUntilDockerRunning(ctx.sessions, created.id);
+    const first =
+      '<html><head><style>:root { --line: #333; }</style></head><body><h1 class="hero">Old</h1><p class="lede">Hi</p></body></html>\n';
+    await ctx.sessions.executeTool(created.id, {
+      name: "file_write",
+      args: { path: DESIGN_CANVAS_PATH, content: first },
+    });
+    const json = { "content-type": "application/json" };
+    const base = `/api/sessions/${created.id}`;
+
+    const empty = await (await ctx.app.request(`${base}/design/history`)).json();
+    expect(empty).toEqual({ steps: [], at: -1 });
+    const palette = {
+      bg: "#101418",
+      surface: "#1a2026",
+      text: "#f2f4f6",
+      muted: "#9aa4ad",
+      primary: "#e0a040",
+      accent: "#40a0e0",
+    };
+    const put = await ctx.app.request(`${base}/design/history`, {
+      method: "PUT",
+      headers: json,
+      body: JSON.stringify({
+        at: 0,
+        steps: [{ html: first, palette, label: "First draft", source: "initial" }, { html: "" }],
+      }),
+    });
+    expect(await put.json()).toEqual({ at: 0, steps: 1 });
+    const loaded = (await (await ctx.app.request(`${base}/design/history`)).json()) as {
+      steps: Array<{ label: string }>;
+    };
+    expect(loaded.steps.map((s) => s.label)).toEqual(["First draft"]);
+
+    const pinned = await ctx.app.request(`${base}/design-comment`, {
+      method: "POST",
+      headers: json,
+      body: JSON.stringify({
+        selectors: ["h1.hero", "p.lede"],
+        texts: ["Old", "Hi"],
+        viewport: "desktop",
+      }),
+    });
+    expect(pinned.status).toBe(200);
+    const withPins = (await pinned.json()) as {
+      designPins: Array<{ id: string; group?: string; canvasHash?: string }>;
+      messages: Array<{ content: string }>;
+    };
+    expect(withPins.designPins).toHaveLength(2);
+    expect(withPins.designPins[0]!.group).toBeTruthy();
+    expect(withPins.designPins[0]!.group).toBe(withPins.designPins[1]!.group);
+    expect(withPins.designPins[0]!.canvasHash).toBeTruthy();
+    expect(withPins.messages.at(-1)!.content).toContain("Design comment on 2 elements");
+
+    const resolved = await ctx.app.request(`${base}/design/pins/${withPins.designPins[1]!.id}`, {
+      method: "PATCH",
+      headers: json,
+      body: JSON.stringify({ status: "resolved" }),
+    });
+    expect(
+      ((await resolved.json()) as { designPins: Array<{ status?: string; resolvedBy?: string }> })
+        .designPins[1],
+    ).toMatchObject({ status: "resolved", resolvedBy: "you" });
+    const badStatus = await ctx.app.request(`${base}/design/pins/x`, {
+      method: "PATCH",
+      headers: json,
+      body: JSON.stringify({ status: "maybe" }),
+    });
+    expect(badStatus.status).toBe(400);
+
+    const styled = await ctx.app.request(`${base}/design/style`, {
+      method: "POST",
+      headers: json,
+      body: JSON.stringify({ selector: "h1.hero", styles: { "font-size": "40px" } }),
+    });
+    expect(styled.status).toBe(200);
+    const refused = await ctx.app.request(`${base}/design/style`, {
+      method: "POST",
+      headers: json,
+      body: JSON.stringify({ selector: "h1", styles: { color: "red;}</style>" } }),
+    });
+    expect(refused.status).toBe(400);
+    const token = await ctx.app.request(`${base}/design/token`, {
+      method: "POST",
+      headers: json,
+      body: JSON.stringify({ name: "--line", value: "#444" }),
+    });
+    expect(token.status).toBe(200);
+    const canvas = (await (await ctx.app.request(`${base}/canvas`)).json()) as { html: string };
+    expect(canvas.html).toContain("<style data-locus-overrides>");
+    expect(canvas.html).toContain("font-size: 40px !important;");
+    expect(canvas.html).toContain("--line: #444;");
+
+    // A turn that leaves the canvas alone resolves nothing, even after operator edits.
+    await ctx.sessions.design.beginTurn(created.id);
+    await ctx.sessions.design.finishTurn(created.id);
+    expect((await ctx.store.getSession(created.id))!.designPins![0]!.status).toBeUndefined();
+    // A turn that rewrites the canvas resolves pins placed on the older canvas.
+    await ctx.sessions.design.beginTurn(created.id);
+    await ctx.sessions.executeTool(created.id, {
+      name: "file_write",
+      args: { path: DESIGN_CANVAS_PATH, content: first.replace("Old", "Calmer") },
+    });
+    await ctx.sessions.design.finishTurn(created.id);
+    const after = (await ctx.store.getSession(created.id))!;
+    expect(after.designPins!.map((pin) => [pin.status, pin.resolvedBy])).toEqual([
+      ["resolved", "agent"],
+      ["resolved", "you"],
+    ]);
+
+    const cleared = await ctx.app.request(`${base}/design/pins/resolved`, { method: "DELETE" });
+    expect(((await cleared.json()) as { designPins: unknown[] }).designPins).toEqual([]);
+  });
+
   it("creates a Docker design session and serves the canvas file", async () => {
     const ctx = await setup();
     cleanup.push(ctx.dir);
@@ -6077,6 +6205,30 @@ describe("golden images, media, and abort", () => {
     expect(
       fresh?.messages.some((message) => message.role === "assistant" && message.toolCalls?.length),
     ).toBe(false);
+    await ctx.store.mutateSession(session.id, (current) => {
+      current.plan!.files = ["src/login.ts"];
+      current.plan!.risks = ["Expired sessions"];
+    });
+    const edited = await ctx.sessions.patchMeta(session.id, {
+      plan: {
+        ...fresh!.plan!,
+        items: [{ id: "p1", text: "Review updated steps", status: "pending" }],
+      },
+    });
+    expect(edited.taskList).toEqual([
+      { id: "t1", text: "Review updated steps", status: "pending" },
+    ]);
+    expect(edited.plan?.files).toEqual(["src/login.ts"]);
+    expect(edited.plan?.risks).toEqual(["Expired sessions"]);
+    const dismissed = await ctx.sessions.patchMeta(session.id, { plan: null });
+    expect(dismissed.taskList).toBeUndefined();
+
+    await ctx.store.mutateSession(session.id, (current) => {
+      current.plan = edited.plan;
+      current.taskList = [{ id: "t1", text: "Independent work", status: "pending" }];
+    });
+    const independent = await ctx.sessions.patchMeta(session.id, { plan: null });
+    expect(independent.taskList?.[0]?.text).toBe("Independent work");
     ctx.hypervisor.shutdown();
   });
 
@@ -6825,7 +6977,7 @@ describe("golden images, media, and abort", () => {
         return new Response("Not Found", { status: 404 });
       }) as typeof fetch,
     });
-    const res = await app.request("/api/updates?current=0.39.0");
+    const res = await app.request("/api/updates?current=0.40.0");
     expect(res.status).toBe(200);
     const body = (await res.json()) as { status: string; message?: string };
     expect(body.status).toBe("unavailable");

@@ -179,6 +179,7 @@ export interface UiState {
   /** Rail Inbox is showing in the list and main pane instead of the section. */
   inboxOpen: boolean;
   /** Home's focused Needs-you row, shared by the sidebar list and the decision card. */
+  dismissedInbox: string[];
   inboxFocusKey: string | null;
   inboxQuery: string;
   /** One-shot: IDE start screen should open this choice when it mounts. */
@@ -302,6 +303,7 @@ export const initialState: UiState = {
   brain: null,
   section: "agents",
   inboxOpen: false,
+  dismissedInbox: [],
   inboxFocusKey: null,
   inboxQuery: "",
   ideStart: null,
@@ -430,6 +432,7 @@ export type Action =
   | { type: "ideStart"; intent: "open" | "clone" | null }
   | { type: "query"; query: string }
   | { type: "toggleSidebar" }
+  | { type: "dismissedInbox"; ids: string[] }
   | { type: "inboxFocus"; key: string | null }
   | { type: "sidebarCollapsed"; collapsed: boolean }
   | { type: "toggleVmPane" }
@@ -1135,6 +1138,8 @@ function reduceUiState(state: UiState, action: Action): UiState {
         : { ...state, collapsed: action.collapsed };
     case "inbox":
       return action.open === state.inboxOpen ? state : { ...state, inboxOpen: action.open };
+    case "dismissedInbox":
+      return { ...state, dismissedInbox: action.ids };
     case "inboxFocus":
       return action.key === state.inboxFocusKey ? state : { ...state, inboxFocusKey: action.key };
     case "ideStart":

@@ -210,17 +210,27 @@ export function ConversationDialog({
       try {
         await api.chat(id, draft);
       } catch {
-        writeLiveComposerDraft(id, { text: draft, files: [] }, "clear");
+        writeLiveComposerDraft(
+          id,
+          { text: draft, files: [] },
+          "clear",
+          next.chatLibrary?.temporary,
+        );
       }
       dispatch({ type: "select", id });
       return;
     }
     if (draft.trim()) {
-      const existing = readLiveComposerDraft(next.id);
+      const existing = readLiveComposerDraft(next.id, next.chatLibrary?.temporary);
       const combined = [existing.text, draft].filter(Boolean).join("\n\n");
       const error = chatInputError(combined, existing.files.length);
       if (error) throw new Error(error);
-      writeLiveComposerDraft(next.id, { ...existing, text: combined }, "clear");
+      writeLiveComposerDraft(
+        next.id,
+        { ...existing, text: combined },
+        "clear",
+        next.chatLibrary?.temporary,
+      );
     }
     dispatch({ type: "select", id: next.id });
   }

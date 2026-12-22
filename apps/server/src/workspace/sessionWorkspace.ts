@@ -377,6 +377,7 @@ export class SessionWorkspace {
       path: string;
       content: string;
       instruction: string;
+      screenshotBase64?: string;
       start: number;
       end: number;
     },
@@ -403,6 +404,7 @@ export class SessionWorkspace {
         path: input.path,
         content: input.content,
         instruction: input.instruction,
+        screenshotBase64: input.screenshotBase64,
         start: input.start,
         end: input.end,
         complete: (req) => this.ports.chatEngine(req),

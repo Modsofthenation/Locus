@@ -26,6 +26,15 @@ import {
   fallbackGameCanvasHtml,
   fallbackAssetCanvasHtml,
   formatDesignComment,
+  formatDesignCommentGroup,
+  hashCanvasHtml,
+  parseDesignCommentGroup,
+  resolvePinsAfterTurn,
+  applyCanvasStyleOverride,
+  setCanvasToken,
+  MAX_DESIGN_PINS,
+  type DesignComment,
+  type DesignCommentStatus,
   htmlDocumentFromText,
   htmlFromStreamingToolArgs,
   applyDesignTune,
@@ -61,7 +70,6 @@ import {
   lastUserPrompt,
   looksLikeHtml,
   paintDesignCanvasHtml,
-  parseDesignComment,
   replaceElementText,
   resolveDesignPalette,
   resolveDesignSystem,
@@ -199,6 +207,8 @@ export class DesignCanvas {
   private paintLatest = new Map<string, string>();
   private paintTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private paintedHtml = new Map<string, string>();
+  /** index.html hash when the current agent turn started, for pin auto-resolve. */
+  private turnStartHash = new Map<string, string>();
 
   private enqueueIndexWrite<T>(sessionId: string, work: () => Promise<T>): Promise<T> {
     const prev = this.canvasWrites.get(sessionId) ?? Promise.resolve();
@@ -216,6 +226,7 @@ export class DesignCanvas {
   constructor(private readonly ports: DesignCanvasPorts) {}
 
   reset(): void {
+    this.turnStartHash.clear();
     this.paints.clear();
     this.paintLatest.clear();
     for (const timer of this.paintTimers.values()) clearTimeout(timer);
@@ -330,18 +341,165 @@ export class DesignCanvas {
     const session = await this.ports.require(sessionId);
     if (!isCanvasSession(session) && sessionRuntime(session) !== "docker")
       throw new Error("Not a design session");
-    const comment = parseDesignComment(raw);
-    if (!comment) throw new Error("Invalid design comment");
-    const pin = { ...comment, id: comment.id || randomUUID() };
+    const comments = parseDesignCommentGroup(raw);
+    if (!comments.length) throw new Error("Invalid design comment");
+    const canvas = isCanvasSession(session)
+      ? await this.readCanvas(sessionId).catch(() => ({ html: null }))
+      : { html: null };
+    const canvasHash = canvas.html ? hashCanvasHtml(canvas.html) : undefined;
+    const createdAt = now();
+    const group = comments.length > 1 ? randomUUID() : undefined;
+    const pins: DesignComment[] = comments.map((comment) => ({
+      ...comment,
+      id: comment.id || randomUUID(),
+      status: undefined,
+      resolvedAt: undefined,
+      resolvedBy: undefined,
+      createdAt,
+      ...(canvasHash ? { canvasHash } : {}),
+      ...(group ? { group } : {}),
+    }));
     await this.ports.store.mutateSession(sessionId, (current) => {
-      current.designPins = [...(current.designPins ?? []), pin].slice(-24);
+      current.designPins = [...(current.designPins ?? []), ...pins].slice(-MAX_DESIGN_PINS);
     });
+    const surface = isCanvasSession(session) ? "canvas" : "preview";
     return this.ports.appendMessage(sessionId, {
       id: randomUUID(),
       role: "user",
-      content: formatDesignComment(pin, isCanvasSession(session) ? "canvas" : "preview"),
-      createdAt: now(),
+      content:
+        pins.length === 1
+          ? formatDesignComment(pins[0]!, surface)
+          : formatDesignCommentGroup(pins, surface),
+      createdAt,
     });
+  }
+
+  /** Resolve or reopen a pin; resolving the last pin of a group does not touch the others. */
+  async setDesignPinStatus(
+    sessionId: string,
+    pinId: string,
+    status: DesignCommentStatus,
+  ): Promise<AgentSession> {
+    await this.ports.require(sessionId);
+    let found = false;
+    await this.ports.store.mutateSession(sessionId, (current) => {
+      current.designPins = (current.designPins ?? []).map((pin) => {
+        if (pin.id !== pinId) return pin;
+        found = true;
+        if (status === "open") {
+          const { status: _s, resolvedAt: _a, resolvedBy: _b, ...rest } = pin;
+          return rest;
+        }
+        return { ...pin, status: "resolved", resolvedAt: now(), resolvedBy: "you" };
+      });
+    });
+    if (!found) throw new Error("Pin not found");
+    const updated = await this.ports.require(sessionId);
+    this.ports.hub.broadcast({ type: "session.updated", session: updated });
+    return updated;
+  }
+
+  /** Delete one pin, or every resolved pin when `pinId` is "resolved". */
+  async deleteDesignPin(sessionId: string, pinId: string): Promise<AgentSession> {
+    await this.ports.require(sessionId);
+    await this.ports.store.mutateSession(sessionId, (current) => {
+      current.designPins = (current.designPins ?? []).filter((pin) =>
+        pinId === "resolved" ? pin.status !== "resolved" : pin.id !== pinId,
+      );
+    });
+    const updated = await this.ports.require(sessionId);
+    this.ports.hub.broadcast({ type: "session.updated", session: updated });
+    return updated;
+  }
+
+  /** Remember the canvas a turn starts from, so only the agent's own changes resolve pins. */
+  async beginTurn(sessionId: string): Promise<void> {
+    const session = await this.ports.get(sessionId);
+    if (!session || !isCanvasSession(session)) return;
+    const canvas = await this.readCanvas(sessionId).catch(() => ({ html: null }));
+    this.turnStartHash.set(sessionId, canvas.html ? hashCanvasHtml(canvas.html) : "");
+  }
+
+  /**
+   * After a turn: open pins placed on an older canvas resolve when this turn changed the canvas.
+   * Operator edits between turns (text, style, tokens, undo) never resolve a pin on their own.
+   */
+  private async resolvePinsAfterTurn(sessionId: string): Promise<void> {
+    const start = this.turnStartHash.get(sessionId);
+    this.turnStartHash.delete(sessionId);
+    if (start == null) return;
+    const session = await this.ports.get(sessionId);
+    if (!session || !isCanvasSession(session) || !session.designPins?.length) return;
+    const canvas = await this.readCanvas(sessionId).catch(() => ({ html: null }));
+    if (!canvas.html?.trim()) return;
+    const hash = hashCanvasHtml(canvas.html);
+    if (hash === start) return;
+    let changed = false;
+    await this.ports.store.mutateSession(sessionId, (current) => {
+      const next = resolvePinsAfterTurn(current.designPins, hash, now());
+      if (!next) return;
+      current.designPins = next;
+      changed = true;
+    });
+    if (!changed) return;
+    const updated = await this.ports.get(sessionId);
+    if (updated) this.ports.hub.broadcast({ type: "session.updated", session: updated });
+  }
+
+  private async rewriteCanvas(
+    sessionId: string,
+    edit: (html: string) => string | undefined,
+    invalid: string,
+  ): Promise<AgentSession> {
+    const session = await this.ports.require(sessionId);
+    if (!isCanvasSession(session)) throw new Error("Not a canvas session");
+    if (session.status === "running") throw new Error("Wait for the current turn to finish");
+    const canvas = await this.readCanvas(sessionId);
+    if (!canvas.html?.trim()) throw new Error("Canvas is empty");
+    const next = edit(canvas.html);
+    if (!next) throw new Error(invalid);
+    if (next !== canvas.html) {
+      await this.enqueueIndexWrite(sessionId, () =>
+        this.ports.workspace.writeWorkspace(sessionId, "index.html", next),
+      );
+      this.ports.hub.broadcast({ type: "canvas.updated", sessionId, html: next });
+    }
+    return this.ports.require(sessionId);
+  }
+
+  /** Inspector edits: merge declarations into the canvas's `<style data-locus-overrides>`. */
+  async applyCanvasStyle(
+    sessionId: string,
+    raw: { selector?: unknown; styles?: unknown },
+  ): Promise<AgentSession> {
+    const selector = typeof raw.selector === "string" ? raw.selector : "";
+    const styles: Record<string, string> = {};
+    if (raw.styles && typeof raw.styles === "object") {
+      for (const [prop, value] of Object.entries(raw.styles as Record<string, unknown>)) {
+        if (typeof value === "string") styles[prop] = value;
+      }
+    }
+    if (!selector.trim() || !Object.keys(styles).length)
+      throw new Error("Pick an element and a style");
+    return this.rewriteCanvas(
+      sessionId,
+      (html) => applyCanvasStyleOverride(html, selector, styles),
+      "That selector or style value is not allowed",
+    );
+  }
+
+  /** Tokens panel: set a :root custom property in index.html. */
+  async setCanvasToken(
+    sessionId: string,
+    raw: { name?: unknown; value?: unknown },
+  ): Promise<AgentSession> {
+    const name = typeof raw.name === "string" ? raw.name.trim() : "";
+    const value = typeof raw.value === "string" ? raw.value : "";
+    return this.rewriteCanvas(
+      sessionId,
+      (html) => setCanvasToken(html, name, value),
+      "That token name or value is not allowed",
+    );
   }
 
   async createDesignVariant(
@@ -451,6 +609,7 @@ export class DesignCanvas {
     await this.syncExploredVariants(sessionId).catch(() => undefined);
     await this.promoteMisplacedCanvas(sessionId).catch(() => undefined);
     await this.ensureDesignCanvas(sessionId);
+    await this.resolvePinsAfterTurn(sessionId).catch(() => undefined);
     await this.ensureGameBrief(sessionId).catch(() => undefined);
     await this.ensureAssetBrief(sessionId).catch(() => undefined);
     const current = await this.ports.get(sessionId);
@@ -743,6 +902,8 @@ export class DesignCanvas {
   async paintLive(sessionId: string): Promise<void> {
     const session = await this.ports.get(sessionId);
     if (!session || !isCanvasSession(session)) return;
+    /* Palette off: the canvas stays exactly as the model wrote it. */
+    if (session.paletteOff) return;
     try {
       const canvas = await this.readCanvas(sessionId);
       if (!canvas.html?.trim()) return;

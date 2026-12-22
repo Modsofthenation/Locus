@@ -36,6 +36,11 @@ import {
 import type { JsonStore } from "../core/store.js";
 import type { DesignCanvas } from "../design/designCanvas.js";
 import { errorJson } from "./sessionJson.js";
+import {
+  MAX_DESIGN_HISTORY_BODY,
+  loadDesignHistory,
+  saveDesignHistory,
+} from "../design/designHistoryStore.js";
 
 function looksLikeZip(_filename: string, _type: string, buf: Buffer): boolean {
   return buf.length >= 4 && buf.readUInt32LE(0) === 0x04034b50;
@@ -464,6 +469,80 @@ export function registerDesignRoutes(app: Hono, design: DesignCanvas, store: Jso
     const body = (await c.req.json().catch(() => ({}))) as { selector?: string; text?: string };
     try {
       return c.json(await design.editCanvasText(c.req.param("id"), body));
+    } catch (err) {
+      return errorJson(c, err);
+    }
+  });
+
+  app.get("/api/sessions/:id/design/history", async (c) => {
+    const id = c.req.param("id");
+    try {
+      await design.readCanvas(id);
+      return c.json(await loadDesignHistory(store.dataDir, id));
+    } catch (err) {
+      return errorJson(c, err);
+    }
+  });
+
+  app.put("/api/sessions/:id/design/history", async (c) => {
+    const id = c.req.param("id");
+    const length = Number(c.req.header("content-length") ?? 0);
+    if (Number.isFinite(length) && length > MAX_DESIGN_HISTORY_BODY) {
+      return c.json({ error: "Canvas history is too large" }, 413);
+    }
+    try {
+      await design.readCanvas(id);
+      const text = await c.req.text();
+      if (text.length > MAX_DESIGN_HISTORY_BODY) {
+        return c.json({ error: "Canvas history is too large" }, 413);
+      }
+      const body = JSON.parse(text || "{}") as unknown;
+      const saved = await saveDesignHistory(store.dataDir, id, body);
+      return c.json({ at: saved.at, steps: saved.steps.length });
+    } catch (err) {
+      if (err instanceof SyntaxError) return c.json({ error: "Invalid JSON" }, 400);
+      return errorJson(c, err);
+    }
+  });
+
+  app.patch("/api/sessions/:id/design/pins/:pid", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { status?: unknown };
+    if (body.status !== "open" && body.status !== "resolved") {
+      return c.json({ error: "status must be open or resolved" }, 400);
+    }
+    try {
+      return c.json(
+        await design.setDesignPinStatus(c.req.param("id"), c.req.param("pid"), body.status),
+      );
+    } catch (err) {
+      return errorJson(c, err);
+    }
+  });
+
+  app.delete("/api/sessions/:id/design/pins/:pid", async (c) => {
+    try {
+      return c.json(await design.deleteDesignPin(c.req.param("id"), c.req.param("pid")));
+    } catch (err) {
+      return errorJson(c, err);
+    }
+  });
+
+  app.post("/api/sessions/:id/design/style", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      selector?: unknown;
+      styles?: unknown;
+    };
+    try {
+      return c.json(await design.applyCanvasStyle(c.req.param("id"), body));
+    } catch (err) {
+      return errorJson(c, err);
+    }
+  });
+
+  app.post("/api/sessions/:id/design/token", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { name?: unknown; value?: unknown };
+    try {
+      return c.json(await design.setCanvasToken(c.req.param("id"), body));
     } catch (err) {
       return errorJson(c, err);
     }

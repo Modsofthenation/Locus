@@ -35,6 +35,7 @@ export function Knowledge({
     .slice(-40)
     .filter(
       (m) =>
+        m.role === "user" &&
         /\b(decided|always|never|agreed|prefer|decision|must|todo|remaining)\b/i.test(m.content) &&
         !notes.some((n) => n.message === m.id),
     )

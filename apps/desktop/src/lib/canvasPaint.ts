@@ -18,21 +18,30 @@ import { prepareCanvasHtml } from "./canvasHtml";
 
 export type CanvasPaintInput = {
   html: string;
-  session: Pick<AgentSession, "id" | "kind" | "palette" | "designSystemId" | "designTune">;
+  session: Pick<
+    AgentSession,
+    "id" | "kind" | "palette" | "paletteOff" | "designSystemId" | "designTune"
+  >;
   systems: DesignSystem[];
   /** Optimistic operator palette; falls back to the Session palette. */
   palette?: DesignPalette;
+  /** Optimistic palette-off toggle; falls back to the Session flag. */
+  paletteOff?: boolean;
 };
 
 /** Design paint plus Game feel / Asset pose. */
 export function paintCanvasHtml(input: CanvasPaintInput): string {
+  const off = input.paletteOff ?? Boolean(input.session.paletteOff);
   const palette = resolveDesignPalette(input.palette ?? input.session.palette);
   const system = resolveDesignSystem(input.session.designSystemId, input.systems);
-  const painted = paintDesignCanvasHtml(
-    input.html,
-    palette,
-    system ? applyDesignTune(system, input.session.designTune) : system,
-  );
+  /* Palette off: no recolor and no :root stamp, so the canvas is the model's own HTML. */
+  const painted = off
+    ? input.html
+    : paintDesignCanvasHtml(
+        input.html,
+        palette,
+        system ? applyDesignTune(system, input.session.designTune) : system,
+      );
   if (isGameSession(input.session)) return withGameFeelCss(painted, input.session.designTune);
   if (isAssetSession(input.session)) return withAssetPoseCss(painted, input.session.designTune);
   return painted;

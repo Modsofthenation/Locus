@@ -67,6 +67,7 @@ function fake(sets: Partial<SlackBenchmarkSetSummary>[] = [{ id: "s1", cases: 3 
   return {
     host,
     started,
+    runs,
     posts,
     finish,
     advance: (ms: number) => (clock += ms),
@@ -76,6 +77,32 @@ function fake(sets: Partial<SlackBenchmarkSetSummary>[] = [{ id: "s1", cases: 3 
 }
 
 describe("accuracy watch tick", () => {
+  it("resets the comparison for edited expectations even on the same SHA", async () => {
+    const f = fake(),
+      r = reviewer(),
+      rs: ReviewerState = { channelId: "C1", reviewed: {} };
+    for (const n of [1, 2]) {
+      await tickAccuracyWatch(f.host, r, rs);
+      const id = "run" + n;
+      f.finish(id, n === 1 ? 1 : 0, 1);
+      f.runs.get(id)!.cases = [
+        {
+          caseId: "a",
+          pr: "repo#1",
+          url: "url",
+          headSha: "abc",
+          status: "done",
+          expected: [{ id: "a", note: "intent", source: "manual", path: "a", line: n }],
+        },
+      ];
+      await tickAccuracyWatch(f.host, r, rs);
+      f.advance(DAY);
+    }
+    expect(f.posts).toEqual([]);
+    expect(rs.accuracyWatch?.results?.[1]?.version).not.toBe(
+      rs.accuracyWatch?.results?.[0]?.version,
+    );
+  });
   it("does nothing while off", async () => {
     const f = fake();
     const rs = { channelId: "C1", reviewed: {} } as ReviewerState;

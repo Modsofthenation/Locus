@@ -542,6 +542,8 @@ export function buildSwarm(input: {
   waitingIds: Set<string | undefined>;
   slackActive?: SlackReviewActive[];
   runs?: AutomationRun[];
+  /** Runs that stopped for you and were dismissed: left out. */
+  dismissedRunIds?: Set<string>;
   automations?: Automation[];
   now?: number;
   /** Per-chat token prices, for spend. Without it spend is left out. */
@@ -568,6 +570,7 @@ export function buildSwarm(input: {
   for (const run of input.runs ?? []) {
     // A job run with a live chat is already in the swarm as that chat.
     if (run.sessionId && sessionIds.has(run.sessionId)) continue;
+    if (run.status === "needs_you" && input.dismissedRunIds?.has(run.id)) continue;
     const name = names.get(run.automationId);
     if (!name) continue;
     const row = swarmFromRun(run, name, now);

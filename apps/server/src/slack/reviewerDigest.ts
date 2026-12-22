@@ -108,7 +108,9 @@ export function slackDigestRow(input: {
     ...(pull.title ? { title: pull.title } : {}),
     ...(pull.author ? { author: pull.author } : {}),
     ...(pull.createdAt ? { createdAt: pull.createdAt } : {}),
-    ...(entry && entry.outcome !== "answered" ? { outcome: entry.outcome } : {}),
+    ...(entry && entry.outcome !== "answered"
+      ? { ...(entry.partial ? { partial: true } : {}), outcome: entry.outcome }
+      : {}),
     ...slackOpenFindings(entry),
     ciFailing: failing(pull.checks) || pull.checkState === "failure",
     newCommits: Boolean(reviewedSha && pull.headSha && reviewedSha !== pull.headSha),
@@ -228,6 +230,9 @@ export async function postSlackDigest(
     spotText,
     formatSlackRecommendations(tips),
     watchNote,
+    reviewer.outcomeWatch.enabled && Object.keys(rs.monitoring ?? {}).length
+      ? ":warning: Post-merge monitoring degraded. Failed sources will retry."
+      : "",
   ]
     .filter(Boolean)
     .join("\n\n");

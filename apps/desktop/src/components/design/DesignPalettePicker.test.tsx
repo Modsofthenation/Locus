@@ -50,7 +50,13 @@ describe("DesignPalettePicker", () => {
 
   function render(
     onChange: (palette: DesignPalette) => void = () => undefined,
-    opts: { compact?: boolean; systems?: DesignSystem[]; palette?: DesignPalette } = {},
+    opts: {
+      compact?: boolean;
+      systems?: DesignSystem[];
+      palette?: DesignPalette;
+      off?: boolean;
+      onOffChange?: (off: boolean) => void;
+    } = {},
   ) {
     host = document.createElement("div");
     document.body.appendChild(host);
@@ -66,6 +72,8 @@ describe("DesignPalettePicker", () => {
           palette={{ ...(opts.palette ?? DEFAULT_DESIGN_PALETTE) }}
           onChange={onChange}
           compact={opts.compact}
+          off={opts.off}
+          onOffChange={opts.onOffChange}
         />
       </Store.Provider>
     );
@@ -89,6 +97,48 @@ describe("DesignPalettePicker", () => {
       paper!.click();
     });
     expect(seen[0]).toBe(PALETTE_PRESETS.find((p) => p.id === "paper")?.colors.primary);
+  });
+
+  it("hides the None option unless the caller handles it", () => {
+    render();
+    expect(host.querySelector(".palette-preset-none")).toBeNull();
+  });
+
+  it("turns the palette off with None and back on with a preset", () => {
+    const offs: boolean[] = [];
+    const seen: DesignPalette[] = [];
+    render((palette) => seen.push(palette), { onOffChange: (off) => offs.push(off) });
+    const none = host.querySelector(".palette-preset-none") as HTMLButtonElement;
+    expect(none.textContent).toContain("None");
+    expect(none.getAttribute("aria-pressed")).toBe("false");
+    act(() => {
+      none.click();
+    });
+    expect(offs).toEqual([true]);
+    act(() => root.unmount());
+    host.remove();
+    render((palette) => seen.push(palette), {
+      off: true,
+      onOffChange: (off) => offs.push(off),
+    });
+    const selected = host.querySelectorAll(".palette-preset.on");
+    expect(selected).toHaveLength(1);
+    expect(selected[0]?.textContent).toContain("None");
+    const paper = [...host.querySelectorAll("button")].find((btn) =>
+      btn.textContent?.includes("Paper"),
+    );
+    act(() => {
+      paper!.click();
+    });
+    expect(offs).toEqual([true, false]);
+    expect(seen[0]?.primary).toBe(PALETTE_PRESETS.find((p) => p.id === "paper")?.colors.primary);
+  });
+
+  it("labels the compact trigger None when off", () => {
+    render(() => undefined, { compact: true, off: true, onOffChange: () => undefined });
+    const toggle = host.querySelector(".palette-swatch-row") as HTMLButtonElement;
+    expect(toggle.getAttribute("aria-label")).toContain("Color palette: None");
+    expect(toggle.querySelector(".palette-none-swatch")).not.toBeNull();
   });
 
   it("lists imported design system palettes with the starters", () => {

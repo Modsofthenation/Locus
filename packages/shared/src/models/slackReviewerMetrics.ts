@@ -94,8 +94,17 @@ function num(value: number): string {
   return Number.isInteger(value) ? String(value) : String(Number(value.toFixed(6)));
 }
 
+/** What the whole service reports, beside its reviewers. */
+export interface SlackReviewerServiceMetrics {
+  /** Saves of the reviewers' state file that failed since the server started. */
+  stateSaveFailures: number;
+}
+
 /** The whole exposition: every family once, with HELP and TYPE, a sample per reviewer. */
-export function formatSlackReviewerMetrics(rows: SlackReviewerMetricsRow[]): string {
+export function formatSlackReviewerMetrics(
+  rows: SlackReviewerMetricsRow[],
+  service?: SlackReviewerServiceMetrics,
+): string {
   const out: string[] = [];
   const family = (
     name: string,
@@ -233,5 +242,13 @@ export function formatSlackReviewerMetrics(rows: SlackReviewerMetricsRow[]): str
     "1 when a signed forge webhook arrived in the last hour, so polling has slowed.",
     each((row) => [`locus_reviewer_webhooks_live${labels(who(row))} ${row.webhooksLive ? 1 : 0}`]),
   );
+  if (service) {
+    family(
+      "locus_reviewer_state_save_failures_total",
+      "counter",
+      "Failed saves of the reviewers' state (reviewed commits, dismissals, queue) since the server started.",
+      [`locus_reviewer_state_save_failures_total ${service.stateSaveFailures}`],
+    );
+  }
   return `${out.join("\n")}\n`;
 }

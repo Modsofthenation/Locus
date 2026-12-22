@@ -32,7 +32,6 @@ import {
   runHistoryStatusLabel,
   runStatusText,
   sessionsListeningOnSlack,
-  boardNeedsYouItems,
   brainClaimsForRepo,
   parseProductMode,
   sessionMatchesSurface,
@@ -82,7 +81,7 @@ import { DesignThumb } from "@/components/design/DesignThumb";
 import { MenuItem, MenuLabel, MenuSep, OverflowMenu } from "./OverflowMenu";
 import { SearchField } from "./SearchField";
 import { rememberBrainInbox } from "@/lib/brainViewPrefs";
-import { needsYouSessions, sessionHasNeedsYou } from "@/lib/needsYou";
+import { sessionHasNeedsYou } from "@/lib/needsYou";
 import { needsYouIn, selectNeedsYou } from "@/lib/needsYouSummary";
 import { swarmRosterMeta } from "@/lib/swarmPresence";
 import {
@@ -467,9 +466,6 @@ export function Sidebar() {
   const slackUnread =
     state.slackConversations.some((row) => row.unread) ||
     (state.slackActivityUnseen && !state.slackActivityOpen);
-  const waiting = needsYouSessions(state.sessions);
-  const boardWaiting = boardNeedsYouItems(state.boards);
-  const brainWaiting = state.brain?.inboxCount ?? 0;
   const sectionMeta = sectionMetaFor(productMode);
   const railSections = resolveRailSections(productMode, lite ? undefined : railPins);
   const primarySections = railSections.primary.map((id) => ({
@@ -513,12 +509,21 @@ export function Sidebar() {
     });
   // One selector for every "needs you" number: Home, the rail badge and the Agents header agree.
   const needs = selectNeedsYou({
+    dismissedInbox: state.dismissedInbox,
     sessions: state.sessions.filter((s) => sessionMatchesSurface(s, productMode)),
     boards: state.boards,
     brain: state.brain,
     automations: state.automations,
     runs: state.runs,
   });
+  const inQueue = (session: AgentSession) => needs.sessionIds.has(session.id);
+  const waiting = state.sessions.filter(inQueue);
+  const boardWaiting = needs.rows.flatMap((row) =>
+    row.boardId ? [{ ...row, boardId: row.boardId }] : [],
+  );
+  const brainWaiting = needs.rows.some((row) => row.kind === "brain")
+    ? (state.brain?.inboxCount ?? 0)
+    : 0;
   const inboxAll = needs.rows;
   const inboxRows = inboxAll.filter((row) => inboxRowMatchesQuery(row, q));
   const inboxCount = needs.count;
@@ -2468,14 +2473,12 @@ export function Sidebar() {
             ) : (
               <>
                 {showNeedsGroup &&
-                (sessions.filter(sessionHasNeedsYou).length ||
-                  boardWaiting.length ||
-                  brainWaiting) ? (
+                (sessions.filter(inQueue).length || boardWaiting.length || brainWaiting) ? (
                   <div className="session-group">
                     {productMode === "swarm" ? null : (
                       <p className="session-group-label warn">Needs you</p>
                     )}
-                    {sessions.filter(sessionHasNeedsYou).map((s) => (
+                    {sessions.filter(inQueue).map((s) => (
                       <SessionRow
                         key={`need-${s.id}`}
                         session={s}
@@ -2548,9 +2551,7 @@ export function Sidebar() {
                 ) : null}
                 {productMode === "swarm" && rosterPrefs.sections.length ? (
                   (() => {
-                    const rest = showNeedsGroup
-                      ? sessions.filter((s) => !sessionHasNeedsYou(s))
-                      : sessions;
+                    const rest = showNeedsGroup ? sessions.filter((s) => !inQueue(s)) : sessions;
                     const assigned = new Set(
                       rosterPrefs.sections.flatMap((section) => section.sessionIds),
                     );
@@ -2595,9 +2596,7 @@ export function Sidebar() {
                   })()
                 ) : (
                   <SessionGroupBlocks
-                    sessions={
-                      showNeedsGroup ? sessions.filter((s) => !sessionHasNeedsYou(s)) : sessions
-                    }
+                    sessions={showNeedsGroup ? sessions.filter((s) => !inQueue(s)) : sessions}
                     selectedId={state.selectedId}
                     unreadIds={state.unreadIds}
                     repos={state.repos}

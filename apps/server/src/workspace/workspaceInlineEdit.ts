@@ -76,6 +76,7 @@ export async function runWorkspaceInlineEdit(input: {
   instruction: string;
   start: number;
   end: number;
+  screenshotBase64?: string;
   complete: ChatEngine;
   signal?: AbortSignal;
 }): Promise<{ text: string }> {
@@ -83,6 +84,15 @@ export async function runWorkspaceInlineEdit(input: {
   if (!instruction) throw new Error("Instruction is required");
   const start = Number.isFinite(input.start) ? input.start : 0;
   const end = Number.isFinite(input.end) ? input.end : start;
+  const image = input.screenshotBase64;
+  if (
+    image !== undefined &&
+    (typeof image !== "string" ||
+      image.length > 6_000_000 ||
+      !/^iVBORw0KGgo[A-Za-z0-9+/]+=*$/.test(image))
+  ) {
+    throw new Error("Expected a PNG screenshot up to 4.5 MB");
+  }
   const text = await collectText(
     input.complete({
       provider: input.provider,
@@ -91,6 +101,7 @@ export async function runWorkspaceInlineEdit(input: {
       messages: [
         {
           id: "inline-edit",
+          ...(image ? { screenshotBase64: image, screenshotMime: "image/png" } : {}),
           role: "user",
           content: formatInlineEditPrompt({
             path: input.path,

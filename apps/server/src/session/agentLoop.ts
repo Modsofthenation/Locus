@@ -103,6 +103,7 @@ import {
   resolveAssetStyle,
   resolveGameStyle,
   type ExtraToolDef,
+  openDesignPins,
 } from "@locus/shared";
 import { mockAssistantReply, EMPTY_MODEL_REPLY, mockChunks } from "./sessionMockLlm.js";
 import { compactLoopWallNotes } from "./sessionBootNotes.js";
@@ -306,6 +307,7 @@ export async function runAgentLoop(
       turnId,
       detail: userText.slice(0, 500),
     });
+    if (!planTurn) await svc.design.beginTurn(sessionId).catch(() => undefined);
     if (await svc.stopForDailyBudget(sessionId, turnId, 0)) return;
     if (cursorCloud) {
       lastReplyId = await svc.runCursorCloudTurn({
@@ -524,7 +526,7 @@ export async function runAgentLoop(
       // what it saved or changed this turn, so keep the turn-start copies.
       const memories = await (turnMemories ??= svc.sessionMemoryPrompt(session));
       const rules = await loadWorkspaceRules(svc.repoContextRoot(session));
-      const pins = (session.designPins ?? [])
+      const pins = openDesignPins(session.designPins)
         .map((pin) => `- ${pin.selector}${pin.text ? `: ${pin.text}` : ""} (${pin.viewport})`)
         .join("\n");
       const designSystem = isDesignSession(session)
@@ -569,6 +571,7 @@ export async function runAgentLoop(
         rules,
         playbook: session.playbook,
         palette: session.palette,
+        paletteOff: session.paletteOff,
         designSystem,
         assetStyle,
         gameStyle,

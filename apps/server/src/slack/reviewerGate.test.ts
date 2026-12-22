@@ -128,6 +128,42 @@ describe("openReviewGate", () => {
     expect(p.statuses.at(-1)?.state).toBe("pending");
   });
 
+  it("doesn't pass a partial review, and keeps it pending after a dismissal", async () => {
+    const t = setup();
+    const close = await openReviewGate(t.ctx, {
+      reviewer: t.reviewer,
+      job: t.job,
+      sha: "abc1234def",
+      account,
+    });
+    await close!(
+      run({ outcome: "clean", partial: { parts: 3, missed: [2], files: ["src/b.ts"] } }),
+    );
+    expect(t.statuses.at(-1)).toMatchObject({
+      state: "pending",
+      description: "Review didn't finish: partial review, 1 file(s) not reviewed",
+    });
+
+    const f = setup({ enabled: true, failOnError: true });
+    f.state.reviewers.r1 = {
+      channelId: "C1",
+      reviewed: {
+        [slackReviewPullKey(pr)]: {
+          sha: "abc",
+          at: "",
+          outcome: "clean",
+          reviewedSha: "abc",
+          partial: { sha: "abc", files: ["src/b.ts", "src/c.ts"] },
+        },
+      },
+    };
+    expect(await refreshReviewGate(f.ctx, f.state.reviewers.r1, f.job)).toBe(true);
+    expect(f.statuses.at(-1)).toMatchObject({
+      state: "failure",
+      description: "Review didn't finish: partial review, 2 file(s) not reviewed",
+    });
+  });
+
   it("does nothing when off, on dry runs and on benchmark replays", async () => {
     const off = setup({ enabled: false });
     expect(

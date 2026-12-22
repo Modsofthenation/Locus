@@ -124,6 +124,22 @@ test.describe("visual regression", () => {
     await expect(diagnostics.getByText("Live logs", { exact: true })).toBeVisible();
   });
 
+  test("reviews open as a chat that starts at its newest message", async ({ page }) => {
+    await openScreen(page, "reviews", "ember");
+    await page
+      .getByRole("navigation", { name: "Reviews" })
+      .getByRole("button", { name: "Chats" })
+      .click();
+    const chats = page.getByRole("region", { name: "Review chats" });
+    await chats.getByRole("button", { name: /^acme\/api#482/ }).click();
+    const thread = chats.getByTestId("review-chat-thread");
+    await expect(thread.getByText("Explored 1 file, 1 search")).toBeAttached();
+    await expect(thread.getByText(/^Yes\. Mount it on/)).toBeInViewport();
+    await thread.getByText("Raw findings (JSON)").click();
+    await expect(thread.getByText('"verdict":"comment"')).toBeVisible();
+    await expect(chats.getByLabel("Ask about this review")).toBeVisible();
+  });
+
   test("More keeps the focused section visible on a short window", async ({ page }) => {
     await page.setViewportSize({ width: 700, height: 460 });
     await openScreen(page, "rail", "ember");
@@ -876,4 +892,41 @@ test("answer style and symbol mentions stay editable", async ({ page }) => {
   await input.fill("Check @symbol:refresh");
   await page.getByRole("option", { name: /refreshToken/ }).click();
   await expect(input).toHaveValue("Check @src/auth.ts (refreshToken at line 13) ");
+});
+
+test("review evidence is opt-in and saved reviews survive a reload", async ({ page }) => {
+  const prompts: string[] = [];
+  await page.route("**/api/**", (route) => {
+    if (route.request().url().endsWith("/discussion")) {
+      prompts.push(route.request().postDataJSON().prompt);
+      return route.fulfill({ json: { text: "Review response", usd: 0, estimated: true } });
+    }
+    return route.fulfill({ json: [] });
+  });
+  await openScreen(page, "chat-workspace", "ember");
+  await page.getByText("Explore reply").first().click();
+  await page.getByRole("button", { name: "Ask another model" }).click();
+  await page.getByText(/Include evidence/).click();
+  await page
+    .getByText(/Original request and guidance/)
+    .first()
+    .click();
+  const request = page.getByLabel("Share Original request and guidance");
+  await expect(request).not.toBeChecked();
+  await request.check();
+  expect(prompts).toHaveLength(0);
+  await page.getByRole("button", { name: "Start discussion" }).click();
+  await page.getByRole("button", { name: /Keep beside draft/ }).click();
+  expect(prompts[0]).toContain("Original request and guidance");
+  expect(prompts[0]).not.toContain("Conversation through this reply");
+  await page.reload();
+  await page.locator(".discussion-report > summary").click();
+  await page.getByLabel("Resolved by me").check();
+  await page.reload();
+  await page.locator(".discussion-report > summary").click();
+  await expect(page.getByLabel("Resolved by me")).toBeChecked();
+  await page.getByRole("button", { name: "Dismiss report" }).click();
+  await page.reload();
+  await expect(page.locator(".composer textarea").first()).toBeVisible();
+  await expect(page.locator(".discussion-report")).toHaveCount(0);
 });

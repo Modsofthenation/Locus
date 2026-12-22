@@ -28,6 +28,7 @@ import {
   slackShadowRecentRows,
   slackShadowSpentToday,
   summarizeSlackShadows,
+  slackAccuracyWatchSignature,
   SLACK_SHADOW_COMMENTS_MAX,
   SLACK_SHADOW_WINDOWS,
   type GitForgeAccount,
@@ -117,7 +118,8 @@ export class SlackReviewShadows {
    * reviews that ran to the end, of reviewers with shadows. The caller passes the saved reviewer.
    */
   async afterLive(reviewer: SlackReviewer, run: SlackReviewRun): Promise<void> {
-    if (!reviewer.shadows.length || run.dryRun || !LIVE_OUTCOMES.has(run.outcome)) return;
+    if (run.partial || !reviewer.shadows.length || run.dryRun || !LIVE_OUTCOMES.has(run.outcome))
+      return;
     const pr = parsePullUrl(run.url);
     if (!pr) return;
     const state = await this.host.loadState();
@@ -133,6 +135,7 @@ export class SlackReviewShadows {
       headSha,
       at: run.at,
       live: liveSide(run),
+      version: slackAccuracyWatchSignature(reviewer),
       shadows: {},
     };
     const queue = this.backlog.get(reviewer.id) ?? [];
@@ -263,7 +266,7 @@ export class SlackReviewShadows {
     } catch (err) {
       return this.settle(item, { status: "failed", reason: errorText(err), at: started });
     }
-    const ran = LIVE_OUTCOMES.has(run.outcome);
+    const ran = !run.partial && LIVE_OUTCOMES.has(run.outcome);
     await this.settle(item, {
       ...liveSide(run),
       status: ran ? "done" : "failed",

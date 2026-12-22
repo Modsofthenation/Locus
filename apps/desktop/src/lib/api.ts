@@ -38,6 +38,7 @@ import type {
   DebugLogKind,
   DebugLogSource,
   DesignSystem,
+  DesignHistory,
   AssetStyle,
   GameStyle,
   ForgeImportAccount,
@@ -68,6 +69,8 @@ import type {
   SlackReviewRun,
   SlackReviewRunsResponse,
   SlackReviewerApiLogResponse,
+  SlackReviewConversation,
+  SlackReviewConversationList,
   SlackReviewTrace,
   SlackRepoNote,
   SlackRepoFix,
@@ -1310,7 +1313,14 @@ export const api = {
     ),
   workspaceInlineEdit: (
     id: string,
-    input: { path: string; content: string; instruction: string; start: number; end: number },
+    input: {
+      path: string;
+      content: string;
+      instruction: string;
+      start: number;
+      end: number;
+      screenshotBase64?: string;
+    },
   ) =>
     json<{ text: string }>(`/api/sessions/${encodeURIComponent(id)}/workspace/inline-edit`, {
       method: "POST",
@@ -1608,6 +1618,41 @@ export const api = {
     json<AgentSession>(`/api/sessions/${id}/design-comment`, {
       method: "POST",
       body: JSON.stringify(comment),
+    }),
+  /** Several elements at once (shift-click on the canvas); one pin each, one chat message. */
+  designCommentGroup: (
+    id: string,
+    comment: { selectors: string[]; texts?: string[]; viewport: "desktop" | "tablet" | "phone" },
+  ) =>
+    json<AgentSession>(`/api/sessions/${id}/design-comment`, {
+      method: "POST",
+      body: JSON.stringify(comment),
+    }),
+  setDesignPinStatus: (id: string, pinId: string, status: "open" | "resolved") =>
+    json<AgentSession>(`/api/sessions/${id}/design/pins/${encodeURIComponent(pinId)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ status }),
+    }),
+  /** Pass "resolved" as pinId to clear every resolved pin. */
+  deleteDesignPin: (id: string, pinId: string) =>
+    json<AgentSession>(`/api/sessions/${id}/design/pins/${encodeURIComponent(pinId)}`, {
+      method: "DELETE",
+    }),
+  designHistory: (id: string) => json<DesignHistory>(`/api/sessions/${id}/design/history`),
+  saveDesignHistory: (id: string, history: DesignHistory) =>
+    json<{ at: number; steps: number }>(`/api/sessions/${id}/design/history`, {
+      method: "PUT",
+      body: JSON.stringify(history),
+    }),
+  applyCanvasStyle: (id: string, body: { selector: string; styles: Record<string, string> }) =>
+    json<AgentSession>(`/api/sessions/${id}/design/style`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  setCanvasToken: (id: string, body: { name: string; value: string }) =>
+    json<AgentSession>(`/api/sessions/${id}/design/token`, {
+      method: "POST",
+      body: JSON.stringify(body),
     }),
   startVm: (id: string) => json<VmInstance>(`/api/sessions/${id}/vm/start`, { method: "POST" }),
   stopVm: (id: string) => json(`/api/sessions/${id}/vm/stop`, { method: "POST" }),
@@ -2162,6 +2207,21 @@ export const api = {
   /** One run's trace: prompt, reasoning, tool calls with output, and reply. `live` while running. */
   slackReviewerTrace: (traceId: string) =>
     json<SlackReviewTrace>(`/api/slack/reviewers/traces/${encodeURIComponent(traceId)}`),
+  /** Review conversations, newest first: a PR's reviews and questions in one Slack thread. */
+  slackReviewConversations: (opts: { limit: number; q?: string; reviewer?: string }) => {
+    const params = new URLSearchParams({ limit: String(opts.limit) });
+    if (opts.q) params.set("q", opts.q);
+    if (opts.reviewer) params.set("reviewer", opts.reviewer);
+    return json<SlackReviewConversationList>(`/api/slack/reviewers/conversations?${params}`);
+  },
+  slackReviewConversation: (id: string) =>
+    json<SlackReviewConversation>(`/api/slack/reviewers/conversations/${encodeURIComponent(id)}`),
+  /** Ask a reviewer about its review. The answer is posted in the Slack thread too. */
+  slackReviewAsk: (id: string, text: string) =>
+    json<{ ok: true }>(`/api/slack/reviewers/conversations/${encodeURIComponent(id)}/ask`, {
+      method: "POST",
+      body: JSON.stringify({ text }),
+    }),
   /** A reviewer's accuracy over the last `days` days (1–90). */
   slackReviewerStats: (id: string, days = 30) =>
     json<SlackReviewerStats>(

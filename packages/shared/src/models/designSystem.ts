@@ -1,5 +1,6 @@
 import {
   formatPalettePrompt,
+  NO_PALETTE_PROMPT,
   paletteStyleTag,
   PALETTE_PRESETS,
   parseDesignPalette,
@@ -318,10 +319,14 @@ export function formatDesignLayoutPrompt(
   ].join("\n");
 }
 
-export function formatDesignSystemPrompt(system: DesignSystem, palette = system.palette): string {
+/** `palette: null` means the operator turned the palette off; type and layout tokens still apply. */
+export function formatDesignSystemPrompt(
+  system: DesignSystem,
+  palette: DesignPalette | null = system.palette,
+): string {
   const kit = system.kit;
   return [
-    formatPalettePrompt(palette),
+    palette ? formatPalettePrompt(palette) : NO_PALETTE_PROMPT,
     kit
       ? "Typography and layout tokens. Put these on :root with the colors. Load kit fonts from /workspace/fonts with @font-face; do not use CDNs or Google Fonts."
       : "Typography and layout tokens. Put these on :root with the colors. Do not load webfonts or CDNs; use these stacks as-is.",

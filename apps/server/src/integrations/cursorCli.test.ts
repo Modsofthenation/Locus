@@ -804,6 +804,107 @@ describe("cursor cli chat loop", () => {
     hypervisor.shutdown();
   });
 
+  it("marks plan steps done when Cursor CLI updates its todos", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "locus-cursor-cli-todos-"));
+    cleanup.push(dir);
+    const store = new JsonStore(dir);
+    await store.init();
+    const config = await store.loadConfig();
+    const cursor = config.providers.find((p) => p.kind === "cursor-cli")!;
+    cursor.enabled = true;
+    await store.saveConfig(config);
+    const hypervisor = new MockHypervisor(dir);
+    const sessions = new SessionService(store, hypervisor, new Hub());
+    const todo = (id: string, content: string, status: string) => ({ id, content, status });
+    sessions.cursorCliSpawner = linesSpawner(
+      [],
+      [
+        JSON.stringify({ type: "system", subtype: "init", session_id: "cli-todos" }),
+        JSON.stringify({
+          type: "tool_call",
+          subtype: "completed",
+          call_id: "plan",
+          tool_call: {
+            createPlanToolCall: {
+              args: {
+                name: "Tunnel",
+                todos: [
+                  todo("tunnel-module", "Add siq_impl/tunnel.py", "TODO_STATUS_PENDING"),
+                  todo(
+                    "stack-stop",
+                    "Stop and restore env from _stop_stack so a downed stack is not left advertised",
+                    "TODO_STATUS_PENDING",
+                  ),
+                ],
+              },
+              result: { success: {} },
+            },
+          },
+        }),
+        JSON.stringify({
+          type: "tool_call",
+          subtype: "completed",
+          call_id: "todos",
+          tool_call: {
+            updateTodosToolCall: {
+              args: {
+                merge: true,
+                todos: [
+                  todo(
+                    "stack-stop",
+                    "Stop and restore env from _stop_stack",
+                    "TODO_STATUS_COMPLETED",
+                  ),
+                ],
+              },
+              result: {
+                success: {
+                  todos: [
+                    todo("tunnel-module", "Add siq_impl/tunnel.py", "TODO_STATUS_COMPLETED"),
+                    todo(
+                      "stack-stop",
+                      "Stop and restore env from _stop_stack",
+                      "TODO_STATUS_COMPLETED",
+                    ),
+                  ],
+                },
+              },
+            },
+          },
+        }),
+        JSON.stringify({
+          type: "assistant",
+          timestamp_ms: 1,
+          message: { content: [{ type: "text", text: "Tunnel support is in." }] },
+        }),
+        JSON.stringify({ type: "result", subtype: "success", result: "Done." }),
+      ],
+    );
+    const created = await sessions.create({
+      os: "ubuntu",
+      templateId: config.templates[0]!.id,
+      runtime: "host",
+      providerId: cursor.id,
+      model: "composer-2",
+      startVm: false,
+    });
+    await sessions.sendChat(created.id, "Add Cloudflare tunnel support.");
+    const fresh = await waitFor(
+      sessions,
+      created.id,
+      (session) =>
+        Boolean(session.plan?.items.length) &&
+        session.status !== "running" &&
+        session.messages.some((m) => m.content.includes("Tunnel support")),
+    );
+    expect(fresh?.plan?.items.map((item) => item.status)).toEqual(["done", "done"]);
+    expect(fresh?.plan?.items[1]?.text).toBe(
+      "Stop and restore env from _stop_stack so a downed stack is not left advertised",
+    );
+    expect(fresh?.taskList?.map((item) => item.status)).toEqual(["done", "done"]);
+    hypervisor.shutdown();
+  });
+
   it("stubs completed Cursor CLI write bodies so session JSON is not a second canvas", async () => {
     const dir = await mkdtemp(join(tmpdir(), "locus-cursor-cli-write-"));
     cleanup.push(dir);

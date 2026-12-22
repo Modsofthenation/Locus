@@ -826,6 +826,8 @@ export interface AgentSession {
   liveChrome?: boolean;
   playbook?: string;
   palette?: DesignPalette;
+  /** Render the canvas exactly as the model wrote it: no palette prompt, recolor, or :root stamp. */
+  paletteOff?: boolean;
   /** Named design system applied to this canvas (colors, type, radius, spacing). */
   designSystemId?: string;
   /** Saved asset art-direction applied to this Assets studio. */
@@ -1380,6 +1382,7 @@ export interface CreateSessionInput {
   liveChrome?: boolean;
   playbook?: string;
   palette?: DesignPalette;
+  paletteOff?: boolean;
   designSystemId?: string;
   assetStyleId?: string;
   assetBuild?: AssetBuild;
@@ -1426,6 +1429,7 @@ export interface PatchSessionInput {
   liveChrome?: boolean;
   playbook?: string | null;
   palette?: DesignPalette | null;
+  paletteOff?: boolean;
   designSystemId?: string | null;
   assetStyleId?: string | null;
   gameStyleId?: string | null;

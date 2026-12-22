@@ -1,0 +1,328 @@
+.design-studio {
+  width: 100vw;
+  height: 100vh;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  color: var(--text);
+  background: var(--bg-1);
+  border: none;
+  font: 13px/1.45 var(--sans, system-ui);
+}
+.design-studio[open] {
+  display: flex;
+  flex-direction: column;
+}
+.design-studio :is(header, nav, footer, .studio-layer, form, .studio-float) {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.design-studio :is(header, nav, footer) {
+  border-bottom: 1px solid var(--line);
+  padding: 8px 12px;
+  flex-wrap: wrap;
+}
+.design-studio header strong {
+  font-size: 15px;
+  margin-right: auto;
+}
+.design-studio main {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+}
+.design-studio section {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+.design-studio aside {
+  width: clamp(170px, 18vw, 270px);
+  overflow: auto;
+  padding: 12px;
+  border-right: 1px solid var(--line);
+  background: var(--bg-1);
+}
+.design-studio aside:last-child {
+  width: clamp(210px, 21vw, 330px);
+  border-left: 1px solid var(--line);
+}
+.design-studio :is(input, textarea, select, button) {
+  font: inherit;
+  color: inherit;
+  border: 1px solid var(--line);
+  background: var(--bg-2);
+  border-radius: 6px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 5px 8px;
+}
+.design-studio button {
+  cursor: pointer;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.design-studio button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.design-studio button:is(:hover, [aria-pressed="true"]):enabled {
+  background: color-mix(in srgb, var(--accent) 16%, var(--bg-2));
+  border-color: var(--accent);
+}
+.design-studio button.primary {
+  color: white;
+  background: #5743ce;
+}
+.design-studio fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+.design-studio :is(aside button, details, textarea, summary) {
+  margin: 3px 0;
+}
+.design-studio summary {
+  cursor: pointer;
+  font-weight: 600;
+  padding: 6px 0;
+}
+.design-studio h3 {
+  font-size: 13px;
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+  margin: 14px 0 6px;
+}
+.design-studio h3:first-child {
+  border: 0;
+  margin-top: 0;
+  padding: 0;
+}
+.design-studio label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 4px 0;
+  font-size: 12px;
+}
+.design-studio label :is(input:not([type="checkbox"]), select) {
+  width: 48%;
+  margin-left: auto;
+}
+.design-studio textarea {
+  width: 100%;
+  min-height: 76px;
+  resize: vertical;
+}
+.studio-layer button:first-child {
+  text-align: left;
+  flex: 1;
+}
+.studio-layer button {
+  background: transparent;
+  border: 1px solid transparent;
+  margin: 0 !important;
+}
+.studio-stage {
+  flex: 1;
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: radial-gradient(var(--line-strong, #888) 0.8px, transparent 1px) 0 0/18px 18px
+    var(--bg-0, #26272c);
+}
+.studio-stage article,
+.studio-before,
+.studio-pan,
+.studio-float,
+.studio-bounds,
+.studio-guide,
+.studio-handle,
+.studio-frame output,
+.studio-commands {
+  position: absolute;
+}
+.studio-stage article {
+  display: block;
+}
+.studio-pan {
+  inset: 0;
+  cursor: grab;
+}
+.studio-stage .studio-title {
+  cursor: move;
+  font-size: 18px;
+  margin-bottom: 6px;
+}
+.studio-stage article[data-current="true"] .studio-title {
+  border-color: var(--accent);
+}
+.studio-frame {
+  position: relative;
+  overflow: hidden;
+  background: white;
+  box-shadow: 0 6px 30px #0002;
+}
+.studio-frame iframe {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: none;
+}
+.studio-before {
+  bottom: 0;
+  left: 0;
+  pointer-events: none;
+}
+.studio-bounds {
+  pointer-events: none;
+  outline: 2px solid #6251ee;
+}
+.studio-frame .studio-handle {
+  padding: 0;
+  width: 24px;
+  height: 24px;
+  background: #5743ce;
+  color: white;
+  border: 1px solid white;
+  pointer-events: auto;
+  touch-action: none;
+  cursor: move;
+}
+.studio-handle.move {
+  left: 0;
+  top: 0;
+}
+.studio-handle.margin {
+  right: 0;
+  top: 0;
+}
+.studio-handle.padding {
+  bottom: 0;
+  left: 0;
+}
+.studio-handle.resize {
+  bottom: 0;
+  right: 0;
+  cursor: nwse-resize;
+}
+.studio-handle.viewport {
+  top: 50%;
+  right: 0;
+  cursor: ew-resize;
+}
+.studio-guide {
+  position: absolute;
+  inset: 0;
+  border: 2px dashed #6251ee;
+  color: #5241dd;
+  background: #6251ee22;
+}
+.studio-frame output {
+  bottom: 8px;
+  left: 8px;
+  padding: 8px;
+  background: #302469;
+  color: white;
+}
+.studio-float,
+.studio-commands {
+  background: var(--bg-1);
+  padding: 6px;
+  box-shadow: 0 6px 28px #0003;
+  border-radius: 10px;
+  max-width: 100%;
+}
+.studio-commands {
+  top: 15%;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(400px, 95vw);
+  display: grid;
+  gap: 4px;
+  padding: 14px;
+}
+.design-studio footer {
+  border-top: 1px solid var(--line);
+  font-size: 11px;
+  color: var(--muted);
+}
+.studio-map {
+  position: relative;
+  width: 115px;
+  height: 42px;
+  background: var(--bg-2);
+  margin-left: auto;
+}
+.studio-map button {
+  position: absolute;
+  background: color-mix(in srgb, var(--accent) 35%, transparent);
+  border-radius: 2px;
+  padding: 0;
+}
+.studio-change {
+  border-bottom: 1px solid var(--line);
+  padding: 8px 0;
+}
+.studio-change button {
+  white-space: normal;
+  text-align: left;
+}
+.studio-change small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.design-studio > output {
+  padding: 8px 14px;
+  background: var(--bg-2);
+}
+.design-studio form input {
+  flex: 1;
+}
+.studio-float {
+  flex-wrap: wrap;
+  gap: 2px;
+  max-width: min(100%, 425px);
+}
+.studio-float input[type="color"] {
+  width: 28px;
+  padding: 1px;
+  height: 26px;
+}
+.studio-float button {
+  padding: 4px 5px;
+}
+.studio-guide::before,
+.studio-guide::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+}
+.studio-guide::before {
+  height: 3000px;
+  top: -1500px;
+  border-left: 1px dashed #6251ee;
+}
+.studio-guide::after {
+  width: 5000px;
+  left: -2500px;
+  border-top: 1px dashed #6251ee;
+}
+.studio-board-name {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  margin-bottom: 6px;
+}
+.studio-board-name input {
+  flex: 1;
+}
+.studio-save {
+  color: var(--muted);
+  margin-right: 10px;
+}

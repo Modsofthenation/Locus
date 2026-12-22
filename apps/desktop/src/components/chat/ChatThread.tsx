@@ -1,3 +1,4 @@
+import { handleCodeBlock } from "@/lib/codeBlockActions";
 import { MessageMeta, ResponseTools } from "./ChatActivity";
 import { MessageOptions, Suggestions, SearchContext } from "./ConversationControls";
 import { followups } from "@/lib/conversation";
@@ -16,6 +17,7 @@ import {
   type UIEvent,
 } from "react";
 import {
+  mirrorsPlan,
   formatCompactNotice,
   formatWaitElapsed,
   guestLabel,
@@ -320,12 +322,7 @@ function copyCodeBlock(event: ReactMouseEvent<HTMLDivElement>) {
     tableButton.setAttribute("aria-expanded", String(expanded));
     return;
   }
-  const btn = (event.target as HTMLElement | null)?.closest(".md-copy");
-  if (!btn) return;
-  const pre = btn.closest(".md-code-wrap")?.querySelector("pre");
-  const text = pre?.textContent ?? "";
-  if (!text) return;
-  void navigator.clipboard.writeText(text).catch(() => undefined);
+  handleCodeBlock(event.target);
 }
 
 /** One finished block of a streaming reply: rendered once, its DOM (and selection) kept. */
@@ -338,7 +335,7 @@ const MarkdownSegment = memo(function MarkdownSegment({ text }: { text: string }
   );
 });
 
-const MarkdownBubble = memo(function MarkdownBubble({
+export const MarkdownBubble = memo(function MarkdownBubble({
   content,
   streaming = false,
 }: {
@@ -523,6 +520,23 @@ const ThreadRow = memo(function ThreadRow({
       : [];
   const who = whoInfo.name;
   const teamEventLabel = m.teamEvent ? TEAM_EVENT_LABELS[m.teamEvent] : undefined;
+  const copyButton = (
+    <button
+      type="button"
+      className="btn small ghost"
+      draggable
+      onDragStart={(e) =>
+        e.dataTransfer.setData(
+          "application/x-locus-context",
+          "> Reply to [" + m.id + "]\n> " + visible.replaceAll("\n", "\n> "),
+        )
+      }
+      title="Copy"
+      onClick={() => onCopyText(visible)}
+    >
+      <IconCopy /> Copy
+    </button>
+  );
   const msgActions =
     m.role === "user" && visible.trim() ? (
       <span className="msg-actions">
@@ -536,14 +550,7 @@ const ThreadRow = memo(function ThreadRow({
             </button>
           </>
         ) : null}
-        <button
-          type="button"
-          className="btn small ghost"
-          title="Copy"
-          onClick={() => onCopyText(visible)}
-        >
-          <IconCopy /> Copy
-        </button>
+        {copyButton}
         {!pending && <MessageOptions message={m} visible={visible} />}
       </span>
     ) : m.role === "assistant" && visible.trim() ? (
@@ -558,14 +565,7 @@ const ThreadRow = memo(function ThreadRow({
             Regenerate
           </button>
         ) : null}
-        <button
-          type="button"
-          className="btn small ghost"
-          title="Copy"
-          onClick={() => onCopyText(visible)}
-        >
-          <IconCopy /> Copy
-        </button>
+        {copyButton}
         {!pending && <MessageOptions message={m} visible={visible} />}
       </span>
     ) : null;
@@ -576,6 +576,17 @@ const ThreadRow = memo(function ThreadRow({
       <div
         className={`msg ${m.role === "tool" ? "assistant" : m.role}${m.compact ? " compact" : ""}${m.speaker ? " has-speaker" : ""}${m.teamEvent ? " team-event" : ""}${continued ? " continued" : ""}`}
         data-msg-id={m.id}
+        onDoubleClick={
+          m.role === "user" && canEditRetry
+            ? (event) => {
+                if (
+                  (event.target as Element).closest(".bubble") &&
+                  !(event.target as Element).closest("button,a,pre,code,input,textarea")
+                )
+                  onEditLast();
+              }
+            : undefined
+        }
         data-team-event={m.teamEvent}
         data-find-hit={findHit ? "true" : undefined}
         data-find-active={findActive ? "true" : undefined}
@@ -662,7 +673,7 @@ const ThreadRow = memo(function ThreadRow({
         {!streaming && visible && m.role === "assistant" ? (
           <>
             <ResponseTools messageId={m.id} content={visible} />
-            {!calls.length && <ReplyActions text={visible} />}
+            {!calls.length && <ReplyActions messageId={m.id} text={visible} />}
           </>
         ) : null}
         {calls.length ? (
@@ -1204,7 +1215,7 @@ export const ChatThread = memo(function ChatThread({
             )}
           </div>
         ) : null}
-        {session.taskList?.length && !viewing ? (
+        {session.taskList?.length && !viewing && !mirrorsPlan(session) ? (
           <TaskListCard key={session.id} tasks={session.taskList} />
         ) : null}
         {session.subscriptions?.length && !viewing ? (

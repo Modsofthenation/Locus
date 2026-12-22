@@ -4,6 +4,7 @@
  * (incremental, split into parts, shrunk to fit a CLI agent's command line), the user message,
  * and the "started" line.
  */
+import { assess, adapt } from "./reviewIntelligence.js";
 import {
   buildSlackReviewDiscussion,
   buildSlackReviewFollowUp,
@@ -185,7 +186,8 @@ export async function gatherReviewContext(
     : [];
   const checks = await checking;
   for (const note of checks.notes) run.trace?.note(note);
-  const crossRepoRead = (await crossRepoReading) ?? { section: "", usage: "", note: "" };
+  const crossData = await crossRepoReading;
+  const crossRepoRead = crossData ?? { section: "", usage: "", note: "" };
   if (crossRepoRead.note) run.trace?.note(crossRepoRead.note);
   const overlap = await overlapReading;
   if (overlap.note) run.trace?.note(overlap.note);
@@ -209,6 +211,17 @@ export async function gatherReviewContext(
     overlap,
     pathPrompts: "",
   });
+  if (reviewer.adaptiveReview || reviewer.livingSummary) {
+    run.intelligence = assess(
+      run.job.url,
+      pull.files,
+      run.job.pin ? { channelId: "", reviewed: {} } : reviewerState,
+      !!reviewer.adaptiveReview && reviewer.outcomeWatch.enabled,
+      crossData && "hits" in crossData ? crossData : undefined,
+    );
+    run.trace?.note(run.intelligence.summary);
+    adapt(withContext);
+  }
   withContext.pathPrompts = buildPathPrompts(withContext);
   return withContext;
 }
@@ -255,6 +268,7 @@ export function buildPathPrompts(run: ReviewConfigured): string {
       { skills: config.skills, reviewerPrompt: reviewer.prompt },
     ),
     run.effective.instructions,
+    reviewer.adaptiveReview ? run.intelligence?.context : "",
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -318,6 +332,7 @@ export function buildReviewUser(run: ReviewPlanned, partIndex?: number): string 
   const shown = partIndex === undefined ? diff : parts[partIndex]!;
   const userBase = buildSlackReviewUserMessage(pullInfo, shown, {
     ...(incremental ? { incrementalSince: incremental.since } : {}),
+    ...(incremental?.missed?.length ? { incrementalMissed: incremental.missed } : {}),
     ...(ci?.line ? { ci: ci.line } : {}),
     ...(ciLogs ? { ciLogs } : {}),
     ...(run.ciFailures.section ? { ciFailures: run.ciFailures.section } : {}),
@@ -415,11 +430,26 @@ export async function planReviewDiff(
   const sinceSha =
     reviewer.incrementalRereview && !job.dryRun && !job.fullRereview ? lastReviewed : undefined;
   let incremental: ReviewPlanned["incremental"];
+  // A partial last review (`partialReviews`): the files its failed parts held go again, whole.
+  const missedPaths = new Set(
+    sinceSha && run.prior?.partial?.sha === sinceSha ? run.prior.partial.files : [],
+  );
+  const missed = pull.files.filter((file) => missedPaths.has(file.path));
+  const missedField = missed.length ? { missed: missed.map((file) => file.path) } : {};
   if (sinceSha && sinceSha !== pull.headSha && ctx.forge.compareCommits) {
     const files = await ctx.forge
       .compareCommits(account, pr.owner, pr.repo, sinceSha, pull.headSha)
       .catch(() => undefined);
-    if (files?.length) incremental = { since: sinceSha, files };
+    if (files?.length) {
+      incremental = {
+        since: sinceSha,
+        files: [...files.filter((file) => !missedPaths.has(file.path)), ...missed],
+        ...missedField,
+      };
+    }
+  } else if (sinceSha && sinceSha === pull.headSha && missed.length) {
+    // Asked again at the same head ("retry"): only what the partial review didn't get to.
+    incremental = { since: sinceSha, files: missed, ...missedField };
   }
   const withIncremental = Object.assign(run, { cliLimit, budget, incremental });
   const { diff, parts } = planDiff(withIncremental, budget);
@@ -505,7 +535,11 @@ export async function announceReview(
   trace?.setModel(modelLabel);
   const filesLabel =
     reviewPlural(diff.reviewed.length, "file") +
-    (incremental ? ` changed since ${incremental.since.slice(0, 7)}` : "") +
+    (incremental
+      ? incremental.since === pull.headSha
+        ? " the last review didn't get to"
+        : ` changed since ${incremental.since.slice(0, 7)}${incremental.missed?.length ? `, with ${incremental.missed.length} the last review didn't get to` : ""}`
+      : "") +
     (diff.ignored.length ? ` (${diff.ignored.length} generated/lockfile skipped)` : "") +
     (diff.omitted.length ? ` (${diff.omitted.length} over budget)` : "") +
     (parts.length ? ` in ${parts.length} parts` : "");

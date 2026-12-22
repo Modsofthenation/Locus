@@ -59,11 +59,31 @@ function PresetButton(props: {
   );
 }
 
+function NoPaletteButton(props: { selected: boolean; onSelect: () => void }) {
+  return (
+    <button
+      type="button"
+      className={`palette-preset palette-preset-none ${props.selected ? "on" : ""}`}
+      title="No palette. Render the canvas exactly as the model wrote it."
+      aria-pressed={props.selected}
+      onClick={props.onSelect}
+    >
+      <span className="palette-preset-swatches palette-none-swatch" aria-hidden="true" />
+      <span>None</span>
+    </button>
+  );
+}
+
 export function DesignPalettePicker(props: {
   palette: DesignPalette;
   onChange: (palette: DesignPalette) => void;
   compact?: boolean;
+  /** Palette turned off: the canvas renders as the model wrote it. */
+  off?: boolean;
+  /** Shows the None option when set. Picking a preset or color turns the palette back on. */
+  onOffChange?: (off: boolean) => void;
 }) {
+  const off = Boolean(props.onOffChange && props.off);
   const { state } = useStore();
   const [open, setOpen] = useState(!props.compact);
   const root = useRef<HTMLDivElement>(null);
@@ -72,9 +92,15 @@ export function DesignPalettePicker(props: {
   const popSize = useRef<{ width: number; height: number } | null>(null);
   const [place, setPlace] = useState<{ top: number; left: number } | null>(null);
   const stored = palettePresetsFromSystems(state.designSystems);
-  const selected =
-    stored.find((preset) => palettesEqual(preset.colors, props.palette))?.id ??
-    presetIdForPalette(props.palette);
+  const selected = off
+    ? undefined
+    : (stored.find((preset) => palettesEqual(preset.colors, props.palette))?.id ??
+      presetIdForPalette(props.palette));
+
+  function pick(palette: DesignPalette) {
+    if (off) props.onOffChange?.(false);
+    props.onChange(palette);
+  }
 
   useEffect(() => {
     if (!props.compact || !open) return;
@@ -124,12 +150,15 @@ export function DesignPalettePicker(props: {
   function setRole(role: PaletteRole, raw: string) {
     const hex = normalizeHex(raw);
     if (!hex) return;
-    props.onChange({ ...props.palette, [role]: hex });
+    pick({ ...props.palette, [role]: hex });
   }
 
   const editor = (
     <div className="palette-editor">
       <div className="palette-presets" role="group" aria-label="Palette presets">
+        {props.onOffChange ? (
+          <NoPaletteButton selected={off} onSelect={() => props.onOffChange?.(true)} />
+        ) : null}
         {stored.length ? (
           <>
             <div className="palette-preset-group">My systems</div>
@@ -138,7 +167,7 @@ export function DesignPalettePicker(props: {
                 key={preset.id}
                 preset={preset}
                 selected={selected === preset.id}
-                onChange={props.onChange}
+                onChange={pick}
               />
             ))}
             <div className="palette-preset-group">Starters</div>
@@ -149,11 +178,11 @@ export function DesignPalettePicker(props: {
             key={preset.id}
             preset={preset}
             selected={selected === preset.id}
-            onChange={props.onChange}
+            onChange={pick}
           />
         ))}
       </div>
-      <div className="palette-roles">
+      <div className={`palette-roles${off ? " is-off" : ""}`}>
         {PALETTE_ROLES.map((role) => (
           <label key={role} className="palette-role">
             <span>{PALETTE_ROLE_LABELS[role]}</span>
@@ -191,27 +220,30 @@ export function DesignPalettePicker(props: {
     : undefined;
 
   const presetName = [...stored, ...PALETTE_PRESETS].find((preset) => preset.id === selected)?.name;
-  const paletteLabel = `Color palette: ${presetName ?? "Custom"}`;
+  const paletteLabel = `Color palette: ${off ? "None" : (presetName ?? "Custom")}`;
 
   return (
     <div className="palette-picker compact" ref={root}>
       <button
         ref={trigger}
         type="button"
-        className={`palette-swatch-row ${open ? "on" : ""}`}
+        className={`palette-swatch-row ${open ? "on" : ""}${off ? " is-off" : ""}`}
         aria-expanded={open}
         aria-label={`${paletteLabel}. Edit colors`}
         title={`${paletteLabel} · click to edit`}
         onClick={() => setOpen((v) => !v)}
       >
-        {PALETTE_ROLES.map((role) => (
-          <span
-            key={role}
-            aria-hidden="true"
-            style={{ background: props.palette[role] }}
-            title={`${PALETTE_ROLE_LABELS[role]} · ${props.palette[role]}`}
-          />
-        ))}
+        {off ? <span aria-hidden="true" className="palette-none-swatch" /> : null}
+        {off
+          ? null
+          : PALETTE_ROLES.map((role) => (
+              <span
+                key={role}
+                aria-hidden="true"
+                style={{ background: props.palette[role] }}
+                title={`${PALETTE_ROLE_LABELS[role]} · ${props.palette[role]}`}
+              />
+            ))}
       </button>
       {open ? (
         <div ref={pop} className={`palette-pop${place ? " placed" : ""}`} style={popStyle}>

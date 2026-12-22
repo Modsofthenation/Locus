@@ -84,7 +84,8 @@ import {
   useThemeOverlayIds,
 } from "@/lib/theme";
 import { resolveUiShell, setUiShell, type UiShell } from "@/lib/mobileShell";
-import { needsYouCount, needsYouKeys } from "@/lib/needsYou";
+import { loadDismissedInbox, saveDismissedInbox } from "@/lib/needsYouSummary";
+import { needsYouKeys } from "@/lib/needsYou";
 
 import { ambientCounts, needsYouNotice, runAmbientAction, showNeedsYouNotice } from "@/lib/ambient";
 import { desktopBridge } from "@/lib/closeGuard";
@@ -171,7 +172,9 @@ export function App() {
   const [state, dispatch] = useReducer(reducer, initialState, (initial) => ({
     ...initial,
     interfaceMode: loadInterfaceMode(),
+    dismissedInbox: loadDismissedInbox(),
   }));
+  useEffect(() => saveDismissedInbox(state.dismissedInbox), [state.dismissedInbox]);
   const [shell, setShell] = useState<UiShell>(() => resolveUiShell());
   useBackgroundUpdateCheck({
     enabled: Boolean(state.config) && shell !== "mobile" && !phoneToken(),
@@ -779,15 +782,15 @@ export function App() {
     };
   }, [dispatch]);
 
+  const ambient = ambientCounts(state.sessions, state.boards, state.brain, state.dismissedInbox);
   useEffect(() => {
     document.title = locusWindowTitle({
-      needsYou: needsYouCount(state.sessions, state.boards, state.brain),
+      needsYou: ambient.needsYou,
       unread: state.unreadIds.length,
     });
-  }, [state.sessions, state.boards, state.brain, state.unreadIds]);
+  }, [ambient.needsYou, state.unreadIds]);
 
   // Desktop shell: tray menu + dock/taskbar badge keep the counts visible in the background.
-  const ambient = ambientCounts(state.sessions, state.boards, state.brain);
   useEffect(() => {
     desktopBridge()?.setAmbientStatus?.(ambient);
   }, [ambient.running, ambient.needsYou]); // eslint-disable-line react-hooks/exhaustive-deps

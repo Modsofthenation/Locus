@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+## 0.40.0 — 2026-12-22
+
+Design studio and canvas tools, collapsible desktop plans, Slack reviewers that recover from failed posts and adapt to risk, review chats, and Dismiss all on Needs you. Settings → About is **0.40.0**.
+
+**Design.** Open Studio from Canvas to edit an HTML draft, arrange locally saved artboards, test interactive drafts in a sandbox, preview responsive layouts and review scoped AI suggestions. Canvas history survives a reload, with inspect, checks, tokens, comments, zoom and a None palette that leaves the model's colours alone.
+
+**Plans and Needs you.** Review and run steps in one collapsible card; Cursor CLI and Cloud todos tick off as they progress. Dismiss all hides current Needs you items on this device; Restore dismissed brings them back. Live swarm waiting runs can be dismissed from the roster without resolving them.
+
+**Slack reviewers.** A review the forge refused now fails in the thread with the forge's answer. Failed posts retry, restarts replay waiting questions, and a failed run picks up where it stopped. Optional partial reviews, comments per part, adaptive risk scoring, a live thread summary, and cheaper validated shadow models. Reviews → Chats opens each reviewed PR as an agent chat.
+
+**Chat.** New chats start in Conversation mode. Suggest checks from the request and changed files, flag unsupported test claims, and retry automatically once when a rate limit records a wait.
+
 ## 0.39.0 — 2026-12-21
 
 A richer desktop chat, Slack reviewers woken by forge webhooks, races that start and compare without stalling, context windows that match the model, and games judged by playing them. Settings → About is **0.39.0**.

@@ -322,7 +322,7 @@ export function ContextMeter(props: {
             {preview ? (
               <div>
                 <dt>Remaining</dt>
-                <dd>{formatTokenCount(Math.max(0, preview.limit - preview.used))}</dd>
+                <dd>{Math.max(0, preview.limit - preview.used).toLocaleString()}</dd>
               </div>
             ) : null}
           </dl>

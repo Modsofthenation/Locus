@@ -101,7 +101,10 @@ export interface SlackReviewerStatusTemplates {
   queued: string;
   /** Reply to "won't fix #2" / "false positive #1" in the review thread. */
   dismissed: string;
-  /** A large PR reviewed in parts: posted as each part finishes. `{part}` is "2 of 5". */
+  /**
+   * A large PR reviewed in parts: posted as each part finishes. `{part}` is "2 of 5";
+   * `{findings}` is that part's comments with `postPartFindings` on, else empty.
+   */
   partDone: string;
 }
 
@@ -294,6 +297,21 @@ export interface SlackReviewer {
    */
   splitLargePrs: boolean;
   /**
+   * With `splitLargePrs`: each part's Slack message (`partDone`) also lists that part's comments
+   * (`{findings}`), so feedback shows up in the thread as each part finishes instead of only in
+   * the final reply. They are not yet verified or merged; the final reply stays the numbered list
+   * that "won't fix #n" refers to, and the forge review is still posted once at the end.
+   * Default false.
+   */
+  postPartFindings: boolean;
+  /**
+   * With `splitLargePrs`: when a part's model call fails (after its retry), carry on with the
+   * other parts and post what they found as a partial review, never an approval, naming the files
+   * that weren't reviewed. A retry, or the next review after new commits, covers those files.
+   * Fails the whole review when every part fails. Default false: one failed part fails the review.
+   */
+  partialReviews: boolean;
+  /**
    * Feature suggestions (`slackReviewerRecommendations`) the operator hid, by id. Hidden tips are
    * never shown again in Settings or the digest. Default none.
    */
@@ -329,6 +347,9 @@ export interface SlackReviewer {
    * one small tool-less completion that confirms, downgrades or rejects each. Default true.
    */
   verifyFindings: boolean;
+  adaptiveReview?: boolean;
+  shadowRouting?: boolean;
+  livingSummary?: boolean;
   /** Provider / model for that check (a second opinion). Empty = the review's own provider and model. */
   verifyProviderId?: string;
   verifyModel?: string;
@@ -1278,6 +1299,8 @@ export const SLACK_REVIEWER_OVERRIDE_KEYS = [
   "suggestions",
   "pathPrompts",
   "splitLargePrs",
+  "postPartFindings",
+  "partialReviews",
   "learnFromDismissals",
   "specialistPasses",
   "specialistPassesList",
@@ -1413,7 +1436,7 @@ export const DEFAULT_SLACK_REVIEWER_STATUS: SlackReviewerStatusTemplates = {
   skipped: ":fast_forward: Skipped {pr}: {reason}",
   queued: ":hourglass_flowing_sand: Queued {pr} behind {ahead}. It starts when those finish.",
   dismissed: ":ok_hand: Dismissed {dismissed} on {pr}. Later reviews won't raise it again.",
-  partDone: ":jigsaw: {pr} part {part} done: {files}, {comments}. {summary}",
+  partDone: ":jigsaw: {pr} part {part} done: {files}, {comments}. {summary}{findings}",
 };
 
 export const SLACK_REVIEWER_DEFAULTS = {
@@ -1727,6 +1750,8 @@ export function parseSlackReviewer(raw: unknown, index = 0): SlackReviewer | und
     learnFromDismissals: value.learnFromDismissals !== false,
     learnFromFixes: value.learnFromFixes !== false,
     splitLargePrs: value.splitLargePrs === true,
+    postPartFindings: value.postPartFindings === true,
+    partialReviews: value.partialReviews === true,
     ...(Array.isArray(value.hiddenTips) &&
     value.hiddenTips.some((row) => typeof row === "string" && row.trim())
       ? {
@@ -1749,6 +1774,9 @@ export function parseSlackReviewer(raw: unknown, index = 0): SlackReviewer | und
       value.maxConcurrentReviews,
     ),
     verifyFindings: value.verifyFindings !== false,
+    adaptiveReview: value.adaptiveReview === true,
+    shadowRouting: value.shadowRouting === true,
+    livingSummary: value.livingSummary === true,
     ...(verifyProviderId ? { verifyProviderId } : {}),
     ...(verifyModel ? { verifyModel } : {}),
     verifyScope: oneOf(value.verifyScope, SLACK_REVIEW_VERIFY_SCOPES, "uncertain"),

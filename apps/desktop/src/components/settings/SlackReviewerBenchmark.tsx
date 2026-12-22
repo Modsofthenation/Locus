@@ -627,7 +627,7 @@ function watchResultText(row: SlackAccuracyWatchResult): string {
   const drops = row.drops?.length
     ? ` · dropped ${row.drops.map((drop) => `${drop.metric} −${drop.points} pts`).join(", ")}`
     : "";
-  return `${when} · ${why} · recall ${percent(row.recall)} · precision ${percent(row.precision)}${row.usd !== undefined ? ` · ${usd(row.usd)}` : ""}${drops}`;
+  return `${when} · ${why} ${row.sample !== undefined ? `· ${row.sample} cases ` : ""}· recall ${percent(row.recall)} · precision ${percent(row.precision)}${row.usd !== undefined ? ` · ${usd(row.usd)}` : ""}${drops}`;
 }
 
 /**

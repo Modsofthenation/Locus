@@ -101,6 +101,7 @@ export function registerWorkspaceRoutes(app: Hono, workspace: SessionWorkspace):
       path?: string;
       content?: string;
       instruction?: string;
+      screenshotBase64?: string;
       start?: number;
       end?: number;
     };
@@ -110,6 +111,7 @@ export function registerWorkspaceRoutes(app: Hono, workspace: SessionWorkspace):
           path: body.path ?? "",
           content: body.content ?? "",
           instruction: body.instruction ?? "",
+          screenshotBase64: body.screenshotBase64,
           start: typeof body.start === "number" ? body.start : 0,
           end: typeof body.end === "number" ? body.end : 0,
         }),

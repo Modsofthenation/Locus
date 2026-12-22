@@ -821,6 +821,7 @@ export class SlackReviewBenchmarks {
       ...(maxRaw !== undefined ? { maxUsd: maxRaw } : {}),
       cases: set.cases.map((row) => ({
         caseId: row.id,
+        baseSha: row.baseSha,
         pr: row.pr,
         url: row.url,
         headSha: row.headSha,

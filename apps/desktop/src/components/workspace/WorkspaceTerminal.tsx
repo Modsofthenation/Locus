@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useState, useEffect, useRef } from "react";
 import type { Terminal } from "@xterm/xterm";
 import { workspaceTerminalWsUrl } from "@/lib/api";
 import { fitPty } from "@/lib/ptyFit";
@@ -76,6 +76,7 @@ export function WorkspaceTerminal({
   connecting?: string;
   onClose?: (event: { code: number; reason: string }) => void;
 }) {
+  const [selection, select] = useState(false);
   const host = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | undefined>(undefined);
   const activeRef = useRef(active);
@@ -135,6 +136,8 @@ export function WorkspaceTerminal({
       const fit = new FitAddon();
       session.loadAddon(fit);
       session.open(node);
+      select(false);
+      session.onSelectionChange?.(() => select(session.hasSelection()));
       const sendSize = () => {
         fitPty(fit, session);
         if (ws?.readyState === WebSocket.OPEN) {
@@ -207,6 +210,21 @@ export function WorkspaceTerminal({
 
   return (
     <div className="pty-frame">
+      {selection && (
+        <button
+          className="btn small terminal-drag"
+          draggable
+          onDragStart={(e) =>
+            e.dataTransfer.setData(
+              "application/x-locus-context",
+              "[Terminal]\n" + termRef.current?.getSelection(),
+            )
+          }
+          onClick={() => void navigator.clipboard.writeText(termRef.current?.getSelection() ?? "")}
+        >
+          Copy or drag selection
+        </button>
+      )}
       <div
         ref={host}
         className="pty-host"

@@ -519,8 +519,8 @@ export async function reviewGithub(
   repo: string,
   number: number,
   input: PostReviewInput,
-): Promise<{ ok: boolean; output: string }> {
-  const { ok, text } = await githubJson(
+): Promise<{ ok: boolean; output: string; httpStatus: number }> {
+  const { ok, text, status } = await githubJson(
     fetchFn,
     account,
     `/repos/${owner}/${repo}/pulls/${number}/reviews`,
@@ -529,6 +529,7 @@ export async function reviewGithub(
       body: JSON.stringify({
         body: input.body,
         event: input.event,
+        ...(input.commitId ? { commit_id: input.commitId } : {}),
         comments: (input.comments ?? []).map((row) => ({
           path: row.path,
           // GitHub anchors a range on start_line..line; Gitea and Forgejo take one line.
@@ -542,7 +543,24 @@ export async function reviewGithub(
       }),
     },
   );
-  return { ok, output: text.slice(0, 4000) };
+  return { ok, output: text.slice(0, 4000), httpStatus: status };
+}
+
+/** The bodies of the pull's reviews, oldest first (the first 100). */
+export async function githubReviewBodies(
+  fetchFn: ForgeFetcher,
+  account: GitForgeAccount,
+  owner: string,
+  repo: string,
+  number: number,
+): Promise<string[]> {
+  const { ok, json, text, status } = await githubJson<Array<{ body?: string }>>(
+    fetchFn,
+    account,
+    `/repos/${owner}/${repo}/pulls/${number}/reviews?per_page=100`,
+  );
+  if (!ok) throw fail({ status } as Response, text);
+  return (Array.isArray(json) ? json : []).map((row) => row.body ?? "");
 }
 
 export async function mergeGithub(
@@ -1373,6 +1391,8 @@ export function createGithubForgeAdapter(fetchFn: ForgeFetcher): ForgeAdapter {
       commentGithubIssue(fetchFn, account, owner, repo, number, input),
     postReview: (account, owner, repo, number, input) =>
       reviewGithub(fetchFn, account, owner, repo, number, input),
+    reviewBodies: (account, owner, repo, number) =>
+      githubReviewBodies(fetchFn, account, owner, repo, number),
     merge: (account, owner, repo, number) => mergeGithub(fetchFn, account, owner, repo, number),
     setFileViewed: (account, owner, repo, number, path, viewed) =>
       setGithubFileViewed(fetchFn, account, owner, repo, number, path, viewed),

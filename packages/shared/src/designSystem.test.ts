@@ -69,6 +69,14 @@ describe("design systems", () => {
     expect(html).toContain("--line:");
   });
 
+  it("drops the color lines but keeps type tokens when the palette is off", () => {
+    const system = resolveDesignSystem(builtinDesignSystemId("paper"), [])!;
+    const prompt = formatDesignSystemPrompt(system, null);
+    expect(prompt).toContain("Color palette: none");
+    expect(prompt).not.toContain(system.palette.primary);
+    expect(prompt).toContain("--font-display:");
+  });
+
   it("imports a Locus JSON file and canvas CSS variables", () => {
     const system = resolveDesignSystem(builtinDesignSystemId("paper"), [])!;
     const fromJson = extractDesignSystemDraft(

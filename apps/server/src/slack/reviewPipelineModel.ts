@@ -3,6 +3,7 @@
  * say), trusted analyzers, suggested reviewers and the specialist gate, the model passes (main
  * pass or parts, then specialist passes), and settling and verifying the findings.
  */
+import { adapt } from "./reviewIntelligence.js";
 import {
   buildSlackReviewAnalyzers,
   buildSlackReviewSystem,
@@ -45,6 +46,11 @@ import {
 } from "@locus/shared";
 import { cliSandboxEnv } from "@locus/shared/cliSandbox";
 import { runReviewAnalyzers } from "./reviewAnalyzers.js";
+import {
+  loadReviewCheckpoint,
+  reviewCheckpointKey,
+  saveReviewCheckpointReply,
+} from "./reviewCheckpoint.js";
 import { cloneReviewCheckout, type ReviewCheckout } from "./reviewCheckout.js";
 import { ReviewSandboxError } from "./reviewSandbox.js";
 import { runReviewModel, verifyReviewFindings } from "./reviewModel.js";
@@ -61,6 +67,7 @@ import {
   errorText,
   guidelinesFromCheckout,
   modelCallFailure,
+  retryAfterHintMs,
   verifySourcesFromCheckout,
 } from "./reviewerHelpers.js";
 import { nestedGuidelinesFromCheckout, repoConfigFromCheckout } from "./reviewerRepoContext.js";
@@ -149,6 +156,7 @@ export async function prepareReviewCheckout(
       applyProductionStrictness(run, run.production, {
         requestFloor: Boolean(job.options?.minSeverity),
       });
+      adapt(run);
       run.pathPrompts = buildPathPrompts(run);
       const replanned = planDiff(run, { ...run.budget, ignorePaths: run.reviewer.ignorePaths });
       if (replanned.diff.reviewed.length) ({ diff: run.diff, parts: run.parts } = replanned);
@@ -327,6 +335,8 @@ export async function runReviewPasses(
     });
   const started = ctx.now();
   const texts: string[] = [];
+  /** `partialReviews`: parts whose model call failed, left out of the review. */
+  const failedParts: Array<{ index: number; reason: string; error: unknown }> = [];
   let lookups = 0;
   let capped = false;
   let specialists: SpecialistRun | undefined;
@@ -345,26 +355,87 @@ export async function runReviewPasses(
   try {
     const users = parts.length ? parts.map((_part, i) => buildReviewUser(run, i)) : [user];
     if (checkoutNote) trace?.note(checkoutNote);
-    for (const [index, partUser] of users.entries()) {
-      if (users.length > 1) trace?.note(`Part ${index + 1} of ${users.length}`);
-      trace?.prompt(partUser);
-      const out = await runReviewModelForJson(ctx.complete, {
-        reviewer,
-        pick,
+    // Replies an earlier run of this PR at this head got before it failed: reused, not paid for again.
+    const keys = users.map((partUser) =>
+      reviewCheckpointKey({
         system,
         user: partUser,
-        checkout,
-        usage,
-        trace,
-        // With parts, one bad part must not end the run: the parts already done are kept.
-        keepOnRetryError: users.length > 1,
-        label: users.length > 1 ? `Part ${index + 1} of ${users.length}` : "Reply",
-      });
+        providerId: pick.provider.id,
+        model: pick.model,
+        checkout: Boolean(checkout),
+      }),
+    );
+    const saved = job.dryRun
+      ? {}
+      : await loadReviewCheckpoint(ctx, job.reviewer, run.pr, run.pull.headSha);
+    const reused = keys.filter((key) => saved[key]).length;
+    if (reused) {
+      const what =
+        users.length > 1
+          ? `${reused} of ${users.length} parts`
+          : "the review the model already wrote";
+      trace?.note(`Checkpoint: reusing ${what} from an earlier run that didn't finish`);
+      await ctx.postText(
+        job,
+        `:recycle: Picking up where the last run stopped: reusing ${what}${users.length > 1 && reused < users.length ? `, reviewing the other ${users.length - reused}` : ""}.`,
+      );
+    }
+    const partialOk = reviewer.partialReviews && users.length > 1;
+    for (const [index, partUser] of users.entries()) {
+      const label = users.length > 1 ? `Part ${index + 1} of ${users.length}` : "Reply";
+      if (users.length > 1) trace?.note(label);
+      const hit = saved[keys[index]!];
+      if (hit) {
+        // Already posted in the thread by the run that saved it.
+        trace?.note(`${label}: reused from the checkpoint`);
+        texts.push(hit.text);
+        lookups += hit.lookups;
+        continue;
+      }
+      trace?.prompt(partUser);
+      let out: Awaited<ReturnType<typeof runReviewModelForJson>>;
+      try {
+        out = await runReviewModelForJson(ctx.complete, {
+          reviewer,
+          pick,
+          system,
+          user: partUser,
+          checkout,
+          usage,
+          trace,
+          // With parts, one bad part must not end the run: the parts already done are kept.
+          keepOnRetryError: users.length > 1,
+          label,
+        });
+      } catch (err) {
+        // `partialReviews`: a failed part is left out and the rest carry on; with every part
+        // failed (or the option off) the review fails as before.
+        if (!partialOk) throw err;
+        const reason = modelCallFailure(err);
+        failedParts.push({ index, reason, error: err });
+        texts.push("");
+        trace?.note(`${label} failed, left out of a partial review: ${reason}`);
+        await ctx.postText(
+          job,
+          `:warning: ${run.label} part ${index + 1} of ${users.length} failed (${reason}). Carrying on with the other parts; its files will be listed as not reviewed.`,
+        );
+        continue;
+      }
       texts.push(out.text);
       lookups += out.lookups;
       capped = capped || out.capped;
-      if (users.length > 1) await sayPartDone(ctx, job, index, parts, out.text, partSettle);
+      // Only a reply that parses is worth reusing; one cut short at the cost cap is not complete.
+      if (!job.dryRun && !out.capped && !unusableReply(out.text)) {
+        await saveReviewCheckpointReply(ctx, job.reviewer, run.pr, run.pull.headSha, keys[index]!, {
+          text: out.text,
+          lookups: out.lookups,
+        });
+      }
+      if (users.length > 1) {
+        await sayPartDone(ctx, job, index, parts, out.text, partSettle, reviewer.postPartFindings);
+      }
     }
+    if (failedParts.length && failedParts.length === users.length) throw failedParts[0]!.error;
     if (specialistGate.run && !parts.length) {
       specialists = await runSpecialistPasses(ctx.complete, {
         reviewer,
@@ -397,7 +468,9 @@ export async function runReviewPasses(
         reason,
         model: modelLabel,
         usage,
-        ...(isTransientReviewError(message) && !job.retry && !noSandbox ? { retryable: true } : {}),
+        ...(isTransientReviewError(message) && !job.retry && !noSandbox
+          ? { retryable: true, ...retryAfter(message) }
+          : {}),
       }),
     };
   } finally {
@@ -423,10 +496,22 @@ export async function runReviewPasses(
     specialists?.note ?? specialistNote,
     productionUsageBit(run.production, run.production.strict),
     run.flags.usage,
+    failedParts.length
+      ? `part${failedParts.length === 1 ? "" : "s"} ${failedParts.map((row) => row.index + 1).join(", ")} of ${parts.length} not reviewed: ${failedParts[0]!.reason}`
+      : "",
   ].filter(Boolean);
+  const partial: SlackReviewRun["partial"] = failedParts.length
+    ? {
+        parts: parts.length,
+        missed: failedParts.map((row) => row.index + 1),
+        files: [...new Set(failedParts.flatMap((row) => parts[row.index]!.reviewed))],
+      }
+    : undefined;
   // Read after the model call, so it includes this review's spend where the vendor is quick.
   const providerUsage = (await ctx.quota.line(pick.provider, config)) ?? "";
   const ran = Object.assign(run, {
+    partial,
+    partialReasons: failedParts.map((row) => row.reason),
     capReviewer,
     minSeverityFor,
     specialists,
@@ -475,7 +560,9 @@ export async function settleReviewFindings(
   const notesBefore = notes.length;
   try {
     const mergedPasses = mergeSpecialistResults(
-      mergeSlackReviewResults(readPartResults(texts, notes, trace)),
+      mergeSlackReviewResults(
+        readPartResults(texts, notes, trace, new Set(run.partial?.missed.map((n) => n - 1))),
+      ),
       specialists,
       trace,
     );
@@ -754,11 +841,14 @@ export function readPartResults(
   texts: string[],
   notes: string[],
   trace?: { note(text: string): void },
+  /** Parts (0-based) whose model call failed in a partial review: left out, noted elsewhere. */
+  failed: ReadonlySet<number> = new Set(),
 ): Array<SlackReviewResult | undefined> {
   if (texts.length <= 1) return texts.map((text) => parseSlackReviewResult(text));
   let firstError: unknown;
   const unread: number[] = [];
   const results = texts.map((text, i) => {
+    if (failed.has(i)) return undefined;
     try {
       return parseSlackReviewResult(text);
     } catch (err) {
@@ -768,7 +858,9 @@ export function readPartResults(
       return undefined;
     }
   });
-  if (unread.length === texts.length) throw firstError;
+  if (unread.length + failed.size >= texts.length) {
+    throw firstError ?? new Error("every part failed");
+  }
   if (unread.length) {
     notes.push(
       `part${unread.length === 1 ? "" : "s"} ${unread.join(", ")} of ${texts.length} not reviewed: reply couldn't be read`,
@@ -829,4 +921,10 @@ export async function runReviewModelForJson(
     trace?.note(`${label}: retry failed (${errorText(err)})`);
     return first;
   }
+}
+
+/** The wait the provider named in its error, for the service's retry. */
+function retryAfter(message: string): { retryAfterMs?: number } {
+  const ms = retryAfterHintMs(message);
+  return ms ? { retryAfterMs: ms } : {};
 }

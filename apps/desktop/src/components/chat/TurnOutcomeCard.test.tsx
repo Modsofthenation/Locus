@@ -54,7 +54,8 @@ describe("TurnOutcomeCard", () => {
     );
     expect(el.querySelector(".chat-verification[open]")?.textContent).toContain("1 failed");
     expect(el.querySelector(".chat-verification pre")?.textContent).toBe("Unexpected token");
-    expect(el.textContent).toContain("Build · Not verified");
+    expect(el.textContent).toContain("Build · Not applicable by default");
+    expect(el.textContent).toContain("Types · Not run");
   });
   it("shows spend over $0 and keeps tokens and time as hover detail", () => {
     const el = render(

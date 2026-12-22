@@ -100,6 +100,7 @@ export function finalReplyBlocks(
       dismiss: reviewer.dismissInThread,
       fix: reviewer.fixInThread,
       explain: reviewer.answerQuestions,
+      assistance: !!reviewer.livingSummary,
       rereview: reviewer.rereviewOnThreadReply,
     });
 }
@@ -459,8 +460,11 @@ export async function handleReviewerAction(
       );
       break;
     }
+    case "qa":
+    case "deploy":
     case "explain": {
-      if (!reviewer.answerQuestions || !finding) break;
+      if (!reviewer.answerQuestions || (kind === "explain" ? !finding : !reviewer.livingSummary))
+        break;
       if (!mayAsk) {
         await tell(ACTION_NOT_ALLOWED_REPLY, false);
         break;
@@ -477,10 +481,20 @@ export async function handleReviewerAction(
         url: thread.url,
         channelId: reviewer.channelId,
         threadTs: thread.ts,
-        question: `Explain finding #${ref.finding} in more detail: why it is a problem in this code, and how to fix it.`,
+        question:
+          kind === "qa"
+            ? "How should I test this for QA?"
+            : kind === "deploy"
+              ? "Is this safe to deploy?"
+              : `Explain finding #${ref.finding} in more detail: why it is a problem in this code, and how to fix it.`,
         ...(event.userName ? { asker: event.userName } : {}),
       });
-      await tell(`Explaining #${ref.finding} in the thread.`, false);
+      await tell(
+        kind !== "explain"
+          ? "Preparing an assessment in this thread."
+          : `Explaining #${ref.finding} in the thread.`,
+        false,
+      );
       break;
     }
     case "rereview":

@@ -5,11 +5,74 @@ export function isDesignViewport(value: unknown): value is DesignViewport {
   return DESIGN_VIEWPORTS.includes(value as DesignViewport);
 }
 
+export type DesignCommentStatus = "open" | "resolved";
+
 export interface DesignComment {
   id?: string;
   selector: string;
   text?: string;
   viewport: DesignViewport;
+  /** Missing means open (pins saved before threads existed). */
+  status?: DesignCommentStatus;
+  /** ISO time the pin was created. */
+  createdAt?: string;
+  /** ISO time the pin was resolved. */
+  resolvedAt?: string;
+  /** Who resolved it: an agent turn that changed the canvas, or the operator. */
+  resolvedBy?: "agent" | "you";
+  /** Hash of index.html when the pin was placed; a turn that changes it can resolve the pin. */
+  canvasHash?: string;
+  /** Pins placed together with shift-click share a group id. */
+  group?: string;
+}
+
+export const MAX_DESIGN_PINS = 24;
+export const MAX_DESIGN_COMMENT_GROUP = 12;
+
+export function isDesignCommentOpen(pin: DesignComment): boolean {
+  return pin.status !== "resolved";
+}
+
+export function openDesignPins(pins: DesignComment[] | undefined): DesignComment[] {
+  return (pins ?? []).filter(isDesignCommentOpen);
+}
+
+/** Short, stable FNV-1a hash of canvas HTML (not for security). */
+export function hashCanvasHtml(html: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < html.length; i++) {
+    h ^= html.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return `${(h >>> 0).toString(16).padStart(8, "0")}:${html.length.toString(36)}`;
+}
+
+/**
+ * After an agent turn: resolve open pins placed on an older canvas when the canvas changed.
+ * Returns undefined when nothing changed.
+ */
+export function resolvePinsAfterTurn(
+  pins: DesignComment[] | undefined,
+  canvasHash: string,
+  at: string,
+): DesignComment[] | undefined {
+  if (!pins?.length) return undefined;
+  let changed = false;
+  const next = pins.map((pin) => {
+    if (!isDesignCommentOpen(pin) || !pin.canvasHash || pin.canvasHash === canvasHash) return pin;
+    changed = true;
+    return { ...pin, status: "resolved" as const, resolvedAt: at, resolvedBy: "agent" as const };
+  });
+  return changed ? next : undefined;
+}
+
+export function summarizeDesignPins(pins: DesignComment[] | undefined): {
+  open: number;
+  resolved: number;
+} {
+  const all = pins ?? [];
+  const open = all.filter(isDesignCommentOpen).length;
+  return { open, resolved: all.length - open };
 }
 
 export function pickSelector(pick: { tag: string; id?: string; className?: string }): string {
@@ -27,15 +90,69 @@ export function parseDesignComment(raw: unknown): DesignComment | undefined {
   if (!isDesignViewport(value.viewport)) return undefined;
   const text = typeof value.text === "string" ? value.text.trim().slice(0, 80) : "";
   const id = typeof value.id === "string" ? value.id.trim().slice(0, 64) : "";
+  const iso = (v: unknown) =>
+    typeof v === "string" && !Number.isNaN(Date.parse(v)) ? v.slice(0, 40) : undefined;
+  const group = typeof value.group === "string" ? value.group.trim().slice(0, 64) : "";
+  const hash = typeof value.canvasHash === "string" ? value.canvasHash.trim().slice(0, 40) : "";
+  const resolved = value.status === "resolved";
   return {
     id: id || undefined,
     selector,
     text: text || undefined,
     viewport: value.viewport,
+    ...(resolved ? { status: "resolved" as const } : {}),
+    ...(iso(value.createdAt) ? { createdAt: iso(value.createdAt) } : {}),
+    ...(resolved && iso(value.resolvedAt) ? { resolvedAt: iso(value.resolvedAt) } : {}),
+    ...(resolved && (value.resolvedBy === "agent" || value.resolvedBy === "you")
+      ? { resolvedBy: value.resolvedBy }
+      : {}),
+    ...(hash ? { canvasHash: hash } : {}),
+    ...(group ? { group } : {}),
   };
 }
 
+/** Parse one comment or a shift-click group (`selectors` + optional `texts`). */
+export function parseDesignCommentGroup(raw: unknown): DesignComment[] {
+  if (!raw || typeof raw !== "object") return [];
+  const value = raw as Record<string, unknown>;
+  if (!Array.isArray(value.selectors)) {
+    const one = parseDesignComment(raw);
+    return one ? [one] : [];
+  }
+  const texts = Array.isArray(value.texts) ? value.texts : [];
+  const seen = new Set<string>();
+  const out: DesignComment[] = [];
+  value.selectors.forEach((selector, index) => {
+    const pin = parseDesignComment({
+      selector,
+      text: texts[index],
+      viewport: value.viewport,
+    });
+    if (!pin || seen.has(pin.selector)) return;
+    seen.add(pin.selector);
+    out.push(pin);
+  });
+  return out.slice(0, MAX_DESIGN_COMMENT_GROUP);
+}
+
 export type CommentSurface = "canvas" | "preview";
+
+/** One user message for several pins placed together. */
+export function formatDesignCommentGroup(
+  pins: DesignComment[],
+  surface: CommentSurface = "canvas",
+): string {
+  if (pins.length === 1) return formatDesignComment(pins[0]!, surface);
+  return [
+    `${surface === "preview" ? "Preview" : "Design"} comment on ${pins.length} elements. Apply the operator's next instruction to all of them and keep them consistent with each other.`,
+    ...pins.map(
+      (pin, index) =>
+        `${index + 1}. ${pin.id ? `pin ${pin.id} ` : ""}selector: ${pin.selector}${pin.text ? ` — text: ${pin.text}` : ""}`,
+    ),
+    `viewport: ${pins[0]!.viewport}`,
+    "Keep these CSS selectors valid across file rewrites so the pins can stick.",
+  ].join("\n");
+}
 
 export function formatDesignComment(
   comment: DesignComment,

@@ -27,6 +27,8 @@ export type TurnTestRun = {
 export type TurnOutcome = {
   /** Last assistant message of the turn; the card renders under it. */
   assistantId: string;
+  request?: string;
+  claimsTests?: boolean;
   files: WorkspaceFileChange[];
   /** Parsed patches from this turn's edit calls, for the Change Stack walkthrough. */
   patches: PatchFile[];
@@ -68,10 +70,12 @@ export function latestTurnOutcome(
   if (start < 0) return undefined;
   const turn = messages.slice(start + 1).filter((row) => !isHiddenChatMessage(row));
   let assistantId: string | undefined;
+  let claimsTests = false;
   for (let i = turn.length - 1; i >= 0; i--) {
     const row = turn[i]!;
     if (row.role === "assistant" && (row.content.trim() || row.toolCalls?.length)) {
       assistantId = row.id;
+      claimsTests = /\b(?:all )?tests? (?:have )?(?:passed|passing|pass)\b/i.test(row.content);
       break;
     }
   }
@@ -130,7 +134,7 @@ export function latestTurnOutcome(
     }));
   const files = workspaceChangesFromMessages(turn);
   const verdict = parseAnyReviewVerdict(turn);
-  if (!files.length && !checks.length && !prUrl && !verdict) return undefined;
+  if (!files.length && !checks.length && !prUrl && !verdict && !claimsTests) return undefined;
 
   const checkpoint = rewindTargets(session)
     .filter((row) => row.messageCount === start)
@@ -138,6 +142,8 @@ export function latestTurnOutcome(
 
   return {
     assistantId,
+    request: messages[start]?.content,
+    ...(claimsTests ? { claimsTests: true } : {}),
     files,
     patches,
     commands,

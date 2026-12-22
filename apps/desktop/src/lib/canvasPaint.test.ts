@@ -30,6 +30,37 @@ describe("paintCanvasHtml", () => {
   });
 });
 
+describe("paintCanvasHtml palette off", () => {
+  const html =
+    "<html><head><style>:root{--bg:#123456;--primary:#ff00aa}</style></head><body><h1>Hi</h1></body></html>";
+
+  it("leaves the model's HTML untouched when the Session palette is off", () => {
+    const painted = paintCanvasHtml({
+      html,
+      session: { id: "d1", kind: "design", paletteOff: true },
+      systems,
+    });
+    expect(painted).toBe(html);
+  });
+
+  it("lets the optimistic toggle override the Session flag", () => {
+    const off = paintCanvasHtml({
+      html,
+      session: { id: "d1", kind: "design" },
+      systems,
+      paletteOff: true,
+    });
+    expect(off).toBe(html);
+    const on = paintCanvasHtml({
+      html,
+      session: { id: "d1", kind: "design", paletteOff: true },
+      systems,
+      paletteOff: false,
+    });
+    expect(on).toContain("data-locus-palette");
+  });
+});
+
 describe("paintCanvasSrcDoc", () => {
   it("attaches chrome hooks for Game and Asset", () => {
     const html = "<html><body><h1>Hi</h1></body></html>";

@@ -55,7 +55,15 @@ import { SlackReviewerShadows } from "./SlackReviewerShadows";
 import { SlackReviewTraceToggle } from "./SlackReviewTraceView";
 import { SlackReviewerLiveLogs } from "./SlackReviewerLiveLogs";
 import { SlackReviewerPollingSettings } from "./SlackReviewerPollingSettings";
-import { Ago, MetaLine, OpenChatButton, PrLink, SlackReviewRunRow } from "./SlackReviewRunRow";
+import { SlackReviewChats } from "./SlackReviewChats";
+import {
+  Ago,
+  MetaLine,
+  OpenChatButton,
+  PrLink,
+  SlackReviewRunRow,
+  ViewReviewButton,
+} from "./SlackReviewRunRow";
 import {
   ReviewerInsights,
   ReviewersSummary,
@@ -148,6 +156,7 @@ export function previewReviewerModel(
 
 const REVIEW_VIEWS = [
   ["activity", "Activity"],
+  ["chats", "Chats"],
   ["reviewers", "Reviewers"],
   ["diagnostics", "Diagnostics"],
 ] as const;
@@ -178,6 +187,11 @@ export function SlackReviewerSettings(props: {
   onPollingChange?: (next: SlackReviewerPolling) => void;
 }) {
   const [view, setView] = useState<(typeof REVIEW_VIEWS)[number][0]>("activity");
+  const [openReview, setOpenReview] = useState<string | null>(null);
+  const viewReview = useCallback((id: string) => {
+    setOpenReview(id);
+    setView("chats");
+  }, []);
   const slackAccount = props.integrations.find((row) => row.kind === "slack");
   const [status, setStatus] = useState<SlackStatus | null>(null);
   const [channels, setChannels] = useState<SlackConversation[]>([]);
@@ -446,6 +460,7 @@ export function SlackReviewerSettings(props: {
               runs={runs}
               slackChanges={slackChanges?.[reviewer.id]}
               onOpenChat={props.onOpenChat}
+              onView={viewReview}
               expanded={props.expanded === reviewer.id}
               onToggleExpand={() => props.onToggleExpand(reviewer.id)}
               onPatch={(patch) => props.onPatch(i, patch)}
@@ -457,6 +472,22 @@ export function SlackReviewerSettings(props: {
             />
           ))
         )}
+      </section>
+
+      <section
+        className="review-chats-view"
+        id="review-view-chats"
+        hidden={view !== "chats"}
+        aria-label="Review chats"
+      >
+        {view === "chats" ? (
+          <SlackReviewChats
+            selected={openReview}
+            onSelect={setOpenReview}
+            reviewers={props.reviewers}
+            onOpenChat={props.onOpenChat}
+          />
+        ) : null}
       </section>
 
       <section
@@ -500,6 +531,7 @@ export function SlackReviewerSettings(props: {
                         <Ago key="at" iso={row.since} prefix="started " />,
                       ]}
                     />
+                    <ViewReviewButton conversationId={row.conversationId} onView={viewReview} />
                     <OpenChatButton
                       channelId={row.channelId}
                       threadTs={row.threadTs}
@@ -559,6 +591,7 @@ export function SlackReviewerSettings(props: {
                     run={run}
                     reviewerName={reviewerName(run.reviewerId)}
                     onOpenChat={props.onOpenChat}
+                    onView={viewReview}
                   />
                 ))}
               </ul>
@@ -681,6 +714,8 @@ function SlackReviewerCard(props: {
   /** Settings changed from Slack, newest first. */
   slackChanges?: SlackReviewerSettingsChange[];
   onOpenChat?: (channelId: string, threadTs: string) => void;
+  /** Read a review in Reviews → Chats. */
+  onView?: (conversationId: string) => void;
   expanded: boolean;
   onToggleExpand: () => void;
   onPatch: (patch: Patch) => void;
@@ -942,6 +977,7 @@ function SlackReviewerCard(props: {
                     key={`${run.pr}-${run.at}`}
                     run={run}
                     onOpenChat={props.onOpenChat}
+                    onView={props.onView}
                   />
                 ))}
               </ul>

@@ -1,6 +1,6 @@
 # Slack PR reviewer: Working with it in Slack
 
-Part of the [Slack PR reviewer reference](../slack-pr-reviewer.md). On this page: [In the thread](#in-the-thread) · [Change settings from Slack](#change-settings-from-slack) · [Digest and nudges](#digest-and-nudges) · [Reaction legend](#reaction-legend) · [/review and the App Home](#review-and-the-app-home).
+Part of the [Slack PR reviewer reference](../slack-pr-reviewer.md). On this page: [In the thread](#in-the-thread) · [Change settings from Slack](#change-settings-from-slack) · [Digest and nudges](#digest-and-nudges) · [Reaction legend](#reaction-legend) · [/review and the App Home](#review-and-the-app-home) · [Review chats](#review-chats).
 
 ## In the thread
 
@@ -214,3 +214,11 @@ A round is one review of the PR that ran to the end, so the second review of a P
 **Re-review when comments are marked addressed** (`rereviewOnAddressed`, on in `legend`): once the reviewer has replied in a post's thread, a new `addressed` reaction on that post reviews the new commits in the thread, like replying "re-review". A pen already there when the thread is first checked doesn't count, and removing and re-adding one counts as new. With no new commits it says so without a model call. Reactions don't arrive as Socket Mode message events, so the pen is noticed when the thread is next polled: every minute without Socket Mode, every 10 minutes with it.
 
 A `stop` reaction on a post means it is left alone: a new post that already carries one isn't reviewed, and a watched thread whose post gets one stops being watched. Reactions that are only thanks or agreement (:thankyou:, :salute:, :fire:, :+1:) and the human :eyes: claim are ignored.
+
+## Review chats
+
+**Reviews → Chats** shows reviews the way agent chats look. The list on the left has one entry per reviewer, pull request and Slack thread; reviews with no thread (dry runs, local reviews) are grouped by pull request. **View chat** on a review in Activity or on a reviewer card opens the same chat.
+
+- **What a chat shows.** Each review or question starts with the request, with the full prompt folded under it. Then come the model's reasoning, what it wrote, its tool calls with their output, and notes on what the service did. It ends with the result: verdict, summary, risk and numbered findings. A running review updates every 2 seconds. **Export** on a request saves its trace as Markdown.
+- **Asking.** With **answer questions** on for the reviewer, type a question under the chat. It is answered like a question in the thread, and the answer is posted there with your question quoted above it. Questions asked here don't count toward the 10 answers per thread. Reviews with no Slack thread, and reviewers that are off, can't be asked.
+- **What is kept.** The last 1,000 reviews and answers across all reviewers, in `slack-reviewers/history.sqlite`, and their traces in `slack-reviewers/traces`. The first start after the upgrade brings in the runs Recent reviews still had. Long runs are trimmed (400 steps, 6,000 characters per tool output) and say so. Skipped reviews have no steps, only the reason. Benchmark, preview and shadow replays aren't listed; their traces (the last 200) are in `slack-reviewers/replay-traces`.

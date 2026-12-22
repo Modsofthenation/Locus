@@ -30,6 +30,7 @@ import {
   formatAssetBuildPrompt,
   formatPalettePrompt,
   guestLabel,
+  NO_PALETTE_PROMPT,
   isGuestReady,
   modelPromptVariant,
   resolveDesignPalette,
@@ -62,6 +63,8 @@ export interface SystemPromptInput {
   rules?: string;
   playbook?: string;
   palette?: DesignPalette;
+  /** Operator turned the palette off: let the model pick colors. */
+  paletteOff?: boolean;
   designSystem?: DesignSystem;
   assetStyle?: AssetStyle;
   gameStyle?: GameStyle;
@@ -186,9 +189,13 @@ export function buildSystemPromptParts(input: SystemPromptInput): SystemPromptPa
       ? input.designSystem
         ? formatDesignSystemPrompt(
             input.designSystem,
-            resolveDesignPalette(input.palette ?? input.designSystem.palette),
+            input.paletteOff
+              ? null
+              : resolveDesignPalette(input.palette ?? input.designSystem.palette),
           )
-        : formatPalettePrompt(resolveDesignPalette(input.palette))
+        : input.paletteOff
+          ? NO_PALETTE_PROMPT
+          : formatPalettePrompt(resolveDesignPalette(input.palette))
       : "",
     runtime === "assets" && input.assetStyle ? formatAssetStylePrompt(input.assetStyle) : "",
     runtime === "game" && input.gameStyle ? formatGameStylePrompt(input.gameStyle) : "",

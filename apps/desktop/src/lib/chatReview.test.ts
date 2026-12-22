@@ -1,3 +1,4 @@
+import { reviewEvidence, suggestedChecks } from "./chatEvidence";
 import { describe, it, expect } from "vitest";
 import type { AgentSession, ChatMessage, ToolCall } from "@locus/shared";
 import {
@@ -158,4 +159,33 @@ describe("activity and context", () => {
     expect(possibleConflict("Always add dependencies.", "Always add dependencies")).toBeUndefined();
     expect(possibleConflict("Never use npm", "Always use pnpm")).toBeUndefined();
   });
+});
+
+it("limits reviewer evidence to visible messages through the selected answer", () => {
+  const result = reviewEvidence(
+    [...messages, { id: "later", role: "assistant", content: "future secret", createdAt: at }],
+    "done",
+  );
+  expect(result[0]?.text).toContain("Always check totals");
+  expect(result.find((r) => r.label === "Check results")?.text).toContain("npm test");
+  expect(JSON.stringify(result)).not.toMatch(/future secret|never disclose/);
+  expect(reviewEvidence(messages, "missing")).toEqual([]);
+});
+it("scopes verification suggestions to file types and explicit requests", () => {
+  expect(suggestedChecks(["README.md"])).toEqual([]);
+  expect(suggestedChecks(["README.md"], "run the build")).toEqual(["Build"]);
+  expect(suggestedChecks(["widget.tsx"])).toEqual(["Tests", "Types", "Lint", "Browser"]);
+  expect(suggestedChecks(["server.ts"])).not.toContain("Browser");
+});
+
+it("flags unsupported test claims even without file edits", () => {
+  const outcome = latestTurnOutcome({
+    messages: [
+      messages[0]!,
+      { id: "result", role: "assistant", content: "Tests passed.", createdAt: at },
+    ],
+    status: "idle",
+  });
+  expect(outcome?.claimsTests).toBe(true);
+  expect(outcome?.checks).toEqual([]);
 });

@@ -62,6 +62,23 @@ export interface SlackReviewerHealthDeps {
   gateError?: { at: string; pr: string; message: string };
   /** The last code scanning upload GitHub refused (`codeScanning`). */
   codeScanningError?: { at: string; pr: string; message: string };
+  /** Saving the reviewers' state failed, and no save has worked since. */
+  stateSaveError?: { at: string; message: string; failures: number };
+}
+
+/** Reviewed commits, dismissals and the queue live only in memory while saves fail. */
+function stateSaveChecks(deps: SlackReviewerHealthDeps): Check[] {
+  const failed = deps.stateSaveError;
+  if (!failed) return [];
+  return [
+    check(
+      "state-save",
+      "fail",
+      "Reviewer state isn't being saved",
+      `${failed.failures === 1 ? "A save" : `${failed.failures} saves`} of the reviewer state failed since the server started, the last at ${failed.at.replace(/\.\d{3}Z$/, " UTC").replace("T", " ")} (${failed.message}). Until a save works, reviewed commits, dismissals and queued reviews are kept only in memory, and a restart loses them.`,
+      "Check the disk has free space and the server can write its data folder; the next save retries on its own.",
+    ),
+  ];
 }
 
 /** With `codeScanning` on: a GitHub account to upload to, and no refused upload since. */
@@ -749,6 +766,7 @@ export async function runSlackReviewerHealth(
       ? await deps.slackProbe(reviewer.channelId).catch(() => undefined)
       : undefined;
   const checks = [
+    ...stateSaveChecks(deps),
     ...hostedElsewhereChecks(reviewer),
     ...slackChecks(reviewer, deps, probe),
     ...(await forgeChecks(reviewer, deps)),

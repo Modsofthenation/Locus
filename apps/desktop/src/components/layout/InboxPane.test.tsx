@@ -139,6 +139,57 @@ describe("InboxPane", () => {
     ],
   } as unknown as AgentSession;
 
+  it("dismisses and restores the whole queue without deciding pending work", () => {
+    const resolve = vi.spyOn(api, "resolveApproval");
+    const patch = vi.spyOn(api, "patchSession");
+    renderLive({ ...initialState, inboxOpen: true, sessions: [waiting, approval] });
+    const button = (label: string) =>
+      [...host.querySelectorAll("button")].find((b) => b.textContent === label);
+    act(() => button("Dismiss all")!.click());
+    expect(host.querySelector(".dash-queue")).toBeNull();
+    expect(button("Dismiss all")).toBeUndefined();
+    expect(resolve).not.toHaveBeenCalled();
+    expect(patch).not.toHaveBeenCalled();
+    act(() => button("Restore dismissed (2)")!.click());
+    expect(host.querySelectorAll(".dash-queue-item")).toHaveLength(2);
+  });
+
+  it("dismisses and restores waiting job runs from the live swarm", () => {
+    const run = (id: string, startedAt: string) =>
+      ({
+        id,
+        automationId: "j",
+        status: "needs_you",
+        trigger: "schedule",
+        startedAt,
+      }) as AutomationRun;
+    renderLive({
+      ...initialState,
+      inboxOpen: true,
+      sessions: [waiting],
+      automations: [{ id: "j", name: "Core end to end tests", enabled: true } as Automation],
+      runs: [run("r2", "2026-01-02T00:00:00.000Z"), run("r1", "2026-01-01T00:00:00.000Z")],
+    });
+    const roster = () => host.querySelectorAll(".swarm-roster-item").length;
+    const click = (selector: string) =>
+      act(() => host.querySelector<HTMLButtonElement>(selector)!.click());
+    const option = (label: string) => {
+      click("[data-testid='swarm-options']");
+      const item = [...host.querySelectorAll<HTMLButtonElement>(".swarm-options-item")].find(
+        (b) => b.textContent === label,
+      );
+      act(() => item!.click());
+    };
+    expect(roster()).toBe(3);
+    click("[aria-label='Dismiss: Core end to end tests']");
+    expect(roster()).toBe(2);
+    option("Dismiss waiting (2)");
+    expect(roster()).toBe(0);
+    expect(host.querySelector(".dash-queue")).toBeNull();
+    option("Restore dismissed (3)");
+    expect(roster()).toBe(3);
+  });
+
   it("shows the command and reason for an approval and decides it in place", async () => {
     const spy = vi.spyOn(api, "resolveApproval").mockResolvedValue(approval);
     const dispatch = render({ ...initialState, inboxOpen: true, sessions: [approval] });

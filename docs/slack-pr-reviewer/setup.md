@@ -6,7 +6,7 @@ Part of the [Slack PR reviewer reference](../slack-pr-reviewer.md). On this page
 
 Reviews → Reviewers lists one card per reviewer. A set-up card shows, without being opened:
 
-- **What it is doing.** The PR it is reviewing or answering now (with its trace), how many are queued, or else its last result with the PR, comment count and **Open chat**. On the right: **Live events** when Socket Mode delivers events, otherwise how often it polls, and "quiet hours" in smart polling's off hours.
+- **What it is doing.** The PR it is reviewing or answering now (with its trace), how many are queued, or else its last result with the PR, comment count and **Open in Slack**. On the right: **Live events** when Socket Mode delivers events, otherwise how often it polls, and "quiet hours" in smart polling's off hours.
 - **Stat tiles** over the last 30 days: reviews (and failures), precision, fixed (resolve rate), estimated spend per week, and 👍 / 👎.
 - **Severity bar.** Findings posted, split into blocker, major, minor and nit.
 - **Spend today.** This reviewer's estimated spend today (UTC), shown as its share of everything Locus spent today against the daily cap in Settings → Advanced → Budgets. The bar turns amber from 80% of the cap and red at the cap. Without a cap it is a single line.
@@ -41,7 +41,7 @@ locus/review   ✗ 1 blocker and 1 major findings open: fix or dismiss to unbloc
 3. **Passing** otherwise: "Review passed: no open findings", or "No blocking findings (3 below major open)".
 4. **Dismissals turn it green.** `won't fix #n` in the thread, the **Won't fix** button, or a dismissal on the PR re-evaluates the last review's findings and updates the status on its commit, without a model call.
 5. **New commits go back to pending.** When the thread watcher sees a head no finished review has seen, it sets "New commits (def5678) wait for a review" on it, so an old pass never vouches for new code. The next review (on its own with `rereviewOnNewCommits`, or when asked) sets the result. A fix loop's re-review sets it like any review.
-6. **A review that doesn't finish** (the model failed, posting failed, or it was skipped for size or budget after the gates) leaves the status pending with the reason ("Review didn't finish: the diff is over budget"). With **Fail when a review doesn't finish** (`failOnError`) it fails instead.
+6. **A review that doesn't finish** (the model failed, posting failed, it was skipped for size or budget after the gates, or it was a [partial review](tuning.md#token-budget)) leaves the status pending with the reason ("Review didn't finish: the diff is over budget"). With **Fail when a review doesn't finish** (`failOnError`) it fails instead.
 
 **Details** links to the Slack thread (`https://slack.com/archives/<channel>/p<ts>`, which opens in your workspace), or to the PR when there is no thread. Dry runs, previews, benchmark replays and shadow runs never set a status. An unchanged status isn't sent again.
 
@@ -120,6 +120,7 @@ Reviews → Reviewers → **Health** → **Run check** (`GET /api/slack/reviewer
 
 | Check | Fails or warns when |
 | --- | --- |
+| `state-save` | The last save of the reviewers' state failed and none has worked since (fail, with the error): reviewed commits, dismissals and queued reviews are kept only in memory until one does. Only shown while saves fail. |
 | `slack-signed-in` | Slack isn't signed in (fail). The Slack checks stop there. |
 | `channel` | No channel is picked, or the channel isn't on the Slack allowlist (fail). |
 | `bot-token` | Posting as the bot with no bot token stored (fail). |
@@ -250,6 +251,8 @@ You can also add `slackReviewers` to `~/.locus/config.json` or send it with `PUT
         }
       ],
       "splitLargePrs": false,
+      "postPartFindings": false,
+      "partialReviews": false,
       "autoReview": false,
       "reviewOnPrComment": false,
       "reviewOnMention": true,
@@ -305,7 +308,7 @@ A reviewer with an empty `channelId` is kept as a draft and never polled. Everyt
 | `prompt` | Your review instructions, appended to the fixed contract. Use it for house rules, stack-specific risks, and what to ignore. Name a skill as `/name` to send it with every review (see [Skills](tuning.md#skills)). |
 | `providerId`, `model` | Empty means the Slack account's default provider/model, then the first enabled API provider with a key. A CLI agent runs only when it is the reviewer's provider or the Slack default, never as that last fallback. A CLI agent with no model runs on its own default. Cursor Cloud can't run reviews. |
 | `postAs` | `bot` (Locus app, needs bot `chat:write`) or `user` (posts as you). |
-| `includeLocusVersion` | Adds a footer such as `Locus v0.39.0` to Slack messages from this reviewer. Off by default. In the reviewer’s **Posting and severity** section, turn on **Include Locus version in Slack messages**. |
+| `includeLocusVersion` | Adds a footer such as `Locus v0.40.0` to Slack messages from this reviewer. Off by default. In the reviewer’s **Posting and severity** section, turn on **Include Locus version in Slack messages**. |
 | `forgeMode` | `comment`: always a COMMENT review. `verdict`: APPROVE when there is no blocker or major finding, REQUEST_CHANGES when there is. `none`: Slack only. |
 | `minSeverity` | `blocker`, `major`, `minor` or `nit`. Findings below this level are dropped before posting. |
 | `minConfidence` | `low` (keep all), `medium` or `high`. Findings the model is less sure of are dropped before posting; a blocker never is. Settings → Posting and severity → **Model confidence**. See [What a finding carries](trusting-findings.md#what-a-finding-carries). |
@@ -353,6 +356,8 @@ A reviewer with an empty `channelId` is kept as a draft and never polled. Everyt
 | `resolveFixedThreads` | Resolve the PR threads of findings a follow-up finds fixed. See [Re-review after feedback](when-it-reviews.md#re-review-after-feedback). |
 | `dismissOnPr`, `learnFromDismissals`, `learnFromFixes` | See [In the thread](in-slack.md#in-the-thread). |
 | `splitLargePrs` | Review a PR over budget in up to 12 parts, posting each part as it finishes. See [Token budget](tuning.md#token-budget). |
+| `partialReviews` | With `splitLargePrs`, post what the other parts found when one part fails, as a partial review that names the missed files (never an approval); a retry or the next review covers them. Default false. See [Token budget](tuning.md#token-budget). |
+| `postPartFindings` | With `splitLargePrs`, list each part's comments in its Slack line as it finishes, not only in the final reply. Default false. See [Token budget](tuning.md#token-budget). |
 | `autoReview` | Every 5 minutes, review PRs opened or marked ready in the repos in `repos`, posting each to the channel first. Needs a non-empty `repos`. See [Reviews without a Slack post](when-it-reviews.md#reviews-without-a-slack-post). |
 | `reviewOnPrComment` | An `@locus review` comment on the PR asks for a review. See [Review on request from the PR](when-it-reviews.md#review-on-request-from-the-pr). |
 | `reviewOnMention` | Tagging the reviewer with a review request or a PR link in a thread of its channel that it isn't watching reviews the PR there; a question there is answered (with `answerQuestions`), and any other tag, in a thread or a top-level post, gets a short reply saying what it can do. Thread replies need Socket Mode message events. Every tag is logged under **Mentions**. See [Review when tagged in a thread](when-it-reviews.md#review-when-tagged-in-a-thread). |
@@ -385,6 +390,6 @@ A reviewer with an empty `channelId` is kept as a draft and never polled. Everyt
 | `maxWatchedThreads` | Review threads watched per reviewer, newest first. 5–200. |
 | `reactions` | React on the original post as the review moves on. Uses the Slack user token (`reactions:write`). Which emoji is set by `reactionMap`; see [Reaction legend](in-slack.md#reaction-legend). |
 | `reactionMap` | `working`, `pickup`, `commented[]`, `changesRequested[]`, `approved`, `clean`, `failed`, `addressed[]`, `stop[]`, `rereviewOnAddressed`. Defaults to the classic set. |
-| `status.*` | Message templates for `started`, `commented`, `approved`, `changesRequested`, `clean`, `failed`, `skipped`, `queued`, `dismissed` and `partDone`. Placeholders: `{pr}` (a Slack link), `{url}`, `{title}`, `{author}`, `{sha}`, `{model}`, `{provider}`, `{files}`, `{tokens}`, `{checkout}` (on the started line: ", with the repo checked out to check callers and tests" or empty), `{options}` (on the started line: " Options: include nits, with opus." or empty, see [Options in the request](when-it-reviews.md#options-in-the-request)), `{config}` (on the started line: " _(repo override acme/web · path rule migrations/**)_" or empty, see [Settings per repo](tuning.md#settings-per-repo)), `{comments}`, `{summary}`, `{progress}` (on a follow-up review, "Resolved 2 of 3 earlier findings. ", otherwise empty), `{risk}` (with a leading line break: "🔴 *Risk: high*: …", or empty with `triage` off or no risk given), `{reviewers}` (with a leading line break: "👥 Suggested reviewers: …", or empty), `{overlaps}` (with a leading line break: "⚠️ Overlaps with open PRs: …", or empty; see [Open-PR overlap](what-it-checks.md#open-pr-overlap)), `{walkthrough}` and `{testPlan}` (each with a leading line break and a heading, or empty; not in the default templates, see [Risk, walkthrough and test plan](what-it-checks.md#risk-walkthrough-and-test-plan)), `{findings}` (the numbered list, with a leading line break, or empty), `{usage}` (ends with the provider's current usage, see [Token budget](tuning.md#token-budget)), `{providerUsage}` (that usage alone, or empty), `{reason}`, `{ahead}` (on `queued`: "2 reviews") `{dismissed}` (on `dismissed`: "#2 (`src/a.ts:12`)") and `{part}` (on `partDone`: "2 of 5"). |
+| `status.*` | Message templates for `started`, `commented`, `approved`, `changesRequested`, `clean`, `failed`, `skipped`, `queued`, `dismissed` and `partDone`. Placeholders: `{pr}` (a Slack link), `{url}`, `{title}`, `{author}`, `{sha}`, `{model}`, `{provider}`, `{files}`, `{tokens}`, `{checkout}` (on the started line: ", with the repo checked out to check callers and tests" or empty), `{options}` (on the started line: " Options: include nits, with opus." or empty, see [Options in the request](when-it-reviews.md#options-in-the-request)), `{config}` (on the started line: " _(repo override acme/web · path rule migrations/**)_" or empty, see [Settings per repo](tuning.md#settings-per-repo)), `{comments}`, `{summary}`, `{progress}` (on a follow-up review, "Resolved 2 of 3 earlier findings. ", otherwise empty), `{risk}` (with a leading line break: "🔴 *Risk: high*: …", or empty with `triage` off or no risk given), `{reviewers}` (with a leading line break: "👥 Suggested reviewers: …", or empty), `{overlaps}` (with a leading line break: "⚠️ Overlaps with open PRs: …", or empty; see [Open-PR overlap](what-it-checks.md#open-pr-overlap)), `{walkthrough}` and `{testPlan}` (each with a leading line break and a heading, or empty; not in the default templates, see [Risk, walkthrough and test plan](what-it-checks.md#risk-walkthrough-and-test-plan)), `{findings}` (the numbered list, with a leading line break, or empty), `{usage}` (ends with the provider's current usage, see [Token budget](tuning.md#token-budget)), `{providerUsage}` (that usage alone, or empty), `{reason}`, `{ahead}` (on `queued`: "2 reviews") `{dismissed}` (on `dismissed`: "#2 (`src/a.ts:12`)") `{part}` (on `partDone`: "2 of 5") and, on `partDone`, `{findings}` (that part's comments as a bulleted list with `postPartFindings` on, otherwise empty). |
 
 The verdict is derived from the findings that survive `minSeverity`, `skipCategories`, `minConfidence` and `maxComments`, not taken from the model. So "request changes" over nits never happens. A finding on a line the diff does not show goes in the review body instead of inline. If the forge rejects an inline anchor, every finding is folded into the body and the post is retried.

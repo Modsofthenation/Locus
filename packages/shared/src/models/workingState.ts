@@ -184,6 +184,25 @@ export function formatWorkingState(state?: AgentWorkingState): string {
   return parts.join("\n\n");
 }
 
+/** Only the derived checklist should follow plan edits. Independent tasks can coexist. */
+export function mirrorsPlan({
+  plan,
+  taskList,
+}: {
+  plan?: SessionPlan;
+  taskList?: TaskItem[];
+}): boolean {
+  if (!plan || !taskList?.length) return false;
+  const rows = taskListFromPlan(plan);
+  return (
+    rows.length === taskList.length &&
+    rows.every((row, i) => {
+      const task = taskList[i]!;
+      return row.id === task.id && row.text === task.text && row.status === task.status;
+    })
+  );
+}
+
 export function taskListFromPlan(plan: SessionPlan): TaskItem[] {
   return plan.items.slice(0, 40).map((item, index) => ({
     id: `t${index + 1}`,

@@ -1,4 +1,4 @@
-import type { AgentSession, BoardSummary, BrainSummary } from "@locus/shared";
+import type { AgentSession, BoardSummary } from "@locus/shared";
 import type { Dispatch } from "react";
 import type { Action } from "@/state/store";
 import {
@@ -8,7 +8,7 @@ import {
   type LocusDesktopBridge,
 } from "./closeGuard";
 import { approvalPreview } from "./inboxDecision";
-import { needsYouCount } from "./needsYou";
+import { needsYouCount, type InboxBrain } from "./needsYou";
 import { notifyTurnDone } from "./notify";
 
 export type AmbientCounts = { running: number; needsYou: number };
@@ -17,12 +17,13 @@ export type AmbientCounts = { running: number; needsYou: number };
 export function ambientCounts(
   sessions: AgentSession[],
   boards?: BoardSummary[],
-  brain?: Pick<BrainSummary, "inboxCount"> | null,
+  brain?: InboxBrain | null,
+  dismissedInbox?: string[],
 ): AmbientCounts {
   const live = sessions.filter((row) => !row.archived);
   return {
     running: activeAgents(live).length,
-    needsYou: needsYouCount(live, boards, brain),
+    needsYou: needsYouCount(live, boards, brain, dismissedInbox),
   };
 }
 

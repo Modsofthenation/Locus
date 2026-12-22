@@ -35,6 +35,8 @@ export const SLACK_REVIEWER_ACTION_KINDS = [
   "dismiss",
   "fix",
   "explain",
+  "qa",
+  "deploy",
   "rereview",
   "full",
   "stop",
@@ -249,6 +251,7 @@ export interface SlackReviewBlocksInput {
   dismiss: boolean;
   fix: boolean;
   explain: boolean;
+  assistance?: boolean;
   rereview: boolean;
 }
 
@@ -325,6 +328,8 @@ export function buildSlackReviewBlocks(input: SlackReviewBlocksInput): unknown[]
     footer.push(button("Re-review", "rereview", baseId));
     footer.push(button("Full re-review", "full", baseId));
   }
+  if (input.assistance && input.explain)
+    footer.push(button("QA plan", "qa", baseId), button("Deployment", "deploy", baseId));
   footer.push(button("Stop watching", "stop", baseId));
   blocks.push({ type: "actions", block_id: `${baseId}|footer`, elements: footer });
   return blocks.slice(0, SLACK_MESSAGE_BLOCKS_MAX);

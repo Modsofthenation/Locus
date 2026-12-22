@@ -71,8 +71,8 @@ describe("PlanCard", () => {
     vi.mocked(api.patchSession).mockResolvedValue(session);
     vi.mocked(api.chat).mockResolvedValue({ ok: true });
     render();
-    expect((host.querySelector("input[type='text']") as HTMLInputElement).value).toBe("Inspect");
-    const run = [...host.querySelectorAll("button")].find((btn) => btn.textContent === "Run");
+    expect(host.querySelector(".plan-text")?.textContent).toBe("Inspect");
+    const run = [...host.querySelectorAll("button")].find((btn) => btn.textContent === "Run plan");
     await act(async () => {
       run!.click();
       await Promise.resolve();
@@ -127,6 +127,19 @@ describe("PlanCard", () => {
     );
   });
 
+  it("moves steps with their stable IDs through the step menu", async () => {
+    vi.mocked(api.patchSession).mockResolvedValue(session);
+    render();
+    act(() => host.querySelector("summary")!.click());
+    const move = [...host.querySelectorAll<HTMLButtonElement>("details[open] button")].find(
+      (button) => button.textContent === "Move down",
+    );
+    await act(async () => move!.click());
+    expect(
+      vi.mocked(api.patchSession).mock.calls[0]?.[1].plan?.items.map((item) => item.id),
+    ).toEqual(["p2", "p1", "p3"]);
+  });
+
   it("runs from a later step", async () => {
     vi.mocked(api.patchSession).mockResolvedValue(session);
     vi.mocked(api.chat).mockResolvedValue({ ok: true });
@@ -155,9 +168,58 @@ describe("PlanCard", () => {
     expect(
       (host.querySelector("input[aria-label='Include step 1']") as HTMLInputElement).disabled,
     ).toBe(true);
-    expect((host.querySelector("[data-testid='plan-from-1']") as HTMLButtonElement).disabled).toBe(
-      true,
-    );
+    expect(host.querySelector("summary")).toBeNull();
+  });
+
+  it("keeps a skipped first step out of a full run", async () => {
+    vi.mocked(api.patchSession).mockResolvedValue(session);
+    render({
+      ...session,
+      plan: {
+        items: [{ id: "p1", text: "Inspect", status: "skipped" }, ...session.plan!.items.slice(1)],
+      },
+    });
+    expect(host.textContent).toContain("2 of 3 selected");
+    await act(async () => host.querySelector<HTMLButtonElement>(".primary")!.click());
+    expect(api.chat).toHaveBeenCalledWith("s1", expect.stringContaining("starting at step 2"));
+    expect(api.chat).toHaveBeenCalledWith("s1", expect.not.stringContaining("Inspect"));
+  });
+
+  it("shows progress excluding skipped steps even when collapsed", () => {
+    render({
+      ...session,
+      status: "running",
+      plan: {
+        items: [
+          { id: "a", text: "Inspect", status: "done" },
+          { id: "b", text: "Patch", status: "running" },
+          { id: "c", text: "Test", status: "skipped" },
+        ],
+      },
+    });
+    expect(host.querySelector('[aria-label="Running"]')).toBeTruthy();
+    act(() => host.querySelector<HTMLButtonElement>(".plan-card-head")!.click());
+    expect(host.querySelector("ol")).toBeNull();
+    expect(host.textContent).toContain("1 of 2 complete");
+    expect(host.querySelector("progress")?.position).toBe(0.5);
+  });
+
+  it("saves multiline edits on blur and cancels with Escape", async () => {
+    vi.mocked(api.patchSession).mockResolvedValue(session);
+    render();
+    const edit = () => act(() => host.querySelector<HTMLButtonElement>(".plan-text")!.click());
+    edit();
+    const field = host.querySelector("textarea")!;
+    field.value = "Discard";
+    act(() => {
+      field.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(api.patchSession).not.toHaveBeenCalled();
+    edit();
+    const next = host.querySelector("textarea")!;
+    next.value = "Inspect\nall files";
+    await act(async () => next.blur());
+    expect(vi.mocked(api.patchSession).mock.calls[0]?.[1].plan?.items[0]?.text).toBe(next.value);
   });
 
   it("accepts a proposed plan without starting a turn", async () => {

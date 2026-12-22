@@ -253,7 +253,7 @@ export function DesignThumb(props: {
       className="design-thumb"
       aria-hidden="true"
       data-viewport={isMobileDesignSession(props.session) ? "phone" : "desktop"}
-      style={{ ["--canvas-page-bg" as string]: palette.bg }}
+      style={props.session.paletteOff ? undefined : { ["--canvas-page-bg" as string]: palette.bg }}
     >
       {props.shot ? (
         <img className="design-thumb-shot" alt="" src={`data:image/png;base64,${props.shot}`} />

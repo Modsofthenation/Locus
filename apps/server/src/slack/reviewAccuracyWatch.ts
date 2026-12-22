@@ -7,6 +7,7 @@
  * slice, so a restart neither repeats a run nor loses one in progress (a run cut short by the
  * restart is recorded as failed).
  */
+import { createHash } from "node:crypto";
 import {
   addSlackAccuracyWatchResult,
   formatSlackAccuracyWatchAlert,
@@ -74,6 +75,17 @@ async function settlePending(
     return false; // A disk blip: look again next poll.
   }
   if (run.status === "running") return false;
+  const version = createHash("sha256")
+    .update(String(run.tolerance))
+    .update(
+      JSON.stringify(
+        (run.cases ?? [])
+          .filter((c) => c.status === "done")
+          .map((c) => [c.caseId, c.url, c.baseSha, c.headSha, c.expected])
+          .sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
+      ),
+    )
+    .digest("hex");
   const result = slackAccuracyWatchResult({
     at,
     reason: pending.reason,
@@ -83,9 +95,11 @@ async function settlePending(
     status: run.status,
     ...(run.reason ? { runReason: run.reason } : {}),
     score: run.score,
-    previous: previousSlackAccuracyWatchResult(watch.results, pending.setId),
+    previous: previousSlackAccuracyWatchResult(watch.results, pending.setId, version),
     dropPoints: reviewer.accuracyWatch.dropPoints,
   });
+  result.version = version;
+  result.sample = run.score.ran;
   addSlackAccuracyWatchResult(watch, result);
   delete watch.pending;
   if (result.drops?.length) {

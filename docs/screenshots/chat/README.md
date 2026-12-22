@@ -6,9 +6,18 @@ These Chromium screenshots use sample desktop sessions, tool results and simulat
 
 Select text in an assistant message to quote it, copy it, draft a change or ask a separate question. **Ask separately** opens a Solo discussion with the excerpt. Review the text and model before starting. **Ask a follow-up** adds the previous answer to the question. The main draft stays in place.
 
-**Explore reply** opens a second opinion, debate, security and performance review, or consensus discussion. A review sends the quoted answer to the chosen participants. Include any evidence they need in the question. **Keep beside draft** keeps the latest report available while this chat is open. Add an answer or draft a fix when you want the main agent to see it. Switching chats clears the report. **Read aloud** requires a local voice for the browser language.
+**Explore reply** opens a second opinion, debate, security and performance review, or consensus discussion. Review the quoted answer, models and estimated initial input price before starting. **Include evidence** lets you preview and select the original request, recorded patches, check output or visible dialogue through that reply. The selected providers receive those excerpts when you start. Inspect logs and code for sensitive information. Later rounds, instructions and output cost extra.
+
+**Keep beside draft** saves the question, selected evidence and replies on this device for ordinary chats. Temporary chats keep the report in memory until you leave. Use the report to return to the original reply, investigate a finding, draft a fix or mark a reply resolved. The resolution mark is your assessment. **Dismiss report** removes the selected copy. **Read aloud** requires a local voice for the browser language.
+
+Press Ctrl/⌘+Shift+R with part of a reply selected to quote it. Double-click the latest editable prompt to revise it. Expand long code blocks to read more without leaving the chat.
 
 ## Writing the next message
+
+- Drag a workspace file, review hunk, message Copy control, Inbox chat or terminal selection button into chat. Inbox drops quote the latest visible assistant reply. Check the inserted text before sending. Preview or remove recognised excerpts above the composer.
+- Ordinary text drafts are saved locally by default. Turning that setting off clears stored text drafts. Temporary text drafts stay in memory. Attachment recovery has its own setting.
+- During a run, your send shortcut steers the current task. Alt+Enter queues a new task. After Stop, draft a resume request to ask the agent to check existing work first.
+- For a rate limit with a recorded retry delay, choose **Retry automatically once** to retry when the countdown expires. Keep the error card mounted. Leaving the chat cancels the timer. Existing rewind confirmations still apply.
 
 - Use **Answer style** to set the depth and omit pinned items for the next message. This affects what gets appended to the draft. Earlier messages can still contain the same information.
 - Recent drafts holds up to eight text snapshots while you stay in the chat. Pausing for 1.2 seconds saves a snapshot in memory. Temporary chats skip this feature. Press ↑ in an empty composer for the previous prompt, or Alt+↑ and Alt+↓ to browse history.
@@ -32,11 +41,11 @@ Select text in an assistant message to quote it, copy it, draft a change or ask 
 
 Open **Since you left** to read the most recent reply in the unread range, inspect failed checks or jump to a tool awaiting approval. Dismissing the recap leaves the **New** divider in place. The recap uses recorded events on this device.
 
-In **Outline**, filter by event type or expand **Tasks and changes** to search by request or changed path. Steering stays with the original request. When a task has multiple recorded screenshots, compare its first and last captures. These are chronological snapshots and may show different screens.
+In **Outline**, filter by event type or expand **Tasks and changes** to search by request or changed path. Steering stays with the original request. Review reply excerpts and possible decisions, then use **Continue from here in draft** to prepare a follow-up in the current chat. The draft does not restore earlier files. When a task has multiple recorded screenshots, compare its first and last captures. These are chronological snapshots and may show different screens.
 
-Open **Verification** below the latest result for the output of recognised test, type, lint, build and browser commands. Each distinct command shows its last result. A passing check becomes outdated if a recorded file write, patch or rename follows it or overlaps its run. Shell edits, external changes and unreported operations can escape detection. **Draft rerun** prepares a follow-up for you to review. A passing exit status only covers the command that ran. **Not verified** means Locus found no matching completed command in the turn.
+Open **Verification** below the latest result for the output of recognised test, type, lint, build and browser commands. Each distinct command shows its last result. A passing check becomes outdated if a recorded file write, patch or rename follows it or overlaps its run. Shell edits, external changes and unreported operations can escape detection. **Draft rerun** prepares a follow-up for you to review. A passing exit status only covers the command that ran. **Not run** means a suggested check has no recorded result. **Not applicable by default** means the request and changed extensions did not suggest that category. These suggestions can miss project-specific requirements. Select the test badge to see recorded commands. Hover a changed path for a short preview when patches are available.
 
-Under **Context → Tool activity**, choose **Conversation**, **Balanced** or **Developer**. Existing Clean, Standard and Detailed preferences carry over. Failed calls and pending approvals expand for review.
+New installations start in Conversation mode. Under **Context → Tool activity**, choose **Conversation**, **Balanced** or **Developer**. Existing Clean, Standard and Detailed preferences carry over. Failed calls and pending approvals expand for review.
 
 ## Draft follow-ups
 
