@@ -1,6 +1,12 @@
 import { EventEmitter } from "node:events";
+import { createServer, type AddressInfo } from "node:net";
 import { describe, expect, it } from "vitest";
-import { listenOrKillDebugpy, parseDebugpyListen, waitDebugpyListen } from "./workspaceDap.js";
+import {
+  DapClient,
+  listenOrKillDebugpy,
+  parseDebugpyListen,
+  waitDebugpyListen,
+} from "./workspaceDap.js";
 
 class FakeChild extends EventEmitter {
   stderr = new EventEmitter();
@@ -54,5 +60,38 @@ describe("waitDebugpyListen", () => {
       listenOrKillDebugpy(child as unknown as Parameters<typeof listenOrKillDebugpy>[0], 20),
     ).rejects.toThrow(/did not start listening/);
     expect(child.killed).toBe("SIGKILL");
+  });
+});
+
+describe("DapClient", () => {
+  it("expands variables and evaluates a watch", async () => {
+    const answers: Record<string, unknown> = {
+      variables: { variables: [{ name: "a", value: "{...}", variablesReference: 9 }] },
+      evaluate: { result: "3", variablesReference: 0 },
+    };
+    const server = createServer((socket) => {
+      socket.on("data", (chunk) => {
+        const req = JSON.parse(chunk.toString("utf8").split("\r\n\r\n")[1]!) as {
+          seq: number;
+          command: string;
+        };
+        const body = JSON.stringify({
+          type: "response",
+          request_seq: req.seq,
+          success: true,
+          body: answers[req.command],
+        });
+        socket.write(`Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
+      });
+    });
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    const client = await DapClient.connect("127.0.0.1", (server.address() as AddressInfo).port);
+    try {
+      expect(await client.variables(4)).toEqual([{ name: "a", value: "{...}", ref: "9" }]);
+      expect(await client.evaluate("1 + 2", 1)).toEqual({ value: "3" });
+    } finally {
+      client.close();
+      server.close();
+    }
   });
 });

@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   diffStats,
   fileDiffStats,
@@ -199,6 +199,7 @@ const PatchFileBlock = memo(function PatchFileBlock({
   onOpenSymbol,
   onRevealFolder,
   onToggleViewed,
+  hunkFooter,
 }: {
   file: PatchFile;
   history?: PatchFile[];
@@ -212,6 +213,7 @@ const PatchFileBlock = memo(function PatchFileBlock({
   onOpenSymbol?: (path: string, line: number) => void;
   onRevealFolder?: (path: string) => void;
   onToggleViewed?: (path: string, viewed: boolean) => void;
+  hunkFooter?: (path: string, hunk: PatchHunk) => ReactNode;
 }) {
   const [index, setIndex] = useState(0);
   const file = history?.[index] ?? first;
@@ -278,7 +280,7 @@ const PatchFileBlock = memo(function PatchFileBlock({
           <IconCopy />
         </button>
         {onToggleViewed ? (
-          <label className="patch-viewed" title="Mark viewed on GitHub">
+          <label className="patch-viewed" title="Mark this file viewed">
             <input
               type="checkbox"
               checked={viewed === true}
@@ -330,6 +332,7 @@ const PatchFileBlock = memo(function PatchFileBlock({
                 onLineSelect={onLineSelect}
                 onOpenSymbol={onOpenSymbol}
               />
+              {hunkFooter?.(file.path, hunk)}
             </div>
           ))}
           {limited.hidden > 0 ? (
@@ -357,6 +360,7 @@ export const PatchCard = memo(function PatchCard({
   onRevealFolder,
   onToggleViewed,
   onLayoutChange,
+  hunkFooter,
 }: {
   files: PatchFile[];
   density?: "chat" | "review";
@@ -370,6 +374,8 @@ export const PatchCard = memo(function PatchCard({
   onRevealFolder?: (path: string) => void;
   onToggleViewed?: (path: string, viewed: boolean) => void;
   onLayoutChange?: (layout: DiffLayout) => void;
+  /** Content under a hunk, such as its review comments. */
+  hunkFooter?: (path: string, hunk: PatchHunk) => ReactNode;
 }) {
   const [collapsed, setCollapsed] = useState(() =>
     density === "review" ? collapsedReviewFiles(files, focusPath) : collapsedChatFiles(files),
@@ -381,6 +387,15 @@ export const PatchCard = memo(function PatchCard({
     if (density !== "review") return;
     setCollapsed(collapsedReviewFiles(files, focusPath));
   }, [density, files, focusPath]);
+
+  // A file marked viewed folds away, so the next one is where you look.
+  function markViewed(path: string, viewed: boolean) {
+    if (viewed) {
+      const keys = files.filter((file) => file.path === path).map(fileKey);
+      setCollapsed((prev) => new Set([...prev, ...keys]));
+    }
+    onToggleViewed?.(path, viewed);
+  }
 
   if (!files.length) return null;
 
@@ -444,7 +459,8 @@ export const PatchCard = memo(function PatchCard({
             onOpenPath={onOpenPath}
             onOpenSymbol={onOpenSymbol}
             onRevealFolder={onRevealFolder}
-            onToggleViewed={onToggleViewed}
+            onToggleViewed={onToggleViewed ? markViewed : undefined}
+            hunkFooter={hunkFooter}
           />
         );
       })}

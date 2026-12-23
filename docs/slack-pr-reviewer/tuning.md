@@ -1,6 +1,6 @@
 # Slack PR reviewer: Tuning it to your code
 
-Part of the [Slack PR reviewer reference](../slack-pr-reviewer.md). On this page: [Instructions per path](#instructions-per-path) · [Settings per repo](#settings-per-repo) · [Token budget](#token-budget) · [Skills](#skills) · [CLI agents](#cli-agents).
+Part of the [Slack PR reviewer reference](../slack-pr-reviewer.md). On this page: [Instructions per path](#instructions-per-path) · [Settings per repo](#settings-per-repo) · [Token budget](#token-budget) · [Skills](#skills) · [Personas](#personas) · [CLI agents](#cli-agents).
 
 ## Token budget
 
@@ -137,6 +137,35 @@ Chat agents load skills on demand with a `read_skill` tool. Reviews have no tool
 Skills named in [Instructions per path](#instructions-per-path) are sent in the user message with those instructions, only when their path matches.
 
 Settings shows how many skills each review sends and roughly how many tokens they add. It also flags any `/name` that matches no enabled skill; that text is sent as written. Paths such as `src/api` are never treated as skills. Skill text is stable, so it caches with the rest of the system prompt.
+
+## Personas
+
+A persona is the voice a review is written in. The default, `none`, is the usual neutral review. Pick one under Reviews → Reviewers → **Persona**, or set `persona`:
+
+| `persona` | Voice |
+| --- | --- |
+| `none` | Neutral (default) |
+| `grumpy-staff` | Grumpy staff engineer |
+| `hype-coach` | Hype coach |
+| `pirate` | Pirate captain |
+| `noir-detective` | Noir detective |
+| `drill-sergeant` | Drill sergeant |
+| `bard` | Elizabethan bard |
+| `nature-narrator` | Nature documentary narrator |
+| `wizard` | Ancient wizard |
+| `proud-grandparent` | Proud grandparent |
+| `doomsayer` | Doomsayer |
+
+**Per PR author.** `authorPersonas` maps a Git login (any case) to a persona for that person's PRs, over the reviewer's own. `none` gives someone neutral reviews while everyone else gets the persona. It goes by who opened the PR, not who posted the link in Slack.
+
+```json
+{ "persona": "grumpy-staff", "authorPersonas": { "alice": "pirate", "bob": "none" } }
+```
+
+- The model is told to change wording only: the same findings, severities and verdict, with security and data-loss findings kept plain and any teasing aimed at the code, not the person.
+- The voice is used in the summary, the findings (in Slack **and on the pull request**) and answers to questions in the thread. Status messages keep their own [templates](in-slack.md).
+- It is sent in the user message, so the cached system prompt is unchanged. With `none` nothing is sent.
+- A PR can't pick its own persona: `.locus/review.yml` doesn't take these settings.
 
 ## CLI agents
 

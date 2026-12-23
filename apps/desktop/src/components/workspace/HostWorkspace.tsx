@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "@/state/store";
 import { useDeferredCollapse } from "@/lib/useDeferredCollapse";
 import { api } from "@/lib/api";
@@ -9,6 +9,7 @@ import { Select } from "@/components/layout/Select";
 import { AgentCanvasPane, useAgentCanvasFocus, useAgentCanvasOpen } from "./AgentCanvasPane";
 import { AgentTerminalPane, useAgentTerminalViewMode } from "./AgentTerminalPane";
 import { WorkspaceEditor } from "./WorkspaceEditor";
+import { WorkspacePanelTabs, type WorkspaceDock, type WorkspacePanelId } from "./WorkspacePanels";
 import { WorkspaceFullscreenButton } from "./WorkspaceFullscreenButton";
 import { PrepareVisualReviewButton } from "@/components/chat/VisualReview";
 import "@/components/chat/chat-ux.css";
@@ -64,6 +65,23 @@ export function HostWorkspace(props: { embedded?: boolean } = {}) {
   const [terms, setTerms] = useState<TermTab[]>([{ id: 1 }]);
   const [activeTerm, setActiveTerm] = useState(1);
   const nextTerm = useRef(2);
+  /** Editor panel showing in place of a terminal. */
+  const [panel, setPanel] = useState<WorkspacePanelId | null>(null);
+  const [panelHost, setPanelHost] = useState<HTMLElement | null>(null);
+  const [problemCount, setProblemCount] = useState(0);
+  const dock = useMemo<WorkspaceDock>(
+    () => ({
+      host: panelHost,
+      panel: termCollapsed ? null : panel,
+      onPanel: (next) => {
+        setPanel(next);
+        // Closing a panel that opened the row closes the row again.
+        setTermCollapsed(next === null);
+      },
+      onProblemCount: setProblemCount,
+    }),
+    [panelHost, panel, termCollapsed],
+  );
   const [previewOn, setPreviewOn] = useState(false);
   const [preview, setPreview] = useState<PreviewStatus>({ ports: [] });
   const [view, setView] = useState<"files" | "browser" | "canvas" | "terminal">("files");
@@ -82,12 +100,15 @@ export function HostWorkspace(props: { embedded?: boolean } = {}) {
   }, [termCollapsed]);
 
   useEffect(() => {
-    if (!termCollapsed) setTermStarted(true);
-  }, [termCollapsed]);
+    // A shell starts when a terminal is on screen, not when a panel opens the row.
+    if (!termCollapsed && !panel) setTermStarted(true);
+  }, [termCollapsed, panel]);
 
   useEffect(() => {
     setTerms([{ id: 1 }]);
     setActiveTerm(1);
+    setPanel(null);
+    setProblemCount(0);
     nextTerm.current = 2;
     setPreviewOn(false);
     setPreview({ ports: [] });
@@ -137,6 +158,7 @@ export function HostWorkspace(props: { embedded?: boolean } = {}) {
       nextTerm.current += 1;
       setTerms((current) => [...current, { id, ...partial }]);
       setActiveTerm(id);
+      setPanel(null);
       setTermCollapsed(false);
     }
     function onKey(event: KeyboardEvent) {
@@ -332,6 +354,7 @@ export function HostWorkspace(props: { embedded?: boolean } = {}) {
           <div className="workspace-editor-slot">
             <WorkspaceEditor
               sessionId={sessionId}
+              dock={dock}
               openPath={workspaceOpen?.path}
               openLine={workspaceOpen?.line}
               openAt={workspaceOpen?.at}
@@ -397,9 +420,10 @@ export function HostWorkspace(props: { embedded?: boolean } = {}) {
               <button
                 key={tab.id}
                 type="button"
-                className={tab.id === activeTerm ? "active" : ""}
-                aria-pressed={tab.id === activeTerm}
+                className={!panel && tab.id === activeTerm ? "active" : ""}
+                aria-pressed={!panel && tab.id === activeTerm}
                 onClick={() => {
+                  setPanel(null);
                   setActiveTerm(tab.id);
                   if (termCollapsed) setTermCollapsed(false);
                 }}
@@ -444,11 +468,18 @@ export function HostWorkspace(props: { embedded?: boolean } = {}) {
                 nextTerm.current += 1;
                 setTerms((current) => [...current, { id }]);
                 setActiveTerm(id);
+                setPanel(null);
                 setTermCollapsed(false);
               }}
             >
               <IconPlus />
             </button>
+            <span className="term-tabs-sep" aria-hidden />
+            <WorkspacePanelTabs
+              active={termCollapsed ? null : panel}
+              problems={problemCount}
+              onPick={dock.onPanel}
+            />
             <span className="hint">Ctrl/Cmd+`</span>
             <button
               type="button"
@@ -461,19 +492,24 @@ export function HostWorkspace(props: { embedded?: boolean } = {}) {
               <IconChevron expanded={!termCollapsed} />
             </button>
           </div>
+          <div
+            ref={setPanelHost}
+            className="workspace-dock-body"
+            hidden={termCollapsed || !panel}
+          />
           {termStarted
             ? terms.map((tab) => (
                 <div
                   key={tab.id}
                   className="host-term-pane"
-                  hidden={termCollapsed || tab.id !== activeTerm}
+                  hidden={termCollapsed || Boolean(panel) || tab.id !== activeTerm}
                 >
                   <WorkspaceTerminal
                     sessionId={sessionId}
                     terminalId={String(tab.id)}
                     cwd={tab.cwd}
                     run={tab.run}
-                    active={!termCollapsed && tab.id === activeTerm}
+                    active={!termCollapsed && !panel && tab.id === activeTerm}
                   />
                 </div>
               ))

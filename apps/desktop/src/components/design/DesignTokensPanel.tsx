@@ -27,7 +27,7 @@ function looksLikeColor(value: string): boolean {
   return /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(value.trim());
 }
 
-function TokenRow(props: {
+export function TokenRow(props: {
   token: CanvasToken;
   disabled?: boolean;
   onPreview: (name: string, value: string) => void;

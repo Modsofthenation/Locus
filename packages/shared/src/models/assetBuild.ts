@@ -1,4 +1,4 @@
-import { ASSET_PHOTO_RECONSTRUCT_PROMPT, assetPhotoContourCount } from "./assetReconstruct.js";
+import { ASSET_PHOTO_RECONSTRUCT_PROMPT } from "./assetReconstruct.js";
 
 /** Operator generation knobs for Assets studios (Meshy-like, local-first). */
 
@@ -241,6 +241,11 @@ export function formatAssetPolyBudgetLabel(budget: AssetPolyBudget): string {
   return `${budget} faces`;
 }
 
+/** Longest edge of the albedo texture, in pixels. Photos are never enlarged to reach it. */
+export function assetTextureSize(resolution: AssetResolution): number {
+  return resolution === "4x" ? 4096 : resolution === "2x" ? 2048 : 1024;
+}
+
 export function assetPolyBudgetFaces(budget: AssetPolyBudget): number {
   return ASSET_POLY_BUDGET_FACES[budget];
 }
@@ -313,9 +318,9 @@ export function formatAssetBuildPrompt(build: AssetBuild): string {
     : "Use the first attached photo as the canonical view. If ./source-side.png or ./source-back.png exist, still use them for thickness and back albedo of the same subject.";
   const enhance = build.enhance
     ? "Image enhancement is on: before reconstruct, pull contrast, flood-fill the backdrop from the corners, close holes in the cutout, and reconstruct the subject on a transparent silhouette. Prefer ./vendor/reconstruct.js enhanceRgba/cutoutRgba; honor ./source-mask.png when present. Do not reconstruct the backdrop."
-    : "Use the source photo as-is — skip extra contrast or backdrop punch-out.";
+    : "Image enhancement is off: keep the photo's own contrast and colors. The backdrop is still removed, because the silhouette comes from it.";
   const print = build.printable
-    ? "3D-print ready: watertight manifold, no holes, no intersecting faces, grounded on a flat base, thickness that can print."
+    ? "3D-print ready: every exported part is a closed, watertight mesh with no holes, grounded on a flat base, thickness that can print. Locus checks the exported GLB for holes and fails the playwright check when it is not closed."
     : "Real-time / game mesh is fine — intersecting internals and open backs are allowed.";
   const topology =
     build.topology === "high-detail"
@@ -347,9 +352,9 @@ export function formatAssetBuildPrompt(build: AssetBuild): string {
     `- ${views}`,
     `- ${enhance}`,
     `- ${print}`,
-    `- Photo contour budget: about ${assetPhotoContourCount(build)} outline samples.`,
+    "- The photo helper and studio read these settings from ./vendor/asset-build.js, so do not pass them again or edit that file.",
     ASSET_PHOTO_RECONSTRUCT_PROMPT,
-    "Expose window.__locusAsset.stats with mode, topology (triangle|quad), verts, tris/faces, printable (boolean), units (m|mm), scale, holes, nonManifold, and openEdges.",
+    "window.__locusAsset.stats reports mode, topology (triangle|quad), verts, tris/faces, units (m|mm), and scale. Do not report holes or printability: Locus measures those on the exported GLB.",
     "Honor camera (front/side/top/reset), grid, material (studio/clay/albedo), lights (default/key/rim) on window.__locusAsset.",
     "Ship exportGlb, exportPng, exportStl, and exportTextures.",
     "Use ./source.png as the front photo, ./source-side.png and ./source-back.png as extra views when they exist.",

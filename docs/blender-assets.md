@@ -13,17 +13,17 @@ Assets offers **Web asset** (the existing browser canvas) and **Blender** (a rea
 1. Open **Assets → Blender**.
 2. Choose **Create .blend** or **Edit existing** and select a local Host workspace.
 3. Describe the asset or change to make. Locus creates a Host coding session, not a browser canvas.
-4. In the Blender panel enter a **workspace-relative** `.blend` path (for example `models/character.blend`).
-5. Run **Create scene**, **Inspect scene**, **Validate assets**, **Render preview**, or **Export asset**.
-6. For model changes, create a reviewed `.py` file under the workspace and run **Run script**. It executes as the local user after confirmation in the desktop panel.
-7. Poll job status or use MCP `blender_editor` and `blender_result` for safe operations. Script execution is deliberately excluded from MCP; the operator must review the script and click **Run script** in the local panel. The panel displays job logs, inspection metadata and rendered PNGs.
+4. In the Blender panel, pick one of the workspace's `.blend` files or enter a **workspace-relative** path (for example `models/character.blend`).
+5. Run **Inspect**, **Validate**, **Render**, or **Export**, or open **New scene** to create one.
+6. For model changes the agent writes a `.py` file and asks to run it. The approval card shows the script text that will run. **Approve** runs it, saves the file, and returns the result and a new render to the agent. **Always allow** never applies to scripts, so each one is reviewed. You can also run a script yourself from the panel.
+7. The panel shows job logs, inspection details, and renders.
 
-Exports support **GLB, FBX, OBJ and STL**. Successful exports can be downloaded directly from the Blender panel. Generated files and previews remain in the Host workspace under `.locus-blender/runs/<job-id>/` until manually cleaned up. Add `.locus-blender/` and `*.blend1` to project `.gitignore`.
+Exports support **GLB, FBX, OBJ and STL**. OBJ downloads as a zip with its material file. A GLB export is measured (faces, holes, size) and becomes an asset you can link from Games or Design with `@asset:<name>`. The style and build settings chosen when you start the session are passed to the agent.
+
+Generated files stay in the workspace under `.locus-blender/`, which carries its own `.gitignore`. Add `*.blend1` to the project `.gitignore`.
 
 ## Safety and limitations
 
-Operations require a local Host Blender session, allow only workspace-relative project file paths, reject symlink path traversal, run one job per workspace, use explicit Blender process arguments (not a shell), and bound execution time. Blender starts with `--factory-startup --disable-autoexec`, so embedded autorun scripts are disabled. **Explicit Python script execution still runs local code with your account permissions**: only run scripts you trust. Blender is not sandboxed.
+Operations require a local Host Blender session, allow only workspace-relative project file paths, reject symlink path traversal, run one job per workspace, use explicit Blender process arguments (not a shell), and bound execution time. Blender starts with `--factory-startup --disable-autoexec`, so embedded autorun scripts are disabled. **An approved Python script still runs local code with your account permissions**: only approve scripts you trust. Blender is not sandboxed. Scripts can only be approved on the computer that runs Locus.
 
-Existing `.blend` projects are opened rather than recreated; **Create scene refuses to overwrite files**. Asset rendering requires a configured camera, scene and render engine. External textures may be missing; Validate assets reports these. The browser does not offer a native interactive Blender 3D viewport; use Blender itself for interactive editing. Locus renders still PNG previews.
-
-The integration has unit tests for path validation, session scoping and tool catalogs. End-to-end Blender renders and exports must be verified on a machine with Blender installed.
+Existing `.blend` projects are opened rather than recreated; **New scene refuses to overwrite files**. A scene without a camera or lights is rendered with temporary ones that are not saved. External textures may be missing; Validate reports these. There is no interactive 3D viewport; use Blender itself for hand editing.

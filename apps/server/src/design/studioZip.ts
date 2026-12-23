@@ -8,19 +8,20 @@ import {
   GAME_BRIEF_PATH,
   GAME_GDD_PATH,
   GAME_LAST_RUN_PATH,
-  GAME_STUDIO_PATH,
   formatReleaseNotes,
   gamePwaFiles,
   gameReleaseChecklist,
   isAssetSession,
   isGameSession,
   itchBlurbFromGdd,
+  parseGameLastRun,
   resolveAssetKit,
   resolveGameKit,
   withGameFeelCss,
   withGamePwaShell,
 } from "@locus/shared";
 import { zipStore } from "../media/unzip.js";
+import { gameBundleDigest, type GameBundle } from "./gameFiles.js";
 
 export type StudioZipWorkspace = {
   listWorkspace: (
@@ -33,6 +34,17 @@ export type StudioZipWorkspace = {
 };
 
 const ZIP_MAX_BYTES = 64 * 1024 * 1024;
+
+/** The last bot playtest. Its date goes in the notes, since the game may have changed since. */
+async function lastPlaytest(workspace: StudioZipWorkspace, sessionId: string) {
+  try {
+    const file = await workspace.readWorkspace(sessionId, GAME_LAST_RUN_PATH);
+    const run = parseGameLastRun(JSON.parse(file.content ?? ""));
+    return run?.playtest ? { report: run.playtest, at: run.at } : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 async function addListedExtras(
   files: Record<string, string | Buffer>,
@@ -72,6 +84,8 @@ export async function collectStudioZipFiles(input: {
   html: string | null;
   promoteBrief: () => string | Promise<string>;
   workspace: StudioZipWorkspace;
+  /** Games: the files the game runs from. */
+  bundle?: GameBundle;
 }): Promise<Record<string, string | Buffer>> {
   const { sessionId, session, workspace } = input;
   const files: Record<string, string | Buffer> = {};
@@ -142,34 +156,35 @@ export async function collectStudioZipFiles(input: {
     }
     await addListedExtras(files, workspace, sessionId, extras, false);
   } else {
-    const extras = [GAME_LAST_RUN_PATH, GAME_GDD_PATH, GAME_STUDIO_PATH];
     let gddText = "";
     try {
       gddText = (await workspace.readWorkspace(sessionId, GAME_GDD_PATH)).content ?? "";
     } catch {
       /* GDD is optional until the first brief */
     }
+    if (gddText) files[GAME_GDD_PATH] = gddText;
+    for (const [rel, body] of Object.entries(input.bundle ?? {})) {
+      if (rel !== "index.html") files[rel] = body;
+    }
     const blurb = itchBlurbFromGdd(gddText);
-    const checks = gameReleaseChecklist({ html: input.html ?? "", gdd: gddText });
+    const checks = gameReleaseChecklist({
+      html: input.html ?? "",
+      gdd: gddText,
+      playtest: await lastPlaytest(workspace, sessionId),
+    });
     files["RELEASE.md"] = formatReleaseNotes(checks, blurb);
     for (const [rel, content] of Object.entries(
-      gamePwaFiles({ title: session.title, description: blurb }),
+      gamePwaFiles({
+        title: session.title,
+        description: blurb,
+        build: gameBundleDigest({
+          ...input.bundle,
+          "index.html": Buffer.from(files["index.html"]),
+        }),
+      }),
     )) {
       if (!files[rel]) files[rel] = content;
     }
-    const dirs = [".", "assets", "sprites", "img"];
-    for (const dir of dirs) {
-      try {
-        const listed = await workspace.listWorkspace(sessionId, dir, dir === "." ? "1" : "2");
-        for (const row of listed.entries) {
-          if (row.type === "dir") continue;
-          if (/\.(png|svg|json|css|js|mp3|ogg|wav)$/i.test(row.path)) extras.push(row.path);
-        }
-      } catch {
-        /* listing is optional */
-      }
-    }
-    await addListedExtras(files, workspace, sessionId, extras, true);
   }
   return files;
 }

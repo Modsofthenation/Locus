@@ -1,10 +1,13 @@
 import {
   GAME_FEEL_KEYS,
+  gameTapeRows,
+  readableTapeEvent,
   type GameFeelKey,
   looksJuicyGame,
   looksPlayableGame,
   parseGameControls,
 } from "./gameCanvas.js";
+import { summarizePlaytest } from "./gameRun.js";
 
 /** Operator studio record: pins, ghost, remap, booth notes, and the seed curve. */
 export const GAME_STUDIO_PATH = ".locus-game/studio.json";
@@ -60,19 +63,60 @@ export const GAME_INPUT_CODES = [
   "ArrowLeft",
   "ArrowRight",
   "Space",
+  "Enter",
+  "ShiftLeft",
+  "KeyW",
+  "KeyA",
+  "KeyS",
+  "KeyD",
+  "KeyQ",
+  "KeyE",
+  "KeyF",
+  "KeyJ",
+  "KeyK",
+  "KeyL",
   "KeyR",
+  "KeyX",
+  "KeyZ",
+  "Digit1",
+  "Digit2",
+  "Digit3",
 ] as const;
 
+/** Move with WASD in a game that only listens for the arrows. */
+export const GAME_WASD_MAP: Record<string, string> = {
+  KeyW: "ArrowUp",
+  KeyA: "ArrowLeft",
+  KeyS: "ArrowDown",
+  KeyD: "ArrowRight",
+};
+
+export function gameInputLabel(code: string): string {
+  if (code === "ShiftLeft") return "Shift";
+  return code.replace(/^Key|^Digit/, "").replace(/^Arrow(.+)/, "$1 arrow");
+}
+
 export const GAME_CURVE_SEEDS = [0, 1, 2, 3, 4] as const;
+/** Real play time per sampled seed. Has to pass the 8s line classifySeedSample uses. */
+export const GAME_SAMPLE_MS = 8_400;
 
 export const GAME_SAMPLE_VERDICTS = [
   "soft-lock",
   "too-easy",
   "too-hard",
-  "unwinnable",
+  "no-progress",
   "playable",
 ] as const;
 export type GameSampleVerdict = (typeof GAME_SAMPLE_VERDICTS)[number];
+
+/** What a verdict is based on. A bot can only say what happened to it. */
+export const GAME_SAMPLE_NOTES: Record<GameSampleVerdict, string> = {
+  "soft-lock": "The game clock barely moved",
+  "too-easy": "Doing nothing scored as well as playing",
+  "too-hard": "The bot died within 2 seconds",
+  "no-progress": "The bot never scored. It may not know how to play this game",
+  playable: "The bot scored or died after a while",
+};
 
 export interface GameMomentPin {
   id: string;
@@ -100,6 +144,12 @@ export interface GameSeedSample {
 }
 
 export interface GameBoothNote {
+  id: string;
+  /** The shared build it was played on. */
+  build?: string;
+  errors?: string[];
+  /** The operator has dealt with it. */
+  done?: boolean;
   at: string;
   note: string;
   seed: number;
@@ -134,6 +184,8 @@ export interface GameReleaseCheck {
   id: string;
   label: string;
   ok: boolean;
+  /** Nobody has checked yet, so it is neither a pass nor a miss. */
+  pending?: boolean;
   detail?: string;
 }
 
@@ -143,10 +195,17 @@ function optNum(value: unknown): number | undefined {
   return Number.isFinite(n) ? n : undefined;
 }
 
-function tapeList(value: unknown, cap: number): string[] {
+/** Same note, same id: notes from before ids existed keep one across reads. */
+function noteId(text: string): string {
+  let hash = 5381;
+  for (let i = 0; i < text.length; i += 1) hash = ((hash * 33) ^ text.charCodeAt(i)) >>> 0;
+  return `n${hash.toString(36)}`;
+}
+
+function textList(value: unknown, cap: number, length: number): string[] {
   if (!Array.isArray(value)) return [];
   return value
-    .map((item) => (typeof item === "string" ? item.trim() : ""))
+    .map((item) => (typeof item === "string" ? item.trim().slice(0, length) : ""))
     .filter(Boolean)
     .slice(0, cap);
 }
@@ -212,7 +271,7 @@ function parseMoment(value: unknown): GameMomentPin | undefined {
     time: optNum(row.time),
     score: optNum(row.score),
     deaths: optNum(row.deaths),
-    tape: tapeList(row.tape, 32),
+    tape: gameTapeRows(row.tape),
     note: typeof row.note === "string" ? row.note.trim().slice(0, 160) : undefined,
   };
 }
@@ -221,12 +280,22 @@ function parseBooth(value: unknown): GameBoothNote | undefined {
   if (!value || typeof value !== "object") return undefined;
   const row = value as Record<string, unknown>;
   const note = typeof row.note === "string" ? row.note.trim().slice(0, 280) : "";
-  const tape = tapeList(row.tape, 32);
+  const tape = gameTapeRows(row.tape);
   const score = optNum(row.score);
   if (!note && !tape.length && score == null) return undefined;
   const handle = typeof row.handle === "string" ? row.handle.trim().slice(0, 32) : "";
+  const at = typeof row.at === "string" ? row.at : new Date().toISOString();
+  const id =
+    typeof row.id === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(row.id)
+      ? row.id
+      : noteId([at, handle, note, score, tape.length].join("|"));
+  const errors = textList(row.errors, 5, 200);
   return {
-    at: typeof row.at === "string" ? row.at : new Date().toISOString(),
+    id,
+    build: typeof row.build === "string" ? row.build.slice(0, 64) : undefined,
+    errors: errors.length ? errors : undefined,
+    done: row.done === true || undefined,
+    at,
     note,
     seed: Math.max(0, Math.round(optNum(row.seed) ?? 0)),
     tape,
@@ -237,17 +306,20 @@ function parseBooth(value: unknown): GameBoothNote | undefined {
   };
 }
 
-export function playLinkScores(booth: GameBoothNote[], cap = 10): PlayLinkScore[] {
+function topPlayNotes(booth: GameBoothNote[], cap = 10): GameBoothNote[] {
   return booth
     .filter((row) => row.score != null && Number.isFinite(row.score))
     .sort((a, b) => (b.score ?? 0) - (a.score ?? 0) || a.at.localeCompare(b.at))
-    .slice(0, cap)
-    .map((row) => ({
-      at: row.at,
-      score: row.score as number,
-      handle: row.handle,
-      note: row.note || undefined,
-    }));
+    .slice(0, cap);
+}
+
+export function playLinkScores(booth: GameBoothNote[], cap = 10): PlayLinkScore[] {
+  return topPlayNotes(booth, cap).map((row) => ({
+    at: row.at,
+    score: row.score as number,
+    handle: row.handle,
+    note: row.note || undefined,
+  }));
 }
 
 export function parseGameStudio(value: unknown): GameStudioState {
@@ -268,7 +340,7 @@ export function parseGameStudio(value: unknown): GameStudioState {
   let ghost: GameGhost | undefined;
   if (row.ghost && typeof row.ghost === "object") {
     const g = row.ghost as Record<string, unknown>;
-    const tape = tapeList(g.tape, 32);
+    const tape = gameTapeRows(g.tape);
     if (tape.length) {
       ghost = {
         seed: Math.max(0, Math.round(optNum(g.seed) ?? 0)),
@@ -282,7 +354,10 @@ export function parseGameStudio(value: unknown): GameStudioState {
         .map((item) => {
           if (!item || typeof item !== "object") return undefined;
           const sample = item as Record<string, unknown>;
-          const verdict = GAME_SAMPLE_VERDICTS.find((name) => name === sample.verdict);
+          const verdict =
+            sample.verdict === "unwinnable"
+              ? "no-progress"
+              : GAME_SAMPLE_VERDICTS.find((name) => name === sample.verdict);
           if (!verdict) return undefined;
           const parsed: GameSeedSample = {
             seed: Math.max(0, Math.round(optNum(sample.seed) ?? 0)),
@@ -351,7 +426,7 @@ export function formatMomentFix(pin: GameMomentPin): string {
   return [
     "Pinned moment. Patch this moment in place. Do not tour the HUD and do not restore an older loop.",
     `Moment ${pin.id} seed ${pin.seed} time ${pin.time ?? "—"} score ${pin.score ?? "—"} deaths ${pin.deaths ?? "—"}.`,
-    `Tape slice: ${pin.tape.join(" ") || "none"}.`,
+    `Tape: ${pin.tape.slice(-60).map(readableTapeEvent).join(" ") || "none"}.`,
     pin.note ? `Note: ${pin.note}` : "",
   ]
     .filter(Boolean)
@@ -362,14 +437,16 @@ export function classifySeedSample(sample: {
   score?: number;
   deaths?: number;
   time?: number;
+  /** Score of a run that pressed nothing and survived. */
+  idleScore?: number;
 }): GameSampleVerdict {
-  const time = sample.time ?? 0;
+  const { time } = sample;
   const deaths = sample.deaths ?? 0;
   const score = sample.score ?? 0;
-  if (time < 0.4 && deaths === 0 && score === 0) return "soft-lock";
-  if (time > 0 && time < 2 && deaths > 0) return "too-hard";
-  if (time >= 8 && deaths === 0 && score === 0) return "unwinnable";
-  if (time >= 8 && deaths === 0 && score > 0) return "too-easy";
+  if (time != null && time < 0.4 && deaths === 0 && score === 0) return "soft-lock";
+  if (time != null && time < 2 && deaths > 0) return "too-hard";
+  if (deaths === 0 && score === 0) return "no-progress";
+  if (score > 0 && sample.idleScore != null && sample.idleScore >= score) return "too-easy";
   return "playable";
 }
 
@@ -378,6 +455,7 @@ export function createSeedSample(input: {
   score?: number;
   deaths?: number;
   time?: number;
+  idleScore?: number;
 }): GameSeedSample {
   return {
     seed: Math.max(0, Math.round(input.seed)),
@@ -392,8 +470,30 @@ export function parseBoothPayload(raw: unknown): GameBoothNote | undefined {
   return parseBooth(raw);
 }
 
-export function withBoothNote(state: GameStudioState, note: GameBoothNote): GameStudioState {
-  return parseGameStudio({ ...state, booth: [...state.booth, note] });
+export const MAX_GAME_FEEDBACK = 200;
+
+/** Stored tester feedback, plus notes older versions kept in studio.json. */
+export function parseGameFeedback(raw: unknown, legacy: GameBoothNote[] = []): GameBoothNote[] {
+  const rows = (raw as { notes?: unknown } | undefined)?.notes;
+  const notes = (Array.isArray(rows) ? rows : [])
+    .map(parseBooth)
+    .filter((note): note is GameBoothNote => Boolean(note));
+  const seen = new Set(notes.map((note) => note.id));
+  return [...legacy.filter((note) => !seen.has(note.id)), ...notes];
+}
+
+/**
+ * Add a note. Past the cap, notes already dealt with go first, then the oldest. The runs on the
+ * scoreboard stay: clearing the inbox must not take someone's high score with it.
+ */
+export function withGameFeedback(notes: GameBoothNote[], note: GameBoothNote): GameBoothNote[] {
+  const next = [...notes, note];
+  while (next.length > MAX_GAME_FEEDBACK) {
+    const best = new Set(topPlayNotes(next));
+    const spare = next.findIndex((row) => row.done && !best.has(row));
+    next.splice(spare >= 0 ? spare : next.findIndex((row) => !best.has(row)), 1);
+  }
+  return next;
 }
 
 export function itchBlurbFromGdd(gdd?: string | null): string {
@@ -408,14 +508,53 @@ export function itchBlurbFromGdd(gdd?: string | null): string {
     .slice(0, 280);
 }
 
+/** What the last bot playtest saw. Unlike the other rows, this one ran the game. */
+function playtestCheck(playtest: GameReleasePlaytest | undefined): GameReleaseCheck {
+  const row = { id: "playtest", label: "Bot playtest" };
+  if (!playtest?.report?.trim()) {
+    return { ...row, ok: false, pending: true, detail: "Nobody has run a playtest yet." };
+  }
+  if (playtest.stale) {
+    return {
+      ...row,
+      ok: false,
+      pending: true,
+      detail: "The last playtest may be about an earlier version.",
+    };
+  }
+  const summary = summarizePlaytest(playtest.report);
+  const when = playtest.at ? ` (${playtest.at.slice(0, 10)})` : "";
+  return {
+    ...row,
+    ok: summary.ok,
+    ...(summary.notRun ? { pending: true } : {}),
+    detail: `${[summary.headline, ...summary.points].join(". ")}${when}`,
+  };
+}
+
+export type GameReleasePlaytest = { report?: string; stale?: boolean; at?: string };
+
+/** Ask the agent for one missing item, and nothing else. */
+export function fixReleasePrompt(row: GameReleaseCheck): string {
+  return [
+    `Release check: "${row.label}" is missing.`,
+    row.detail ? `What it needs: ${row.detail}` : "",
+    "Fix only this. Keep the rules, feel, art and controls as they are, then playtest the game to confirm it still runs.",
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
 export function gameReleaseChecklist(input: {
   html?: string | null;
   gdd?: string | null;
+  playtest?: GameReleasePlaytest;
 }): GameReleaseCheck[] {
   const html = input.html ?? "";
   const blurb = itchBlurbFromGdd(input.gdd);
   const controls = /data-controls\s*=\s*["'][^"']+["']/i.test(html);
   return [
+    playtestCheck(input.playtest),
     {
       id: "playable",
       label: "Playable loop",
@@ -464,7 +603,8 @@ export function gameReleaseChecklist(input: {
 export function formatReleaseNotes(checks: GameReleaseCheck[], blurb: string): string {
   const lines = ["# Release check", ""];
   for (const row of checks) {
-    lines.push(`- [${row.ok ? "x" : " "}] ${row.label}${row.detail ? ` — ${row.detail}` : ""}`);
+    const label = row.pending ? `${row.label} (not checked)` : row.label;
+    lines.push(`- [${row.ok ? "x" : " "}] ${label}${row.detail ? ` — ${row.detail}` : ""}`);
   }
   if (blurb) lines.push("", "## Itch", "", blurb);
   lines.push("");
@@ -493,24 +633,62 @@ export function splitLiveGameHtml(html: string): { indexHtml: string; gameJs: st
 }
 
 export function withPlayBooth(html: string, token: string): string {
-  if (html.includes("data-locus-play-booth")) return html;
+  if (html.includes("<aside data-locus-play-booth")) return html;
   const safe = token.trim().replace(/[^A-Za-z0-9_-]/g, "");
   if (!safe) return html;
-  const form = `<aside data-locus-play-booth data-locus-play-board style="position:fixed;right:8px;bottom:8px;z-index:10000;max-width:240px;font:12px sans-serif;background:#111;color:#eee;padding:8px;border:1px solid #333">
-<p style="margin:0 0 6px">Unlisted · this link</p>
-<ol data-locus-play-scores style="margin:0 0 8px;padding-left:1.2em"></ol>
-<form action="/play/${safe}/booth" method="post" style="display:flex;flex-direction:column;gap:4px">
-<input name="handle" maxlength="32" placeholder="Name" />
-<input name="note" maxlength="280" placeholder="How did it go?" />
+  const form = `<style data-locus-play-booth-css>
+[data-locus-play-booth]{position:fixed;left:50%;top:calc(8px + env(safe-area-inset-top, 0px));transform:translateX(-50%);z-index:10000;font:12px sans-serif;color:#eee;max-width:calc(100vw - 24px)}
+[data-locus-play-booth]>button{display:block;margin:0 auto;min-height:32px;padding:4px 12px;border:1px solid #555;border-radius:16px;background:#111c;color:#eee;font:inherit;opacity:.8}
+[data-locus-play-panel]{width:240px;max-width:100%;max-height:calc(100vh - 80px);overflow:auto;box-sizing:border-box;margin-top:6px;padding:10px;background:#111;border:1px solid #333;border-radius:8px}
+[data-locus-play-panel][hidden]{display:none}
+[data-locus-play-panel] input{font-size:16px;min-width:0}
+</style>
+<aside data-locus-play-booth data-locus-play-board aria-label="Feedback and scores">
+<button type="button" data-locus-play-toggle aria-expanded="false" aria-controls="locus-play-panel">Feedback</button>
+<div id="locus-play-panel" data-locus-play-panel hidden>
+<p style="margin:0 0 6px">Unlisted &middot; this link</p>
+<ol data-locus-play-scores style="margin:0 0 8px;padding-left:1.8em"></ol>
+<form action="/play/${safe}/booth" method="post" style="display:flex;flex-direction:column;gap:6px">
+<input name="handle" maxlength="32" placeholder="Name" aria-label="Name" />
+<input name="note" maxlength="280" placeholder="How did it go?" aria-label="How did it go?" />
 <button type="submit" name="intent" value="note">Send note</button>
 <button type="submit" name="intent" value="score">Post score</button>
+<span data-locus-play-status role="status"></span>
 </form>
+</div>
 </aside>
 <script data-locus-play-booth>
 (function(){
   var root = document.querySelector("[data-locus-play-booth]");
   var form = root && root.querySelector("form");
   if (!form) return;
+  window.__locusHookBusy = true;
+  // Typing a note is not playing: keep it away from the game.
+  ["keydown", "keyup", "keypress", "pointerdown", "pointerup", "mousedown", "mouseup", "touchstart", "touchend", "click"].forEach(function(type){
+    root.addEventListener(type, function(ev){ ev.stopPropagation(); });
+  });
+  // Closed by default, so it never sits on top of the game.
+  var toggle = root.querySelector("[data-locus-play-toggle]");
+  var panel = root.querySelector("[data-locus-play-panel]");
+  // What the player is about to write about is the run as it was when they opened this.
+  var seen = null;
+  function run(){
+    var store = {};
+    try { store = JSON.parse(localStorage.getItem("locus-game") || "{}"); } catch (e) {}
+    var game = window.__locusGame && window.__locusGame.stats;
+    var stats = (typeof game === "function" ? window.__locusGame.stats() : game) || {};
+    return { tape: store.tape || [], stats: { score: stats.score, deaths: stats.deaths, time: stats.time } };
+  }
+  toggle.addEventListener("click", function(){
+    var open = panel.hidden;
+    panel.hidden = !open;
+    toggle.setAttribute("aria-expanded", String(open));
+    toggle.textContent = open ? "Close" : "Feedback";
+    seen = open ? run() : null;
+    if (open) loadScores();
+  });
+  var status = root.querySelector("[data-locus-play-status]");
+  function say(text){ if (status) status.textContent = text; }
   var scoresUrl = form.action.replace(/\\/booth$/, "/scores");
   function loadScores(){
     fetch(scoresUrl).then(function(res){ return res.json(); }).then(function(data){
@@ -519,37 +697,43 @@ export function withPlayBooth(html: string, token: string): string {
       ol.innerHTML = "";
       (data.scores || []).forEach(function(row){
         var li = document.createElement("li");
-        li.textContent = (row.handle || "player") + " · " + row.score;
+        li.textContent = (row.handle || "player") + " \\u00b7 " + row.score;
         ol.appendChild(li);
       });
     }).catch(function(){});
   }
-  loadScores();
   form.addEventListener("submit", function(ev){
     ev.preventDefault();
     var intent = ev.submitter && ev.submitter.value;
-    var store = {};
-    try { store = JSON.parse(localStorage.getItem("locus-game") || "{}"); } catch (e) {}
-    var stats = window.__locusGame && window.__locusGame.stats ? window.__locusGame.stats() : {};
-    var score = stats && stats.score;
-    if (intent === "score" && (score == null || !isFinite(Number(score)))) return;
+    var played = seen || run();
+    var stats = played.stats;
+    var score = stats.score;
+    if (intent === "score" && (score == null || !isFinite(Number(score)))) {
+      say("This game has no score to post yet");
+      return;
+    }
     fetch(form.action, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         note: (form.note && form.note.value || "").trim(),
         handle: (form.handle && form.handle.value || "").trim(),
-        tape: store.tape || [],
+        tape: played.tape,
         seed: window.__locusGameSeed || 0,
         score: score,
-        deaths: stats && stats.deaths,
-        time: stats && stats.time
+        deaths: stats.deaths,
+        time: stats.time,
+        errors: (window.__locusGameErrors || []).slice(0, 5)
       })
-    }).then(function(){
+    }).then(function(res){
+      if (!res.ok) throw new Error("refused");
       if (form.note) form.note.value = "";
+      say("Sent. Thanks!");
       loadScores();
-    }).catch(function(){});
+    }).catch(function(){ say("Could not send that. Is the link still on?"); });
   });
+  window.__locusHookBusy = false;
+  if (window.__locusTouchAuto) window.__locusTouchAuto();
 })();
 </script>`;
   if (/<\/body>/i.test(html)) return html.replace(/<\/body>/i, `${form}</body>`);

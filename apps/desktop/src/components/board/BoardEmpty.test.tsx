@@ -73,7 +73,7 @@ describe("BoardEmpty", () => {
     });
   }
 
-  it("creates a board from a starter pill", async () => {
+  it("creates a board from a template", async () => {
     vi.mocked(api.createBoard).mockResolvedValue(created);
     render();
     const pill = [...host.querySelectorAll("button")].find((btn) =>
@@ -93,9 +93,9 @@ describe("BoardEmpty", () => {
     ]);
   });
 
-  it("lists Retro among the starter pills", () => {
+  it("lists Retro among the templates", () => {
     render();
-    const labels = [...host.querySelectorAll(".recipe-grid.pills h3")].map((el) => el.textContent);
+    const labels = [...host.querySelectorAll(".board-template strong")].map((el) => el.textContent);
     expect(labels).toEqual([
       "Architecture",
       "Sprint",
@@ -103,6 +103,9 @@ describe("BoardEmpty", () => {
       "Retro",
       "RCA",
       "Research",
+      "Flowchart",
+      "Mind map",
+      "Roadmap",
       "Blank",
     ]);
   });
@@ -114,5 +117,25 @@ describe("BoardEmpty", () => {
     expect(send.className).toContain("primary");
     expect(send.getAttribute("aria-label")).toBe("Create board");
     expect(send.textContent).toMatch(/Create/);
+  });
+
+  it("imports a board export and rejects other files", async () => {
+    vi.mocked(api.createBoard).mockReset().mockResolvedValue(created);
+    render();
+    const input = host.querySelector('input[type="file"]') as HTMLInputElement;
+    const choose = async (body: string) => {
+      const file = new File([body], "board.json", { type: "application/json" });
+      file.text = () => Promise.resolve(body);
+      Object.defineProperty(input, "files", { value: [file], configurable: true });
+      await act(async () => {
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+    };
+    await choose('{"hello":1}');
+    expect(api.createBoard).not.toHaveBeenCalled();
+    expect(host.querySelector(".error-text")?.textContent).toMatch(/not a board export/);
+    const objects = [{ id: "a", type: "sticky", x: 0, y: 0, w: 160, h: 140, text: "Hi" }];
+    await choose(JSON.stringify({ title: "Mine", objects }));
+    expect(api.createBoard).toHaveBeenCalledWith({ title: "Mine", objects });
   });
 });

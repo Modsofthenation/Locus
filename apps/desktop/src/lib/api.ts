@@ -13,13 +13,25 @@ import type {
   BenchmarkTarget,
   BenchmarkTargetSummary,
   AgentSession,
+  CiFailureReport,
+  CreateIssueInput,
+  PatchPullInput,
+  PullCommit,
+  PullMergeMethod,
+  PullReviewCommentInput,
+  RepoFileText,
+  RepoTree,
   Automation,
   AutomationRun,
+  BoardChanges,
   BoardDocument,
   BoardRunTarget,
   BoardStarter,
   BoardSummary,
   BrainDocument,
+  BrainMemoryAction,
+  BrainMemoryEdit,
+  BrainRepoFreshness,
   BrainSummary,
   CreateProjectInput,
   PatchProjectInput,
@@ -39,7 +51,12 @@ import type {
   DebugLogSource,
   DesignSystem,
   DesignHistory,
+  StudioComponent,
+  StudioSnapshot,
+  StudioWorkspace,
   AssetStyle,
+  GameBoothNote,
+  GameFiles,
   GameStyle,
   ForgeImportAccount,
   ForgeOauthStart,
@@ -102,6 +119,7 @@ import type {
   GrafanaDashboardQueryResult,
   GrafanaDashboardView,
   GrafanaExplorerStatus,
+  GrafanaLanguage,
   GrafanaLogHitLite,
   GrafanaPin,
   GrafanaRecentQuery,
@@ -170,6 +188,8 @@ import type {
   WorkspaceGrepHit,
   WorkspaceDiagnostic,
   WorkspaceDebugState,
+  WorkspaceDebugVariable,
+  WorkspaceMissingServer,
   WorkspaceHover,
   WorkspaceLocation,
   WorkspaceHighlight,
@@ -193,6 +213,8 @@ export type {
   WorkspaceGrepHit,
   WorkspaceDiagnostic,
   WorkspaceDebugState,
+  WorkspaceDebugVariable,
+  WorkspaceMissingServer,
   WorkspaceHover,
   WorkspaceLocation,
   WorkspaceHighlight,
@@ -334,6 +356,14 @@ async function repoIssueCached(
   }
 }
 
+/** `?a=1&b=2` from the set values, or nothing. */
+function queryString(values: Record<string, string | undefined>): string {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(values)) if (value) params.set(key, value);
+  const text = params.toString();
+  return text ? `?${text}` : "";
+}
+
 async function rememberMutatedIssue(
   id: string,
   number: number,
@@ -362,8 +392,19 @@ export type UnityEditorJob = {
   webglReady?: boolean;
 };
 
+export type BlenderStatus = {
+  installed: boolean;
+  path?: string;
+  version?: string;
+  message?: string;
+  /** Project-relative files for the pickers. */
+  blend: string[];
+  scripts: string[];
+};
+
 export type BlenderEditorJob = {
   id: string;
+  file?: string;
   sessionId: string;
   action: "create" | "inspect" | "validate" | "render" | "export" | "script";
   status: "running" | "succeeded" | "failed";
@@ -403,6 +444,17 @@ export type UnrealEditorJob = {
   log?: string;
   data?: unknown;
 };
+
+/** An unlisted address people can play the shared version of a game at. */
+export type GamePlayLink = {
+  token: string;
+  url: string;
+  lanUrls: string[];
+  publishedAt: string;
+  outdated: boolean;
+};
+
+export type GameFeedback = { notes: GameBoothNote[]; build?: string };
 
 export const api = {
   swarmJournal: (days?: number) =>
@@ -465,6 +517,8 @@ export const api = {
     json<BlenderEditorJob>(
       `/api/sessions/${encodeURIComponent(id)}/blender/jobs/${encodeURIComponent(jobId)}`,
     ),
+  blenderStatus: (id: string) =>
+    json<BlenderStatus>(`/api/sessions/${encodeURIComponent(id)}/blender/status`),
   latestBlenderJob: (id: string) =>
     json<{ job: BlenderEditorJob | null }>(
       `/api/sessions/${encodeURIComponent(id)}/blender/latest`,
@@ -868,6 +922,11 @@ export const api = {
     json<{ filename: string; zipBase64: string }>(`/api/sessions/${id}/game-export`),
   splitLiveGame: (id: string) =>
     json<AgentSession>(`/api/sessions/${id}/game/split`, { method: "POST" }),
+  imageTo3dStatus: () => json<{ configured: boolean }>("/api/image-to-3d"),
+  generateModelFromPhoto: (id: string) =>
+    json<{ measured: string }>(`/api/sessions/${encodeURIComponent(id)}/image-to-3d`, {
+      method: "POST",
+    }),
   ingestAssetPack: (
     id: string,
     body: { format: string; mime?: string; filename?: string; contentBase64: string },
@@ -999,8 +1058,24 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
-  playLink: (id: string) =>
-    json<{ token: string; url: string; lanUrls: string[] }>(`/api/sessions/${id}/play-link`),
+  playLink: (id: string) => json<GamePlayLink>(`/api/sessions/${id}/play-link`),
+  updatePlayLink: (id: string) =>
+    json<GamePlayLink>(`/api/sessions/${id}/play-link`, { method: "POST" }),
+  stopPlayLink: (id: string) => json(`/api/sessions/${id}/play-link`, { method: "DELETE" }),
+  gameFeedback: (id: string) => json<GameFeedback>(`/api/sessions/${id}/game-feedback`),
+  markGameFeedback: (id: string, noteId: string, done: boolean) =>
+    json<GameFeedback>(`/api/sessions/${id}/game-feedback/${encodeURIComponent(noteId)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ done }),
+    }),
+  gameTurnChange: (id: string) =>
+    json<{ saved: boolean; paths: string[] }>(`/api/sessions/${id}/game-turn`),
+  revertGameTurn: (id: string) =>
+    json<{ html: string; paths: string[] }>(`/api/sessions/${id}/game-turn/revert`, {
+      method: "POST",
+    }),
+  setGameCompare: (id: string, versions: { before: GameFiles; after: GameFiles }) =>
+    json(`/api/sessions/${id}/game-compare`, { method: "PUT", body: JSON.stringify(versions) }),
   generateGameAsset: (id: string, kind: string) =>
     json<{ game: AgentSession; asset?: AgentSession }>(`/api/sessions/${id}/generate-asset`, {
       method: "POST",
@@ -1013,8 +1088,14 @@ export const api = {
       loggedIn: boolean;
       funnelEnabled: boolean;
       funnelUrl?: string;
+      playUrl?: string;
       error?: string;
     }>("/api/tailscale"),
+  setPlayPublic: (enabled: boolean) =>
+    json<{ playUrl?: string; loggedIn: boolean; error?: string }>("/api/tailscale/play", {
+      method: "POST",
+      body: JSON.stringify({ enabled }),
+    }),
   setTailscaleFunnel: (enabled: boolean) =>
     json<{
       installed: boolean;
@@ -1292,12 +1373,13 @@ export const api = {
     apiFetch(
       `/api/sessions/${encodeURIComponent(id)}/workspace/raw?path=${encodeURIComponent(path)}`,
     ),
-  saveWorkspaceFile: (id: string, path: string, content: string) =>
+  /** `expected` is the `contentTag` of the text last read. A newer file on disk is a 409. */
+  saveWorkspaceFile: (id: string, path: string, content: string, expected?: string) =>
     json<{ path: string; mtime: string }>(
       `/api/sessions/${encodeURIComponent(id)}/workspace/file`,
       {
         method: "PUT",
-        body: JSON.stringify({ path, content }),
+        body: JSON.stringify({ path, content, expected }),
       },
     ),
   workspaceComplete: (
@@ -1311,6 +1393,17 @@ export const api = {
         body: JSON.stringify(input),
       },
     ),
+  /** AI text to insert at `offset`. Empty when the model has nothing to add. */
+  workspaceInlineComplete: (
+    id: string,
+    input: { path: string; content: string; offset: number },
+    signal?: AbortSignal,
+  ) =>
+    json<{ text: string }>(`/api/sessions/${encodeURIComponent(id)}/workspace/inline-complete`, {
+      method: "POST",
+      body: JSON.stringify(input),
+      signal,
+    }),
   workspaceInlineEdit: (
     id: string,
     input: {
@@ -1340,17 +1433,33 @@ export const api = {
     id: string,
     query: string,
     limit?: number,
-    opts?: { glob?: string; exclude?: string; regex?: boolean; replace?: string },
+    opts?: {
+      glob?: string;
+      exclude?: string;
+      regex?: boolean;
+      caseSensitive?: boolean;
+      wholeWord?: boolean;
+      replace?: string;
+      /** With `replace`: list what would change and write nothing. */
+      preview?: boolean;
+    },
   ) =>
     json<{
       items: WorkspaceGrepHit[];
       truncated?: boolean;
       replaced?: number;
+      files?: number;
+      undoId?: string;
       error?: string;
     }>(`/api/sessions/${encodeURIComponent(id)}/workspace/grep`, {
       method: "POST",
       body: JSON.stringify({ query, limit, ...opts }),
     }),
+  workspaceReplaceUndo: (id: string, undoId: string) =>
+    json<{ restored: number; skipped: string[] }>(
+      `/api/sessions/${encodeURIComponent(id)}/workspace/grep/undo`,
+      { method: "POST", body: JSON.stringify({ undoId }) },
+    ),
   workspaceInspect: (
     id: string,
     input: { path: string; content: string; line: number; character: number },
@@ -1363,7 +1472,7 @@ export const api = {
       typeDefinition?: WorkspaceLocation | null;
       implementation?: WorkspaceLocation | null;
       highlights?: WorkspaceHighlight[];
-      pylsp?: boolean;
+      missingServer?: WorkspaceMissingServer;
     }>(`/api/sessions/${encodeURIComponent(id)}/workspace/inspect`, {
       method: "POST",
       body: JSON.stringify(input),
@@ -1538,6 +1647,16 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ action }),
     }),
+  workspaceDebugVariables: (id: string, ref: string) =>
+    json<{ variables: WorkspaceDebugVariable[] }>(
+      `/api/sessions/${encodeURIComponent(id)}/workspace/debug/variables`,
+      { method: "POST", body: JSON.stringify({ ref }) },
+    ),
+  workspaceDebugEvaluate: (id: string, expression: string) =>
+    json<{ value: string; ref?: string; error?: string }>(
+      `/api/sessions/${encodeURIComponent(id)}/workspace/debug/evaluate`,
+      { method: "POST", body: JSON.stringify({ expression }) },
+    ),
   workspaceDebugStop: (id: string) =>
     json<WorkspaceDebugState>(`/api/sessions/${encodeURIComponent(id)}/workspace/debug/stop`, {
       method: "POST",
@@ -1644,6 +1763,23 @@ export const api = {
       method: "PUT",
       body: JSON.stringify(history),
     }),
+  designStudio: (id: string) =>
+    json<{ workspace: StudioWorkspace | null }>(`/api/sessions/${id}/design/studio`),
+  saveDesignStudio: (id: string, workspace: StudioWorkspace) =>
+    json<{ revision: string }>(`/api/sessions/${id}/design/studio`, {
+      method: "PUT",
+      body: JSON.stringify(workspace),
+    }),
+  studioComponents: () => json<{ components: StudioComponent[] }>("/api/design-components"),
+  addStudioComponent: (item: StudioSnapshot) =>
+    json<{ components: StudioComponent[] }>("/api/design-components", {
+      method: "POST",
+      body: JSON.stringify(item),
+    }),
+  deleteStudioComponent: (id: string) =>
+    json<{ components: StudioComponent[] }>(`/api/design-components/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
   applyCanvasStyle: (id: string, body: { selector: string; styles: Record<string, string> }) =>
     json<AgentSession>(`/api/sessions/${id}/design/style`, {
       method: "POST",
@@ -1718,11 +1854,21 @@ export const api = {
   deleteAutomation: (id: string) => json(`/api/automations/${id}`, { method: "DELETE" }),
   boards: () => json<BoardSummary[]>("/api/boards"),
   board: (id: string) => json<BoardDocument>(`/api/boards/${id}`),
-  createBoard: (input: { title?: string; starter?: BoardStarter; prompt?: string } = {}) =>
-    json<BoardDocument>("/api/boards", { method: "POST", body: JSON.stringify(input) }),
+  createBoard: (
+    input: {
+      title?: string;
+      starter?: BoardStarter;
+      prompt?: string;
+      objects?: BoardDocument["objects"];
+    } = {},
+  ) => json<BoardDocument>("/api/boards", { method: "POST", body: JSON.stringify(input) }),
   patchBoard: (
     id: string,
-    input: Partial<BoardDocument> & { title?: string; archived?: boolean },
+    input: Partial<BoardDocument> & {
+      title?: string;
+      archived?: boolean;
+      changes?: BoardChanges;
+    },
   ) => json<BoardDocument>(`/api/boards/${id}`, { method: "PUT", body: JSON.stringify(input) }),
   deleteBoard: (id: string) => json(`/api/boards/${id}`, { method: "DELETE" }),
   projects: () => json<ProjectSummary[]>("/api/projects"),
@@ -1842,10 +1988,21 @@ export const api = {
       method: "POST",
       body: JSON.stringify(input),
     }),
-  brainSearch: (q: string) =>
-    json<{ output: string }>("/api/brain/search", {
+  brainRepos: () => json<{ repos: BrainRepoFreshness[] }>("/api/brain/repos"),
+  brainRemoveRepo: (key: string) =>
+    json<BrainDocument & { output?: string }>("/api/brain/repos/remove", {
       method: "POST",
-      body: JSON.stringify({ q }),
+      body: JSON.stringify({ key }),
+    }),
+  brainMemory: (id: string, action: BrainMemoryAction, edit: BrainMemoryEdit = {}) =>
+    json<BrainDocument & { output?: string }>("/api/brain/memory", {
+      method: "POST",
+      body: JSON.stringify({ id, action, ...edit }),
+    }),
+  brainNode: (id: string, wrong: boolean) =>
+    json<BrainDocument & { output?: string }>("/api/brain/node", {
+      method: "POST",
+      body: JSON.stringify({ id, wrong }),
     }),
   brainExport: () =>
     json<BrainDocument & { path?: string }>("/api/brain/export", {
@@ -1886,17 +2043,29 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ objectId, body }),
     }),
-  resolveBoardComment: (id: string, commentId: string) =>
-    json<BoardDocument>(`/api/boards/${id}/comments/${commentId}/resolve`, { method: "POST" }),
+  resolveBoardComment: (id: string, commentId: string, resolved = true) =>
+    json<BoardDocument>(`/api/boards/${id}/comments/${commentId}/resolve`, {
+      method: "POST",
+      body: JSON.stringify({ resolved }),
+    }),
   boardChat: (id: string, prompt?: string) =>
     json<{ board: BoardDocument; sessionId: string }>(`/api/boards/${id}/chat`, {
       method: "POST",
       body: JSON.stringify({ prompt }),
     }),
-  runBoardFrame: (id: string, frameId: string, target: BoardRunTarget) =>
+  runBoard: (
+    id: string,
+    input: {
+      frameId?: string;
+      objectIds?: string[];
+      target: BoardRunTarget;
+      repoId?: string;
+      note?: string;
+    },
+  ) =>
     json<{ board: BoardDocument; sessionId: string }>(`/api/boards/${id}/run-frame`, {
       method: "POST",
-      body: JSON.stringify({ frameId, target }),
+      body: JSON.stringify(input),
     }),
   pinBoardPlan: (id: string, frameId: string, sessionId: string) =>
     json<BoardDocument>(`/api/boards/${id}/pin-plan`, {
@@ -1956,6 +2125,20 @@ export const api = {
   repo: (id: string) => json<LinkedRepo>(`/api/repos/${id}`),
   repoBranches: (id: string) => json<RepoBranchList>(`/api/repos/${id}/branches`),
   repoAbout: (id: string) => json<RepoAbout>(`/api/repos/${id}/about`),
+  repoTree: (id: string, ref?: string, opts?: { fresh?: boolean }) =>
+    json<RepoTree>(
+      `/api/repos/${id}/tree${queryString({ ref, fresh: opts?.fresh ? "1" : undefined })}`,
+    ),
+  repoFile: (id: string, path: string, ref?: string) =>
+    json<RepoFileText>(`/api/repos/${id}/file${queryString({ path, ref })}`),
+  repoCommits: (id: string, input: { ref?: string; path?: string; max?: number } = {}) =>
+    json<PullCommit[]>(
+      `/api/repos/${id}/commits${queryString({
+        ref: input.ref,
+        path: input.path,
+        max: input.max ? String(input.max) : undefined,
+      })}`,
+    ),
   patchRepo: (id: string, input: PatchLinkedRepoInput) =>
     json<LinkedRepo>(`/api/repos/${id}`, { method: "PATCH", body: JSON.stringify(input) }),
   deleteRepo: async (id: string) => {
@@ -1986,10 +2169,49 @@ export const api = {
         body: JSON.stringify(input),
       }),
     ),
+  createIssue: async (id: string, input: CreateIssueInput) => {
+    const issue = await json<IssueDetail>(`/api/repos/${id}/issues`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+    return rememberMutatedIssue(id, issue.number, issue);
+  },
+  setIssueState: async (id: string, number: number, state: "open" | "closed") =>
+    rememberMutatedIssue(
+      id,
+      number,
+      await json<IssueDetail>(`/api/repos/${id}/issues/${number}`, {
+        method: "PATCH",
+        body: JSON.stringify({ state }),
+      }),
+    ),
+  startIssueSession: (id: string, number: number, input: { runtime?: "docker" | "host" } = {}) =>
+    json<AgentSession>(`/api/repos/${id}/issues/${number}/fix`, {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
+  pullCi: (id: string, number: number) =>
+    json<CiFailureReport>(`/api/repos/${id}/pulls/${number}/ci`),
+  updatePull: async (id: string, number: number, input: PatchPullInput) =>
+    rememberMutatedPull(
+      id,
+      number,
+      await json<PullRequestDetail>(`/api/repos/${id}/pulls/${number}`, {
+        method: "PATCH",
+        body: JSON.stringify(input),
+      }),
+    ),
   commentPull: async (
     id: string,
     number: number,
-    input: { body: string; path?: string; line?: number; side?: "LEFT" | "RIGHT" },
+    input: {
+      body: string;
+      path?: string;
+      line?: number;
+      side?: "LEFT" | "RIGHT";
+      /** Reply in this thread. */
+      threadId?: string;
+    },
   ) =>
     rememberMutatedPull(
       id,
@@ -2002,7 +2224,12 @@ export const api = {
   reviewPull: async (
     id: string,
     number: number,
-    input: { body: string; event?: "COMMENT" | "APPROVE" | "REQUEST_CHANGES" },
+    input: {
+      body?: string;
+      event?: "COMMENT" | "APPROVE" | "REQUEST_CHANGES";
+      comments?: PullReviewCommentInput[];
+      commitId?: string;
+    },
   ) =>
     rememberMutatedPull(
       id,
@@ -2012,7 +2239,11 @@ export const api = {
         body: JSON.stringify(input),
       }),
     ),
-  mergePull: async (id: string, number: number, opts: { approveRisk?: boolean } = {}) =>
+  mergePull: async (
+    id: string,
+    number: number,
+    opts: { approveRisk?: boolean; method?: PullMergeMethod } = {},
+  ) =>
     rememberMutatedPull(
       id,
       number,
@@ -2440,6 +2671,15 @@ export const api = {
     }),
   grafanaStatus: () => json<GrafanaExplorerStatus>("/api/grafana/status"),
   grafanaRecents: () => json<GrafanaRecentQuery[]>("/api/grafana/recents"),
+  grafanaSaveRecent: (id: string, saved: boolean) =>
+    json<GrafanaRecentQuery[]>(`/api/grafana/recents/${encodeURIComponent(id)}`, {
+      method: "POST",
+      body: JSON.stringify({ saved }),
+    }),
+  grafanaRemoveRecent: (id: string) =>
+    json<GrafanaRecentQuery[]>(`/api/grafana/recents/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
   grafanaDashboards: (query = "") =>
     json<GrafanaDashboardHit[]>(
       `/api/grafana/dashboards${query.trim() ? `?q=${encodeURIComponent(query.trim())}` : ""}`,
@@ -2479,9 +2719,12 @@ export const api = {
     datasource?: string;
     explore_url_only?: boolean;
     enrich?: boolean;
+    /** False keeps a re-run or an older page out of the recent queries. */
+    remember?: boolean;
   }) =>
     json<{
       lucene: string;
+      language?: GrafanaLanguage;
       explore_url: string;
       from: string;
       to: string;
@@ -2503,6 +2746,7 @@ export const api = {
     query?: string;
     from?: string;
     to?: string;
+    language?: GrafanaLanguage;
   }) =>
     json<GrafanaBriefing>("/api/grafana/brief", {
       method: "POST",
@@ -2521,6 +2765,9 @@ export const api = {
     model?: string;
     asLucene?: boolean;
     panelType?: string;
+    language?: GrafanaLanguage;
+    datasource?: string;
+    alert?: GrafanaAlert;
   }) =>
     json<{ sessionId: string; created: boolean }>("/api/grafana/investigate", {
       method: "POST",

@@ -44,6 +44,27 @@ export function workspaceFollowFromTool(
   return { path: workspaceRelFromToolPath(file.path, root), line };
 }
 
+/** Every workspace file a finished write tool touched, not only the one Files follows. */
+export function workspacePathsFromTool(
+  name: string,
+  args: Record<string, unknown> = {},
+  result?: string,
+  root?: string,
+): string[] {
+  const canonical = canonicalToolCall(name, args);
+  if (!WRITE_TOOLS.has(canonical.name)) return [];
+  if (canonical.name === "file_write") {
+    const follow = workspaceFollowFromTool(name, args, result, root);
+    return follow ? [follow.path] : [];
+  }
+  const files =
+    canonical.name === "code_rename"
+      ? parseUnifiedDiff(codeRenameDiffFromResult(result))
+      : patchFilesFromTool(canonical.name, canonical.arguments, result);
+  const paths = files.map((file) => workspaceRelFromToolPath(file.path, root)).filter(Boolean);
+  return [...new Set(paths)];
+}
+
 export function formatFileComment(input: {
   path: string;
   startLine?: number;
@@ -65,6 +86,9 @@ export function formatFileComment(input: {
   });
   return `On ${loc}: \n\n${fence}`;
 }
+
+/** Longest selection an inline edit sends to the model. */
+export const INLINE_EDIT_MAX_SNIPPET = 48_000;
 
 export function offsetsToLines(
   content: string,

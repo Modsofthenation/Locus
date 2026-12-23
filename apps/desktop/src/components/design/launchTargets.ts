@@ -1,4 +1,4 @@
-import type { AgentRuntime } from "@locus/shared";
+import type { AgentRuntime, AssetBuild, AssetStyleLook } from "@locus/shared";
 import { unityProjectPrompt } from "./unityProjectPrompt";
 import { godotProjectPrompt } from "./godotProjectPrompt";
 import { unrealProjectPrompt } from "./unrealProjectPrompt";
@@ -310,7 +310,14 @@ export function targetForSurface(surface: string, target: LaunchTarget): LaunchT
 
 export function nativeProjectPrompt(
   engine: NativeEngine,
-  input: { action: ProjectAction; request: string; projectPath?: string },
+  input: {
+    action: ProjectAction;
+    request: string;
+    projectPath?: string;
+    /** Blender only: the operator's saved look and build settings. */
+    style?: AssetStyleLook | null;
+    build?: AssetBuild | null;
+  },
 ): string {
   if (engine === "unity") return unityProjectPrompt(input);
   if (engine === "godot") return godotProjectPrompt(input);

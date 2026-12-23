@@ -154,6 +154,8 @@ export interface PullRequestRef {
   reviewCount?: number;
   reviewers?: string[];
   checkState?: PullCheckRollup;
+  /** The forge's overall review state. GitHub lists it; other forges only on the detail. */
+  reviewDecision?: PullReviewDecision;
   sessionIds?: string[];
 }
 
@@ -166,6 +168,58 @@ export interface PullFile {
   viewed?: boolean;
 }
 
+export const PULL_MERGE_METHODS = ["merge", "squash", "rebase"] as const;
+export type PullMergeMethod = (typeof PULL_MERGE_METHODS)[number];
+
+export function parsePullMergeMethod(value: unknown): PullMergeMethod | undefined {
+  return PULL_MERGE_METHODS.find((method) => method === value);
+}
+
+/** Merge methods a forge accepts. GitLab decides merge or rebase in the project's settings. */
+export function pullMergeMethods(forge: ForgeKind): PullMergeMethod[] {
+  return forge === "gitlab" ? ["merge", "squash"] : [...PULL_MERGE_METHODS];
+}
+
+export const PULL_REVIEW_DECISIONS = ["approved", "changes_requested", "review_required"] as const;
+export type PullReviewDecision = (typeof PULL_REVIEW_DECISIONS)[number];
+
+export function parsePullReviewDecision(value: unknown): PullReviewDecision | undefined {
+  const text = typeof value === "string" ? value.toLowerCase() : "";
+  return PULL_REVIEW_DECISIONS.find((row) => row === text);
+}
+
+/** Whether the forge would merge the pull now. `unknown` while it is still working it out. */
+export const PULL_MERGEABLE = ["clean", "conflicts", "blocked", "behind", "unknown"] as const;
+export type PullMergeable = (typeof PULL_MERGEABLE)[number];
+
+export const PULL_REVIEW_STATES = [
+  "approved",
+  "changes_requested",
+  "commented",
+  "dismissed",
+] as const;
+export type PullReviewState = (typeof PULL_REVIEW_STATES)[number];
+
+/** One submitted review on a pull. */
+export interface PullReview {
+  id: string;
+  author?: string;
+  state: PullReviewState;
+  body?: string;
+  createdAt?: string;
+}
+
+/** Each reviewer's latest approval or request for changes. Comments don't replace either. */
+export function latestPullReviews(reviews: readonly PullReview[] | undefined): PullReview[] {
+  const byAuthor = new Map<string, PullReview>();
+  for (const row of reviews ?? []) {
+    const key = row.author ?? row.id;
+    if (row.state === "dismissed") byAuthor.delete(key);
+    else if (row.state !== "commented") byAuthor.set(key, row);
+  }
+  return [...byAuthor.values()];
+}
+
 export interface PullComment {
   id: string;
   body: string;
@@ -175,6 +229,8 @@ export interface PullComment {
   side?: "LEFT" | "RIGHT";
   createdAt: string;
   url?: string;
+  /** Inline comments in the same thread share this (the first comment's id on GitHub). */
+  threadId?: string;
   /** Inline comments: the commit the comment was written on, with its line there. GitHub only. */
   commitId?: string;
   originalLine?: number;
@@ -207,6 +263,77 @@ export interface PullRequestDetail extends PullRequestRef {
   comments: PullComment[];
   commits: PullCommit[];
   checks: PullCheck[];
+  mergeable?: PullMergeable;
+  /** Submitted reviews, oldest first. */
+  reviews?: PullReview[];
+}
+
+export interface RepoTreeEntry {
+  path: string;
+  type: "file" | "dir";
+  size?: number;
+}
+
+/** Every path in a repo at one branch, tag or commit. */
+export interface RepoTree {
+  ref: string;
+  entries: RepoTreeEntry[];
+  /** The forge or Locus cut the list short. */
+  truncated: boolean;
+}
+
+/** One file as the Code tab reads it. `text` is absent when it can't be shown. */
+export interface RepoFileText {
+  path: string;
+  ref: string;
+  text?: string;
+  /** Why there is no text. */
+  reason?: "missing" | "binary";
+}
+
+export interface CreateIssueInput {
+  title: string;
+  body?: string;
+  labels?: string[];
+}
+
+export interface PatchPullInput {
+  state?: "open" | "closed";
+  draft?: boolean;
+}
+
+/** A line comment waiting in a review that has not been sent yet. */
+export interface PullReviewCommentInput {
+  path: string;
+  line: number;
+  startLine?: number;
+  side?: "LEFT" | "RIGHT";
+  body: string;
+}
+
+/** Most line comments one review can send. */
+export const MAX_REVIEW_COMMENTS = 100;
+
+export function parsePullReviewComments(raw: unknown): PullReviewCommentInput[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.slice(0, MAX_REVIEW_COMMENTS).flatMap((row) => {
+    if (!row || typeof row !== "object") return [];
+    const item = row as Record<string, unknown>;
+    const path = typeof item.path === "string" ? item.path.trim() : "";
+    const body = typeof item.body === "string" ? item.body.trim() : "";
+    const line = Number(item.line);
+    if (!path || !body || !Number.isInteger(line) || line <= 0) return [];
+    const startLine = Number(item.startLine);
+    return [
+      {
+        path,
+        line,
+        body,
+        side: item.side === "LEFT" ? ("LEFT" as const) : ("RIGHT" as const),
+        ...(Number.isInteger(startLine) && startLine > 0 && startLine < line ? { startLine } : {}),
+      },
+    ];
+  });
 }
 
 export interface IssueComment {
@@ -707,6 +834,20 @@ export function ownPullReviewFallbackNote(event: "APPROVE" | "REQUEST_CHANGES"):
   return `Posted as COMMENT (GitHub does not allow ${event} on the author's own PR). Keep the JSON verdict (${verdict}).`;
 }
 
+function parsePullReview(raw: unknown): PullReview | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const item = raw as Record<string, unknown>;
+  const state = PULL_REVIEW_STATES.find((row) => row === item.state);
+  if (typeof item.id !== "string" || !item.id || !state) return undefined;
+  return {
+    id: item.id,
+    state,
+    ...(typeof item.author === "string" ? { author: item.author } : {}),
+    ...(typeof item.body === "string" && item.body ? { body: item.body } : {}),
+    ...(typeof item.createdAt === "string" ? { createdAt: item.createdAt } : {}),
+  };
+}
+
 export function parsePullRequestDetail(
   raw: unknown,
   repoId?: string,
@@ -741,10 +882,20 @@ export function parsePullRequestDetail(
                   ? item.createdAt
                   : ref.updatedAt,
               url: typeof item.url === "string" ? item.url : undefined,
+              ...(typeof item.threadId === "string" && item.threadId
+                ? { threadId: item.threadId }
+                : {}),
             },
           ];
         })
       : [],
+    ...(typeof value.mergedAt === "string" ? { mergedAt: value.mergedAt } : {}),
+    ...(PULL_MERGEABLE.some((row) => row === value.mergeable)
+      ? { mergeable: value.mergeable as PullMergeable }
+      : {}),
+    ...(Array.isArray(value.reviews)
+      ? { reviews: value.reviews.flatMap((row) => parsePullReview(row) ?? []) }
+      : {}),
     commits: Array.isArray(value.commits)
       ? value.commits.flatMap((row) => {
           if (!row || typeof row !== "object") return [];
@@ -857,6 +1008,9 @@ export function parsePullRequestRef(raw: unknown, repoId?: string): PullRequestR
     reviewCount: parseNonNegativeInt(value.reviewCount),
     reviewers: parseNameList(value.reviewers),
     checkState: parsePullCheckRollup(value.checkState),
+    ...(parsePullReviewDecision(value.reviewDecision)
+      ? { reviewDecision: parsePullReviewDecision(value.reviewDecision) }
+      : {}),
     sessionIds: Array.isArray(value.sessionIds)
       ? value.sessionIds.filter(
           (item): item is string => typeof item === "string" && Boolean(item.trim()),
@@ -920,6 +1074,38 @@ export function formatIssueComments(comments: IssueComment[], limit = ISSUE_COMM
     source: "comments",
     text: `${rows.join("\n\n")}${extra}`,
   });
+}
+
+/** First message to an agent asked to fix an issue. The issue's own words are fenced. */
+export function formatIssueFixPrompt(input: {
+  issue: Pick<IssueDetail, "number" | "title" | "url" | "body" | "comments" | "labels">;
+  repoName: string;
+  baseRef?: string;
+}): string {
+  const { issue } = input;
+  const talk = issue.comments
+    .slice(-ISSUE_COMMENT_LIMIT)
+    .map((row) => `${row.author ?? "unknown"}:\n${row.body}`)
+    .join("\n\n");
+  return [
+    `Fix issue #${issue.number} in ${input.repoName}. Reproduce or locate the problem first, make the smallest change that fixes it, and add or update a test where the repo has them.`,
+    `Work on a new branch${input.baseRef ? ` cut from ${input.baseRef}` : ""}, commit there, and open a pull request that says "Fixes #${issue.number}". Wait for Approve / Deny before push.`,
+    "If the issue is unclear or already fixed, say so instead of guessing.",
+    "",
+    `Issue: ${issue.url}`,
+    wrapUntrusted({
+      kind: "issue-text",
+      source: `issue-${issue.number}`,
+      text: [
+        issue.title,
+        issue.labels?.length ? `Labels: ${issue.labels.join(", ")}` : "",
+        issue.body?.trim() || "(no description)",
+        talk ? `Comments:\n\n${talk}` : "",
+      ]
+        .filter(Boolean)
+        .join("\n\n"),
+    }),
+  ].join("\n");
 }
 
 export function formatIssueCard(input: {

@@ -23,11 +23,18 @@ export const properties = [
   "order",
 ];
 export const sizes = [390, 768, 1440];
+export const breakpoints = { phone: 390, tablet: 768, desktop: 1440 } as const;
+type Breakpoint = keyof typeof breakpoints;
+/** Boards are laid out as if in a window this tall, then grow to show the whole page. */
+export const VIEW_HEIGHT = 860;
+export const MAX_BOARD_HEIGHT = 12000;
 export const locks = ["layout", "content", "styling", "everything"];
 export type Change = {
   id: string;
   reason: string;
   styles?: Record<string, string>;
+  /** Styles for one screen size only. */
+  responsive?: Partial<Record<Breakpoint, Record<string, string>>>;
   text?: string;
   blocked?: string;
   replacement?: HTMLElement;
@@ -133,11 +140,49 @@ function category(prop: string) {
     ? "styling"
     : "layout";
 }
-export function manifest(doc: Document, scope: string[]) {
+const inherited = [
+  "color",
+  "font-family",
+  "font-size",
+  "font-weight",
+  "line-height",
+  "letter-spacing",
+  "text-align",
+];
+const defaults =
+  /^(none|normal|auto|0|1|0px|0px none .*|rgba\(0, 0, 0, 0\)|all|all 0s.*|none 0s.*|fill|50% 50%|row|nowrap|block)$/;
+/** Resolved values from a rendered frame, for the properties Studio can edit. */
+export function computed(el: Element): Record<string, string> {
+  const css = el.ownerDocument.defaultView?.getComputedStyle(el);
+  return Object.fromEntries(properties.map((p) => [p, css?.getPropertyValue(p) ?? ""]));
+}
+/** Only what sets this element apart, so a page of layers still fits in one request. */
+function rendered(el: HTMLElement) {
+  const own = computed(el);
+  // Top-level layers keep inherited values: the page body is not a layer the model can see.
+  const parent = el.parentElement?.hasAttribute(key) ? computed(el.parentElement) : {};
+  const css: Record<string, string> = {};
+  for (const [p, v] of Object.entries(own)) {
+    if (!v || p === "width" || p === "height") continue;
+    if (inherited.includes(p) ? v !== parent[p] : !defaults.test(v)) css[p] = v.slice(0, 120);
+  }
+  const box = el.getBoundingClientRect();
+  return { css, box: [box.x, box.y, box.width, box.height].map(Math.round) };
+}
+export function parentLayer(doc: Document, id: string) {
+  return (
+    find(doc, id)
+      ?.parentElement?.closest("[" + key + "]")
+      ?.getAttribute(key) ?? undefined
+  );
+}
+/** Pass the rendered frame as `live` to include stylesheet values and positions. */
+export function manifest(doc: Document, scope: string[], live?: Document | null) {
   const roots = scope.map((id) => find(doc, id));
   return layers(doc)
     .filter((el) => !roots.length || roots.some((root) => root?.contains(el)))
     .map((el) => ({
+      ...(live ? renderedLayer(live, el.getAttribute(key)!) : {}),
       id: el.getAttribute(key),
       tag: el.localName,
       name: label(el),
@@ -147,7 +192,16 @@ export function manifest(doc: Document, scope: string[]) {
       text: el.childElementCount ? undefined : el.textContent?.slice(0, 140),
     }));
 }
-export function proposals(doc: Document, scope: string[], raw: string): Change[] {
+function renderedLayer(live: Document, id: string) {
+  const node = live.body && find(live, id);
+  return node ? rendered(node) : {};
+}
+export function proposals(
+  doc: Document,
+  scope: string[],
+  raw: string,
+  breakpointsOnly = false,
+): Change[] {
   const changes = JSON.parse(raw);
   if (!Array.isArray(changes)) throw Error("Expected a list of changes");
   const allowed = new Set(manifest(doc, scope).map((row) => row.id));
@@ -169,15 +223,24 @@ export function proposals(doc: Document, scope: string[], raw: string): Change[]
       change.text = row.text.slice(0, 3000);
       kinds.add("content");
     }
-    const styles: Record<string, string> = {};
-    for (const [prop, v] of Object.entries(row.styles ?? {})) {
-      if (typeof v !== "string") throw Error("Invalid style");
-      setStyle(doc.createElement("div"), prop, v);
-      styles[prop] = v;
-      kinds.add(category(prop));
+    const checked = (raw: unknown) => {
+      const styles: Record<string, string> = {};
+      for (const [prop, v] of Object.entries(raw ?? {})) {
+        if (typeof v !== "string") throw Error("Invalid style");
+        setStyle(doc.createElement("div"), prop, v);
+        styles[prop] = v;
+        kinds.add(category(prop));
+      }
+      return styles;
+    };
+    change.styles = checked(row.styles);
+    for (const name of Object.keys(breakpoints) as Breakpoint[]) {
+      const styles = checked(row.responsive?.[name]);
+      if (Object.keys(styles).length) change.responsive = { ...change.responsive, [name]: styles };
     }
-    change.styles = styles;
     if (!kinds.size) change.blocked = "No editable properties";
+    if (breakpointsOnly && (Object.keys(change.styles).length || change.text !== undefined))
+      change.blocked = "Would change every screen size";
     // Ancestor styles may affect the layout or inherited styles of a locked child.
     for (const node of doc.querySelectorAll("[data-locus-lock]")) {
       const lock = node.getAttribute("data-locus-lock")!;
@@ -202,23 +265,67 @@ export function apply(doc: Document, changes: Change[], width = 0) {
     }
     if (change.text !== undefined) el.textContent = change.text;
     for (const [p, v] of Object.entries(change.styles ?? {})) setStyle(el, p, v, width);
+    for (const [name, styles] of Object.entries(change.responsive ?? {}))
+      for (const [p, v] of Object.entries(styles))
+        setStyle(el, p, v, breakpoints[name as Breakpoint]);
   }
   return identify(doc);
 }
-export function preview(html: string, theme: string, stress: string) {
+// Boards grow to the page's full height, so vh must not grow with them.
+export function fixViewportHeight(css: string) {
+  return css.replace(
+    /(?<=[\s:(,+*/-])(?<!\w-)(\d*\.?\d+)[dsl]?vh\b/g,
+    (_, n: string) => Math.round(parseFloat(n) * VIEW_HEIGHT) / 100 + "px",
+  );
+}
+function localFile(href: string | null) {
+  return !!href?.trim() && !/^([a-z][a-z\d+.-]*:|\/|\\|#)/i.test(href.trim());
+}
+/**
+ * The script-free document an editing frame shows. `files` is the absolute URL of this design's
+ * canvas-files folder: images, fonts and stylesheets may load from there and nowhere else local.
+ */
+export function preview(html: string, theme: string, stress: string, files = "") {
   const doc = read(html);
-  doc
-    .querySelectorAll("script,iframe,frame,object,embed,base,meta,link,portal")
-    .forEach((el) => el.remove());
+  doc.querySelectorAll("script,iframe,frame,object,embed,base,meta,portal").forEach((el) => {
+    el.remove();
+  });
+  for (const link of doc.querySelectorAll("link"))
+    if (!files || !link.relList.contains("stylesheet") || !localFile(link.getAttribute("href")))
+      link.remove();
+  for (const style of doc.querySelectorAll("style"))
+    style.textContent = fixViewportHeight(style.textContent ?? "");
   for (const el of doc.querySelectorAll("*")) {
+    const inline = el.getAttribute("style");
+    if (inline && /vh/.test(inline)) el.setAttribute("style", fixViewportHeight(inline));
+    if (el.localName === "link") {
+      for (const a of Array.from(el.attributes))
+        if (!["rel", "href", "media"].includes(a.name)) el.removeAttribute(a.name);
+      continue;
+    }
     for (const a of Array.from(el.attributes))
-      if (/^on|href$|^action$|^formaction$|^autofocus$|^contenteditable$/i.test(a.name))
+      if (el.localName === "use" && /href$/.test(a.name) && a.value.startsWith("#")) continue;
+      else if (/^on|href$|^action$|^formaction$|^autofocus$|^contenteditable$/i.test(a.name))
         el.removeAttribute(a.name);
   }
   const policy = doc.createElement("meta");
   policy.httpEquiv = "Content-Security-Policy";
+  const local = files ? " " + files : "";
   policy.content =
-    "default-src 'none'; style-src 'unsafe-inline'; img-src data: https:; font-src data:; base-uri 'none'; form-action 'none'";
+    "default-src 'none'; style-src 'unsafe-inline'" +
+    local +
+    "; img-src data: https:" +
+    local +
+    "; font-src data:" +
+    local +
+    "; base-uri " +
+    (files || "'none'") +
+    "; form-action 'none'";
+  if (files) {
+    const base = doc.createElement("base");
+    base.href = files;
+    doc.head.prepend(base);
+  }
   doc.head.prepend(policy);
   if (theme !== "auto") {
     doc.documentElement.dataset.theme = theme;

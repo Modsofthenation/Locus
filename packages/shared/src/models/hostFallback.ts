@@ -45,6 +45,10 @@ function assetStubHits(text: string): number {
     /studio\.yaw\s*\+=\s*0\.012/.test(text),
     /cam\(\)\.zoom\s*\*\s*0\.92/.test(text),
     /placeholder hull until a photo lands/.test(text),
+    /function\s+placeholderModel\s*\(/.test(text),
+    /placeholder model until a photo lands/.test(text),
+    /scale\.set\(\s*0\.72,\s*1\.18,\s*0\.72\s*\)/.test(text),
+    /The 3D studio could not start/.test(text),
   ]);
 }
 

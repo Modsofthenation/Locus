@@ -47,6 +47,7 @@ import {
 import { cliSandboxEnv } from "@locus/shared/cliSandbox";
 import { runReviewAnalyzers } from "./reviewAnalyzers.js";
 import {
+  cliBudgetSource,
   loadReviewCheckpoint,
   reviewCheckpointKey,
   saveReviewCheckpointReply,
@@ -356,10 +357,11 @@ export async function runReviewPasses(
     const users = parts.length ? parts.map((_part, i) => buildReviewUser(run, i)) : [user];
     if (checkoutNote) trace?.note(checkoutNote);
     // Replies an earlier run of this PR at this head got before it failed: reused, not paid for again.
-    const keys = users.map((partUser) =>
+    // Matched without the live context: CI finishing or a new comment doesn't undo the work.
+    const keys = users.map((_partUser, i) =>
       reviewCheckpointKey({
         system,
-        user: partUser,
+        user: buildReviewUser(run, parts.length ? i : undefined, { live: false }),
         providerId: pick.provider.id,
         model: pick.model,
         checkout: Boolean(checkout),
@@ -426,10 +428,21 @@ export async function runReviewPasses(
       capped = capped || out.capped;
       // Only a reply that parses is worth reusing; one cut short at the cost cap is not complete.
       if (!job.dryRun && !out.capped && !unusableReply(out.text)) {
-        await saveReviewCheckpointReply(ctx, job.reviewer, run.pr, run.pull.headSha, keys[index]!, {
-          text: out.text,
-          lookups: out.lookups,
-        });
+        await saveReviewCheckpointReply(
+          ctx,
+          job.reviewer,
+          run.pr,
+          run.pull.headSha,
+          keys[index]!,
+          { text: out.text, lookups: out.lookups },
+          pick.cli
+            ? {
+                from: cliBudgetSource(reviewer, run.cliLimit),
+                maxDiffChars: run.budget.maxDiffChars,
+                maxFileChars: run.budget.maxFileChars,
+              }
+            : undefined,
+        );
       }
       if (users.length > 1) {
         await sayPartDone(ctx, job, index, parts, out.text, partSettle, reviewer.postPartFindings);

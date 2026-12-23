@@ -65,6 +65,7 @@ export {
   parseSlackRequestModels,
   parseSlackRequesters,
   parseSlackPathPrompts,
+  parseSlackAuthorPersonas,
   newSlackReviewer,
   activeSlackReviewers,
   parseSlackReviewers,
@@ -274,6 +275,7 @@ export type {
 export {
   formatSlackRereviewProgress,
   formatSlackReviewBody,
+  splitSlackReviewBody,
   formatSlackReviewerMessage,
   slackFindingWhere,
   slackFindingTags,
@@ -281,6 +283,7 @@ export {
   formatSlackProofBlock,
   SLACK_REPRODUCED_TAG,
   formatSlackReviewComment,
+  formatSlackPartSummaries,
   formatSlackReviewFindings,
   formatSlackPartFindings,
   formatSlackDismissed,
@@ -312,3 +315,11 @@ export {
   slackResolvedThreadPicker,
 } from "./slackReviewNotes.js";
 export type { SlackDismissReason, SlackRepoNote } from "./slackReviewNotes.js";
+export {
+  SLACK_REVIEW_PERSONAS,
+  SLACK_REVIEW_PERSONA_INFO,
+  slackReviewPersonaFor,
+  buildSlackReviewPersona,
+  buildSlackReviewAnswerPersona,
+} from "./slackReviewPersona.js";
+export type { SlackReviewPersona } from "./slackReviewPersona.js";

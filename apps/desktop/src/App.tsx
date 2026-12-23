@@ -1,3 +1,4 @@
+import { forgetWorkspaceFiles } from "@/lib/workspaceFileCache";
 import { pref as chatPreference } from "@/lib/chatWorkspace";
 import { lazy, Suspense, useCallback, useEffect, useReducer, useRef, useState } from "react";
 import {
@@ -26,9 +27,11 @@ import {
   isWorkspaceWriteTool,
   isSessionListView,
   workspaceFollowFromTool,
+  workspacePathsFromTool,
   type SlackActivityItem,
 } from "@locus/shared";
 import { ArtifactDrawer } from "@/components/chat/ArtifactDrawer";
+import { forgetBoard } from "@/components/board/boardSync";
 import { BootReveal, BootScreen } from "@/components/layout/BootScreen";
 import { ProductModeTransition } from "@/components/layout/ProductModeTransition";
 import { CloseGuard } from "@/components/layout/CloseGuard";
@@ -54,6 +57,7 @@ import { Topbar } from "@/components/layout/Topbar";
 import { WorkspaceBody, WorkspaceLoading } from "@/components/workspace/WorkspaceBody";
 import { WorkspaceStage } from "@/components/workspace/WorkspaceStage";
 import { SwarmComputerPanel } from "@/components/layout/SwarmComputerPanel";
+import { showLinkRepo } from "@/lib/codebaseNav";
 import { api, connectEvents, retryEvents } from "@/lib/api";
 import { createStreamBatcher } from "@/lib/streamBatch";
 import { matchModKey } from "@/lib/shortcuts";
@@ -167,6 +171,18 @@ const IdeChat = lazy(async () => ({
 const MobileShell = lazy(async () => ({
   default: (await import("@/components/layout/MobileShell")).MobileShell,
 }));
+
+/** Tell the open editor, or drop another agent's cached files so they reload when it opens. */
+function noteWorkspaceChanged(
+  change: { sessionId: string; paths?: string[]; agent?: boolean },
+  selected: boolean,
+) {
+  const { sessionId, paths, agent } = change;
+  if (!selected) forgetWorkspaceFiles(sessionId, paths);
+  window.dispatchEvent(
+    new CustomEvent("locus:workspace-changed", { detail: { sessionId, paths, agent } }),
+  );
+}
 
 export function App() {
   const [state, dispatch] = useReducer(reducer, initialState, (initial) => ({
@@ -532,12 +548,13 @@ export function App() {
           case "canvas.updated":
             dispatch({ type: "canvas", sessionId: event.sessionId, html: event.html });
             break;
-          case "workspace.changed":
+          case "game.feedback":
             window.dispatchEvent(
-              new CustomEvent("locus:workspace-changed", {
-                detail: { sessionId: event.sessionId, paths: event.paths },
-              }),
+              new CustomEvent("locus:game-feedback", { detail: { sessionId: event.sessionId } }),
             );
+            break;
+          case "workspace.changed":
+            noteWorkspaceChanged(event, event.sessionId === selectedRef.current);
             break;
           case "tool.overlay":
             dispatch({ type: "overlay", overlay: event });
@@ -546,9 +563,22 @@ export function App() {
             const call = event.toolCall;
             dispatch({ type: "toolCall", sessionId: event.sessionId, toolCall: call });
             if (!call.finishedAt || call.error) break;
-            if (event.sessionId !== selectedRef.current) break;
             if (!isWorkspaceWriteTool(call.name)) break;
             const session = sessionsRef.current.find((row) => row.id === event.sessionId);
+            const written = workspacePathsFromTool(
+              call.name,
+              call.arguments ?? {},
+              call.result,
+              session?.hostDir,
+            );
+            const selected = event.sessionId === selectedRef.current;
+            if (written.length) {
+              noteWorkspaceChanged(
+                { sessionId: event.sessionId, paths: written, agent: true },
+                selected,
+              );
+            }
+            if (!selected) break;
             const follow = workspaceFollowFromTool(
               call.name,
               call.arguments ?? {},
@@ -610,6 +640,7 @@ export function App() {
             dispatch({ type: "board", board: event.board });
             break;
           case "board.deleted":
+            forgetBoard(event.id);
             dispatch({ type: "boardDeleted", id: event.id });
             break;
           case "project.updated":
@@ -850,7 +881,7 @@ export function App() {
               repoRef: repo.checkout.ref,
             });
           } else {
-            dispatch({ type: "selectRepo", id: null });
+            showLinkRepo(true);
           }
         } else dispatch({ type: "select", id: null });
       }

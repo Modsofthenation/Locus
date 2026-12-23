@@ -1,5 +1,7 @@
 import { useMemo, useRef } from "react";
 import { canvasIframeSandbox } from "@locus/shared";
+import { filesPath } from "./studioAudit";
+import { VIEW_HEIGHT } from "./studioModel";
 import { canvasFrameSrc, useCanvasFrameHtml } from "@/lib/canvasFrame";
 import { paintCanvasSrcDoc, type CanvasPaintInput } from "@/lib/canvasPaint";
 
@@ -19,13 +21,13 @@ export function StudioLive({
       paintCanvasSrcDoc({
         ...paint,
         html,
-        filesBase: "/api/sessions/" + encodeURIComponent(paint.session.id) + "/canvas-files/",
+        filesBase: filesPath(paint.session.id),
       }),
     [paint, html],
   );
   useCanvasFrameHtml(src, ref);
   return (
-    <div className="studio-frame" style={{ width, height: 860 }}>
+    <div className="studio-frame" style={{ width, height: VIEW_HEIGHT }}>
       <iframe
         ref={ref}
         title={"Interactive preview " + width}

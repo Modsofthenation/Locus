@@ -415,7 +415,7 @@ export function genreGameIssues(id: GameGenre | undefined | null, source: string
 
 export type GameReadPort = (rel: string) => Promise<string | undefined>;
 
-const MAX_GAME_SCRIPTS = 4;
+const MAX_GAME_SCRIPTS = 32;
 const MAX_GAME_SCRIPT_CHARS = 400_000;
 
 /** Relative scripts the boot page loads (./game.js, src/main.js). Vendor kits and URLs skip. */
@@ -425,11 +425,49 @@ export function localGameScriptPaths(html?: string | null): string[] {
     const raw = (match[1] ?? "").trim();
     if (!raw || /^(?:[a-z]+:)?\/\//i.test(raw) || raw.startsWith("data:")) continue;
     const rel = raw.replace(/^\.\//, "").replace(/^\/+/, "").split(/[?#]/)[0] ?? "";
-    if (!rel.endsWith(".js") || rel.startsWith("vendor/") || rel.includes("..")) continue;
+    if (!/\.m?js$/.test(rel) || rel.startsWith("vendor/") || rel.includes("..")) continue;
     if (!paths.includes(rel)) paths.push(rel);
     if (paths.length >= MAX_GAME_SCRIPTS) break;
   }
   return paths;
+}
+
+/** Relative modules a script imports, as workspace paths. Vendor kits skip. */
+export function localGameImports(source: string, from = ""): string[] {
+  const paths: string[] = [];
+  const folder = from.split("/").slice(0, -1);
+  const imports = /(?:\bfrom\s*|\bimport\s*\(?\s*)["'](\.{1,2}\/[^"'?#]+)/g;
+  for (const match of source.matchAll(imports)) {
+    const parts = [...folder];
+    for (const part of match[1]!.split("/")) {
+      if (part === "..") parts.pop();
+      else if (part !== ".") parts.push(part);
+    }
+    const rel = parts.join("/");
+    if (!/\.m?js$/.test(rel) || rel.startsWith("vendor/") || paths.includes(rel)) continue;
+    paths.push(rel);
+  }
+  return paths;
+}
+
+/** The game's own scripts by path: those index.html loads and everything they import. */
+export async function readGameScripts(
+  read: GameReadPort,
+  html?: string | null,
+): Promise<Record<string, string>> {
+  const page = html ?? "";
+  const files: Record<string, string> = {};
+  const queue = [...localGameScriptPaths(page), ...localGameImports(page)];
+  const seen = new Set<string>();
+  for (let rel = queue.shift(); rel; rel = queue.shift()) {
+    if (seen.has(rel) || seen.size >= MAX_GAME_SCRIPTS) continue;
+    seen.add(rel);
+    const body = await read(rel).catch(() => undefined);
+    if (body == null) continue;
+    files[rel] = body;
+    queue.push(...localGameImports(body, rel));
+  }
+  return files;
 }
 
 /** index.html plus its local scripts, so checks still see the loop after it moves to game.js. */
@@ -437,9 +475,8 @@ export async function readGameSource(read: GameReadPort, html?: string | null): 
   const page = html ?? "";
   if (!page.trim()) return page;
   const parts = [page];
-  for (const rel of localGameScriptPaths(page)) {
-    const body = await read(rel).catch(() => undefined);
-    if (!body?.trim()) continue;
+  for (const [rel, body] of Object.entries(await readGameScripts(read, page))) {
+    if (!body.trim()) continue;
     parts.push(
       `<script data-locus-src="${rel}">\n${body.slice(0, MAX_GAME_SCRIPT_CHARS)}\n</script>`,
     );
@@ -852,14 +889,17 @@ export function gameRuntimeFailReason(report?: string | null): string | undefine
 // --- variant ranking ----------------------------------------------------------------------------
 
 /**
- * Static score for an explored direction: playable, juicy, genre checks, art, assets.
- * Higher is stronger. Used to rank `.locus-variants/direction-*.html`.
+ * Score for an explored direction: playable, juicy, genre checks, art, and how it ran when a
+ * bot played it. One that crashes or never starts scores below any that runs. Used to rank
+ * `.locus-variants/direction-*.html`.
  */
 export function scoreGameVariant(input: {
   html: string;
   genre?: GameGenre;
   playable: boolean;
   juicy: boolean;
+  /** Live playwright report for this direction, when a browser could play it. */
+  playtest?: string;
 }): number {
   if (!input.html.trim() || !input.playable) return 0;
   let score = 40;
@@ -872,5 +912,8 @@ export function scoreGameVariant(input: {
     score += 15;
   }
   if (!looksGenericGameArt(input.html)) score += 15;
-  return score;
+  const run = parseGameRuntimeReport(input.playtest);
+  if (!run?.live) return score;
+  if (run.errors.length || run.frozen) return Math.round(score / 10);
+  return Math.max(0, score - 5 * gameBalanceIssues(run.balance).length);
 }

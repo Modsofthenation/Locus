@@ -40,6 +40,7 @@ import {
   type SlackReviewAccessibilityCheck,
 } from "./slackReviewAccessibility.js";
 import { applySlackReviewerPreset, type SlackReviewerPreset } from "./slackReviewerPresets.js";
+import { SLACK_REVIEW_PERSONAS, type SlackReviewPersona } from "./slackReviewPersona.js";
 import { parseSlackReviewCiFailures, type SlackReviewCiFailures } from "./slackReviewCiFailures.js";
 import {
   parseSlackReviewerCommandMode,
@@ -116,6 +117,10 @@ export interface SlackReviewer {
   channelId: string;
   /** Operator review instructions, appended to the fixed output contract. */
   prompt: string;
+  /** The voice reviews and thread answers are written in. Wording only. Default `none`. */
+  persona: SlackReviewPersona;
+  /** PR author's forge login (lower case) → persona for their PRs, over `persona`. Default none. */
+  authorPersonas: Record<string, SlackReviewPersona>;
   /** Provider / model for the review. Empty falls back to the Slack account default, then the first one-shot provider. */
   providerId?: string;
   model?: string;
@@ -1509,6 +1514,20 @@ export function parseSlackAuthorMap(raw: unknown): Record<string, string> {
   return out;
 }
 
+/** `authorPersonas` from config: logins lower-cased, unknown personas dropped, `none` kept. */
+export function parseSlackAuthorPersonas(raw: unknown): Record<string, SlackReviewPersona> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out: Record<string, SlackReviewPersona> = {};
+  for (const [login, value] of Object.entries(raw as Record<string, unknown>)) {
+    const key = login.trim().replace(/^@/, "").toLowerCase();
+    const persona = SLACK_REVIEW_PERSONAS.find((row) => row === value);
+    if (!FORGE_LOGIN.test(key) || !persona) continue;
+    out[key] = persona;
+    if (Object.keys(out).length >= MAX_AUTHOR_MAPPINGS) break;
+  }
+  return out;
+}
+
 function slackUserIdFrom(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
   const id = value
@@ -1694,6 +1713,8 @@ export function parseSlackReviewer(raw: unknown, index = 0): SlackReviewer | und
     enabled: value.enabled !== false,
     channelId,
     prompt: str(value.prompt).slice(0, SLACK_REVIEWER_PROMPT_MAX),
+    persona: oneOf(value.persona, SLACK_REVIEW_PERSONAS, "none"),
+    authorPersonas: parseSlackAuthorPersonas(value.authorPersonas),
     ...(providerId ? { providerId } : {}),
     ...(model ? { model } : {}),
     postAs: value.postAs === "user" ? "user" : "bot",

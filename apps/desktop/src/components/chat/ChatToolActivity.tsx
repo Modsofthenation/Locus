@@ -26,6 +26,7 @@ import {
   type ToolChipMeta,
   toolBrand,
   isAskUserToolName,
+  isBlenderScriptCall,
   isRequestIntegrationToolName,
   askUserQuestion,
   askUserChoices,
@@ -471,7 +472,9 @@ function ToolChip({
                 <JsonPre value={toolArgsPreview(call.name, call.arguments, result)} />
               </details>
             ) : null}
-            {result && !patchFilesFromTool(call.name, call.arguments, result).length ? (
+            {result &&
+            !(chipOpen && isBlenderScriptCall(call.name, call.arguments)) &&
+            !patchFilesFromTool(call.name, call.arguments, result).length ? (
               meta.kind === "terminal" ? (
                 <TerminalOutput meta={meta} text={result} />
               ) : (
@@ -556,6 +559,8 @@ const ToolFollowup = memo(function ToolFollowup({
           <TestGatePrompt sessionId={sessionId} call={call} />
         ) : isRequestIntegrationToolName(call.name) ? (
           <IntegrationSetupCard sessionId={sessionId} call={call} />
+        ) : isBlenderScriptCall(call.name, call.arguments) ? (
+          <BlenderScriptApproval sessionId={sessionId} call={call} script={result} />
         ) : (
           <ApprovalRow sessionId={sessionId} call={call} />
         )
@@ -564,7 +569,48 @@ const ToolFollowup = memo(function ToolFollowup({
   );
 });
 
-function ApprovalRow({ sessionId, call }: { sessionId: string; call: ToolCall }) {
+/** The operator approves the exact text shown here: the server runs this copy, not the file. */
+function BlenderScriptApproval({
+  sessionId,
+  call,
+  script,
+}: {
+  sessionId: string;
+  call: ToolCall;
+  script?: string;
+}) {
+  return (
+    <div className="blender-script-approval">
+      <p className="approval-note">
+        Run <code>{String(call.arguments.script ?? "script.py")}</code> on{" "}
+        <code>{String(call.arguments.file ?? "the scene")}</code>? This Python runs on your computer
+        with your permissions, and the scene is saved afterwards.
+      </p>
+      {script ? (
+        <pre className="blender-script" tabIndex={0} aria-label="Blender script">
+          <code>{script}</code>
+        </pre>
+      ) : (
+        <p className="approval-note">The script could not be shown, so it cannot be approved.</p>
+      )}
+      <ApprovalRow sessionId={sessionId} call={call} once blocked={!script} />
+    </div>
+  );
+}
+
+function ApprovalRow({
+  sessionId,
+  call,
+  once = false,
+  blocked = false,
+}: {
+  sessionId: string;
+  call: ToolCall;
+  /** Asks every time, so there is nothing to "always allow". */
+  once?: boolean;
+  /** Only Deny is offered. */
+  blocked?: boolean;
+}) {
   const callId = call.id;
   const [working, setWorking] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -611,7 +657,7 @@ function ApprovalRow({ sessionId, call }: { sessionId: string; call: ToolCall })
         const key = event.key.toLowerCase();
         if (key === "a") {
           event.preventDefault();
-          void resolve("approved");
+          if (!blocked) void resolve("approved");
         } else if (key === "d") {
           event.preventDefault();
           void resolve("denied");
@@ -630,7 +676,7 @@ function ApprovalRow({ sessionId, call }: { sessionId: string; call: ToolCall })
       <div className="approval-row">
         <BusyButton
           className="btn small primary"
-          disabled={Boolean(working)}
+          disabled={Boolean(working) || blocked}
           busy={working === "approved"}
           busyLabel="Approving…"
           title={publish ? "Approve and run the workspace tests first (A)" : "Approve (A)"}
@@ -667,15 +713,17 @@ function ApprovalRow({ sessionId, call }: { sessionId: string; call: ToolCall })
             </BusyButton>
           </>
         ) : null}
-        <BusyButton
-          className="btn small"
-          disabled={Boolean(working)}
-          title="Allow this tool for the rest of this session"
-          aria-label="Allow this tool for the rest of this session"
-          onClick={() => void resolve("approved", { always: true })}
-        >
-          Always allow
-        </BusyButton>
+        {once ? null : (
+          <BusyButton
+            className="btn small"
+            disabled={Boolean(working)}
+            title="Allow this tool for the rest of this session"
+            aria-label="Allow this tool for the rest of this session"
+            onClick={() => void resolve("approved", { always: true })}
+          >
+            Always allow
+          </BusyButton>
+        )}
         <BusyButton
           className="btn small"
           disabled={Boolean(working)}

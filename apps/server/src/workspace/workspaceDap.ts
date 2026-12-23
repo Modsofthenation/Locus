@@ -14,7 +14,8 @@ export type DapStackFrame = {
   line: number;
 };
 
-export type DapVariable = { name: string; value: string };
+/** `ref` is set when the value has children to expand. It is only valid until the next step. */
+export type DapVariable = { name: string; value: string; ref?: string };
 
 export type DapPauseInfo = {
   stack: DapStackFrame[];
@@ -90,6 +91,34 @@ export class DapClient {
 
   async stepOut(): Promise<void> {
     await this.request("stepOut", { threadId: this.threadId });
+  }
+
+  async variables(ref: number, limit = 100): Promise<DapVariable[]> {
+    const body = (await this.request("variables", { variablesReference: ref })) as {
+      variables?: Array<{ name?: string; value?: string; variablesReference?: number }>;
+    };
+    const out: DapVariable[] = [];
+    for (const row of body.variables ?? []) {
+      if (!row.name) continue;
+      out.push({
+        name: row.name,
+        value: String(row.value ?? ""),
+        ...(row.variablesReference ? { ref: String(row.variablesReference) } : {}),
+      });
+      if (out.length >= limit) break;
+    }
+    return out;
+  }
+
+  async evaluate(expression: string, frameId: number): Promise<Omit<DapVariable, "name">> {
+    const body = (await this.request("evaluate", { expression, frameId, context: "watch" })) as {
+      result?: string;
+      variablesReference?: number;
+    };
+    return {
+      value: String(body.result ?? ""),
+      ...(body.variablesReference ? { ref: String(body.variablesReference) } : {}),
+    };
   }
 
   async disconnect(): Promise<void> {
@@ -251,14 +280,7 @@ export class DapClient {
         const local =
           scopes.scopes?.find((row) => /local/i.test(row.name ?? "")) ?? scopes.scopes?.[0];
         if (local?.variablesReference) {
-          const vars = (await this.request("variables", {
-            variablesReference: local.variablesReference,
-          })) as { variables?: Array<{ name?: string; value?: string }> };
-          for (const row of vars.variables ?? []) {
-            if (!row.name) continue;
-            variables.push({ name: row.name, value: String(row.value ?? "") });
-            if (variables.length >= 40) break;
-          }
+          variables.push(...(await this.variables(local.variablesReference, 40)));
         }
       }
     } catch {

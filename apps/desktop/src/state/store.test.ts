@@ -482,6 +482,17 @@ describe("reducer", () => {
     expect(state.vmCollapsed).toBe(false);
   });
 
+  it("opens a Blender project with its panel beside the chat", () => {
+    const blender = {
+      ...session("b1", "Lantern"),
+      runtime: "host" as const,
+      playbook: "LOCUS_BLENDER_WORKFLOW",
+    };
+    const state = reducer({ ...initialState, sessions: [blender] }, { type: "select", id: "b1" });
+    expect(state.section).toBe("assets");
+    expect(state.vmCollapsed).toBe(false);
+  });
+
   it("collapses the agent list and the guest pane independently", () => {
     let state = reducer(initialState, { type: "toggleSidebar" });
     expect(state.collapsed).toBe(true);

@@ -23,6 +23,7 @@ import {
   type GrafanaDashboardView,
   type GrafanaDatasourceSummary,
   type GrafanaExplorerStatus,
+  type GrafanaLanguage,
   type GrafanaLogHitLite,
   type GrafanaLogSignal,
   type GrafanaPin,
@@ -39,7 +40,7 @@ import type { JsonStore } from "../core/store.js";
 import type { SessionService } from "../session/sessions.js";
 import type { BrainService } from "../brain/brain.js";
 import { loadGrafanaDashboard, queryGrafanaDashboard } from "./grafanaDashboard.js";
-import { listGrafanaAlerts, queryGrafanaTrace } from "./grafanaLive.js";
+import { loadGrafanaAlerts, queryGrafanaTrace } from "./grafanaLive.js";
 import {
   grafanaJson,
   grafanaVersion,
@@ -49,6 +50,7 @@ import {
 } from "./grafanaQuery.js";
 
 const MAX_RECENTS = 20;
+const MAX_SAVED = 50;
 const WALK_LIMIT = 4_000;
 const IGNORE_DIRS = new Set([
   "node_modules",
@@ -82,11 +84,14 @@ export interface GrafanaQueryBody {
   explore_url_only?: boolean;
   /** When set, the log query also returns trace, trace hop, and merged repo links. */
   enrich?: boolean;
+  /** False for a refresh or an older page, which are not new searches. */
+  remember?: boolean;
 }
 
 export interface GrafanaTraceBody {
   logs?: GrafanaLogHitLite[];
   query?: string;
+  language?: GrafanaLanguage;
 }
 
 export interface GrafanaInvestigateBody {
@@ -103,6 +108,11 @@ export interface GrafanaInvestigateBody {
   asLucene?: boolean;
   /** Panel type from the dashboard grid. Decides Lucene vs expression copy. */
   panelType?: string;
+  /** Query language and datasource of a log search. */
+  language?: GrafanaLanguage;
+  datasource?: string;
+  /** Investigate an alert. `query` is optional with one. */
+  alert?: GrafanaAlert;
 }
 
 export class GrafanaExplorer {
@@ -159,13 +169,14 @@ export class GrafanaExplorer {
       },
       this.fetchFn,
     );
-    if (!body.explore_url_only && result.lucene) {
+    if (!body.explore_url_only && body.remember !== false && result.lucene) {
       await this.pushRecent({
         query: result.lucene,
         from: result.from,
         to: result.to,
         datasource: result.datasource?.name || body.datasource,
         count: result.count,
+        language: result.language,
       });
     }
     if (!body.enrich || body.explore_url_only) return result;
@@ -173,6 +184,7 @@ export class GrafanaExplorer {
       const traced = await this.trace({
         logs: result.logs ?? [],
         query: result.lucene || body.query,
+        language: result.language,
       });
       let traceHop: GrafanaTraceHop | undefined;
       const traceId = traced.signals.find((row) => row.kind === "trace")?.value;
@@ -202,10 +214,11 @@ export class GrafanaExplorer {
 
   async dashboards(query = ""): Promise<GrafanaDashboardHit[]> {
     const account = await this.requireAccount();
-    const url = new URL(joinUrl(account.baseUrl, "/api/search"));
-    if (query.trim()) url.searchParams.set("query", query.trim());
-    url.searchParams.set("type", "dash-db");
-    const body = await grafanaJson(account, this.fetchFn, `${url.pathname}${url.search}`);
+    // The path is joined to the base URL later, which may have a sub-path of its own.
+    const params = new URLSearchParams();
+    if (query.trim()) params.set("query", query.trim());
+    params.set("type", "dash-db");
+    const body = await grafanaJson(account, this.fetchFn, `/api/search?${params}`);
     return parseDashboardHits(body, account.baseUrl);
   }
 
@@ -238,7 +251,7 @@ export class GrafanaExplorer {
 
   async alerts(): Promise<GrafanaAlert[]> {
     const account = await this.requireAccount();
-    return listGrafanaAlerts(account, this.fetchFn);
+    return loadGrafanaAlerts(account, this.fetchFn);
   }
 
   async pins(): Promise<GrafanaPin[]> {
@@ -288,6 +301,21 @@ export class GrafanaExplorer {
     return this.loadRecents();
   }
 
+  async saveRecent(id: string, saved: boolean): Promise<GrafanaRecentQuery[]> {
+    const rows = await this.loadRecents();
+    if (!rows.some((row) => row.id === id)) throw new Error("That query is no longer listed");
+    if (saved && rows.filter((row) => row.saved).length >= MAX_SAVED) {
+      throw new Error(`Up to ${MAX_SAVED} queries can be saved`);
+    }
+    return this.writeRecents(
+      rows.map((row) => (row.id === id ? { ...row, saved: saved || undefined } : row)),
+    );
+  }
+
+  async removeRecent(id: string): Promise<GrafanaRecentQuery[]> {
+    return this.writeRecents((await this.loadRecents()).filter((row) => row.id !== id));
+  }
+
   async trace(body: GrafanaTraceBody): Promise<GrafanaTraceResult> {
     const logs = Array.isArray(body.logs) ? body.logs : [];
     const signals = extractLogSignals(logs);
@@ -296,7 +324,7 @@ export class GrafanaExplorer {
     return {
       signals,
       links,
-      suggestedQueries: suggestedGrafanaQueries(logs),
+      suggestedQueries: suggestedGrafanaQueries(logs, body),
     };
   }
 
@@ -307,7 +335,7 @@ export class GrafanaExplorer {
     const to = typeof body.to === "string" && body.to.trim() ? body.to.trim() : "now";
     const config = await this.store.loadConfig();
     const picked = brainDistillerProvider(config);
-    if (!picked) return heuristicGrafanaBriefing(logs);
+    if (!picked) return heuristicGrafanaBriefing(logs, "", body);
     try {
       const text = await collectText(
         this.complete({
@@ -318,7 +346,7 @@ export class GrafanaExplorer {
             {
               id: "grafana-brief",
               role: "user",
-              content: formatGrafanaBriefPrompt(logs, query, from, to),
+              content: formatGrafanaBriefPrompt(logs, query, from, to, body.language),
               createdAt: new Date().toISOString(),
             },
           ],
@@ -328,9 +356,9 @@ export class GrafanaExplorer {
           signal: AbortSignal.timeout(30_000),
         }),
       );
-      return parseGrafanaBriefing(text, logs);
+      return parseGrafanaBriefing(text, logs, body);
     } catch {
-      return heuristicGrafanaBriefing(logs);
+      return heuristicGrafanaBriefing(logs, "", body);
     }
   }
 
@@ -338,9 +366,14 @@ export class GrafanaExplorer {
     body: GrafanaInvestigateBody,
   ): Promise<{ sessionId: string; created: boolean }> {
     const query = typeof body.query === "string" ? body.query.trim() : "";
-    if (!query) throw new Error("query is required");
+    const alert = body.alert;
+    if (!query && !alert) throw new Error("query is required");
     const logs = Array.isArray(body.logs) ? body.logs : [];
-    const trace = await this.trace({ logs, query });
+    // An alert's labels name its service the way a log document does.
+    const evidence = alert
+      ? [...logs, { message: alert.summary, source: { ...alert.labels } }]
+      : logs;
+    const trace = await this.trace({ logs: evidence, query });
     const links = body.links?.length ? body.links : trace.links;
     let orient = "";
     if (this.brain) {
@@ -356,6 +389,9 @@ export class GrafanaExplorer {
     const prompt = formatGrafanaInvestigatePrompt({
       instruction:
         body.note?.trim() ||
+        (alert
+          ? "Investigate this firing Grafana alert. Find what changed, trace it into the linked repos, and propose a fix."
+          : "") ||
         "Investigate these Grafana errors. Trace from logs into the linked repos and propose a fix.",
       query,
       from: body.from,
@@ -369,6 +405,9 @@ export class GrafanaExplorer {
         panelType: body.panelType,
         asLucene: body.asLucene,
       }),
+      language: body.language,
+      datasource: body.datasource,
+      alert,
     });
     const config = await this.store.loadConfig();
     const { provider, model } = resolveSlackRunProvider(config.providers, {
@@ -386,7 +425,7 @@ export class GrafanaExplorer {
     ).slice(0, 6);
     const runtime = recipe.runtime ?? "docker";
     const session = await this.sessions.create({
-      title: `Grafana: ${query.slice(0, 48)}`.trim(),
+      title: `Grafana: ${(alert?.name ?? query).slice(0, 48)}`.trim(),
       os: recipe.os ?? "ubuntu",
       templateId: template.id,
       kind: recipe.kind,
@@ -447,7 +486,7 @@ export class GrafanaExplorer {
       const raw = await readFile(this.recentsPath(), "utf8");
       const parsed = JSON.parse(raw) as unknown;
       if (!Array.isArray(parsed)) return [];
-      return parsed.filter(isRecent).slice(0, MAX_RECENTS);
+      return keepRecents(parsed.filter(isRecent));
     } catch {
       return [];
     }
@@ -459,26 +498,34 @@ export class GrafanaExplorer {
     to: string;
     datasource?: string;
     count?: number;
+    language?: GrafanaLanguage;
   }): Promise<void> {
+    const prev = await this.loadRecents();
+    const same = prev.find(
+      (row) =>
+        row.query === input.query &&
+        row.from === input.from &&
+        (row.datasource ?? "") === (input.datasource ?? ""),
+    );
     const next: GrafanaRecentQuery = {
-      id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+      id: same?.id ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
       query: input.query,
       from: input.from,
       to: input.to,
       datasource: input.datasource,
       at: new Date().toISOString(),
       count: input.count,
+      language: input.language,
+      saved: same?.saved,
     };
-    const prev = await this.loadRecents();
-    const rows = [
-      next,
-      ...prev.filter(
-        (row) =>
-          row.query !== next.query || row.from !== next.from || row.datasource !== next.datasource,
-      ),
-    ].slice(0, MAX_RECENTS);
+    await this.writeRecents([next, ...prev.filter((row) => row !== same)]);
+  }
+
+  private async writeRecents(input: GrafanaRecentQuery[]): Promise<GrafanaRecentQuery[]> {
+    const rows = keepRecents(input);
     await mkdir(join(this.store.dataDir, "grafana"), { recursive: true, mode: 0o700 });
     await replaceFile(this.recentsPath(), `${JSON.stringify(rows, null, 2)}\n`);
+    return rows;
   }
 }
 
@@ -639,6 +686,12 @@ function toDatasourceSummary(row: {
   };
 }
 
+/** Saved queries stay. Only unsaved ones age out. */
+function keepRecents(rows: GrafanaRecentQuery[]): GrafanaRecentQuery[] {
+  let room = MAX_RECENTS;
+  return rows.filter((row) => row.saved || room-- > 0);
+}
+
 function isPin(value: unknown): value is GrafanaPin {
   if (!value || typeof value !== "object") return false;
   const row = value as Record<string, unknown>;
@@ -679,10 +732,6 @@ function dedupeLinks(links: GrafanaRepoLink[]): GrafanaRepoLink[] {
 
 function unique(values: string[]): string[] {
   return [...new Set(values.filter(Boolean))];
-}
-
-function joinUrl(base: string, path: string): string {
-  return `${base.replace(/\/+$/, "")}${path.startsWith("/") ? path : `/${path}`}`;
 }
 
 function asRecord(value: unknown): Record<string, unknown> {

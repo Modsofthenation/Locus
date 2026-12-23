@@ -33,6 +33,8 @@ vi.mock("@/lib/api", () => ({
     exportGameZip: vi.fn(),
     saveHostFile: vi.fn(),
     ingestAssetPack: vi.fn().mockResolvedValue(null),
+    imageTo3dStatus: vi.fn().mockResolvedValue({ configured: false }),
+    generateModelFromPhoto: vi.fn(),
     browseHost: vi.fn(),
     editCanvasText: vi.fn(),
     chat: vi.fn(),
@@ -44,6 +46,7 @@ vi.mock("@/lib/api", () => ({
     assetStyles: vi.fn(),
     gameStyles: vi.fn(),
     playLink: vi.fn(),
+    gameFeedback: vi.fn(),
     generateGameAsset: vi.fn(),
     session: vi.fn(),
     designHistory: vi.fn().mockResolvedValue({ steps: [], at: -1 }),
@@ -2705,8 +2708,11 @@ describe("DesignCanvas", () => {
     expect(host.querySelector("[aria-label^='Color palette']")).toBeNull();
     expect(host.querySelector(".palette-swatch-row")).toBeNull();
     expect(host.querySelector("[aria-label='Viewport'], [aria-label^='Viewport: ']")).toBeTruthy();
-    expect(host.querySelector("[aria-label='Iterate']")).toBeTruthy();
-    expect(host.querySelector("[aria-label='Game']")).toBeTruthy();
+    const bar = [...host.querySelectorAll(".game-chrome button, .game-chrome summary")]
+      .filter((node) => !node.closest("[role='menu']"))
+      .map((node) => node.textContent);
+    expect(bar.slice(0, 5)).toEqual(["Play", "Fix this", "Tune", "Share", "Advanced"]);
+    expect(host.querySelector("[aria-label='Inspect']")).toBeNull();
     expect(host.querySelector(".game-iterate")).toBeNull();
     expect(host.querySelector(".game-controls")).toBeNull();
     expect(host.textContent).toContain("Landscape");
@@ -2743,8 +2749,7 @@ describe("DesignCanvas", () => {
     expect(
       host.querySelector("[aria-label='Game style'], [aria-label^='Game style: ']"),
     ).toBeTruthy();
-    expect(host.querySelector(".design-toolbar-overflow-modes")?.textContent).toContain("Feel");
-    const feel = [...host.querySelectorAll("button")].find((btn) => btn.textContent === "Feel");
+    const feel = [...host.querySelectorAll("button")].find((btn) => btn.textContent === "Tune");
     act(() => {
       feel!.click();
     });
@@ -2837,6 +2842,8 @@ describe("DesignCanvas", () => {
       token: "pl_abc",
       url: "http://127.0.0.1:7420/play/pl_abc/",
       lanUrls: ["http://192.168.1.20:7420/play/pl_abc/"],
+      publishedAt: "2026-12-01T00:00:00.000Z",
+      outdated: true,
     });
     vi.mocked(api.generateGameAsset).mockResolvedValue({
       game,
@@ -2855,6 +2862,7 @@ describe("DesignCanvas", () => {
       "http://127.0.0.1:7420/play/pl_abc/\nhttp://192.168.1.20:7420/play/pl_abc/",
     );
     expect(host.textContent).toContain("Unlisted");
+    expect(host.textContent).toContain("Your game has changed since then");
     expect(host.querySelector("[aria-label='Play-on-phone QR code']")).toBeTruthy();
     expect(host.querySelector("[data-testid='phone-qr']")?.getAttribute("data-pairing-url")).toBe(
       "http://192.168.1.20:7420/play/pl_abc/",
@@ -3374,6 +3382,50 @@ describe("DesignCanvas", () => {
       "as1",
       expect.stringContaining('Saved asset style "Clay hero"'),
     );
+  });
+
+  it("generates a model from the front photo when an image-to-3D server is set", async () => {
+    const asset: AgentSession = { ...session, id: "as1", title: "Hero mesh", kind: "assets" };
+    vi.mocked(api.imageTo3dStatus).mockResolvedValueOnce({ configured: true });
+    vi.mocked(api.generateModelFromPhoto).mockResolvedValue({ measured: "faces=1200" });
+    vi.mocked(api.canvas).mockResolvedValue({
+      html: "<html><body><canvas></canvas></body></html>",
+      path: "/workspace/index.html",
+      mtime: "2020-01-01T00:00:00.000Z",
+    });
+    vi.mocked(api.chat).mockResolvedValue({ ok: true });
+    vi.mocked(api.createDesignVariant).mockResolvedValue(asset);
+    vi.stubGlobal(
+      "Image",
+      class {
+        onload?: () => void;
+        onerror?: () => void;
+        set src(url: string) {
+          queueMicrotask(() => (url.includes("source.png") ? this.onload?.() : this.onerror?.()));
+        }
+      },
+    );
+    render({
+      ...initialState,
+      section: "assets",
+      selectedId: asset.id,
+      sessions: [asset],
+      vms: [{ ...vm, id: "vas1", sessionId: "as1" }],
+    });
+    const settle = () => act(async () => void (await new Promise((r) => setTimeout(r, 20))));
+    await settle();
+    await act(async () =>
+      [...host.querySelectorAll("button")].find((b) => b.textContent === "Studio")!.click(),
+    );
+    await act(async () =>
+      [...document.querySelectorAll("button")]
+        .find((b) => b.textContent?.includes("Generate model from photo"))!
+        .click(),
+    );
+    await settle();
+    expect(api.generateModelFromPhoto).toHaveBeenCalledWith("as1");
+    expect(api.chat).toHaveBeenCalledWith("as1", expect.stringContaining("./model.glb"));
+    vi.unstubAllGlobals();
   });
 
   it("zooms the asset canvas in, out, and back to 100%", async () => {

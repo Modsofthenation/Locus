@@ -189,6 +189,7 @@ export function azureThreadComments(
       author: row.author?.displayName || row.author?.uniqueName,
       ...(path ? { path } : {}),
       ...(line ? { line, side } : {}),
+      ...(line && thread.id ? { threadId: String(thread.id) } : {}),
       createdAt: row.publishedDate ?? "",
       ...(commitId && line ? { commitId, originalLine: line } : {}),
       ...(commitId && line && start && start < line ? { originalStartLine: start } : {}),
@@ -305,6 +306,7 @@ export async function postAzureReview(
   const body = refused.length
     ? `${input.body}\n\n**Comments that couldn't be placed on their line**\n\n${refused.join("\n\n---\n\n")}`
     : input.body;
+  if (!body.trim()) return { ok: true, output: `Posted ${posted} inline comment(s)` };
   const summary = await azJson(fetchFn, account, url, {
     method: "POST",
     body: threadBody(body, 4),

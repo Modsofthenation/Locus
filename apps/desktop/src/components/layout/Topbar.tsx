@@ -1,3 +1,4 @@
+import { BrainMenuItems } from "@/components/brain/BrainMenuItems";
 import { useEffect, useState } from "react";
 import {
   canReplay,
@@ -26,7 +27,9 @@ import {
   projectTeamName,
   type AgentSession,
   type SessionViewMode,
+  type BoardDocument,
 } from "@locus/shared";
+import { enginePanelLabel } from "@/lib/enginePanel";
 import { api } from "@/lib/api";
 import { showErrorNotice } from "@/lib/notice";
 import { askConfirm } from "@/lib/dialog";
@@ -34,7 +37,14 @@ import { archiveOne, deleteSessionWithUndo } from "@/lib/sessionUndo";
 import { Tooltip } from "./Tooltip";
 import { liveDockerContainers, confirmDockerContainerAction } from "@/lib/docker";
 import { canExportChat, exportSessionChat } from "@/lib/chatExport";
-import { exportBoardJson, exportBoardPdf, exportBoardPng } from "@/components/board/boardExport";
+import {
+  exportBoardJson,
+  exportBoardMarkdown,
+  exportBoardPdf,
+  exportBoardPng,
+  exportBoardSvg,
+} from "@/components/board/boardExport";
+import { boardSnapshot, forgetBoard } from "@/components/board/boardSync";
 import {
   defaultEnvironmentName,
   defaultGoldenName,
@@ -63,6 +73,14 @@ import {
   rememberAndroidReturn,
   useAndroidReturnTo,
 } from "@/components/android/androidNav";
+
+const BOARD_EXPORTS: { label: string; run: (board: BoardDocument) => void | Promise<void> }[] = [
+  { label: "Export PNG", run: (board) => exportBoardPng(board) },
+  { label: "Export SVG", run: (board) => exportBoardSvg(board) },
+  { label: "Export PDF", run: exportBoardPdf },
+  { label: "Export Markdown", run: exportBoardMarkdown },
+  { label: "Export JSON", run: exportBoardJson },
+];
 
 export function Topbar({ chatSlotRef }: { chatSlotRef?: (node: HTMLDivElement | null) => void }) {
   const { state, dispatch } = useStore();
@@ -238,7 +256,7 @@ export function Topbar({ chatSlotRef }: { chatSlotRef?: (node: HTMLDivElement | 
       <header className="topbar">
         <div className="topbar-main">
           <div className="topbar-title">
-            <h2>{repo?.name ?? "Codebase"}</h2>
+            <h2>{repo?.name ?? (state.repos.length ? "All repos" : "Codebase")}</h2>
             {kicker ? <p className="topbar-kicker">{kicker}</p> : null}
           </div>
         </div>
@@ -253,11 +271,12 @@ export function Topbar({ chatSlotRef }: { chatSlotRef?: (node: HTMLDivElement | 
         <div className="topbar-main">
           <div className="topbar-title">
             <h2>{state.brain?.title || "Brain"}</h2>
-            <p className="topbar-kicker">Shared across agents</p>
+            <p className="topbar-kicker">What every agent knows</p>
           </div>
         </div>
         <div className="topbar-actions">
           <OverflowMenu label={<IconMore />} title="Brain menu" toggleClassName="btn icon ghost">
+            <BrainMenuItems />
             <MenuItem onClick={() => openSettings(dispatch, "advanced")}>Brain settings…</MenuItem>
           </OverflowMenu>
         </div>
@@ -269,7 +288,7 @@ export function Topbar({ chatSlotRef }: { chatSlotRef?: (node: HTMLDivElement | 
     const grafana = (state.config?.integrations ?? []).find((row) => row.kind === "grafana");
     const kicker = grafana?.baseUrl
       ? grafana.baseUrl.replace(/^https?:\/\//, "")
-      : "Logs · traces · investigate";
+      : "Dashboards · logs · alerts";
     return (
       <header className="topbar">
         <div className="topbar-main">
@@ -409,7 +428,9 @@ export function Topbar({ chatSlotRef }: { chatSlotRef?: (node: HTMLDivElement | 
       ? [
           item.starter ? item.starter : null,
           `${item.objectCount} ${item.objectCount === 1 ? "object" : "objects"}`,
-          item.frameCount ? `${item.frameCount} frames` : null,
+          item.frameCount
+            ? `${item.frameCount} ${item.frameCount === 1 ? "frame" : "frames"}`
+            : null,
         ]
           .filter(Boolean)
           .join(" · ")
@@ -426,40 +447,33 @@ export function Topbar({ chatSlotRef }: { chatSlotRef?: (node: HTMLDivElement | 
           <div className="topbar-actions">
             <OverflowMenu label={<IconMore />} title="Board menu" toggleClassName="btn icon ghost">
               <MenuLabel>Export</MenuLabel>
-              <MenuItem
-                onClick={() => {
-                  if (doc) exportBoardJson(doc);
-                  else void api.exportBoard(item.id).then(exportBoardJson);
-                }}
-              >
-                Export JSON
-              </MenuItem>
-              <MenuItem
-                onClick={() => {
-                  if (doc) exportBoardPng(doc);
-                  else void api.exportBoard(item.id).then(exportBoardPng);
-                }}
-              >
-                Export PNG
-              </MenuItem>
-              <MenuItem
-                onClick={() => {
-                  if (doc) exportBoardPdf(doc);
-                  else void api.exportBoard(item.id).then(exportBoardPdf);
-                }}
-              >
-                Export PDF
-              </MenuItem>
+              {BOARD_EXPORTS.map((row) => (
+                <MenuItem
+                  key={row.label}
+                  onClick={() => {
+                    // The open board may hold edits the server has not seen yet.
+                    const open = boardSnapshot(item.id)?.board ?? doc;
+                    void (async () => row.run(open ?? (await api.exportBoard(item.id))))().catch(
+                      (err: unknown) => showErrorNotice(err, "Could not export"),
+                    );
+                  }}
+                >
+                  {row.label}
+                </MenuItem>
+              ))}
               <MenuSep />
               <MenuItem
                 onClick={() => {
-                  void api.boardChat(item.id).then(async ({ board, sessionId }) => {
-                    dispatch({ type: "board", board });
-                    const session = await api.session(sessionId);
-                    dispatch({ type: "session", session });
-                    dispatch({ type: "select", id: sessionId });
-                    if (state.vmCollapsed) dispatch({ type: "toggleVmPane" });
-                  });
+                  void api
+                    .boardChat(item.id)
+                    .then(async ({ board, sessionId }) => {
+                      dispatch({ type: "board", board });
+                      const session = await api.session(sessionId);
+                      dispatch({ type: "session", session });
+                      dispatch({ type: "select", id: sessionId });
+                      if (state.vmCollapsed) dispatch({ type: "toggleVmPane" });
+                    })
+                    .catch((err: unknown) => showErrorNotice(err, "Could not open board chat"));
                 }}
               >
                 Open chat
@@ -494,9 +508,11 @@ export function Topbar({ chatSlotRef }: { chatSlotRef?: (node: HTMLDivElement | 
                       }))
                     )
                       return;
+                    forgetBoard(item.id);
                     void api
                       .deleteBoard(item.id)
-                      .then(() => dispatch({ type: "boardDeleted", id: item.id }));
+                      .then(() => dispatch({ type: "boardDeleted", id: item.id }))
+                      .catch((err: unknown) => showErrorNotice(err, "Could not delete"));
                   })();
                 }}
               >
@@ -623,6 +639,7 @@ export function Topbar({ chatSlotRef }: { chatSlotRef?: (node: HTMLDivElement | 
   if (state.section === "design" || state.section === "games" || state.section === "assets") {
     const session = state.sessions.find((s) => s.id === state.selectedId && isCanvasSession(s));
     if (!session) {
+      const engine = enginePanelLabel(state.sessions.find((s) => s.id === state.selectedId));
       return (
         <header className="topbar">
           <div className="topbar-main">
@@ -634,6 +651,11 @@ export function Topbar({ chatSlotRef }: { chatSlotRef?: (node: HTMLDivElement | 
                   : "Design"}
             </h2>
           </div>
+          {engine ? (
+            <div className="topbar-actions">
+              <PanelToggle label={engine} />
+            </div>
+          ) : null}
         </header>
       );
     }

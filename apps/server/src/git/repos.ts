@@ -17,6 +17,7 @@ import {
   findBoundAgent,
   forgesWithTokens,
   formatFixPrompt,
+  formatIssueFixPrompt,
   formatCiFixPrompt,
   formatSlackFixFindings,
   type SlackFixFinding,
@@ -47,6 +48,7 @@ import {
   type AgentRuntime,
   type ArchScope,
   type ArchitectureAnalysis,
+  type CreateIssueInput,
   type CreateLinkedRepoInput,
   type CreateSessionInput,
   type ForgeImportAccount,
@@ -54,16 +56,23 @@ import {
   type IssueDetail,
   type IssueListState,
   type IssueRef,
+  type IssueState,
   type LinkedRepo,
   type LoadPathReview,
   type ChangeStack,
   type ChangeStackRevision,
   type PatchLinkedRepoInput,
+  type PatchPullInput,
+  type PullCommit,
+  type PullMergeMethod,
+  type PullReviewCommentInput,
   type PullListState,
   type PullRequestDetail,
   type PullRequestRef,
   type RepoAbout,
   type RepoBranchList,
+  type RepoFileText,
+  type RepoTree,
   type RiskGate,
 } from "@locus/shared";
 import { ForgeClient, requireOwnerRepo, type ForgeFetcher } from "./forge.js";
@@ -76,6 +85,8 @@ import { readArchitectureSources, resolveArchitectureRoot } from "./architecture
 import { pullMergeGate, RiskGateError } from "../session/riskGate.js";
 
 const DEFAULT_BRANCH_TIMEOUT_MS = 5_000;
+const TREE_CACHE_MS = 2 * 60_000;
+const TREE_CACHE_MAX = 6;
 /** Condensed CI log budget across failing checks in a fix prompt. */
 const CI_FIX_LOG_CHARS = 9_000;
 
@@ -90,6 +101,16 @@ export interface CiFixRequest {
 
 function stamp(): string {
   return new Date().toISOString();
+}
+
+/** A path inside the repo, as forges spell it. Refuses anything that would climb out. */
+function repoPathOf(raw: string): string {
+  const path = raw.trim().replace(/^\/+/, "");
+  if (!path) throw new Error("path is required");
+  if (path.split("/").some((part) => part === ".." || part === ".")) {
+    throw new Error("Path must be inside the repository");
+  }
+  return path;
 }
 
 /** A Docker recipe's tool list minus tools the Host catalog lacks (e.g. `start_process`). */
@@ -276,6 +297,77 @@ export class RepoService {
     return next;
   }
 
+  /** Whole-repo file lists, newest last. A few big answers at most, so switching branches is quick. */
+  private readonly treeCache = new Map<string, { at: number; tree: RepoTree }>();
+
+  async tree(id: string, ref?: string, opts: { fresh?: boolean } = {}): Promise<RepoTree> {
+    const { repo, account, owner, name } = await this.reading(id);
+    const at = await this.refOrDefault(repo, ref);
+    const key = `${id}:${at}`;
+    const hit = this.treeCache.get(key);
+    if (!opts.fresh && hit && Date.now() - hit.at < TREE_CACHE_MS) return hit.tree;
+    const tree = await this.forge.listTree(account, owner, name, at);
+    this.treeCache.delete(key);
+    this.treeCache.set(key, { at: Date.now(), tree });
+    while (this.treeCache.size > TREE_CACHE_MAX) {
+      this.treeCache.delete(this.treeCache.keys().next().value!);
+    }
+    return tree;
+  }
+
+  async file(id: string, path: string, ref?: string): Promise<RepoFileText> {
+    const rel = repoPathOf(path);
+    const { repo, account, owner, name } = await this.reading(id);
+    const at = await this.refOrDefault(repo, ref);
+    const text = await this.forge.readFile(account, owner, name, rel, at);
+    if (text === undefined) return { path: rel, ref: at, reason: "missing" };
+    if (text.includes("\u0000")) return { path: rel, ref: at, reason: "binary" };
+    return { path: rel, ref: at, text };
+  }
+
+  async commits(
+    id: string,
+    opts: { ref?: string; path?: string; max?: number } = {},
+  ): Promise<PullCommit[]> {
+    const { repo, account, owner, name } = await this.reading(id);
+    return this.forge.recentCommits(account, owner, name, {
+      ref: await this.refOrDefault(repo, opts.ref),
+      path: opts.path?.trim() ? repoPathOf(opts.path) : undefined,
+      max: opts.max ?? 20,
+    });
+  }
+
+  /** Failing checks on a pull with the useful part of their logs. */
+  async ciReport(id: string, number: number): Promise<CiFailureReport> {
+    const { account, owner, name } = await this.reading(id);
+    const pull = await this.getPull(id, number);
+    return this.forge.ciReport(account, owner, name, {
+      number,
+      headSha: pull.headSha,
+      checks: pull.checks,
+    });
+  }
+
+  private async reading(id: string) {
+    const repo = await this.require(id);
+    const account = await this.readAccountFor(repo);
+    const parsed = requireOwnerRepo(repo.checkout.url);
+    return { repo, account, owner: parsed.owner, name: parsed.repo };
+  }
+
+  private async writing(id: string) {
+    const repo = await this.require(id);
+    const account = await this.accountFor(repo);
+    const parsed = requireOwnerRepo(repo.checkout.url);
+    return { repo, account, owner: parsed.owner, name: parsed.repo };
+  }
+
+  private async refOrDefault(repo: LinkedRepo, ref?: string): Promise<string> {
+    return (
+      ref?.trim() || repo.checkout.ref?.trim() || (await this.lookupDefaultBranch(repo)) || "main"
+    );
+  }
+
   private readonly aboutCache = new Map<string, { at: number; about: RepoAbout }>();
 
   /** Description, license, stars, README excerpt. Cached 10 minutes: tokenless reads are scarce. */
@@ -312,8 +404,11 @@ export class RepoService {
       if (pending) return pending;
     }
     const pending = this.fetchListPulls(id, state).then(async (rows) => {
-      if (this.listInflight.get(key) === pending)
+      if (this.listInflight.get(key) === pending) {
         await this.store.savePullListCache(id, state, rows);
+        if (state === "open")
+          await this.noteCount(id, "openPullCount", rows.filter(isOpenInboxPull).length);
+      }
       return rows;
     });
     this.listInflight.set(key, pending);
@@ -322,6 +417,19 @@ export class RepoService {
     } finally {
       if (this.listInflight.get(key) === pending) this.listInflight.delete(key);
     }
+  }
+
+  /** Keep the counts beside a repo's name in step with the last open list read. */
+  private async noteCount(
+    id: string,
+    key: "openPullCount" | "openIssueCount",
+    count: number,
+  ): Promise<void> {
+    const repo = await this.get(id);
+    if (!repo || repo[key] === count) return;
+    const next: LinkedRepo = { ...repo, [key]: count };
+    await this.store.replaceRepo(next);
+    this.hub.broadcast({ type: "repo.updated", repo: next });
   }
 
   async getPull(
@@ -365,8 +473,10 @@ export class RepoService {
       if (pending) return pending;
     }
     const pending = this.fetchListIssues(id, state).then(async (rows) => {
-      if (this.issueListInflight.get(key) === pending)
+      if (this.issueListInflight.get(key) === pending) {
         await this.store.saveIssueListCache(id, state, rows);
+        if (state === "open") await this.noteCount(id, "openIssueCount", rows.length);
+      }
       return rows;
     });
     this.issueListInflight.set(key, pending);
@@ -414,41 +524,109 @@ export class RepoService {
     return this.getIssue(id, number, { fresh: true });
   }
 
+  async createIssue(id: string, input: CreateIssueInput): Promise<IssueDetail> {
+    const title = input.title.trim();
+    if (!title) throw new Error("Title is required");
+    const { account, owner, name } = await this.writing(id);
+    const { number } = await this.forge.createIssue(account, owner, name, {
+      title,
+      body: input.body?.trim() || undefined,
+      labels: input.labels?.map((label) => label.trim()).filter(Boolean),
+    });
+    await this.store.clearIssueListCache(id);
+    return this.getIssue(id, number, { fresh: true });
+  }
+
+  async setIssueState(id: string, number: number, state: IssueState): Promise<IssueDetail> {
+    const { account, owner, name } = await this.writing(id);
+    const result = await this.forge.setIssueState(account, owner, name, number, state);
+    if (!result.ok) throw new Error(result.output || "Could not update the issue");
+    await this.store.clearIssueListCache(id);
+    return this.getIssue(id, number, { fresh: true });
+  }
+
+  /** Close, reopen, or switch a pull between draft and ready. */
+  async updatePull(id: string, number: number, input: PatchPullInput): Promise<PullRequestDetail> {
+    if (!input.state && input.draft === undefined) throw new Error("Nothing to change");
+    const { account, owner, name } = await this.writing(id);
+    const result = await this.forge.updatePull(account, owner, name, number, input);
+    if (!result.ok) throw new Error(result.output || "Could not update the pull request");
+    await this.store.clearPullListCache(id);
+    return this.getPull(id, number, { fresh: true });
+  }
+
   async comment(
     id: string,
     number: number,
-    input: { body: string; path?: string; line?: number; side?: "LEFT" | "RIGHT" },
+    input: {
+      body: string;
+      path?: string;
+      line?: number;
+      side?: "LEFT" | "RIGHT";
+      /** Answer in this inline thread. */
+      threadId?: string;
+    },
   ): Promise<PullRequestDetail> {
     const body = input.body.trim();
     if (!body) throw new Error("body is required");
-    const repo = await this.require(id);
-    const account = await this.accountFor(repo);
-    const parsed = requireOwnerRepo(repo.checkout.url);
-    const result = await this.forge.postComment(account, parsed.owner, parsed.repo, number, {
-      ...input,
-      body,
-    });
+    const { account, owner, name } = await this.writing(id);
+    const { threadId, ...place } = input;
+    const reply = threadId
+      ? await this.forge.replyToComment(account, owner, name, number, threadId, body)
+      : undefined;
+    const result =
+      reply ?? (await this.forge.postComment(account, owner, name, number, { ...place, body }));
     if (!result.ok) throw new Error(result.output || "Comment failed");
     await this.store.clearPullListCache(id);
     return this.getPull(id, number, { fresh: true });
   }
 
+  /** Send a review: a verdict, an optional summary, and any line comments written with it. */
   async review(
     id: string,
     number: number,
-    input: { body: string; event?: "COMMENT" | "APPROVE" | "REQUEST_CHANGES" },
+    input: {
+      body: string;
+      event?: "COMMENT" | "APPROVE" | "REQUEST_CHANGES";
+      comments?: PullReviewCommentInput[];
+      commitId?: string;
+    },
   ): Promise<PullRequestDetail> {
     const body = input.body.trim();
-    if (!body) throw new Error("body is required");
-    const repo = await this.require(id);
-    const account = await this.accountFor(repo);
-    const parsed = requireOwnerRepo(repo.checkout.url);
-    const result = await this.forge.postReview(account, parsed.owner, parsed.repo, number, {
-      body,
-      event:
-        input.event === "APPROVE" || input.event === "REQUEST_CHANGES" ? input.event : "COMMENT",
-    });
-    if (!result.ok) throw new Error(result.output || "Review failed");
+    const comments = input.comments ?? [];
+    const event =
+      input.event === "APPROVE" || input.event === "REQUEST_CHANGES" ? input.event : "COMMENT";
+    if (!body && event !== "APPROVE" && !(event === "COMMENT" && comments.length)) {
+      throw new Error("body is required");
+    }
+    const { account, owner, name } = await this.writing(id);
+    // These two take line comments only one at a time.
+    const single = account.kind === "gitlab" || account.kind === "bitbucket";
+    for (const [index, row] of (single ? comments : []).entries()) {
+      const posted = await this.forge.postComment(account, owner, name, number, row);
+      if (posted.ok) continue;
+      await this.store.clearPullListCache(id);
+      throw new Error(
+        `${index} of ${comments.length} line comments were sent, then ${row.path}:${row.line} was refused: ${posted.output}`,
+      );
+    }
+    // Say how far it got, so sending the review again does not repeat the line comments.
+    const sent =
+      single && comments.length
+        ? `${comments.length} of ${comments.length} line comments were sent, then the review was refused: `
+        : "";
+    if (body || event !== "COMMENT" || !single) {
+      const result = await this.forge.postReview(account, owner, name, number, {
+        body,
+        event,
+        ...(comments.length && !single ? { comments, commitId: input.commitId } : {}),
+      });
+      if (!result.ok) throw new Error(sent + (result.output || "Review failed"));
+    }
+    if (event !== "COMMENT") {
+      const vote = await this.forge.vote(account, owner, name, number, event);
+      if (vote && !vote.ok) throw new Error(sent + (vote.output || "Vote failed"));
+    }
     await this.store.clearPullListCache(id);
     return this.getPull(id, number, { fresh: true });
   }
@@ -551,7 +729,7 @@ export class RepoService {
   async merge(
     id: string,
     number: number,
-    opts: { approveRisk?: boolean } = {},
+    opts: { approveRisk?: boolean; method?: PullMergeMethod } = {},
   ): Promise<PullRequestDetail> {
     const repo = await this.require(id);
     if (!opts.approveRisk) {
@@ -560,7 +738,7 @@ export class RepoService {
     }
     const account = await this.accountFor(repo);
     const parsed = requireOwnerRepo(repo.checkout.url);
-    const result = await this.forge.merge(account, parsed.owner, parsed.repo, number);
+    const result = await this.forge.merge(account, parsed.owner, parsed.repo, number, opts.method);
     if (!result.ok) throw new Error(result.output || "Merge failed");
     await this.store.clearPullListCache(id);
     return this.getPull(id, number, { fresh: true });
@@ -581,6 +759,7 @@ export class RepoService {
   async requestMergeApproval(
     id: string,
     number: number,
+    method?: PullMergeMethod,
   ): Promise<{ sessionId: string; toolCallId: string; gate: RiskGate }> {
     const repo = await this.require(id);
     const gate = await this.mergeGate(repo, number);
@@ -595,7 +774,7 @@ export class RepoService {
         arguments: { pull_number: number, repo: repo.name, riskGate: gate.reason ?? "" },
       },
       async () => {
-        const merged = await this.merge(id, number, { approveRisk: true });
+        const merged = await this.merge(id, number, { approveRisk: true, method });
         return { ok: true, output: `Merged #${merged.number} ${merged.title}` };
       },
     );
@@ -989,6 +1168,22 @@ export class RepoService {
       }),
     );
     return { session: (await this.sessions.get(session.id)) ?? session };
+  }
+
+  /** Hand an issue to a new agent. Its text goes in fenced as untrusted. */
+  async startIssueSession(
+    id: string,
+    number: number,
+    input: { runtime?: AgentRuntime; hostDir?: string } = {},
+  ): Promise<{ session: Awaited<ReturnType<SessionService["create"]>> }> {
+    const repo = await this.require(id);
+    const issue = await this.getIssue(id, number);
+    return this.startAgent(id, {
+      title: `Fix issue #${number} · ${repo.name}`,
+      runtime: input.runtime,
+      hostDir: input.hostDir,
+      prompt: formatIssueFixPrompt({ issue, repoName: repo.name, baseRef: repo.checkout.ref }),
+    });
   }
 
   async startFixSession(

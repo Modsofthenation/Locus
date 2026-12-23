@@ -47,6 +47,14 @@ In **Slack.app** those two “you” lines are indistinguishable. In **Locus**, 
 
 Empty state (same voice as Codebase): **Sign in with Slack** in Settings → Integrations; Locus is the local client, using *your* user token; Slack.com is still Slack.
 
+### Finding and replying to messages
+
+- Filter conversations by **Unread**, **Starred**, or **DMs** on desktop and mobile. Select **All** to restore the grouped list.
+- On desktop, open **Activity** to browse by day or narrow the feed to mentions, threads, DMs, or unread conversations.
+- In **Search messages**, type at least two characters. Use ↑ and ↓ to choose a result, Enter to open its thread, and Escape to dismiss the results.
+- Select text in a desktop composer to apply bold, italic, strikethrough, or inline code. The buttons insert Slack formatting characters. Press Enter to send or Shift+Enter for a new line.
+- Channel and thread drafts stay separate while the chat view is mounted. Failed sends keep the text available for retry. Leaving the view or reloading can discard drafts.
+
 ### What the operator can do
 
 1. **Browse** public channels, private channels, DMs, and MPIMs they can already see (`users.conversations` with the **user** token).

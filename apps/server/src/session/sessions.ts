@@ -59,7 +59,9 @@ import {
   addUsage,
   type TokenUsage,
   execArgCommands,
+  canonicalToolCall,
   installCommandsNeedApproval,
+  isBlenderScriptCall,
   forgeProviderAllowlist,
   formatLlmCompactNote,
   buildLlmCompactUserPrompt,
@@ -146,6 +148,8 @@ import {
   LINKED_ASSETS_INDEX,
   parseGameLastRun,
   canvasFilesPreviewUrl,
+  EXPLORE_DIRECTION_IDS,
+  parseGameRuntimeReport,
   countPlaywrightCallsThisTurn,
   playwrightRepeatNote,
   playwrightReportFailed,
@@ -260,8 +264,14 @@ import { isSampleCheckoutSession } from "./sampleTask.js";
 import { loadRepoSkills, loadWorkspaceMemoryRows } from "../workspace/workspaceMeta.js";
 import { DesignCanvas, EMPTY_CANVAS_NOTE } from "../design/designCanvas.js";
 import { AgentCanvases } from "./agentCanvases.js";
-import { launchCdpCanvasBrowser, runDesignPlaywright } from "../design/designPlaywright.js";
+import {
+  canvasPlaytestUrl,
+  launchCdpCanvasBrowser,
+  runDesignPlaywright,
+} from "../design/designPlaywright.js";
 import { deleteDesignHistory } from "../design/designHistoryStore.js";
+import { deleteDesignStudio } from "../design/designStudioStore.js";
+import { copyPinnedGames, deleteGameShare } from "../design/gameShareStore.js";
 import { writeWorkspaceFile, writeWorkspaceBytes } from "../workspace/workspaceFiles.js";
 import {
   unpackWorkerMirror,
@@ -344,6 +354,7 @@ import {
   publishToolResult,
   tryIndexedGrep,
   executeHostTool,
+  approveBlenderScript,
   executeCliGitTool,
   deliverPeerHandoff,
   executeAgentCanvasTool,
@@ -769,6 +780,10 @@ export class SessionService {
       dataDir: this.store.dataDir,
       create: (input) => this.create(input),
       captureImage: (sessionId, name) => this.captureImage(sessionId, name),
+      assetSlugs: async (except) =>
+        (await this.list())
+          .filter((row) => row.id !== except && row.assetPack)
+          .map((row) => row.assetPack!.slug),
     });
     this.parallelWorkers = new ParallelWorkers({
       require: (id) => this.require(id),
@@ -793,6 +808,7 @@ export class SessionService {
       },
       store: this.store,
       chatEngine: this.budgets.trackCompletion((req) => this.chatEngine(req)),
+      learnFromPick: (worker, files, others) => this.learnFromPick(worker, files, others),
     });
     this.browsers = new BrowserStreams(
       this.guests,
@@ -855,6 +871,39 @@ export class SessionService {
     this.bindHypervisor(next);
   }
 
+  /** Which repo's knowledge an agent works with: its remote, else the indexed folder it is in. */
+  async brainScope(ref: AgentSession | string): Promise<string | undefined> {
+    const session = typeof ref === "string" ? await this.get(ref) : ref;
+    if (!session || !this.brain) return undefined;
+    // Parallel agents work in a worktree outside the checkout that was indexed.
+    const parent = session.worktree && session.compare?.parentId;
+    const home = parent ? ((await this.get(parent)) ?? session) : session;
+    const folder =
+      sessionRuntime(home) === "host" ? this.sessionCheckoutHostRoot(home, home.repo) : undefined;
+    return this.brain.scopeFor(session.repo?.url, folder);
+  }
+
+  /** Suggest what to remember from the attempt someone picked. It waits in Brain → Review. */
+  private async learnFromPick(
+    worker: AgentSession,
+    files: string[],
+    others: number,
+  ): Promise<void> {
+    if (!this.brain || !sessionOffersBrain(worker)) return;
+    const tail = sessionDistillTail(worker.messages);
+    if (!tail.trim()) return;
+    const context = [
+      `This attempt was picked over ${others} other ${others === 1 ? "attempt" : "attempts"} at the same task.`,
+      files.length ? `Files it changed: ${files.slice(0, 20).join(", ")}` : "",
+    ];
+    await this.brain.distillText([...context, tail].filter(Boolean).join("\n"), {
+      repo: await this.brainScope(worker),
+      sessionId: worker.id,
+      actor: "compare",
+      origin: "compare",
+    });
+  }
+
   private scheduleBrainDistill(sessionId: string, session: AgentSession): void {
     if (!this.brain || !sessionOffersBrain(session)) return;
     const existing = this.brainDistillTimers.get(sessionId);
@@ -879,7 +928,7 @@ export class SessionService {
     const blob = sessionDistillTail(session.messages);
     if (!blob.trim()) return;
     await this.brain.distillText(blob, {
-      repo: session.repo?.url,
+      repo: await this.brainScope(session),
       sessionId,
       actor: "distiller",
     });
@@ -1408,6 +1457,9 @@ export class SessionService {
       () => undefined,
     );
     await deleteDesignHistory(this.store.dataDir, sessionId);
+    await deleteDesignStudio(this.store.dataDir, sessionId);
+    await deleteGameShare(this.store.dataDir, sessionId);
+    for (const id of EXPLORE_DIRECTION_IDS) this.variantPlays.delete(`${sessionId}:${id}`);
     this.clearThinking(sessionId);
     this.repoMapCache.delete(sessionId);
     dropWorkspaceIndex(indexCacheDir(this.store.dataDir, sessionId));
@@ -1427,6 +1479,10 @@ export class SessionService {
       force: true,
     }).catch(() => undefined);
     await rm(hostChromeProfileDir(this.store.dataDir, `${sessionId}-pw`), {
+      recursive: true,
+      force: true,
+    }).catch(() => undefined);
+    await rm(hostChromeProfileDir(this.store.dataDir, `${sessionId}-rank`), {
       recursive: true,
       force: true,
     }).catch(() => undefined);
@@ -2414,6 +2470,24 @@ export class SessionService {
     if (changed && updated) this.hub.broadcast({ type: "session.updated", session: updated });
   }
 
+  async isBlenderScriptApproval(sessionId: string, toolCallId: string): Promise<boolean> {
+    const session = await this.get(sessionId);
+    const call = session?.messages
+      .flatMap((message) => message.toolCalls ?? [])
+      .find((item) => item.id === toolCallId);
+    if (!call) return false;
+    const canon = canonicalToolCall(call.name, call.arguments);
+    return isBlenderScriptCall(canon.name, canon.arguments);
+  }
+
+  async approveBlenderScript(
+    sessionId: string,
+    input: { file: string; script: string; source: string },
+    requestSignal?: AbortSignal,
+  ) {
+    return approveBlenderScript(this.internals, sessionId, input, requestSignal);
+  }
+
   async resolveApproval(
     sessionId: string,
     toolCallId: string,
@@ -2426,6 +2500,8 @@ export class SessionService {
     if (!waiter) throw new Error("Nothing waiting for approval");
     let entry: string | undefined;
     let extraInstall = false;
+    // Every Blender script is read and approved on its own, so "Always allow" never sticks.
+    if (persist && (await this.isBlenderScriptApproval(sessionId, toolCallId))) persist = false;
     if (decision === "approved" && persist) {
       for (const message of session.messages) {
         const call = message.toolCalls?.find((item) => item.id === toolCallId);
@@ -2825,6 +2901,9 @@ export class SessionService {
       await this.patch(forked.id, { chatLibrary: forked.chatLibrary });
     }
     await this.copyForkWorkspace(session, forked);
+    if (isGameSession(session)) {
+      await copyPinnedGames(this.store.dataDir, session.id, forked.id);
+    }
     if (session.agentCanvases?.length) {
       await this.agentCanvases.copy(session.id, forked.id);
     }
@@ -3386,6 +3465,7 @@ export class SessionService {
             enhance: resolveAssetBuild(session.assetBuild).enhance,
             writeBytes,
           });
+          await this.design.landAssetBuild(sessionId);
         }
         return;
       }
@@ -3401,6 +3481,7 @@ export class SessionService {
           runtime === "host" ? this.hostRoot(session) : this.dockerWorkspaceRoot(session),
           { enhance: resolveAssetBuild(session.assetBuild).enhance },
         );
+        await this.design.landAssetBuild(sessionId);
       }
       if (!hostDir || runtime === "host") return;
       const vm = session.vmId ? this.getMachine(session.vmId) : undefined;
@@ -3427,6 +3508,7 @@ export class SessionService {
 
   private async snapshotTurn(sessionId: string, messageCount?: number): Promise<void> {
     const session = await this.require(sessionId);
+    await this.design.rememberGameTurn(session);
     const vm =
       session.vmId && !this.isWorkerSession(session) ? this.getMachine(session.vmId) : undefined;
     const next = await captureTurnCheckpoint({
@@ -3963,6 +4045,8 @@ export class SessionService {
        * publish, so the gate does not ask again; unset when no card was shown.
        */
       testGate?: TestGateChoice;
+      /** blender_editor action=script: the exact text the operator just approved. */
+      approvedScript?: string;
     },
   ): Promise<ToolResult> {
     return executeTool(this.internals, sessionId, req, opts);
@@ -3977,6 +4061,7 @@ export class SessionService {
       onOutput?: (chunk: string) => void;
       toolCallId?: string;
       testGate?: TestGateChoice;
+      approvedScript?: string;
     },
   ): Promise<ToolResult> {
     return executeToolRaw(this.internals, sessionId, req, opts);
@@ -4518,27 +4603,33 @@ export class SessionService {
     };
   }
 
+  private async localOrigin(): Promise<string> {
+    const fromEnv = Number(process.env.PORT);
+    const port =
+      Number.isInteger(fromEnv) && fromEnv > 0
+        ? fromEnv
+        : (await this.store.loadConfig()).advanced.bindPort || 7420;
+    return `http://127.0.0.1:${port}`;
+  }
+
   private async runPlaywrightTool(
     session: AgentSession,
     args: Record<string, unknown>,
   ): Promise<ToolResult> {
     const design = isCanvasSession(session);
-    const config = await this.store.loadConfig();
-    const fromEnv = Number(process.env.PORT);
-    const port =
-      Number.isInteger(fromEnv) && fromEnv > 0 ? fromEnv : config.advanced.bindPort || 7420;
-    const origin = `http://127.0.0.1:${port}`;
+    const origin = await this.localOrigin();
     const fromArgs = typeof args.url === "string" ? args.url.trim() : "";
     const previewPath = session.preview?.port
       ? sanitizePreviewPath(session.preview.path)
       : undefined;
-    const url =
+    const url = canvasPlaytestUrl(
       fromArgs ||
-      (design
-        ? `${origin}${canvasFilesPreviewUrl(session.id)}`
-        : session.preview?.port
-          ? `${origin}/api/sessions/${encodeURIComponent(session.id)}/preview-http/${session.preview.port}${previewPath}`
-          : "");
+        (design
+          ? `${origin}${canvasFilesPreviewUrl(session.id)}`
+          : session.preview?.port
+            ? `${origin}/api/sessions/${encodeURIComponent(session.id)}/preview-http/${session.preview.port}${previewPath}`
+            : ""),
+    );
     const canvas = design ? await this.design.readCanvas(session.id) : undefined;
     const turn = countPlaywrightCallsThisTurn(session.messages);
     const nextArgs =
@@ -4551,6 +4642,7 @@ export class SessionService {
       args: nextArgs,
       requireHtml: design,
       assetStats: isAssetSession(session),
+      ...(isAssetSession(session) ? { assetBuild: resolveAssetBuild(session.assetBuild) } : {}),
       gameDrive: isGameSession(session),
       designAudit: design && !isAssetSession(session) && !isGameSession(session),
       ...(isGameSession(session) && wantsGameBalance(session.messages)
@@ -4723,7 +4815,40 @@ export class SessionService {
 
   private async gameVariantRankNote(session: AgentSession): Promise<string | undefined> {
     if (!isGameSession(session)) return undefined;
-    return gameVariantRankNote(this.gameRead(session.id), session).catch(() => undefined);
+    return gameVariantRankNote(this.gameRead(session.id), session, (id, html, steps) =>
+      this.playGameVariant(session, id, html, steps),
+    ).catch(() => undefined);
+  }
+
+  /** The last report per explored direction: a rewrite of one must not replay all three. */
+  private variantPlays = new Map<string, { html: string; report: string }>();
+
+  private async playGameVariant(
+    session: AgentSession,
+    id: string,
+    html: string,
+    steps: string[],
+  ): Promise<string | undefined> {
+    const key = `${session.id}:${id}`;
+    const known = this.variantPlays.get(key);
+    if (known?.html === html) return known.report;
+    const base = `${await this.localOrigin()}${canvasFilesPreviewUrl(session.id)}`;
+    const result = await runDesignPlaywright({
+      html,
+      url: canvasPlaytestUrl(`${base}.locus-version/${id}/`),
+      args: { steps, screenshot: false },
+      gameDrive: true,
+      launch: (viewport) =>
+        launchCdpCanvasBrowser({
+          profileDir: hostChromeProfileDir(this.store.dataDir, `${session.id}-rank`),
+          viewport,
+        }),
+    });
+    // A static report says there was no browser this time. Try again next time.
+    if (parseGameRuntimeReport(result.output)?.live) {
+      this.variantPlays.set(key, { html, report: result.output });
+    }
+    return result.output;
   }
 
   private async appendDesignAdherence(

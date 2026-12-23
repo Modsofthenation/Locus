@@ -79,8 +79,16 @@ Codebase:
   locus repo pulls <id> [--state open|draft|all] [--fresh]
   locus repo pull <id> <number>
   locus repo comment <id> <number> --body TEXT [--path] [--line] [--side]
-  locus repo review <id> <number> --body TEXT [--event COMMENT|APPROVE|REQUEST_CHANGES]
-  locus repo merge <id> <number> [--approve-risk]
+  locus repo review <id> <number> [--body TEXT] [--event COMMENT|APPROVE|REQUEST_CHANGES]
+  locus repo merge <id> <number> [--method merge|squash|rebase] [--approve-risk]
+  locus repo issues <id> [--state open|closed|all] [--label NAME] [--fresh]
+  locus repo issue <id> <number>
+  locus repo issue new <id> --title TEXT [--body TEXT] [--label a,b]
+  locus repo issue close|reopen <id> <number>
+  locus repo fix-issue <id> <number> [--runtime docker|host] [--host-dir PATH]
+  locus repo ls <id> [folder] [--ref BRANCH] [--all]
+  locus repo cat <id> <path> [--ref BRANCH]
+  locus repo log <id> [path] [--ref BRANCH] [--limit N]
   locus repo agent <id> [--reuse|--new] [--prompt]
   locus repo setup <id>
   locus repo garden <id> [--pr N] [--host | --runtime docker|host] [--host-dir PATH] [--focus TEXT]
@@ -107,7 +115,7 @@ Board:
   locus board list|new|get|delete|duplicate|chat|run|export
 
 Brain:
-  locus brain status|build|search|remember|inbox|correct|setup
+  locus brain status|build|search|memories|keep|forget|remember|inbox|correct|setup
 
 Jobs:
   locus automation list|get|new|patch|enable|disable|delete|run|runs|clone|test-webhook
@@ -230,7 +238,9 @@ open, you do not need to start a second server — point the CLI at it with
   locus game promote <id> [--scaffold canvas-vite|three-vite|phaser|static]
   locus game link <id> <assetId>     Copy an Assets chat pack into vendor/assets
   locus game assets <id>             List linked @asset refs
-  locus game play-link <id>          Mint a static/LAN play URL
+  locus game play-link <id>          Share the current version at a static/LAN play URL
+  locus game play-link <id> --update | --off
+  locus game play-link <id> --public | --private   Open or close play links to the internet
   locus game generate <id> sprite|sheet|mesh|sfx
   locus game styles list
   locus game styles create --name "Neon tile" [--summary] [--guidelines]
@@ -262,6 +272,11 @@ open, you do not need to start a second server — point the CLI at it with
   locus repo pulls <id> [--state open|draft|all]
   locus repo review-session <id> 12
   locus repo fix-session <id> 12
+  locus repo merge <id> 12 --method squash
+  locus repo issues <id> --label bug
+  locus repo fix-issue <id> 51
+  locus repo ls <id> src --ref main
+  locus repo cat <id> src/index.ts
   locus repo agent <id> --reuse
   locus repo setup <id>
   locus repo garden <id> --host --focus "error handling"
@@ -304,7 +319,7 @@ Nothing is posted to Slack or the forge.
   locus grafana status
   locus grafana dashboards [query]
   locus grafana get <uid> [--from now-1h] [--to now]
-  locus grafana query <lucene> [--from now-1h] [--to now] [--datasource name] [--limit 25]
+  locus grafana query <lucene|logql> [--from now-1h] [--to now] [--datasource name] [--limit 25]
 
 get queries live panel data (timeseries, stats, tables, logs) and prints a summary.
 query runs the same Lucene path as the Grafana rail. Open the rail to see the histogram.`,
@@ -349,6 +364,9 @@ query runs the same Lucene path as the Grafana rail. Open the rail to see the hi
   locus brain build [/path/to/repo]
   locus brain search "charge API"
   locus brain remember "we never bill from the worker"
+  locus brain memories [--review]
+  locus brain keep <id>
+  locus brain forget <id>
   locus brain inbox
   locus brain correct --accept <id>
   locus brain correct --dismiss <id>
@@ -357,7 +375,8 @@ query runs the same Lucene path as the Grafana rail. Open the rail to see the hi
 
 Coding agents orient on this automatically. Grep remains the source of truth for the tree.
 \`locus brain setup\` writes personal Cursor, Claude Code, and Codex hooks that POST a transcript tail to loopback. Git exclude keeps those files uncommitted.
-Agents flag bad claims with correct_graph; inbox Accept/Dismiss is the human gate.`,
+Agents flag bad claims with correct_graph; inbox Accept/Dismiss is the human gate.
+What Brain learns from sessions waits under \`memories --review\` until you keep or forget it.`,
   automation: `Unattended jobs (interval, daily, weekly, cron, adaptive, forge, pull_request, webhook).
 
   locus automation new --name "Nightly" --prompt "…" --schedule daily --hour 2 --minute 0 --timezone America/Los_Angeles
@@ -379,7 +398,7 @@ Agents flag bad claims with correct_graph; inbox Accept/Dismiss is the human gat
   locus board new "Sprint board" --starter kanban
   locus board get <id>
   locus board chat <id> "add a sticky for auth"
-  locus board run <id> <frame-id>
+  locus board run <id> <frame-id> [--target agent|design|plan]
   locus board export <id>
   locus board duplicate <id>
   locus board delete <id>

@@ -31,6 +31,7 @@ import {
 import { JsonStore } from "./core/store.js";
 import { SessionTraceLog } from "./session/traces.js";
 import {
+  contentTag,
   CLOUD_IMAGE_CATALOG,
   DESIGN_CANVAS_PATH,
   DESIGN_PLAYBOOK,
@@ -4669,6 +4670,67 @@ describe("design sessions", () => {
     expect(((await cleared.json()) as { designPins: unknown[] }).designPins).toEqual([]);
   });
 
+  it("saves Studio drafts by revision and removes them with the design", async () => {
+    const ctx = await setup();
+    cleanup.push(ctx.dir);
+    const config = await ctx.store.loadConfig();
+    const created = await ctx.sessions.create({
+      os: "ubuntu",
+      templateId: config.templates.find((t) => t.os === "ubuntu")!.id,
+      kind: "design",
+      runtime: "docker",
+      dockerImage: "locus/agent",
+      providerId: config.providers[0]!.id,
+      model: config.providers[0]!.defaultModel,
+      startVm: true,
+    });
+    await waitUntilDockerRunning(ctx.sessions, created.id);
+    const url = `/api/sessions/${created.id}/design/studio`;
+    const put = (body: unknown) =>
+      ctx.app.request(url, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    const load = async () =>
+      ((await (await ctx.app.request(url)).json()) as { workspace: Record<string, unknown> | null })
+        .workspace;
+    expect(await load()).toBeNull();
+    const draft = {
+      source: "<p>Hi</p>",
+      boards: [{ name: "A", html: "<p>Hi</p>", x: 40, y: 50, width: 1440, links: {} }],
+      index: 0,
+      scale: 0.5,
+      checkpoints: [{ name: "Before", html: "<p>Old</p>" }],
+      revision: "",
+    };
+    // Two windows open the same empty design: only the first save wins.
+    const [first, second] = await Promise.all([put(draft), put(draft)]);
+    expect([first.status, second.status].sort()).toEqual([200, 409]);
+    const saved = await load();
+    expect(saved).toMatchObject({ boards: draft.boards, checkpoints: draft.checkpoints });
+    expect((await put({ ...draft, revision: saved!.revision })).status).toBe(200);
+    expect((await put({ ...draft, revision: saved!.revision })).status).toBe(409);
+    expect((await put({ ...draft, boards: [] })).status).toBe(400);
+    const file = join(ctx.dir, "design-studio", `${created.id}.json`);
+    expect(existsSync(file)).toBe(true);
+    await ctx.app.request(`/api/sessions/${created.id}`, { method: "DELETE" });
+    expect(existsSync(file)).toBe(false);
+
+    const added = await ctx.app.request("/api/design-components", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "Card", html: "<div>Card</div>" }),
+    });
+    expect(added.status).toBe(201);
+    const { components } = (await added.json()) as { components: Array<{ id: string }> };
+    expect(components).toHaveLength(1);
+    const removed = await ctx.app.request(`/api/design-components/${components[0]!.id}`, {
+      method: "DELETE",
+    });
+    expect(await removed.json()).toEqual({ components: [] });
+  });
+
   it("creates a Docker design session and serves the canvas file", async () => {
     const ctx = await setup();
     cleanup.push(ctx.dir);
@@ -5207,6 +5269,53 @@ describe("design sessions", () => {
       body: JSON.stringify({ path: "src/app.ts", content: "export const n = 1;\n" }),
     });
     expect(saved.status).toBe(200);
+    const post = (path: string, body: unknown, method = "POST") =>
+      ctx.app.request(`/api/sessions/${session.id}/workspace/${path}`, {
+        method,
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    const stale = await post(
+      "file",
+      { path: "src/app.ts", content: "mine\n", expected: contentTag("old\n") },
+      "PUT",
+    );
+    expect(stale.status).toBe(409);
+    expect(await stale.json()).toEqual({ error: "src/app.ts changed on disk" });
+    const gone = await post(
+      "file",
+      { path: "src/gone.ts", content: "mine\n", expected: contentTag("old\n") },
+      "PUT",
+    );
+    expect(gone.status).toBe(409);
+    expect(await gone.json()).toEqual({ error: "src/gone.ts was deleted on disk" });
+    const fresh = await post(
+      "file",
+      {
+        path: "src/app.ts",
+        content: "const n = 2;\n",
+        expected: contentTag("export const n = 1;\n"),
+      },
+      "PUT",
+    );
+    expect(fresh.status).toBe(200);
+
+    const replaced = (await (
+      await post("grep", { query: "const n", replace: "let n" })
+    ).json()) as { undoId: string; files: number; edits?: unknown };
+    expect(replaced.files).toBe(1);
+    expect(replaced.edits).toBeUndefined();
+    const undone = await post("grep/undo", { undoId: replaced.undoId });
+    expect(await undone.json()).toEqual({ restored: 1, skipped: [] });
+    expect((await post("grep/undo", { undoId: replaced.undoId })).status).not.toBe(200);
+    const again = (await (await post("grep", { query: "const n", replace: "let n" })).json()) as {
+      undoId: string;
+    };
+    await post("file", { path: "src/app.ts", content: "export const n = 1;\n" }, "PUT");
+    expect(await (await post("grep/undo", { undoId: again.undoId })).json()).toEqual({
+      restored: 0,
+      skipped: ["src/app.ts"],
+    });
     const listed = await ctx.app.request(`/api/sessions/${session.id}/workspace`);
     expect(listed.status).toBe(200);
     const tree = (await listed.json()) as { entries: Array<{ path: string; type: string }> };
@@ -6977,7 +7086,7 @@ describe("golden images, media, and abort", () => {
         return new Response("Not Found", { status: 404 });
       }) as typeof fetch,
     });
-    const res = await app.request("/api/updates?current=0.40.0");
+    const res = await app.request("/api/updates?current=0.50.0");
     expect(res.status).toBe(200);
     const body = (await res.json()) as { status: string; message?: string };
     expect(body.status).toBe("unavailable");

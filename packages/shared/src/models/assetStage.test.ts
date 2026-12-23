@@ -14,7 +14,6 @@ import {
   formatAssetCameraLabel,
   formatAssetLightsHint,
   formatAssetMaterialHint,
-  formatAssetMeshHealth,
   generateAssetPrompt,
   inferAssetPipeline,
   inferAssetSubject,
@@ -64,8 +63,6 @@ describe("asset stage helpers", () => {
     expect(assetShowsStage3d("character")).toBe(true);
     expect(assetVisibleIterateChips("sprite")).toEqual(["texture", "low-poly"]);
     expect(assetVisibleIterateChips("character")).toContain("retopo");
-    expect(formatAssetMeshHealth({ holes: 2, openEdges: 4 })).toMatch(/2 holes/);
-    expect(formatAssetMeshHealth({ printable: true })).toBe("Clean");
     expect(
       assetShowsPose("character", '<html data-tune="head:-45-45"><div id="rig"></div></html>'),
     ).toBe(true);
@@ -91,10 +88,10 @@ describe("asset stage helpers", () => {
   it("writes generate and drop prompts plus working chips", () => {
     const first = generateAssetPrompt(ASSET_BUILD_DEFAULTS, false);
     expect(first).toMatch(/first viewable/);
-    expect(first).toMatch(/silhouette/);
+    expect(first).toMatch(/photoHullMesh/);
     expect(first).toMatch(/vendor\/reconstruct\.js/);
-    expect(first).toMatch(/albedo on the subject only/);
-    expect(first).toMatch(/exportStl/);
+    expect(first).toMatch(/vendor\/studio3d\.js/);
+    expect(first).toMatch(/createAssetStudio\(\)/);
     expect(first).not.toMatch(/Saved asset style/);
     expect(generateAssetPrompt(ASSET_BUILD_DEFAULTS, true)).toMatch(
       /Patch \/workspace\/index.html/,

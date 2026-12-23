@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CommandRunner } from "@locus/hypervisor";
-import { hooksUrl, readTailscaleStatus, setTailscaleFunnel } from "./tailscale.js";
+import { hooksUrl, readTailscaleStatus, setPlayFunnel, setTailscaleFunnel } from "./tailscale.js";
 
 type ExecResult = { stdout: string; stderr: string; code: number };
 
@@ -139,5 +139,72 @@ describe("tailscale funnel", () => {
       ),
     ).toBe(true);
     expect(status.funnelUrl).toBe("https://box.tailnet.ts.net/api/hooks");
+  });
+
+  /** A Tailscale that keeps what it is told to serve. */
+  function fakeTailscale(served: Record<string, string> = {}) {
+    const host = "box.tailnet.ts.net:443";
+    const calls: string[] = [];
+    const ok = (stdout = "") => ({ stdout, stderr: "", code: 0 });
+    const fake: CommandRunner = {
+      which: async () => "/usr/bin/tailscale",
+      exists: async () => true,
+      exec: async (_cmd, args) => {
+        const line = args.join(" ");
+        if (line === "status --json") {
+          return ok(
+            JSON.stringify({ BackendState: "Running", Self: { DNSName: "box.tailnet.ts.net." } }),
+          );
+        }
+        if (line === "serve status --json") {
+          const handlers = Object.fromEntries(
+            Object.entries(served).map(([path, proxy]) => [path, { Proxy: proxy }]),
+          );
+          return ok(
+            JSON.stringify(
+              Object.keys(served).length
+                ? { Web: { [host]: { Handlers: handlers } }, AllowFunnel: { [host]: true } }
+                : {},
+            ),
+          );
+        }
+        calls.push(line);
+        const path = line.match(/--set-path=(\S+)/)?.[1];
+        if (line === "serve reset") for (const key of Object.keys(served)) delete served[key];
+        else if (path && args.at(-1) === "off") delete served[path];
+        else if (path) served[path] = args.at(-1)!;
+        return ok();
+      },
+      spawn: () => {
+        throw new Error("unused");
+      },
+    };
+    return { fake, served, calls };
+  }
+
+  it("opens only play links, keeps the webhooks, and closes again", async () => {
+    const hooks = "http://127.0.0.1:7420/api/hooks";
+    const { fake, served } = fakeTailscale({ "/api/hooks": hooks });
+    const on = await setPlayFunnel(fake, 7420, true);
+    expect(on.playUrl).toBe("https://box.tailnet.ts.net/play");
+    expect(on.funnelUrl).toBe("https://box.tailnet.ts.net/api/hooks");
+    expect(served).toEqual({ "/api/hooks": hooks, "/play": "http://127.0.0.1:7420/play" });
+    const off = await setPlayFunnel(fake, 7420, false);
+    expect(off.playUrl).toBeUndefined();
+    expect(served).toEqual({ "/api/hooks": hooks });
+  });
+
+  it("keeps play links public when the webhook tunnel is reset", async () => {
+    const { fake, served } = fakeTailscale({ "/play": "http://127.0.0.1:7420/play" });
+    await setTailscaleFunnel(fake, 7420, false);
+    expect(served).toEqual({ "/play": "http://127.0.0.1:7420/play" });
+  });
+
+  it("refuses to open play links when something else is served", async () => {
+    const { fake, calls } = fakeTailscale({ "/": "http://127.0.0.1:3000" });
+    const status = await setPlayFunnel(fake, 7420, true);
+    expect(status.playUrl).toBeUndefined();
+    expect(status.error).toContain("something else");
+    expect(calls).toEqual([]);
   });
 });

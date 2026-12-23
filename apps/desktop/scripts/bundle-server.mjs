@@ -128,6 +128,36 @@ export async function copyRipgrep(serverDir) {
   return dest;
 }
 
+/** Keep in step with THREE_ADDONS in `apps/server/src/design/studioVendor.ts` (a test checks). */
+export const STUDIO_ADDONS = [
+  "controls/OrbitControls.js",
+  "environments/RoomEnvironment.js",
+  "exporters/GLTFExporter.js",
+  "exporters/STLExporter.js",
+  "loaders/GLTFLoader.js",
+  "utils/BufferGeometryUtils.js",
+  "utils/SkeletonUtils.js",
+];
+
+/**
+ * Browser modules for the Assets and Games studios. `apps/server/src/design/studioVendor.ts`
+ * reads them from `studio-vendor/` beside index.mjs and copies them into sessions.
+ */
+export async function copyStudioVendor(destDir) {
+  const helpers = join(repoRoot, "apps/server/src/design/vendor");
+  for (const file of ["studio3d.js", "reconstruct.js"]) {
+    await cp(join(helpers, file), join(destDir, file));
+  }
+  const three = join(dirname(require.resolve("three")), "..");
+  for (const file of ["three.module.js", "three.core.js"]) {
+    await cp(join(three, "build", file), join(destDir, "three", "build", file));
+  }
+  for (const file of STUDIO_ADDONS) {
+    await cp(join(three, "examples", "jsm", file), join(destDir, "three", "jsm", file));
+  }
+  return destDir;
+}
+
 export async function bundleControlPlane(
   outfile = join(desktopRoot, "build", "server", "index.mjs"),
 ) {
@@ -161,6 +191,7 @@ export async function bundleControlPlane(
     join(repoRoot, "apps/server/src/slack/reviewTsServer.mjs"),
     join(dirname(outfile), "reviewTsServer.mjs"),
   );
+  await copyStudioVendor(join(dirname(outfile), "studio-vendor"));
   return outfile;
 }
 

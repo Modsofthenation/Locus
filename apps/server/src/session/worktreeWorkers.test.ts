@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { MockHypervisor } from "@locus/hypervisor";
 import type { AgentSession, GuestOs } from "@locus/shared";
 import type { GuestRuntime, ToolRequest, ToolResult } from "@locus/guest-agent";
+import { BrainService } from "../brain/brain.js";
 import { GuestHub } from "../core/guests.js";
 import { Hub } from "../core/hub.js";
 import { JsonStore } from "../core/store.js";
@@ -98,6 +99,45 @@ describe("worktree parallel agents", () => {
     expect(existsSync(s.worktree!.path)).toBe(false);
     const branches = (await git(source, "branch", "--format=%(refname:short)")).stdout;
     expect(branches).not.toContain("locus/solo-task");
+  });
+
+  it("suggests what to remember from the attempt that was picked", async () => {
+    const { dir, source, store, base, alt } = await setup();
+    const hub = new Hub();
+    const brain = new BrainService(store, hub);
+    const sessions = new SessionService(
+      store,
+      new MockHypervisor(dir),
+      hub,
+      async function* () {
+        yield { type: "text" as const, text: "done" };
+      },
+      new StubHostHub(),
+    );
+    sessions.plane.brain = brain;
+    try {
+      const parent = await sessions.create({ ...base, title: "Task", hostDir: source });
+      const [one, two] = await sessions.spawnWorkers(parent.id, {
+        prompt: "We always validate input at the edge. Fix app.ts.",
+        agents: [
+          { providerId: base.providerId, model: base.model },
+          { providerId: alt.id, model: alt.defaultModel },
+        ],
+      });
+      await waitIdle(sessions, [one!.id, two!.id]);
+      await writeFile(join(one!.worktree!.path, "app.ts"), "export const x = 2;\n");
+      await sessions.mergeWorker(parent.id, one!.id);
+      await expect
+        .poll(async () => (await brain.get()).memories.length, { timeout: 5000 })
+        .toBeGreaterThan(0);
+      const memories = (await brain.get()).memories;
+      expect(memories.every((row) => row.status === "pending" && row.origin === "compare")).toBe(
+        true,
+      );
+      expect(memories.some((row) => row.sessionId === one!.id)).toBe(true);
+    } finally {
+      brain.close();
+    }
   });
 
   it("refuses worktrees on a folder that is not a git checkout", async () => {

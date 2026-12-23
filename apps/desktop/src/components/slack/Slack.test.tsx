@@ -801,6 +801,91 @@ describe("SlackPane", () => {
     );
   });
 
+  it("keeps the formatted draft after a failed send and clears it after retry", async () => {
+    render();
+    const box = host.querySelector("textarea")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+        box,
+        "ship today",
+      );
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    box.setSelectionRange(5, 10);
+    act(() => host.querySelector<HTMLButtonElement>('[aria-label="Bold"]')!.click());
+    expect(box.value).toBe("ship *today*");
+    vi.mocked(api.slackPost).mockRejectedValueOnce(new Error("Delivery failed"));
+    const send = host.querySelector<HTMLButtonElement>(".slack-composer-bar .primary")!;
+    await act(async () => send.click());
+    expect(box.value).toBe("ship *today*");
+    expect(host.textContent).toContain("Delivery failed");
+    await act(async () => send.click());
+    expect(box.value).toBe("");
+  });
+
+  it("preserves new text when a previous post completes", async () => {
+    render();
+    const box = host.querySelector("textarea")!;
+    const write = (text: string) =>
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+          box,
+          text,
+        );
+        box.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    let finish!: (value: SlackMessage) => void;
+    const pending = new Promise<SlackMessage>((resolve) => {
+      finish = resolve;
+    });
+    vi.mocked(api.slackPost).mockReturnValueOnce(pending);
+    write("first");
+    act(() => host.querySelector<HTMLButtonElement>(".slack-composer-bar .primary")!.click());
+    write("next");
+    await act(async () => finish(history[0]!));
+    expect(box.value).toBe("next");
+  });
+
+  it("distinguishes pending and failed searches and opens the selected result by keyboard", async () => {
+    vi.useFakeTimers();
+    vi.mocked(api.slackSearch)
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce([
+        { channelId: "C_ENG", ts: "100", text: "checkout" },
+        { channelId: "D_BOB", ts: "102", threadTs: "101", text: "checkout again" },
+      ]);
+    render();
+    const input = host.querySelector<HTMLInputElement>('[aria-label="Search Slack messages"]')!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+        input,
+        "checkout",
+      );
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(host.textContent).toContain("Searching Slack");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    expect(host.textContent).toContain("Search failed");
+    act(() => host.querySelector<HTMLButtonElement>(".slack-result-status button")!.click());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    const key = (key: string) =>
+      act(() => {
+        input.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key }));
+      });
+    key("ArrowDown");
+    expect(host.querySelector("[role=option][aria-selected=true]")?.textContent).toContain(
+      "checkout again",
+    );
+    key("Enter");
+    expect(dispatch).toHaveBeenCalledWith({ type: "selectSlackChannel", id: "D_BOB" });
+    expect(dispatch).toHaveBeenCalledWith({ type: "slackThread", ts: "101" });
+    expect(host.querySelector(".slack-search-hits")).toBeNull();
+  });
+
   it("searches Slack messages and jumps to a hit", async () => {
     vi.useFakeTimers();
     vi.mocked(api.slackSearch).mockResolvedValue([
@@ -881,6 +966,17 @@ describe("SlackPane", () => {
     expect(host.querySelector("[data-testid='slack-activity']")?.textContent).toContain(
       "hey @you look at checkout",
     );
+    const filter = (label: string) =>
+      act(() =>
+        [...host.querySelectorAll<HTMLButtonElement>(".slack-filters button")]
+          .find((el) => el.textContent === label)!
+          .click(),
+      );
+    filter("DMs");
+    expect(host.querySelectorAll(".slack-activity-item")).toHaveLength(1);
+    expect(host.querySelector(".slack-activity")?.textContent).not.toContain("alice");
+    filter("Mentions");
+    expect(host.querySelectorAll(".slack-activity-item")).toHaveLength(1);
     const mention = [...host.querySelectorAll(".slack-activity-item")].find((el) =>
       el.textContent?.includes("mentioned you"),
     );

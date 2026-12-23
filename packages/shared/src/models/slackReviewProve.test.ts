@@ -277,7 +277,7 @@ describe("showing proofs", () => {
   });
 
   it("tags the finding in Slack and on the forge", () => {
-    expect(formatSlackReviewFindings([proven])).toContain("_bug, ✅ reproduced_");
+    expect(formatSlackReviewFindings([proven])).toContain("· bug · ✅ reproduced ·");
     const inline = formatSlackReviewComment(proven, "github");
     expect(inline).toContain("**#1 · major · bug · ✅ reproduced**");
     expect(inline).toContain(

@@ -1,13 +1,18 @@
 import type { SarifUploadInput } from "./forgeCodeScanning.js";
 import {
+  forgeLabel,
   formatPrCard,
   parseOwnerRepo,
   type CiCheckAttempt,
   type CiFailureReport,
+  type CreateIssueInput,
   type GitForgeAccount,
+  type IssueState,
+  type PatchPullInput,
   type PullCheck,
   type PullCommit,
   type PullFile,
+  type PullMergeMethod,
 } from "@locus/shared";
 import { buildCiReport } from "./forgeCi.js";
 import type {
@@ -17,6 +22,7 @@ import type {
   ForgeAdapter,
   ReviewCommentReactions,
   PullReviewHistory,
+  RecentCommitsInput,
   ReviewThreadInfo,
 } from "./forgeAdapter.js";
 import { createBitbucketForgeAdapter } from "./bitbucketForge.js";
@@ -51,6 +57,25 @@ function selectForgeAdapter(kind: GitForgeAccount["kind"], fetchFn: ForgeFetcher
   if (kind === "bitbucket") return createBitbucketForgeAdapter(fetchFn);
   if (kind === "azuredevops") return createAzureDevOpsForgeAdapter(fetchFn);
   return createGithubForgeAdapter(fetchFn);
+}
+
+const UNSUPPORTED = {
+  updatePull: "Changing a pull request",
+  createIssue: "Creating issues",
+  setIssueState: "Closing or reopening issues",
+  listTree: "Browsing files",
+  recentCommits: "Reading history",
+} satisfies Partial<Record<keyof ForgeAdapter, string>>;
+
+/** An optional adapter call, or a sentence that says which forge can't do it. */
+function need<K extends keyof typeof UNSUPPORTED>(
+  adapter: ForgeAdapter,
+  key: K,
+  account: GitForgeAccount,
+): NonNullable<ForgeAdapter[K]> {
+  const call = adapter[key];
+  if (!call) throw new Error(`${UNSUPPORTED[key]} is not supported on ${forgeLabel(account.kind)}`);
+  return call;
 }
 
 export class ForgeClient {
@@ -135,7 +160,9 @@ export class ForgeClient {
     number: number,
     input: Parameters<ForgeAdapter["postReview"]>[4],
   ) {
-    const body = assertPrComment(input.body);
+    // An approval, or a review that carries line comments, can stand without a summary.
+    const optional = input.event === "APPROVE" || Boolean(input.comments?.length);
+    const body = optional && !input.body.trim() ? "" : assertPrComment(input.body);
     return this.adapter(account).postReview(account, owner, repo, number, { ...input, body });
   }
 
@@ -150,8 +177,93 @@ export class ForgeClient {
     return adapter.reviewBodies ? adapter.reviewBodies(account, owner, repo, number) : [];
   }
 
-  async merge(account: GitForgeAccount, owner: string, repo: string, number: number) {
-    return this.adapter(account).merge(account, owner, repo, number);
+  async merge(
+    account: GitForgeAccount,
+    owner: string,
+    repo: string,
+    number: number,
+    method?: PullMergeMethod,
+  ) {
+    return this.adapter(account).merge(account, owner, repo, number, method);
+  }
+
+  /**
+   * Record a person's approval or request for changes where a review alone doesn't (Azure DevOps
+   * keeps votes apart from comments). Undefined on every other forge.
+   */
+  async vote(
+    account: GitForgeAccount,
+    owner: string,
+    repo: string,
+    number: number,
+    event: "APPROVE" | "REQUEST_CHANGES",
+  ) {
+    return this.adapter(account).vote?.(account, owner, repo, number, event);
+  }
+
+  /** Close, reopen, or switch a pull between draft and ready. */
+  async updatePull(
+    account: GitForgeAccount,
+    owner: string,
+    repo: string,
+    number: number,
+    input: PatchPullInput,
+  ) {
+    return need(this.adapter(account), "updatePull", account)(account, owner, repo, number, input);
+  }
+
+  /** Answer in an inline thread; undefined on forges that thread by line instead. */
+  async replyToComment(
+    account: GitForgeAccount,
+    owner: string,
+    repo: string,
+    number: number,
+    threadId: string,
+    body: string,
+  ) {
+    return this.adapter(account).replyToComment?.(
+      account,
+      owner,
+      repo,
+      number,
+      threadId,
+      assertPrComment(body),
+    );
+  }
+
+  async createIssue(
+    account: GitForgeAccount,
+    owner: string,
+    repo: string,
+    input: CreateIssueInput,
+  ): Promise<{ number: number }> {
+    return need(this.adapter(account), "createIssue", account)(account, owner, repo, input);
+  }
+
+  async setIssueState(
+    account: GitForgeAccount,
+    owner: string,
+    repo: string,
+    number: number,
+    state: IssueState,
+  ) {
+    const set = need(this.adapter(account), "setIssueState", account);
+    return set(account, owner, repo, number, state);
+  }
+
+  /** Every path at `ref`. Throws when the forge refuses, so a refusal never reads as an empty repo. */
+  async listTree(account: GitForgeAccount, owner: string, repo: string, ref: string) {
+    return need(this.adapter(account), "listTree", account)(account, owner, repo, ref);
+  }
+
+  /** Newest commits on a branch, or those that touched one file. */
+  async recentCommits(
+    account: GitForgeAccount,
+    owner: string,
+    repo: string,
+    input: RecentCommitsInput,
+  ): Promise<PullCommit[]> {
+    return need(this.adapter(account), "recentCommits", account)(account, owner, repo, input);
   }
 
   async setFileViewed(

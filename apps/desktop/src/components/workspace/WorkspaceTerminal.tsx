@@ -48,9 +48,9 @@ export function focusWorkspaceTerminal(term?: Terminal): boolean {
 
 /** After the PTY loses focus, put the caret back in the file or chat composer. */
 export function restoreIdeTypingFocus(root: ParentNode = document): boolean {
-  const editor = root.querySelector(".workspace-code textarea:not(:disabled)");
+  const editor = root.querySelector('.workspace-code .cm-content[contenteditable="true"]');
   const composer = root.querySelector(".ide-chat textarea, .composer textarea");
-  const target = (editor ?? composer) as HTMLTextAreaElement | null;
+  const target = (editor ?? composer) as HTMLElement | null;
   if (!target) return false;
   target.focus();
   return true;

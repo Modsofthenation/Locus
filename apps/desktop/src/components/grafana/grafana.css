@@ -1,0 +1,1284 @@
+/* Grafana: the pane, its charts, and its list in the sidebar. */
+.grafana-pane,
+.grafana-tooltip {
+  /* Eight series colours, in the order they are handed out. Checked for colour blindness and
+     contrast against light and dark panels. Status colours are never used for a series. */
+  --chart-1: light-dark(#257de0, #338ced);
+  --chart-2: light-dark(#f47230, #e76624);
+  --chart-3: light-dark(#00b894, #00a888);
+  --chart-4: light-dark(#f2a600, #d28e05);
+  --chart-5: light-dark(#ee7fac, #e24d8b);
+  --chart-6: light-dark(#008a17, #0aac23);
+  --chart-7: light-dark(#6a4ce2, #9887ef);
+  --chart-8: light-dark(#ec4647, #eb6263);
+}
+.grafana-pane {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-5) 0;
+  overflow: hidden;
+  container: grafana / inline-size;
+}
+.grafana-pane.grafana-center {
+  display: grid;
+  place-items: center;
+  padding-bottom: var(--space-6);
+  overflow: auto;
+}
+.grafana-pane h2,
+.grafana-pane h3,
+.grafana-pane h4,
+.grafana-pane p,
+.grafana-pane ul,
+.grafana-pane ol,
+.grafana-pane dl,
+.grafana-pane dd {
+  margin: 0;
+}
+.grafana-pane .grafana-view ul:not(.grafana-md ul, .grafana-brief ul),
+.grafana-pane .grafana-view ol:not(.grafana-md ol) {
+  padding: 0;
+  list-style: none;
+}
+.grafana-pane a.btn {
+  color: var(--text);
+  text-decoration: none;
+}
+.grafana-pane .ui-select-toggle::after {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-inline-start: var(--space-1);
+  border-right: 1px solid var(--muted);
+  border-bottom: 1px solid var(--muted);
+  transform: translateY(-2px) rotate(45deg);
+}
+.grafana-mono {
+  font-family: var(--mono);
+}
+.grafana-pane .muted {
+  color: var(--muted);
+}
+
+/* Header */
+.grafana-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+}
+.grafana-tabs,
+.grafana-tools {
+  display: flex;
+  align-items: center;
+  gap: var(--space-0-5);
+}
+.grafana-tools {
+  gap: var(--space-1);
+  margin-left: auto;
+}
+.grafana-tabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  padding: var(--space-1-5) var(--space-3);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--type-md);
+  cursor: pointer;
+}
+.grafana-tabs button:hover {
+  color: var(--text);
+}
+.grafana-tabs button[aria-selected="true"] {
+  background: var(--bg-2);
+  color: var(--text);
+}
+.grafana-count {
+  min-width: 18px;
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-pill);
+  background: var(--danger-subtle);
+  color: var(--danger-text);
+  font-size: var(--type-xs);
+  text-align: center;
+}
+.grafana-tools .is-busy svg {
+  animation: grafana-turn 900ms linear infinite;
+}
+@keyframes grafana-turn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .grafana-tools .is-busy svg {
+    animation: none;
+    opacity: 0.5;
+  }
+}
+.grafana-range > summary {
+  gap: var(--space-1-5);
+  white-space: nowrap;
+}
+.grafana-presets {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+}
+.grafana-range-form {
+  display: grid;
+  gap: var(--space-1-5);
+  margin-top: var(--space-1);
+  padding: var(--space-2) var(--space-2) 0;
+  border-top: 1px solid var(--line);
+}
+.grafana-range-form label {
+  display: grid;
+  grid-template-columns: 40px 1fr;
+  align-items: center;
+  font-size: var(--type-sm);
+  color: var(--muted);
+}
+.grafana-range-form p {
+  margin: 0;
+  font-size: var(--type-xs);
+  color: var(--muted);
+}
+.grafana-range-form p.warn {
+  color: var(--danger-text);
+}
+.grafana-range-form input,
+.grafana-browse-head .search-wrap > input,
+.grafana-var input,
+.grafana-query-input,
+.grafana-investigate textarea {
+  min-width: 0;
+  padding: var(--space-1-5) var(--space-2-5);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--bg-1);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--type-sm);
+}
+.grafana-query-input {
+  font-family: var(--mono);
+}
+
+.grafana-view {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding-bottom: var(--space-6);
+}
+.grafana-view:has(> .grafana-logs) {
+  overflow: hidden;
+  padding-bottom: 0;
+}
+.is-stale {
+  opacity: 0.65;
+  transition: opacity 150ms 250ms;
+}
+.grafana-note {
+  padding: var(--space-3) 0;
+  font-size: var(--type-sm);
+}
+
+/* Browsing dashboards */
+.grafana-browse,
+.grafana-dash,
+.grafana-alerts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+.grafana-browse-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+}
+.grafana-browse-head .search-wrap {
+  width: min(320px, 100%);
+}
+.grafana-browse-head .search-wrap > input {
+  width: 100%;
+  height: 34px;
+  margin: 0;
+  padding-left: 30px;
+}
+.grafana-browse h3,
+.grafana-start h3 {
+  margin-bottom: var(--space-2);
+  font-size: var(--type-sm);
+  font-weight: var(--weight-semibold);
+  color: var(--muted);
+}
+.grafana-chips,
+.grafana-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+.grafana-chip {
+  padding: var(--space-0-5) var(--space-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--type-xs);
+  cursor: pointer;
+}
+.grafana-chip span {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.grafana-chip:hover {
+  background: var(--hover);
+}
+.grafana-chip[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.grafana-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr));
+  gap: var(--space-2);
+}
+.grafana-cards li {
+  display: flex;
+  align-items: center;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--bg-1);
+}
+.grafana-cards li:hover {
+  background: var(--hover);
+}
+.grafana-cards li > button:first-child {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: var(--space-0-5);
+  padding: var(--space-2-5) var(--space-3);
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.grafana-cards strong,
+.grafana-cards li > button > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.grafana-cards strong {
+  font-size: var(--type-body);
+  font-weight: var(--weight-medium);
+}
+.grafana-cards li > button > span {
+  font-size: var(--type-xs);
+  color: var(--muted);
+}
+.grafana-pane .btn.grafana-pin {
+  flex: none;
+  border-color: transparent;
+  color: var(--muted);
+}
+.grafana-pane .btn.grafana-pin.on {
+  color: var(--accent-text);
+}
+
+/* A dashboard */
+.grafana-dash {
+  gap: var(--space-3);
+}
+.grafana-dash-head,
+.grafana-focus-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.grafana-dash-head h2 {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--type-lg);
+}
+.grafana-vars {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+}
+.grafana-var {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+  font-size: var(--type-sm);
+}
+.grafana-var > span {
+  color: var(--muted);
+}
+.grafana-section h3 {
+  margin-bottom: var(--space-2);
+  font-size: var(--type-md);
+}
+.grafana-section h3 button {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  width: 100%;
+  padding: var(--space-1) 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.grafana-section h3 .muted {
+  font-size: var(--type-xs);
+  font-weight: var(--weight-regular, 400);
+}
+.grafana-grid-cells {
+  display: grid;
+  grid-template-columns: repeat(24, minmax(0, 1fr));
+  grid-auto-rows: 30px;
+  grid-auto-flow: row dense;
+  gap: 8px;
+}
+.grafana-panel {
+  grid-column: var(--col);
+  grid-row: span var(--rows);
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: var(--space-1-5) var(--space-2-5) var(--space-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--bg-1);
+}
+.grafana-panel > header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: 26px;
+  flex: none;
+}
+.grafana-panel h4 {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--type-sm);
+  font-weight: var(--weight-medium);
+}
+.grafana-panel-tools {
+  display: flex;
+  opacity: 0;
+}
+.grafana-panel:hover .grafana-panel-tools,
+.grafana-panel:focus-within .grafana-panel-tools {
+  opacity: 1;
+}
+@media (hover: none) {
+  .grafana-panel-tools {
+    opacity: 1;
+  }
+}
+.grafana-panel-tools .btn.icon,
+.grafana-panel-tools .menu > summary.btn {
+  width: 24px;
+  height: 24px;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  border-color: transparent;
+}
+.grafana-panel > .inline-error {
+  align-content: flex-start;
+}
+.grafana-panel > .inline-error,
+.grafana-panel .grafana-table,
+.grafana-panel-logs,
+.grafana-ranked,
+.grafana-md {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.grafana-panel > .inline-error {
+  overflow-wrap: anywhere;
+}
+.grafana-nodata {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  font-size: var(--type-sm);
+}
+.grafana-md {
+  font-size: var(--type-sm);
+}
+.grafana-focus {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.grafana-focus-head h3 {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--type-md);
+}
+.grafana-focus .grafana-plot,
+.grafana-focus > .grafana-stats,
+.grafana-focus > .grafana-ranked,
+.grafana-focus > .grafana-panel-logs,
+.grafana-focus > .grafana-md {
+  padding: var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--bg-1);
+}
+.grafana-query-text {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--bg-2);
+  font-size: var(--type-sm);
+}
+.grafana-query-text code {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.grafana-note-card {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2-5) var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--bg-1);
+  font-size: var(--type-sm);
+}
+.grafana-note-card .grafana-links {
+  margin-top: var(--space-1-5);
+}
+
+/* Charts */
+.grafana-plot {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+.grafana-chart {
+  position: relative;
+  width: 100%;
+  border-radius: var(--radius-xs);
+  touch-action: pan-y;
+  user-select: none;
+}
+.grafana-chart.zooms {
+  cursor: crosshair;
+}
+.grafana-chart svg {
+  position: absolute;
+  inset: 0;
+  display: block;
+}
+.grafana-grid {
+  stroke: var(--line);
+  stroke-width: 1;
+  shape-rendering: crispEdges;
+}
+.grafana-tick {
+  fill: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.grafana-line {
+  fill: none;
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.grafana-area {
+  opacity: 0.12;
+}
+.grafana-chart path.on {
+  filter: brightness(1.2);
+}
+.grafana-threshold line {
+  stroke: var(--muted);
+  stroke-width: 1.5;
+  stroke-dasharray: 5 4;
+}
+.grafana-threshold text {
+  fill: var(--text);
+  font-size: 11px;
+  paint-order: stroke;
+  stroke: var(--bg-1);
+  stroke-width: 3px;
+}
+.grafana-cursor line {
+  stroke: var(--muted);
+  stroke-width: 1;
+}
+.grafana-cursor circle {
+  stroke: var(--bg-1);
+  stroke-width: 2;
+}
+.grafana-brush {
+  fill: color-mix(in srgb, var(--accent) 18%, transparent);
+  stroke: var(--accent);
+}
+.grafana-annotation {
+  position: absolute;
+  top: 0;
+  width: 15px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  transform: translateX(-50%);
+  cursor: pointer;
+}
+.grafana-annotation::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 7px;
+  border-left: 1px dashed var(--accent);
+}
+.grafana-annotation::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 3px;
+  border: 5px solid transparent;
+  border-top: 7px solid var(--accent);
+}
+.grafana-legend {
+  display: flex;
+  gap: var(--space-1) var(--space-3);
+  height: 24px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.grafana-legend button,
+.grafana-key {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  padding: var(--space-0-5) 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--type-xs);
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.grafana-legend i,
+.grafana-key i,
+.grafana-tooltip i {
+  flex: none;
+  width: 10px;
+  height: 3px;
+  border-radius: 2px;
+}
+.grafana-legend button[aria-pressed="false"],
+.grafana-key[aria-pressed="false"] {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+.grafana-legend button[aria-pressed="false"] i,
+.grafana-key[aria-pressed="false"] i {
+  opacity: 0.3;
+}
+.grafana-tooltip {
+  position: fixed;
+  z-index: var(--z-tooltip);
+  padding: var(--space-2) var(--space-2-5);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--bg-2);
+  color: var(--text);
+  font-size: var(--type-xs);
+  box-shadow: 0 6px 20px rgb(0 0 0 / 0.25);
+  pointer-events: none;
+}
+.grafana-tooltip p {
+  margin: 0;
+  color: var(--muted);
+}
+.grafana-tooltip ul {
+  margin: var(--space-1) 0 0;
+  padding: 0;
+  list-style: none;
+}
+.grafana-tooltip li {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  line-height: 20px;
+}
+.grafana-tooltip li span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.grafana-tooltip strong {
+  padding-left: var(--space-2);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Single values */
+.grafana-stats {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: var(--space-1);
+  overflow: hidden;
+}
+.grafana-stats.many {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
+  align-content: center;
+  gap: var(--space-2);
+  overflow: auto;
+}
+.grafana-stat {
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--space-2);
+}
+.grafana-stat > span:first-child:not(.grafana-meter) {
+  width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--type-xs);
+  color: var(--muted);
+}
+.grafana-stat strong {
+  font-size: 26px;
+  font-weight: var(--weight-semibold);
+  line-height: 1.15;
+}
+.grafana-stats.many .grafana-stat strong {
+  font-size: 20px;
+}
+.grafana-stat strong small {
+  font-size: 0.55em;
+  font-weight: var(--weight-medium);
+  color: var(--muted);
+}
+.grafana-stat em {
+  font-size: var(--type-xs);
+  font-style: normal;
+}
+.grafana-stat[data-tone="danger"] em {
+  color: var(--danger-text);
+}
+.grafana-stat[data-tone="warn"] em {
+  color: var(--warn-text);
+}
+.grafana-meter {
+  width: 100%;
+  margin-top: var(--space-1);
+}
+.grafana-meter > [role="meter"] {
+  display: block;
+  height: 8px;
+  overflow: hidden;
+  border-radius: 4px;
+  background: var(--bg-2);
+}
+.grafana-meter i,
+.grafana-ranked b {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--chart-1);
+}
+[data-tone="ok"] .grafana-meter i,
+.grafana-ranked [data-tone="ok"] b {
+  background: var(--ok);
+}
+[data-tone="warn"] .grafana-meter i,
+.grafana-ranked [data-tone="warn"] b {
+  background: var(--warn);
+}
+[data-tone="danger"] .grafana-meter i,
+.grafana-ranked [data-tone="danger"] b {
+  background: var(--danger);
+}
+.grafana-meter small {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--muted);
+}
+.grafana-spark {
+  width: 100%;
+  height: 28px;
+  flex: 0 1 28px;
+}
+.grafana-spark path {
+  fill: none;
+  stroke: var(--chart-1);
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+}
+.grafana-ranked {
+  display: grid;
+  align-content: center;
+  gap: var(--space-1-5);
+}
+.grafana-ranked li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-0-5) var(--space-2);
+  font-size: var(--type-xs);
+}
+.grafana-ranked li > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.grafana-ranked small {
+  color: var(--muted);
+}
+.grafana-ranked li > i {
+  grid-column: 1 / -1;
+  height: 8px;
+  border-radius: 4px;
+  background: var(--bg-2);
+}
+
+/* Tables and logs inside panels */
+.grafana-table {
+  overflow: auto;
+}
+.grafana-table table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--type-sm);
+}
+.grafana-table th,
+.grafana-table td {
+  padding: var(--space-1) var(--space-2);
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  white-space: nowrap;
+}
+.grafana-table th {
+  position: sticky;
+  top: 0;
+  background: var(--bg-1);
+  color: var(--muted);
+  font-weight: var(--weight-medium);
+}
+.grafana-table .num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.grafana-table tr.off td {
+  color: var(--muted);
+}
+.grafana-panel-logs {
+  font-family: var(--mono);
+  font-size: var(--type-xs);
+}
+.grafana-panel-logs li {
+  display: flex;
+  gap: var(--space-2);
+  padding: 1px 0 1px var(--space-2);
+  border-left: 2px solid var(--line);
+}
+.grafana-panel-logs time {
+  flex: none;
+  color: var(--muted);
+}
+.grafana-panel-logs span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.grafana-pane [data-level="error"] {
+  --level: var(--danger);
+  --level-text: var(--danger-text);
+}
+.grafana-pane [data-level="warn"] {
+  --level: var(--warn);
+  --level-text: var(--warn-text);
+}
+.grafana-panel-logs li[data-level] {
+  border-left-color: var(--level, var(--line));
+}
+
+/* Log search */
+.grafana-logs {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.grafana-search {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.grafana-search .grafana-query-input {
+  flex: 1;
+  height: 34px;
+}
+.grafana-search .btn.icon.on {
+  color: var(--accent-text);
+}
+.grafana-start {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  width: min(560px, 100%);
+  margin: var(--space-6) auto;
+  overflow: auto;
+}
+.grafana-split {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(300px, 380px);
+  gap: var(--space-4);
+}
+.grafana-results,
+.grafana-inspect {
+  min-height: 0;
+  overflow: auto;
+  padding-bottom: var(--space-6);
+}
+.grafana-results-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1-5) var(--space-3);
+  padding: var(--space-2) 0;
+  background: var(--bg);
+  font-size: var(--type-sm);
+}
+.grafana-results-head .grafana-chips {
+  margin-left: auto;
+}
+.btn.grafana-summary-open,
+.btn.grafana-inspect-back {
+  display: none;
+}
+.grafana-chip[data-level]::before {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: var(--space-1);
+  border-radius: 50%;
+  background: var(--level, var(--muted));
+}
+.grafana-line-row {
+  width: 100%;
+  display: grid;
+  grid-template-columns: auto 42px minmax(0, 1fr);
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  border: 0;
+  border-left: 2px solid var(--level, transparent);
+  background: transparent;
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: var(--type-xs);
+  text-align: left;
+  cursor: pointer;
+}
+.grafana-lines li + li {
+  border-top: 1px solid color-mix(in srgb, var(--line) 50%, transparent);
+}
+.grafana-line-row:hover {
+  background: var(--hover);
+}
+.grafana-line-row.active {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.grafana-line-row time {
+  color: var(--muted);
+  white-space: nowrap;
+}
+.grafana-level {
+  color: var(--level-text, var(--muted));
+}
+.grafana-message {
+  display: -webkit-box;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.grafana-pane mark {
+  border-radius: 2px;
+  background: var(--warn-subtle);
+  color: var(--warn-text);
+}
+.grafana-older {
+  margin: var(--space-3) auto 0;
+  display: flex;
+}
+.grafana-inspect {
+  padding-left: var(--space-4);
+  border-left: 1px solid var(--line);
+}
+.grafana-inspect-tabs {
+  display: flex;
+  gap: var(--space-1);
+}
+.grafana-inspect-tabs:has(.grafana-inspect-summary) {
+  margin-bottom: var(--space-2);
+}
+.grafana-inspect-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  font-size: var(--type-sm);
+  overflow-wrap: anywhere;
+}
+.grafana-inspect-body h4 {
+  margin-bottom: var(--space-1-5);
+  font-size: var(--type-sm);
+}
+.grafana-inspect-body .grafana-links .btn {
+  max-width: 100%;
+  height: auto;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.grafana-inspect-body .btn.grafana-mono {
+  font-family: var(--mono);
+}
+.grafana-brief {
+  display: grid;
+  gap: var(--space-2);
+  justify-items: start;
+}
+.grafana-brief ul {
+  padding-left: var(--space-4);
+}
+.grafana-brief-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.grafana-brief-head h4 {
+  margin: 0;
+}
+.grafana-severity {
+  padding: 1px var(--space-2);
+  border-radius: var(--radius-pill);
+  background: var(--bg-2);
+  color: var(--text);
+  font-size: var(--type-xs);
+}
+.grafana-severity[data-severity="critical"],
+.grafana-severity[data-severity="error"] {
+  background: var(--danger-subtle);
+  color: var(--danger-text);
+}
+.grafana-severity[data-severity="warning"] {
+  background: var(--warn-subtle);
+  color: var(--warn-text);
+}
+.grafana-investigate {
+  display: grid;
+  gap: var(--space-2);
+  justify-items: start;
+}
+.grafana-investigate h4 {
+  margin: 0;
+}
+.grafana-investigate textarea {
+  width: 100%;
+  resize: vertical;
+}
+.grafana-full {
+  max-height: 320px;
+  margin: var(--space-1-5) 0 var(--space-2);
+  padding: var(--space-2);
+  overflow: auto;
+  border-radius: var(--radius-md);
+  background: var(--bg-2);
+  font-family: var(--mono);
+  font-size: var(--type-xs);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.grafana-fields > div {
+  display: grid;
+  grid-template-columns: minmax(80px, 2fr) minmax(0, 3fr) auto;
+  gap: var(--space-2);
+  align-items: start;
+  padding: var(--space-1) 0;
+  border-bottom: 1px solid var(--line);
+  font-size: var(--type-xs);
+}
+.grafana-fields dt {
+  color: var(--muted);
+}
+.grafana-fields dd {
+  font-family: var(--mono);
+}
+.grafana-fields span {
+  display: flex;
+  gap: var(--space-0-5);
+}
+.grafana-fields button {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+.grafana-fields button:hover {
+  background: var(--hover);
+}
+.grafana-inspect-body details {
+  margin-top: var(--space-2);
+}
+.grafana-inspect-body summary {
+  cursor: pointer;
+}
+
+/* Trace */
+.grafana-trace header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.grafana-trace header h4 {
+  margin: 0;
+}
+.grafana-trace header .btn {
+  margin-left: auto;
+}
+.grafana-trace li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px var(--space-2);
+  padding: var(--space-1) 0;
+  font-size: var(--type-xs);
+}
+.grafana-span-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.grafana-span-time {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.grafana-trace .failed .grafana-span-time {
+  color: var(--danger-text);
+}
+.grafana-span-track {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  position: relative;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--bg-2);
+}
+.grafana-span-track i {
+  position: absolute;
+  inset: 0 auto;
+  min-width: 2px;
+  border-radius: inherit;
+  background: var(--chart-1);
+}
+.grafana-trace .failed .grafana-span-track i {
+  background: var(--danger);
+}
+
+/* Alerts */
+.grafana-alerts > ul {
+  display: grid;
+  gap: var(--space-2);
+}
+.grafana-alerts > ul > li {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--bg-1);
+  font-size: var(--type-sm);
+}
+.grafana-alert-head,
+.grafana-alert-actions,
+.grafana-labels {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1-5) var(--space-2);
+}
+.grafana-alert-head h3 {
+  font-size: var(--type-md);
+  overflow-wrap: anywhere;
+}
+.grafana-labels li {
+  padding: 1px var(--space-1-5);
+  border-radius: var(--radius-xs);
+  background: var(--bg-2);
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: var(--type-xs);
+  overflow-wrap: anywhere;
+}
+.grafana-labels strong {
+  font-weight: inherit;
+  color: var(--text);
+}
+
+/* Sidebar */
+.grafana-catalog section {
+  margin-bottom: var(--space-2);
+}
+.session-item.grafana-side-row,
+.session-item.grafana-recent {
+  grid-template-columns: minmax(0, 1fr);
+}
+.session-item.grafana-recent {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0;
+  padding: 0;
+}
+.grafana-recent > button {
+  min-width: 0;
+  display: grid;
+  gap: var(--space-0-5);
+  padding: var(--space-1-5) var(--space-2-5);
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.session-item.grafana-recent .title-text {
+  font-family: var(--mono);
+  font-size: var(--type-xs);
+}
+.grafana-recent .meta {
+  font-size: var(--type-xs);
+  color: var(--muted);
+}
+.grafana-side-alert > span:last-child {
+  min-width: 0;
+}
+.grafana-dot {
+  width: 8px;
+  height: 8px;
+  margin-top: 6px;
+  border-radius: 50%;
+  background: var(--warn);
+}
+.grafana-dot[data-severity="critical"],
+.grafana-dot[data-severity="error"] {
+  background: var(--danger);
+}
+.grafana-dot[data-severity="info"] {
+  background: var(--muted);
+}
+
+@container grafana (max-width: 860px) {
+  .grafana-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .grafana-split .grafana-inspect,
+  .grafana-split.show-detail .grafana-results {
+    display: none;
+  }
+  .grafana-split.show-detail .grafana-inspect {
+    display: block;
+    padding-left: 0;
+    border-left: 0;
+  }
+  .btn.grafana-summary-open,
+  .btn.grafana-inspect-back {
+    display: inline-flex;
+  }
+  .grafana-inspect-tabs {
+    margin-bottom: var(--space-2);
+  }
+}
+@container grafana (max-width: 700px) {
+  .grafana-grid-cells {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .grafana-panel {
+    grid-column: 1 / -1;
+  }
+  .grafana-panel.small {
+    grid-column: auto;
+  }
+}
+@container grafana (max-width: 520px) {
+  .grafana-search {
+    flex-wrap: wrap;
+  }
+  .grafana-search .grafana-query-input {
+    flex: 1 1 100%;
+    order: -1;
+    height: 40px;
+  }
+  .grafana-search .btn.primary {
+    margin-left: auto;
+  }
+  .grafana-line-row {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  .grafana-message {
+    grid-column: 1 / -1;
+    -webkit-line-clamp: 3;
+  }
+}

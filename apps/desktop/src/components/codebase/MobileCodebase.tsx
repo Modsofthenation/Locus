@@ -13,7 +13,7 @@ import { api } from "@/lib/api";
 import { askConfirm } from "@/lib/dialog";
 import { formatMarkdown } from "@/lib/markdown";
 import { matchesMobileQuery } from "@/lib/mobileShell";
-import { formatAgo } from "./Codebase";
+import { formatAgo } from "@/lib/timeAgo";
 import { ChangeStackPanel } from "./ChangeStackPanel";
 import { patchFilesFromPull } from "@/components/chat/PatchCard";
 import { IconChevron, IconMore } from "@/components/layout/Icons";
@@ -204,7 +204,7 @@ export function MobilePullDetail(props: { repo: LinkedRepo; number: number; onBa
 
   async function postReview() {
     const body = reviewBody.trim();
-    if (!body || busy) return;
+    if ((!body && reviewEvent !== "APPROVE") || busy) return;
     setBusy(true);
     setError(null);
     try {
@@ -298,7 +298,7 @@ export function MobilePullDetail(props: { repo: LinkedRepo; number: number; onBa
                 <p className="hint">Heuristic walkthrough. Summaries stay on the desktop.</p>
                 <ul className="mobile-pr-stack-list">
                   {stack.cohorts.flatMap((cohort) =>
-                    cohort.layers.map((layer, index) => (
+                    cohort.layers.map((layer) => (
                       <li key={layer.id}>
                         <button
                           type="button"
@@ -313,7 +313,6 @@ export function MobilePullDetail(props: { repo: LinkedRepo; number: number; onBa
                           </span>
                           <span className="mobile-setting-value">
                             {layer.fileCount} file{layer.fileCount === 1 ? "" : "s"}
-                            {index === 0 ? "" : ""}
                           </span>
                         </button>
                       </li>
@@ -417,7 +416,11 @@ export function MobilePullDetail(props: { repo: LinkedRepo; number: number; onBa
                   </button>
                 ))}
               </div>
-              <button type="submit" className="btn primary" disabled={busy || !reviewBody.trim()}>
+              <button
+                type="submit"
+                className="btn primary"
+                disabled={busy || (!reviewBody.trim() && reviewEvent !== "APPROVE")}
+              >
                 Submit review
               </button>
             </form>

@@ -2349,7 +2349,7 @@ describe("themes", () => {
     expect(resolveTheme("nord")).toBe("nord");
     expect(resolveTheme()).toBe("ember");
     expect(resolveTheme("not-a-theme")).toBe("ember");
-    expect(THEME_OPTIONS).toHaveLength(254);
+    expect(THEME_OPTIONS).toHaveLength(284);
     expect(THEME_OPTIONS.map((t) => t.id)).toEqual([
       "ember",
       "midnight",
@@ -2605,6 +2605,36 @@ describe("themes", () => {
       "quartz",
       "smoulder",
       "polaroid",
+      "noel",
+      "fairylights",
+      "gingerbread",
+      "candycane",
+      "countdown",
+      "auldlangsyne",
+      "redenvelope",
+      "cautiontape",
+      "dragonfruit",
+      "koipond",
+      "trickortreat",
+      "loveletter",
+      "egghunt",
+      "luckyclover",
+      "diya",
+      "leafpile",
+      "jollyroger",
+      "highnoon",
+      "pharaoh",
+      "mermaid",
+      "spellbook",
+      "canopywalk",
+      "firstsnow",
+      "blizzard",
+      "snowglobe",
+      "skilodge",
+      "snowypines",
+      "polarnight",
+      "snowman",
+      "santa",
     ]);
     expect(THEME_OPTIONS.filter((t) => t.chatScene).map((t) => t.id)).toEqual([
       "cosmos",
@@ -2731,6 +2761,18 @@ describe("themes", () => {
       "drafttable",
       "quartz",
       "polaroid",
+      "gingerbread",
+      "candycane",
+      "auldlangsyne",
+      "dragonfruit",
+      "loveletter",
+      "egghunt",
+      "leafpile",
+      "highnoon",
+      "canopywalk",
+      "firstsnow",
+      "snowypines",
+      "snowman",
     ]);
     expect(THEME_OPTIONS.filter((t) => t.contrast).map((t) => t.id)).toEqual([
       "contrast",

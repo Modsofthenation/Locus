@@ -49,6 +49,7 @@ import { useDrawerSidebar } from "@/lib/useDrawerSidebar";
 import { Store, initialState as appInitialState, type Action, type UiState } from "@/state/store";
 import "./index.css";
 import "./styles/phone.css";
+import "./styles/board.css";
 import "./styles/swarm.css";
 import "./styles/ux.css";
 import "./styles/themeStyles.css";
@@ -436,7 +437,7 @@ function stubApi(): void {
   api.checkUpdates = async () =>
     ({
       status: "unavailable",
-      current: "0.40.0",
+      current: "0.50.0",
       message: "No GitHub release found yet.",
     }) as never;
 }

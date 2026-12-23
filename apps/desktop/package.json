@@ -1,6 +1,6 @@
 {
   "name": "@locus/desktop",
-  "version": "0.40.0",
+  "version": "0.50.0",
   "private": true,
   "author": "Locus contributors",
   "license": "MIT",
@@ -24,6 +24,12 @@
     "dist:linux:arm64": "npm run build && electron-builder --linux --arm64 --publish never"
   },
   "dependencies": {
+    "@codemirror/autocomplete": "^6.20.4",
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/search": "^6.7.3",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.4",
     "@locus/shared": "*",
     "@novnc/novnc": "^1.7.0",
     "@xterm/addon-fit": "^0.11.0",

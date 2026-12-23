@@ -54,6 +54,8 @@ export type WorkspaceGrepHit = {
   path: string;
   line: number;
   text: string;
+  /** The line after the replacement, on a replace or its preview. */
+  after?: string;
 };
 
 export type WorkspaceDiagnostic = {
@@ -73,8 +75,14 @@ export type WorkspaceDebugState = {
   error?: string;
   breakpoints: Array<{ path: string; line: number }>;
   stack: Array<{ id: number; name: string; path: string; line: number }>;
-  variables: Array<{ name: string; value: string }>;
+  variables: WorkspaceDebugVariable[];
 };
+
+/** `ref` is set when the value has children. It is only good until the next step. */
+export type WorkspaceDebugVariable = { name: string; value: string; ref?: string };
+
+/** A language server the open file needs that is not running. `install` may be empty. */
+export type WorkspaceMissingServer = { name: string; install: string };
 
 export type WorkspaceHover = {
   text: string;

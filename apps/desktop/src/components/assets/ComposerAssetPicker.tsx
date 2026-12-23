@@ -1,6 +1,6 @@
 import {
   assetPreviewUrl,
-  isAssetSession,
+  isLinkableAssetSession,
   sessionDisplayName,
   type AgentSession,
 } from "@locus/shared";
@@ -10,7 +10,7 @@ import { AssetThumb } from "@/components/assets/AssetThumb";
 
 export function liveAssetSessions(sessions: AgentSession[]): AgentSession[] {
   return sessions
-    .filter((row) => isAssetSession(row) && !row.archived)
+    .filter(isLinkableAssetSession)
     .sort((a, b) => sessionDisplayName(a).localeCompare(sessionDisplayName(b)));
 }
 

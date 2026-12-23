@@ -1,7 +1,9 @@
+import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { AgentSession, ComputerUseToolName, GitForgeAccount, VmInstance } from "@locus/shared";
 import {
   branchLockRefusal,
+  contentTag,
   cleanGitHeadName,
   extractSymbolLocations,
   gitWorkspaceDests,
@@ -45,6 +47,7 @@ import {
   renameWorkspacePath as moveWorkspacePath,
   grepWorkspace,
   sanitizeWorkspaceRel,
+  type WorkspaceGrepEdit,
   type WorkspaceGrepOptions,
 } from "./workspaceFiles.js";
 import {
@@ -59,13 +62,17 @@ import {
   problemsWorkspaceFiles,
 } from "./workspaceComplete.js";
 import {
+  INLINE_COMPLETE_TIMEOUT_MS,
   INLINE_EDIT_NO_COMPLETIONS,
   INLINE_EDIT_TIMEOUT_MS,
+  runWorkspaceInlineComplete,
   runWorkspaceInlineEdit,
 } from "./workspaceInlineEdit.js";
 import {
   debugCommand,
+  debugEvaluate,
   debugState,
+  debugVariables,
   setDebugBreakpoints,
   startWorkspaceDebug,
   stopWorkspaceDebug,
@@ -102,6 +109,7 @@ import {
   readGuestWorkspaceFile,
   readWorkspaceAccess,
   readWorkspaceRawAccess,
+  WORKSPACE_FILE_MISSING,
   WORKSPACE_UNSUPPORTED,
   canLaunchWorkspaceDebug,
   workspaceAccessKind,
@@ -131,6 +139,16 @@ import { revealWorkspaceFolder } from "./revealWorkspace.js";
 
 export type { WorkspaceGrepOptions };
 
+/** The file is not what the editor loaded, so a plain save would drop someone else's edit. */
+export class WorkspaceConflictError extends Error {
+  constructor(path: string, missing: boolean) {
+    super(missing ? `${path} was deleted on disk` : `${path} changed on disk`);
+  }
+}
+
+/** Keep one undoable replace per session, and none past this much text. */
+const REPLACE_UNDO_MAX_CHARS = 40_000_000;
+
 export type WorkspaceChatEngine = (req: CompleteRequest) => AsyncGenerator<ChatEvent>;
 
 export type SessionWorkspacePorts = {
@@ -155,6 +173,8 @@ export type SessionWorkspacePorts = {
 
 /** Operator Files / Git / LSP / debug surface for a Session. */
 export class SessionWorkspace {
+  private readonly replaceUndo = new Map<string, { id: string; edits: WorkspaceGrepEdit[] }>();
+
   constructor(private readonly ports: SessionWorkspacePorts) {}
 
   async listWorkspace(sessionId: string, rel?: string, depthRaw?: string) {
@@ -262,8 +282,21 @@ export class SessionWorkspace {
     return readWorkspaceUploadBytes(root, rel, maxBytes);
   }
 
-  async writeWorkspace(sessionId: string, rel: string, content: string) {
+  /** `expected` is the `contentTag` of the text the caller last read. Omit it to overwrite. */
+  async writeWorkspace(sessionId: string, rel: string, content: string, expected?: string) {
     const session = await this.ports.require(sessionId);
+    if (expected) {
+      const disk = await this.readWorkspace(sessionId, rel).then(
+        (file) => file.content,
+        (err: unknown) => {
+          if (err instanceof Error && err.message === WORKSPACE_FILE_MISSING) return null;
+          throw err;
+        },
+      );
+      if (disk !== content && (disk === null || contentTag(disk) !== expected)) {
+        throw new WorkspaceConflictError(rel, disk === null);
+      }
+    }
     const kind = workspaceAccessKind(sessionRuntime(session), this.ports.isWorker(session));
     if (kind === "unsupported") throw new Error(WORKSPACE_UNSUPPORTED);
     const root =
@@ -371,17 +404,8 @@ export class SessionWorkspace {
     return completeWorkspaceFile({ root, rel, content, line, character });
   }
 
-  async inlineEditWorkspace(
-    sessionId: string,
-    input: {
-      path: string;
-      content: string;
-      instruction: string;
-      screenshotBase64?: string;
-      start: number;
-      end: number;
-    },
-  ) {
+  /** The session's provider, when it can answer a one-off request. */
+  private async inlineProvider(sessionId: string) {
     const session = await this.ports.require(sessionId);
     const config = await this.ports.store.loadConfig();
     const provider = config.providers.find((p) => p.id === session.providerId);
@@ -397,6 +421,41 @@ export class SessionWorkspace {
     ) {
       throw new Error(INLINE_EDIT_NO_COMPLETIONS);
     }
+    return { session, provider };
+  }
+
+  async inlineCompleteWorkspace(
+    sessionId: string,
+    input: { path: string; content: string; offset: number },
+    signal?: AbortSignal,
+  ) {
+    const { session, provider } = await this.inlineProvider(sessionId);
+    const timeout = AbortSignal.timeout(INLINE_COMPLETE_TIMEOUT_MS);
+    try {
+      return await runWorkspaceInlineComplete({
+        provider,
+        model: session.model,
+        ...input,
+        complete: (req) => this.ports.chatEngine(req),
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      });
+    } catch (err) {
+      throw new Error(formatProviderError(err));
+    }
+  }
+
+  async inlineEditWorkspace(
+    sessionId: string,
+    input: {
+      path: string;
+      content: string;
+      instruction: string;
+      screenshotBase64?: string;
+      start: number;
+      end: number;
+    },
+  ) {
+    const { session, provider } = await this.inlineProvider(sessionId);
     try {
       return await runWorkspaceInlineEdit({
         provider,
@@ -439,15 +498,36 @@ export class SessionWorkspace {
     if (kind === "unsupported") throw new Error(WORKSPACE_UNSUPPORTED);
     const root =
       kind === "host" ? this.ports.hostRoot(session) : this.ports.dockerWorkspaceRoot(session);
-    const result = await grepWorkspace(root, query, limit, opts);
-    if (result.replaced) {
-      this.ports.hub.broadcast({
-        type: "workspace.changed",
-        sessionId,
-        paths: [...new Set(result.items.map((row) => row.path))],
-      });
+    const { edits = [], ...result } = await grepWorkspace(root, query, limit, opts);
+    if (opts.replace == null) return result;
+    if (opts.preview || !edits.length) return { ...result, files: edits.length };
+    const chars = edits.reduce((sum, row) => sum + row.before.length + row.after.length, 0);
+    const undoId = chars <= REPLACE_UNDO_MAX_CHARS ? randomUUID() : undefined;
+    if (undoId) this.replaceUndo.set(sessionId, { id: undoId, edits });
+    else this.replaceUndo.delete(sessionId);
+    const paths = edits.map((row) => row.path);
+    await this.touchWorkspaceIndex(session, paths);
+    invalidateGitWorkspaceChanges();
+    this.ports.hub.broadcast({ type: "workspace.changed", sessionId, paths });
+    return { ...result, files: edits.length, undoId };
+  }
+
+  /** Put back the last replace. Files edited since then are left alone and reported. */
+  async undoReplaceWorkspace(sessionId: string, undoId: string) {
+    const saved = this.replaceUndo.get(sessionId);
+    if (!saved || saved.id !== undoId) throw new Error("That replace can no longer be undone");
+    this.replaceUndo.delete(sessionId);
+    const skipped: string[] = [];
+    let restored = 0;
+    for (const edit of saved.edits) {
+      try {
+        await this.writeWorkspace(sessionId, edit.path, edit.before, contentTag(edit.after));
+        restored += 1;
+      } catch {
+        skipped.push(edit.path);
+      }
     }
-    return result;
+    return { restored, skipped };
   }
 
   async inspectWorkspace(
@@ -834,6 +914,16 @@ export class SessionWorkspace {
   ) {
     await this.ports.require(sessionId);
     return debugCommand(sessionId, action);
+  }
+
+  async debugWorkspaceVariables(sessionId: string, ref: string) {
+    await this.ports.require(sessionId);
+    return { variables: await debugVariables(sessionId, ref) };
+  }
+
+  async debugWorkspaceEvaluate(sessionId: string, expression: string) {
+    await this.ports.require(sessionId);
+    return debugEvaluate(sessionId, expression);
   }
 
   async debugWorkspaceStop(sessionId: string) {

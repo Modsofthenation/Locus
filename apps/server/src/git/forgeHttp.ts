@@ -12,6 +12,8 @@ import {
 export type ForgeFetcher = typeof fetch;
 
 export const MAX_FORGE_JSON = 2_000_000;
+/** A whole repo's file list is one JSON document, so it gets more room than other reads. */
+export const MAX_FORGE_TREE_JSON = 40_000_000;
 export const MAX_PR_COMMENT = 16_384;
 
 /** No token: reads go out unauthenticated (public repos); writes still require one. */
@@ -119,8 +121,8 @@ export function bitbucketAuthHeaders(
   return { ...(extra ?? {}), authorization: `Bearer ${token}` };
 }
 
-export async function readBody(res: Response): Promise<string> {
-  return (await res.text()).slice(0, MAX_FORGE_JSON);
+export async function readBody(res: Response, max = MAX_FORGE_JSON): Promise<string> {
+  return (await res.text()).slice(0, max);
 }
 
 export function fail(res: Response, text: string): Error {
@@ -135,10 +137,13 @@ export function normalizeRef(ref?: string): string {
   return (ref ?? "").replace(/^refs\/heads\//, "").trim();
 }
 
+/** A comment Locus refuses before it reaches the forge: sending it again can't work. */
+export class PrCommentError extends Error {}
+
 export function assertPrComment(body: string): string {
   const text = body.trim();
-  if (!text) throw new Error("body is required");
-  if (text.length > MAX_PR_COMMENT) throw new Error("Comment is too long");
+  if (!text) throw new PrCommentError("body is required");
+  if (text.length > MAX_PR_COMMENT) throw new PrCommentError("Comment is too long");
   return text;
 }
 
@@ -196,6 +201,7 @@ export async function forgeJson<T>(
   path: string,
   init: RequestInit | undefined,
   authHeaders: ForgeAuthHeaders,
+  maxBody = MAX_FORGE_JSON,
 ): Promise<{ ok: boolean; status: number; json: T; text: string }> {
   const res = await fetchFn(`${apiRoot(account)}${path}`, {
     ...init,
@@ -204,7 +210,7 @@ export async function forgeJson<T>(
       ...(init?.headers as Record<string, string> | undefined),
     },
   });
-  const text = await readBody(res);
+  const text = await readBody(res, maxBody);
   if (!hasForgeToken(account)) {
     const problem = anonymousRefusal(res, text);
     if (problem) {

@@ -50,7 +50,8 @@ A quoted line is good evidence, but a failing test is better. With `proveFinding
 
 ```
   └ Locus  📝 Left 2 comments on acme/api#482. Token refresh can race with logout.
-           1. major _bug, ✅ reproduced_ `src/auth/refresh.ts:42` Refresh runs after logout clears the session…
+           🟠 #1 major · bug · ✅ reproduced · `src/auth/refresh.ts:42`
+           Refresh runs after logout clears the session…
            2. minor _performance_ `src/http/retry.ts:18-20` Retries 401s with no backoff.
            claude-opus-5-5 · … · verified 1 · reproduced 1 of 1 finding · existing tests pass
 ```

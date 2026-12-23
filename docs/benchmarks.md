@@ -144,11 +144,13 @@ Configure under Settings → Secrets and variables → Actions:
 
 | Name | Kind | Meaning |
 | --- | --- | --- |
-| `LOCUS_BENCH_API_KEY` | secret | Provider API key. Without it the job ends with a notice. |
+| `LOCUS_BENCH_API_KEY` | secret | Provider API key. Without it nothing is measured and the run shows a warning. |
 | `LOCUS_BENCH_PROVIDER` | variable | Built-in provider kind or name (`anthropic`, `openai`, `OpenRouter`, …). |
 | `LOCUS_BENCH_MODEL` | variable | Model id. |
 | `LOCUS_BENCH_BASE_URL` | variable | Optional base URL override. |
 | `LOCUS_BENCH_MAX_DROP` | variable | Optional allowed pass-rate drop below the baseline (0–1). |
+
+The same workflow then runs the game eval on three recipes (`arcade`, `platformer`, `puzzle`) through `apps/server/bench/gameEvalCi.ts`. It builds each game, plays it in Chrome, and fails when the mean score is below `meanScore - maxDrop` from `apps/server/bench/game-eval-baseline.json`. That baseline is a placeholder too (`"placeholder": true`), until the first real run. Each run writes `game-eval-baseline-next.json` into the `benchmark-run` artifact: commit it as `game-eval-baseline.json` to compare later runs with a measured score.
 
 The run JSON is uploaded as the `benchmark-run` artifact. The job fails when the pass rate is below `passRate - maxDrop` from `apps/server/bench/benchmark-baseline.json`. The committed baseline is a placeholder until the first real run: copy that run's pass rate (and model / harness version) into it.
 

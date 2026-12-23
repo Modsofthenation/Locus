@@ -6,63 +6,43 @@ import {
   saveBrainViewPrefs,
 } from "./brainViewPrefs";
 
-function memoryStore() {
-  const storage = new Map<string, string>();
+function memoryStorage(seed?: unknown) {
+  const map = new Map<string, string>();
+  if (seed !== undefined)
+    map.set(BRAIN_VIEW_PREFS_KEY, typeof seed === "string" ? seed : JSON.stringify(seed));
   return {
-    getItem: (key: string) => storage.get(key) ?? null,
-    setItem: (key: string, value: string) => {
-      storage.set(key, value);
-    },
-    removeItem: (key: string) => {
-      storage.delete(key);
-    },
+    getItem: (key: string) => map.get(key) ?? null,
+    setItem: (key: string, value: string) => void map.set(key, value),
   };
 }
 
 describe("brainViewPrefs", () => {
-  it("defaults to graph + All", () => {
-    expect(loadBrainViewPrefs(memoryStore())).toEqual({
-      segment: "graph",
-      repoKey: null,
-      layout: "layers",
+  it("opens on Knowledge for every repo", () => {
+    const fresh = { view: "knowledge", repoKey: null };
+    expect(loadBrainViewPrefs(memoryStorage())).toEqual(fresh);
+    expect(loadBrainViewPrefs(memoryStorage("{nope"))).toEqual(fresh);
+    expect(loadBrainViewPrefs(memoryStorage({ view: "sideways", repoKey: 4 }))).toEqual(fresh);
+  });
+
+  it("round-trips the view and repo", () => {
+    const storage = memoryStorage();
+    saveBrainViewPrefs({ view: "map", repoKey: "https://github.com/acme/api" }, storage);
+    expect(loadBrainViewPrefs(storage)).toEqual({
+      view: "map",
+      repoKey: "https://github.com/acme/api",
     });
   });
 
-  it("persists segment and repo key", () => {
-    const storage = memoryStore();
-    saveBrainViewPrefs(
-      { segment: "memories", repoKey: "https://github.com/acme/billing", layout: "radial" },
-      storage,
-    );
-    expect(loadBrainViewPrefs(storage)).toEqual({
-      segment: "memories",
-      repoKey: "https://github.com/acme/billing",
-      layout: "radial",
-    });
+  it("reads prefs saved by earlier builds", () => {
+    const old = (segment: string) =>
+      loadBrainViewPrefs(memoryStorage({ segment, repoKey: "/src/api", layout: "force" }));
+    expect(old("inbox")).toEqual({ view: "review", repoKey: "/src/api" });
+    expect(old("graph")).toEqual({ view: "knowledge", repoKey: "/src/api" });
   });
 
-  it("ignores invalid payloads", () => {
-    const storage = memoryStore();
-    storage.setItem(BRAIN_VIEW_PREFS_KEY, "{not json");
-    expect(loadBrainViewPrefs(storage)).toEqual({
-      segment: "graph",
-      repoKey: null,
-      layout: "layers",
-    });
-    storage.setItem(
-      BRAIN_VIEW_PREFS_KEY,
-      JSON.stringify({ segment: "nope", repoKey: 3, layout: "spiral" }),
-    );
-    expect(loadBrainViewPrefs(storage)).toEqual({
-      segment: "graph",
-      repoKey: null,
-      layout: "layers",
-    });
-  });
-
-  it("remembers the inbox segment", () => {
-    const storage = memoryStore();
+  it("opens Review next, and keeps the repo", () => {
+    const storage = memoryStorage({ view: "map", repoKey: "/src/api" });
     rememberBrainInbox(storage);
-    expect(loadBrainViewPrefs(storage).segment).toBe("inbox");
+    expect(loadBrainViewPrefs(storage)).toEqual({ view: "review", repoKey: "/src/api" });
   });
 });

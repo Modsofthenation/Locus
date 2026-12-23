@@ -394,6 +394,7 @@ export {
   WORKSPACE_GREP_MAX_HITS,
   workspaceGlobToRegExp,
   type WorkspaceGrepHit,
+  type WorkspaceGrepEdit,
   type WorkspaceGrepOptions,
 } from "./workspaceGrep.js";
 

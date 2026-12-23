@@ -3,7 +3,8 @@
  * in the reviewer's state as it arrives. When that review then fails (a later part errors, the
  * forge refuses the post, the server restarts), a re-run of the same PR at the same head SHA
  * reuses every reply whose prompt, provider and model are unchanged and only calls the model for
- * the rest. A review that finishes clears its PR's checkpoint.
+ * the rest. Context that moves by itself (CI, PR comments, learned notes) is left out of the
+ * prompt it compares: see `buildReviewUser`. A review that finishes clears its PR's checkpoint.
  */
 import { createHash } from "node:crypto";
 import { slackReviewPullKey, type ParsedPullUrl, type SlackReviewer } from "@locus/shared";
@@ -19,6 +20,7 @@ type CheckpointCtx = Pick<SlackReviewerContext, "loadState" | "saveState" | "now
 
 export interface ReviewCheckpointInput {
   system: string;
+  /** The user message without its live context. */
   user: string;
   providerId: string;
   model: string;
@@ -80,6 +82,42 @@ export async function loadReviewCheckpoint(
   }
 }
 
+/** What a CLI agent's diff budget depends on besides the context: a change plans the diff afresh. */
+export function cliBudgetSource(
+  reviewer: Pick<
+    SlackReviewer,
+    "maxDiffChars" | "maxFileChars" | "contextLines" | "unlimitedTokens"
+  >,
+  promptLimit: number,
+): string {
+  return JSON.stringify([
+    promptLimit,
+    reviewer.maxDiffChars,
+    reviewer.maxFileChars,
+    reviewer.contextLines,
+    Boolean(reviewer.unlimitedTokens),
+  ]);
+}
+
+/** The diff budget the unfinished run of this PR at `headSha` used, when it still applies. */
+export async function loadCheckpointCliBudget(
+  ctx: CheckpointCtx,
+  reviewer: SlackReviewer,
+  pr: ParsedPullUrl,
+  headSha: string,
+  from: string,
+): Promise<{ maxDiffChars: number; maxFileChars: number } | undefined> {
+  try {
+    const rs = reviewerStateFor(await ctx.loadState(), reviewer);
+    const checkpoint = rs.checkpoints?.[slackReviewPullKey(pr)];
+    if (!fresh(checkpoint, headSha, ctx.now()) || checkpoint.cliBudget?.from !== from) return;
+    const { maxDiffChars, maxFileChars } = checkpoint.cliBudget;
+    return { maxDiffChars, maxFileChars };
+  } catch {
+    return undefined;
+  }
+}
+
 /** Save one usable reply. A new head SHA replaces the PR's checkpoint; stale ones are dropped. */
 export async function saveReviewCheckpointReply(
   ctx: CheckpointCtx,
@@ -88,6 +126,7 @@ export async function saveReviewCheckpointReply(
   headSha: string,
   key: string,
   reply: { text: string; lookups: number },
+  cliBudget?: ReviewCheckpoint["cliBudget"],
 ): Promise<void> {
   try {
     const now = ctx.now();
@@ -105,6 +144,7 @@ export async function saveReviewCheckpointReply(
       headSha,
       at: new Date(now).toISOString(),
       replies: { ...kept, [key]: { text: reply.text, lookups: reply.lookups } },
+      ...(cliBudget ? { cliBudget } : {}),
     };
     const keys = Object.keys(all);
     for (const stale of keys.slice(0, Math.max(0, keys.length - REVIEW_CHECKPOINT_MAX_PRS))) {

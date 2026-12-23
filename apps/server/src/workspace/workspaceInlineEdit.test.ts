@@ -8,6 +8,8 @@ import { Hub } from "../core/hub.js";
 import { JsonStore } from "../core/store.js";
 import { SessionService } from "../session/sessions.js";
 import {
+  cleanInlineCompletion,
+  formatInlineCompletePrompt,
   formatInlineEditPrompt,
   INLINE_EDIT_NO_COMPLETIONS,
   parseInlineEditReply,
@@ -25,6 +27,17 @@ describe("parseInlineEditReply", () => {
     expect(parseInlineEditReply("```ts\nconst y = 1;\n```\n")).toBe("const y = 1;");
     expect(parseInlineEditReply("Here:\n```\nfoo\n```\n")).toBe("foo");
     expect(parseInlineEditReply("const y = 1;\n")).toBe("const y = 1;");
+  });
+});
+
+describe("inline completion", () => {
+  it("marks the cursor and trims what already follows it", () => {
+    expect(formatInlineCompletePrompt({ path: "a.ts", content: "foo()", offset: 4 })).toContain(
+      "foo(<CURSOR>)",
+    );
+    expect(cleanInlineCompletion("a, b);", ");\nnext")).toBe("a, b");
+    expect(cleanInlineCompletion("```ts\nreturn 1;\n```", "")).toBe("return 1;");
+    expect(cleanInlineCompletion("  \n", "")).toBe("");
   });
 });
 
@@ -135,6 +148,13 @@ describe("SessionWorkspace.inlineEditWorkspace", () => {
         instruction: "rename x to y",
         start: 0,
         end: 12,
+      }),
+    ).resolves.toEqual({ text: "const y = 1;" });
+    await expect(
+      sessions.workspace.inlineCompleteWorkspace(created.id, {
+        path: "src/app.ts",
+        content: "\n",
+        offset: 0,
       }),
     ).resolves.toEqual({ text: "const y = 1;" });
 

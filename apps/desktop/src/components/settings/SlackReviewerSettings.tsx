@@ -76,6 +76,7 @@ import { SlackReviewerTriggersSection } from "./SlackReviewerTriggersSection";
 import { SlackReviewerPerRepoSection } from "./SlackReviewerPerRepoSection";
 import { SlackReviewerExecutionSection } from "./SlackReviewerExecutionSection";
 import { SlackReviewerContextSection } from "./SlackReviewerContextSection";
+import { SlackReviewerPersonaFields } from "./SlackReviewerPersonaFields";
 import { SlackReviewerThreadSection } from "./SlackReviewerThreadSection";
 import {
   SlackReviewerPausedState,
@@ -1138,6 +1139,7 @@ function SlackReviewerCard(props: {
               skills={props.skills}
               onPrompt={(prompt) => onPatch({ prompt })}
             />
+            <SlackReviewerPersonaFields reviewer={reviewer} onPatch={onPatch} />
 
             <TestReview reviewer={reviewer} onPersist={props.onPersist} onRan={props.onRan} />
             {fresh ? null : recentPreview}

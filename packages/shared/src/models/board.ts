@@ -1,5 +1,6 @@
 /** Planning canvas document. Lives under `~/.locus/boards/<id>/`, not in session JSON. */
 
+import type { BoardChanges } from "./boardChanges.js";
 import { normalizeRepoUrl, parseOwnerRepo } from "./git.js";
 
 export const BOARD_STARTERS = [
@@ -9,6 +10,9 @@ export const BOARD_STARTERS = [
   "retro",
   "rca",
   "research",
+  "flowchart",
+  "mindmap",
+  "roadmap",
   "blank",
 ] as const;
 export type BoardStarter = (typeof BOARD_STARTERS)[number];
@@ -131,6 +135,11 @@ export interface BoardInk {
   width?: number;
 }
 
+export const BOARD_LINE_KINDS = ["elbow", "straight", "curved"] as const;
+export type BoardLineKind = (typeof BOARD_LINE_KINDS)[number];
+export const BOARD_ARROW_KINDS = ["end", "both", "none"] as const;
+export type BoardArrowKind = (typeof BOARD_ARROW_KINDS)[number];
+
 export const BOARD_CITE_KINDS = [
   "agent",
   "design",
@@ -206,6 +215,15 @@ export interface BoardObject {
   table?: BoardTable;
   timeline?: BoardTimeline;
   ink?: BoardInk;
+  /** Connector route. Elbow when missing. */
+  line?: BoardLineKind;
+  /** Connector heads. One at the target when missing. */
+  arrows?: BoardArrowKind;
+  dashed?: boolean;
+  /** Pinned in place: not moved, resized, edited, or deleted until unlocked. */
+  locked?: boolean;
+  /** A sticky that has been ticked off. */
+  done?: boolean;
 }
 
 export interface BoardComment {
@@ -254,10 +272,14 @@ export interface CreateBoardInput {
   title?: string;
   starter?: BoardStarter;
   prompt?: string;
+  /** Objects from an exported board. Ids are remapped. */
+  objects?: unknown[];
 }
 
 export interface PatchBoardInput {
   title?: string;
+  /** Edits to merge into the stored board. Prefer this to `objects`, which replaces them all. */
+  changes?: BoardChanges;
   objects?: BoardObject[];
   comments?: BoardComment[];
   chatSessionId?: string | null;
@@ -297,11 +319,26 @@ export const BOARD_STARTER_META: BoardStarterMeta[] = [
     title: "Research",
     blurb: "Affinity frames plus a sticky stack to cluster",
   },
+  {
+    id: "flowchart",
+    title: "Flowchart",
+    blurb: "Start, a decision, both branches, and an end",
+  },
+  {
+    id: "mindmap",
+    title: "Mind map",
+    blurb: "One topic with branches. Tab adds the next idea",
+  },
+  {
+    id: "roadmap",
+    title: "Roadmap",
+    blurb: "A dated timeline over a table of the work",
+  },
   { id: "blank", title: "Blank", blurb: "One untitled frame" },
 ];
 
 export const BOARD_PLAYBOOK =
-  "You are Locus Board. The operator is looking at an infinite planning canvas. Your write target is board objects via board_upsert / board_delete / board_comment — not files, not /workspace/index.html. board_get a frame or the whole board before editing. Prefer stickies for ideas, frames for structure, shapes+connectors for diagrams, tables for grids, timelines for dated work, ink for freehand strokes, mermaid blocks for sequence/state/ERD diagrams (text holds the Mermaid source), and cards to cite agents, PRs, Slack, files, automations, Jira, or Brain nodes. Cluster related stickies into labeled frames with board_cluster (one call, ids of the stickies) instead of upserting each note. Keep text short. Use plain punctuation (hyphen, middle dot, ASCII quotes) rather than fancy dashes. Do not invent share links. When the operator asks to generate stickies, cluster, diagram, table, timeline, mermaid, or a sketch, do that on the canvas in this turn. table objects take table.columns[{id,name,kind}] and table.rows[{id,cells}]. timeline objects take timeline.scale (days|weeks|months) and timeline.items[{id,title,start,end}] with YYYY-MM-DD dates. ink objects take ink.points[{x,y}] in object-local coordinates. mermaid objects store source in text (sequenceDiagram, stateDiagram-v2, or erDiagram). Optional fontSize is 12-48. shape is one of rect, rounded, ellipse, diamond, triangle, hexagon, arrow-right, cylinder, cloud, callout, document, and the other BOARD_SHAPE_KINDS. Optional stackId groups stickies into a Miro-like deck (same stackId, offset x/y). When a Miro token is in Settings, use miro_list / miro_get to read a Miro board, miro_import then board_upsert to copy it here, and miro_export to publish this canvas to Miro. When Figma is connected, figma_list / figma_get / figma_images read a file; pin a Figma URL as a card rather than embedding the editor.";
+  "You are Locus Board. The operator is looking at an infinite planning canvas. Your write target is board objects via board_upsert / board_delete / board_comment — not files, not /workspace/index.html. board_get a frame or the whole board before editing. Prefer stickies for ideas, frames for structure, shapes+connectors for diagrams, tables for grids, timelines for dated work, ink for freehand strokes, mermaid blocks for sequence/state/ERD diagrams (text holds the Mermaid source), and cards to cite agents, PRs, Slack, files, automations, Jira, or Brain nodes. Cluster related stickies into labeled frames with board_cluster (one call, ids of the stickies) instead of upserting each note. Keep text short. Use plain punctuation (hyphen, middle dot, ASCII quotes) rather than fancy dashes. Do not invent share links. When the operator asks to generate stickies, cluster, diagram, table, timeline, mermaid, or a sketch, do that on the canvas in this turn. table objects take table.columns[{id,name,kind}] and table.rows[{id,cells}]. timeline objects take timeline.scale (days|weeks|months) and timeline.items[{id,title,start,end}] with YYYY-MM-DD dates. ink objects take ink.points[{x,y}] in object-local coordinates. mermaid objects store source in text (sequenceDiagram, stateDiagram-v2, or erDiagram). Optional fontSize is 12-48. To change an object, pass its id and only the fields that change. For a new object you can leave out x and y: with a frameId it takes the next free spot in that frame. Connectors take fromId, toId, label, line (elbow|straight|curved), arrows (end|both|none) and dashed. Set done: true on a sticky to tick it off. Objects marked locked are the operator's; leave them. shape is one of rect, rounded, ellipse, diamond, triangle, hexagon, arrow-right, cylinder, cloud, callout, document, and the other BOARD_SHAPE_KINDS. Optional stackId groups stickies into a Miro-like deck (same stackId, offset x/y). When a Miro token is in Settings, use miro_list / miro_get to read a Miro board, miro_import then board_upsert to copy it here, and miro_export to publish this canvas to Miro. When Figma is connected, figma_list / figma_get / figma_images read a file; pin a Figma URL as a card rather than embedding the editor.";
 
 const GRID = 20;
 
@@ -441,6 +478,66 @@ export function boardStarterObjects(starter: BoardStarter): BoardObject[] {
       ops,
       sticky("s-r1", 40, 120, "Observation", "amber", notes.id),
       sticky("s-r2", 40, 280, "Quote", "paper", notes.id),
+    ];
+  }
+  if (starter === "flowchart") {
+    return [
+      heading("t-flow", 60, GRID, "Flowchart"),
+      box("b-start", 60, 180, 160, 80, "Start", "pill"),
+      box("b-check", 320, 160, 200, 120, "Ready?", "diamond"),
+      box("b-do", 640, 180, 180, 80, "Do the work"),
+      box("b-fix", 330, 400, 180, 80, "Fix what is missing"),
+      box("b-end", 920, 180, 160, 80, "Done", "pill"),
+      connector("c-f1", "b-start", "b-check"),
+      connector("c-f2", "b-check", "b-do", "Yes"),
+      connector("c-f3", "b-check", "b-fix", "No"),
+      { ...connector("c-f4", "b-fix", "b-start"), dashed: true },
+      connector("c-f5", "b-do", "b-end"),
+    ];
+  }
+  if (starter === "mindmap") {
+    const branch = (id: string, from: string): BoardObject => ({
+      ...connector(id, from, id.replace("c-", "b-")),
+      line: "curved",
+      arrows: "none",
+    });
+    return [
+      box("b-topic", 420, 240, 200, 100, "Topic", "ellipse"),
+      { ...box("b-m1", 760, 100, 180, 60, "Goals", "pill"), color: "mint" },
+      { ...box("b-m2", 760, 260, 180, 60, "Risks", "pill"), color: "rose" },
+      { ...box("b-m3", 760, 420, 180, 60, "People", "pill"), color: "violet" },
+      { ...box("b-m4", 100, 180, 180, 60, "Constraints", "pill"), color: "amber" },
+      { ...box("b-m5", 100, 340, 180, 60, "Next steps", "pill"), color: "paper" },
+      branch("c-m1", "b-topic"),
+      branch("c-m2", "b-topic"),
+      branch("c-m3", "b-topic"),
+      branch("c-m4", "b-topic"),
+      branch("c-m5", "b-topic"),
+    ];
+  }
+  if (starter === "roadmap") {
+    return [
+      heading("t-road", GRID, GRID, "Roadmap"),
+      {
+        id: "tl-road",
+        type: "timeline",
+        x: GRID,
+        y: 80,
+        w: 860,
+        h: 260,
+        text: "Milestones",
+        timeline: emptyBoardTimeline(),
+      },
+      {
+        id: "tb-road",
+        type: "table",
+        x: GRID,
+        y: 380,
+        w: 860,
+        h: 280,
+        text: "Work",
+        table: emptyBoardTable(),
+      },
     ];
   }
   return [frame("f-blank", GRID, GRID, 640, 400, "Untitled")];
@@ -728,6 +825,7 @@ export function boardObjectFromInkStroke(
   id: string,
   points: BoardInkPoint[],
   color?: string,
+  width = 2.5,
 ): BoardObject | undefined {
   if (points.length < 2) return undefined;
   let minX = Infinity;
@@ -752,7 +850,7 @@ export function boardObjectFromInkStroke(
     h: Math.max(16, maxY - minY + pad * 2),
     ink: {
       points: points.map((point) => ({ x: point.x - x, y: point.y - y })),
-      width: 2.5,
+      width,
     },
   };
   if (color && BOARD_STICKY_COLORS.includes(color as BoardStickyColor)) obj.color = color;
@@ -963,6 +1061,15 @@ export function parseBoardObject(raw: unknown): BoardObject | undefined {
   if (timeline) obj.timeline = timeline;
   const ink = parseBoardInk(value.ink);
   if (ink) obj.ink = ink;
+  if (obj.type === "connector") {
+    if (BOARD_LINE_KINDS.includes(value.line as BoardLineKind))
+      obj.line = value.line as BoardLineKind;
+    if (BOARD_ARROW_KINDS.includes(value.arrows as BoardArrowKind))
+      obj.arrows = value.arrows as BoardArrowKind;
+    if (value.dashed === true) obj.dashed = true;
+  }
+  if (value.locked === true) obj.locked = true;
+  if (obj.type === "sticky" && value.done === true) obj.done = true;
   return obj;
 }
 
@@ -1044,16 +1151,45 @@ export function objectsInFrame(board: BoardDocument, frameId: string): BoardObje
   return inside;
 }
 
+/** One line that names an object in an outline, a brief, or a search result. */
+export function boardObjectName(obj: BoardObject): string {
+  const text = (obj.text || obj.cite?.label || obj.label || "").trim();
+  if (obj.type === "mermaid") return "Diagram";
+  if (obj.type === "ink") return "Drawing";
+  return text.split("\n")[0]!.slice(0, 120);
+}
+
+/** Every object once: each frame with what is in it, then the rest. */
+function boardReadingOrder(board: BoardDocument): BoardObject[] {
+  const frames = boardFramesInPresentationOrder(board.objects);
+  const ids = new Set(frames.map((row) => row.id));
+  const rest = board.objects.filter((row) => row.type !== "frame");
+  return [
+    ...frames.flatMap((frame) => [frame, ...rest.filter((row) => row.frameId === frame.id)]),
+    ...rest
+      .filter((row) => !row.frameId || !ids.has(row.frameId))
+      .map((row) => (row.frameId ? { ...row, frameId: undefined } : row)),
+  ];
+}
+
 export function formatFrameBrief(board: BoardDocument, frameId?: string): string {
-  const objects = frameId ? objectsInFrame(board, frameId) : board.objects;
+  const objects = frameId ? objectsInFrame(board, frameId) : boardReadingOrder(board);
   const frameObj = frameId
     ? board.objects.find((row) => row.id === frameId && row.type === "frame")
     : undefined;
   const title = frameObj?.text?.trim() || board.title;
   const lines = [`# ${title}`, ""];
+  const named = new Map(board.objects.map((row) => [row.id, boardObjectName(row)]));
   const seenStacks = new Set<string>();
+  let inFrames = !frameId;
+  let headed = false;
   for (const obj of objects) {
     if (obj.type === "frame" && obj.id === frameId) continue;
+    if (obj.type === "frame") headed = true;
+    else if (inFrames && headed && !obj.frameId) {
+      inFrames = false;
+      lines.push("", "## Outside frames");
+    }
     if (obj.type === "sticky") {
       if (obj.stackId) {
         if (seenStacks.has(obj.stackId)) continue;
@@ -1066,11 +1202,17 @@ export function formatFrameBrief(board: BoardDocument, frameId?: string): string
         }
       }
       const stickyText = obj.text?.trim();
-      if (stickyText) lines.push(`- Sticky: ${stickyText}`);
+      if (stickyText)
+        lines.push(`- Sticky${obj.done ? " (done)" : ""}: ${stickyText.replace(/\n/g, "\n  ")}`);
       continue;
     }
     if (obj.type === "connector") {
-      if (obj.label) lines.push(`- Connector: ${obj.label}`);
+      const from = named.get(obj.fromId ?? "");
+      const to = named.get(obj.toId ?? "");
+      const arrow = obj.arrows === "both" ? "↔" : obj.arrows === "none" ? "–" : "→";
+      if (from && to) {
+        lines.push(`- Connector: ${from} ${arrow} ${to}${obj.label ? ` (${obj.label})` : ""}`);
+      } else if (obj.label) lines.push(`- Connector: ${obj.label}`);
       continue;
     }
     if (obj.type === "card") {
@@ -1120,7 +1262,7 @@ export function formatFrameBrief(board: BoardDocument, frameId?: string): string
     if (!text) continue;
     if (obj.type === "text") lines.push(text);
     else if (obj.type === "shape") lines.push(`- ${obj.shape ?? "shape"}: ${text}`);
-    else if (obj.type === "frame") lines.push(`## ${text}`);
+    else if (obj.type === "frame") lines.push(...(lines.at(-1) ? [""] : []), `## ${text}`);
   }
   const comments = board.comments.filter(
     (row) => !row.resolved && objects.some((obj) => obj.id === row.objectId),
@@ -1153,9 +1295,15 @@ export function formatBoardSlice(board: BoardDocument, opts?: { frameId?: string
         .join("; ")}`;
     } else if (obj.type === "ink" && obj.ink) {
       extra = ` ${obj.ink.points.length} pts`;
+    } else if (obj.type === "connector") {
+      extra = ` ${obj.fromId ?? "?"}->${obj.toId ?? "?"}`;
     } else if (obj.type === "sticky" && obj.stackId) {
       extra = " stacked";
     }
+    if (obj.frameId) extra += ` in=${obj.frameId}`;
+    if (obj.color && obj.type !== "frame") extra += ` color=${obj.color}`;
+    if (obj.done) extra += " done";
+    if (obj.locked) extra += " locked";
     return `${obj.id} ${obj.type} (${Math.round(obj.x)},${Math.round(obj.y)} ${Math.round(obj.w)}x${Math.round(obj.h)})${cite}${extra}${text ? ` ${text}` : ""}`;
   });
   const more = objects.length > cap.length ? `\n… ${objects.length - cap.length} more objects` : "";
@@ -1396,8 +1544,7 @@ export function hitBoardConnector(
     const from = objects.find((item) => item.id === row.fromId);
     const to = objects.find((item) => item.id === row.toId);
     if (!from || !to) continue;
-    const ends = boardConnectorAnchors(from, to);
-    const pts = boardConnectorElbow(ends.from, ends.to);
+    const pts = boardConnectorShape(from, to, row).points;
     let d = Infinity;
     for (let i = 1; i < pts.length; i++) {
       const a = pts[i - 1]!;
@@ -1442,7 +1589,7 @@ export function cameraToFit(
     2.4,
     Math.max(0.25, Math.min(vw / Math.max(1, box.w), vh / Math.max(1, box.h))),
   );
-  return { x: box.x, y: box.y, z };
+  return { x: box.x - (vw / z - box.w) / 2, y: box.y - (vh / z - box.h) / 2, z };
 }
 
 function rectsOverlap(
@@ -1472,7 +1619,12 @@ export function objectsInRect(
 ): string[] {
   const box = normalizeRect(rect);
   return objects
-    .filter((row) => row.type !== "connector" && rectsOverlap(row, box))
+    .filter((row) => {
+      if (row.type === "connector" || row.locked) return false;
+      // A frame is a container: brushing its edge selects what is in it, not the frame.
+      if (row.type === "frame") return geometricallyInFrame(row, { ...row, ...box });
+      return rectsOverlap(row, box);
+    })
     .map((row) => row.id);
 }
 
@@ -1660,6 +1812,7 @@ export function selectionMoveIds(objects: BoardObject[], selected: string[]): Se
       for (const member of stickyStackMembers(objects, obj.stackId)) ids.add(member.id);
     }
   }
+  for (const obj of objects) if (obj.locked) ids.delete(obj.id);
   return ids;
 }
 
@@ -1741,8 +1894,7 @@ export function selectionBounds(
     const from = objects.find((item) => item.id === row.fromId);
     const to = objects.find((item) => item.id === row.toId);
     if (!from || !to) continue;
-    const ends = boardConnectorAnchors(from, to);
-    for (const pt of boardConnectorElbow(ends.from, ends.to)) pts.push(pt);
+    pts.push(...boardConnectorShape(from, to, row).points);
   }
   if (!pts.length) return undefined;
   let minX = Infinity;
@@ -1787,7 +1939,7 @@ export function scaleBoardSelection(
   const sy = scaled.h / box.h;
   if (!Number.isFinite(sx) || !Number.isFinite(sy)) return objects;
   return objects.map((row) => {
-    if (!idSet.has(row.id) || row.type === "connector") return row;
+    if (!idSet.has(row.id) || row.type === "connector" || row.locked) return row;
     return {
       ...row,
       x: snapBoardCoord(scaled.x + (row.x - box.x) * sx),
@@ -1954,6 +2106,87 @@ export function boardConnectorElbow(
   }
   const mid = from.y + dy / 2;
   return [from, { x: from.x, y: mid }, { x: to.x, y: mid }, to];
+}
+
+type BoardPoint = { x: number; y: number };
+
+function arrowHead(tip: BoardPoint, tail: BoardPoint): string {
+  const angle = Math.atan2(tip.y - tail.y, tip.x - tail.x);
+  const at = (turn: number) =>
+    `${round(tip.x - 11 * Math.cos(angle + turn))} ${round(tip.y - 11 * Math.sin(angle + turn))}`;
+  return `M${at(0.45)}L${round(tip.x)} ${round(tip.y)}L${at(-0.45)}Z`;
+}
+
+function round(n: number): number {
+  return Math.round(n * 10) / 10;
+}
+
+export interface BoardConnectorShape {
+  /** SVG path for the line. */
+  d: string;
+  /** SVG paths for the arrow heads. */
+  heads: string[];
+  /** Where the label sits. */
+  mid: BoardPoint;
+  points: BoardPoint[];
+}
+
+export function boardConnectorShape(
+  from: BoardObject,
+  to: BoardObject,
+  opts: { line?: BoardLineKind; arrows?: BoardArrowKind } = {},
+): BoardConnectorShape {
+  const ends = boardConnectorAnchors(from, to);
+  return boardLineShape(ends.from, ends.to, opts);
+}
+
+export function boardLineShape(
+  a: BoardPoint,
+  b: BoardPoint,
+  opts: { line?: BoardLineKind; arrows?: BoardArrowKind } = {},
+): BoardConnectorShape {
+  const line = opts.line ?? "elbow";
+  const arrows = opts.arrows ?? "end";
+  const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+  let points = [a, b];
+  let d = `M${round(a.x)} ${round(a.y)}L${round(b.x)} ${round(b.y)}`;
+  let leave = b;
+  let arrive = a;
+  if (line !== "straight") {
+    const elbow = boardConnectorElbow(a, b);
+    const c1 = elbow[1]!;
+    const c2 = elbow[2]!;
+    leave = same(c1, a) ? c2 : c1;
+    arrive = same(c2, b) ? c1 : c2;
+    if (line === "curved") {
+      d = `M${round(a.x)} ${round(a.y)}C${round(c1.x)} ${round(c1.y)} ${round(c2.x)} ${round(c2.y)} ${round(b.x)} ${round(b.y)}`;
+      points = Array.from({ length: 17 }, (_, i) => cubic(a, c1, c2, b, i / 16));
+    } else {
+      points = elbow;
+      d = elbow.map((pt, i) => `${i ? "L" : "M"}${round(pt.x)} ${round(pt.y)}`).join("");
+    }
+  }
+  const heads: string[] = [];
+  if (arrows !== "none") heads.push(arrowHead(b, arrive));
+  if (arrows === "both") heads.push(arrowHead(a, leave));
+  return { d, heads, mid, points };
+}
+
+function same(a: BoardPoint, b: BoardPoint): boolean {
+  return a.x === b.x && a.y === b.y;
+}
+
+function cubic(
+  a: BoardPoint,
+  c1: BoardPoint,
+  c2: BoardPoint,
+  b: BoardPoint,
+  t: number,
+): BoardPoint {
+  const u = 1 - t;
+  const mix = (k: "x" | "y") =>
+    u * u * u * a[k] + 3 * u * u * t * c1[k] + 3 * u * t * t * c2[k] + t * t * t * b[k];
+  return { x: mix("x"), y: mix("y") };
 }
 
 function selectableBoxes(objects: BoardObject[], ids: Iterable<string>): BoardObject[] {
@@ -2257,6 +2490,15 @@ export function spawnConnectedBoardObject(
     color: from.color ?? "amber",
     shape: from.shape,
   };
+  // Slide along until the new note covers nothing, so repeated Tab fans children out.
+  const blocked = () =>
+    objects.some(
+      (row) => row.type !== "frame" && row.type !== "connector" && rectsOverlap(row, child),
+    );
+  for (let i = 0; i < 40 && blocked(); i++) {
+    if (port === "e" || port === "w") child.y += BOARD_GRID;
+    else child.x += BOARD_GRID;
+  }
   return { objects: connectBoardObjects([...objects, child], fromId, id), id };
 }
 

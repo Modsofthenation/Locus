@@ -7,6 +7,10 @@ export interface ParsedArgs {
 }
 
 const BOOLEAN_FLAGS = new Set([
+  "off",
+  "update",
+  "public",
+  "private",
   "json",
   "host",
   "help",
@@ -14,6 +18,7 @@ const BOOLEAN_FLAGS = new Set([
   "version",
   "v",
   "archived",
+  "review",
   "refresh",
   "fresh",
   "remove",
@@ -124,6 +129,8 @@ const VALUE_FLAGS = new Set([
   "channel",
   "skill",
   "ref",
+  "label",
+  "method",
   "query",
   "oldest",
   "latest",
@@ -154,6 +161,7 @@ const VALUE_FLAGS = new Set([
   "timeout",
   "where",
   "starter",
+  "target",
   "notify",
   "node",
   "memory",

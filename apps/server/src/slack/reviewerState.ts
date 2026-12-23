@@ -196,8 +196,13 @@ export interface ReviewCheckpoint {
   headSha: string;
   /** When the newest reply was saved; a checkpoint older than a day is not reused. */
   at: string;
-  /** By `reviewCheckpointKey` (the prompt, provider and model the reply answered). */
+  /** By `reviewCheckpointKey` (the prompt without its live context, provider, model). */
   replies: Record<string, { text: string; lookups: number }>;
+  /**
+   * The diff size a CLI agent's prompt left room for, and the settings it came from. A re-run
+   * cuts the diff the same way, or the parts wouldn't match the saved replies.
+   */
+  cliBudget?: { from: string; maxDiffChars: number; maxFileChars: number };
 }
 
 /** `autoReview` polling state for one reviewer. */

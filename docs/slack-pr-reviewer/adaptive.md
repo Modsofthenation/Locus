@@ -4,7 +4,7 @@ In Settings → Reviews → Reviewers, the verification settings include three i
 
 ## Adapt reviews to risk
 
-`adaptiveReview` scores the full PR before the main review call, even on incremental reviews. The trace, Slack result and desktop run show the score and contributing signals. The score is a heuristic. A test file change says nothing about the quality of its tests.
+`adaptiveReview` scores the full PR before the main review call, even on incremental reviews. The trace, Slack result and desktop run show the score and contributing signals. In Slack it is a line under the summary (`🔴 High risk 50/100 · database +20, …`), in the `{risk}` placeholder; a custom template without `{risk}` starts with it. The score is a heuristic. A test file change says nothing about the quality of its tests.
 
 Signal | Points
 ---|---:

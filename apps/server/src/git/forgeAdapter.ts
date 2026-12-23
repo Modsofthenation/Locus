@@ -4,18 +4,29 @@ import type {
   CiCheckRun,
   ForgeRepoHint,
   GitForgeAccount,
+  CreateIssueInput,
   IssueDetail,
+  IssueState,
   IssueListState,
   IssueRef,
   PullComment,
   PullCommit,
   PullFile,
+  PatchPullInput,
   PullListState,
+  PullMergeMethod,
   PullRequestDetail,
   PullRequestRef,
   RepoBranchList,
+  RepoTree,
   RepoAbout,
 } from "@locus/shared";
+
+export interface RecentCommitsInput {
+  ref: string;
+  path?: string;
+  max: number;
+}
 
 export interface CreatePullInput {
   title: string;
@@ -200,7 +211,56 @@ export interface ForgeAdapter {
     owner: string,
     repo: string,
     number: number,
+    method?: PullMergeMethod,
   ): Promise<{ ok: boolean; output: string }>;
+  /** Optional: Azure DevOps, where a review's verdict is a vote of its own. */
+  vote?(
+    account: GitForgeAccount,
+    owner: string,
+    repo: string,
+    number: number,
+    event: "APPROVE" | "REQUEST_CHANGES",
+  ): Promise<{ ok: boolean; output: string }>;
+  /** Close or reopen a pull, or move it in or out of draft. */
+  updatePull?(
+    account: GitForgeAccount,
+    owner: string,
+    repo: string,
+    number: number,
+    input: PatchPullInput,
+  ): Promise<{ ok: boolean; output: string }>;
+  /** Answer an inline review comment in its thread. Optional: GitHub and Azure DevOps. */
+  replyToComment?(
+    account: GitForgeAccount,
+    owner: string,
+    repo: string,
+    number: number,
+    threadId: string,
+    body: string,
+  ): Promise<{ ok: boolean; output: string }>;
+  /** Optional: every forge but Azure DevOps, whose work items are not git issues. */
+  createIssue?(
+    account: GitForgeAccount,
+    owner: string,
+    repo: string,
+    input: CreateIssueInput,
+  ): Promise<{ number: number }>;
+  setIssueState?(
+    account: GitForgeAccount,
+    owner: string,
+    repo: string,
+    number: number,
+    state: IssueState,
+  ): Promise<{ ok: boolean; output: string }>;
+  /** Every path at `ref`. */
+  listTree?(account: GitForgeAccount, owner: string, repo: string, ref: string): Promise<RepoTree>;
+  /** Newest commits on `ref`, or those that touched `path`. Newest first. */
+  recentCommits?(
+    account: GitForgeAccount,
+    owner: string,
+    repo: string,
+    input: RecentCommitsInput,
+  ): Promise<PullCommit[]>;
   setFileViewed?(
     account: GitForgeAccount,
     owner: string,

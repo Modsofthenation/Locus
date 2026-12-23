@@ -114,9 +114,9 @@ describe("asset build settings", () => {
     expect(prompt).toMatch(/sibling meshes/);
     expect(prompt).toMatch(/__locusAsset\.stats/);
     expect(prompt).toMatch(/vendor\/reconstruct\.js/);
-    expect(prompt).toMatch(/punch out the backdrop/);
+    expect(prompt).toMatch(/punches out the backdrop/);
     expect(prompt).toMatch(/Do not billboard/);
-    expect(prompt).toMatch(/Photo contour budget/);
+    expect(prompt).toMatch(/vendor\/asset-build\.js/);
     expect(applyAssetBuildPrompt(build)).toMatch(/Patch \/workspace\/index\.html/);
     const next = upsertAssetBuildSection("# Hero\n\n## Export\n\nPNG.\n", build);
     expect(next).toMatch(/## Build/);

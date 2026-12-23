@@ -265,26 +265,15 @@ For photo cutouts, import cutoutRgba / reconstructFromPhoto from ./vendor/recons
   {
     id: "three-mesh",
     title: "Three.js mesh",
-    blurb: "Vendored ES-module stub for image-to-3D and orbit.",
+    blurb: "Three.js studio with photo-to-mesh, rig, clips, and real GLB/STL export.",
     files: {
       "ASSET.md": `# Three.js mesh
 
-Vendor Three as an ES module under /workspace/vendor/three.module.js (or npm in a later Promote).
-Relative photos and ./vendor/reconstruct.js already serve over canvas-files HTTP — do not call preview.
-Punch out ./source.png with reconstructFromPhoto, extrude a silhouette hull, and map albedo only onto the subject. Not a photo billboard.
+Import createAssetStudio, photoHullMesh, and THREE from ./vendor/studio3d.js (Three.js is already in ./vendor). Relative modules serve over canvas-files HTTP — do not call preview.
+With ./source.png: studio.setModel(photoHullMesh(await reconstructFromPhoto())), then sculpt what the photo hides.
+Without a photo: build a THREE.Group of distinctive forms and pass it to studio.setModel().
+Set mesh.userData.part (body, head, arms, …) on parts so Isolate can find them.
 `,
-      "vendor/README.md": [
-        "Put three.module.js (and addons) here. index.html should:",
-        "",
-        "```html",
-        '<script type="module">',
-        '  import * as THREE from "./vendor/three.module.js";',
-        "</script>",
-        "```",
-        "",
-        "Import reconstructFromPhoto from ./vendor/reconstruct.js for photo hulls.",
-        "",
-      ].join("\n"),
     },
   },
   {
@@ -294,9 +283,10 @@ Punch out ./source.png with reconstructFromPhoto, extrude a silhouette hull, and
     files: {
       "ASSET.md": `# Rig kit
 
-Expose window.__locusAsset = { mode, wireframe, orbit, zoom, camera, grid, material, lights, units, pose, play, pause, exportGlb, exportPng, exportStl, exportTextures, stats }.
-zoom() scales the mesh/rig only (honor --zoom), never the page, HUD, canvas, or backdrop. The renderer fills the iframe at every zoom.
-Honor --head --arms --legs --twist. Add a grasp/hold socket (hand or mouth) for pickup and carry.
+3D: build joints as THREE.Group pivots, then studio.rig({ head, arms: [left, right], legs: [left, right], twist }) from ./vendor/studio3d.js. The pose sliders drive those joints.
+Clips: studio.addClip("walk", (t) => { … }) with t from 0 to 1. They play from the toolbar and export inside the GLB.
+2D: honor --head --arms --legs --twist (poseFromCss in ./vendor/rig.js) and window.__locusAsset yourself. zoom() scales the sprite only, never the page, HUD, canvas, or backdrop.
+Add a grasp/hold socket (hand or mouth) for pickup and carry.
 Clips: idle, walk, jump, pickup, carry, attack; plus attack-heavy and attack-ranged when the character fights.
 `,
       "vendor/rig.js": `export const CLIPS = ["idle", "walk", "jump", "pickup", "carry", "attack", "attack-heavy", "attack-ranged"];
@@ -539,14 +529,14 @@ export function iterateAssetPrompt(
     retopo: "Clean the current mesh or sprite silhouette. Do not change the subject.",
     texture:
       "Texture pass only: map attached photos or the current albedo onto the mesh/sprites. Add simple roughness/metallic if 3D.",
-    rig: "Add or fix a humanoid or quadruped rig with a grasp/hold socket (hand or mouth) for pickup and carry. Honor --head --arms --legs --twist and window.__locusAsset.pose / play.",
+    rig: "Add or fix a humanoid or quadruped rig with a grasp/hold socket (hand or mouth) for pickup and carry. In a studio3d.js studio, group the parts under THREE.Group pivots and register them with studio.rig(); otherwise honor --head --arms --legs --twist and window.__locusAsset.pose / play.",
     animate:
-      "Add idle, walk, jump, pickup, carry, and attack clips. Pickup is a one-shot reach-and-grab; carry is a looping hold or carried gait. When the character fights, also add attack-heavy and attack-ranged — skip extras on props, vehicles, or non-combat subjects. Play them via window.__locusAsset.play(clip).",
+      "Add idle, walk, jump, pickup, carry, and attack clips. Pickup is a one-shot reach-and-grab; carry is a looping hold or carried gait. When the character fights, also add attack-heavy and attack-ranged — skip extras on props, vehicles, or non-combat subjects. In a studio3d.js studio, add each with studio.addClip(name, (t) => …) so it also exports in the GLB; otherwise play them via window.__locusAsset.play(clip).",
     "low-poly": "Reduce poly count or sprite complexity. Keep the silhouette readable.",
     split:
       "Split the current mesh into logical parts (body vs props, wings, crown) as sibling meshes that still orbit together. Do not change the subject.",
     print:
-      "Printability pass: make the mesh watertight, manifold, no holes or intersecting faces, grounded on a flat base with printable thickness. Show printable in window.__locusAsset.stats.",
+      "Printability pass: make every part a closed, watertight mesh with no holes, grounded on a flat base with printable thickness. Locus measures the exported GLB; fix what the playwright mesh line reports.",
   };
   return withAssetStylePrompt(
     [
@@ -655,7 +645,8 @@ const ASSET_CHROME_HOOK = `<script data-locus-asset-chrome>
       zoom = z;
       setVar("--zoom", z);
       freezePageZoom();
-      var scaled = scaleModel(z);
+      var own = !!api().ownsZoom;
+      var scaled = !own && scaleModel(z);
       if (!scaled && typeof api().zoom === "function") {
         api().zoom(z);
         freezePageZoom();
@@ -1088,7 +1079,9 @@ const LOCUS_ASSET_API = [
 export function formatAssetCanvasSnapshot(html?: string | null): string {
   const text = html ?? "";
   const apiBlob = text.match(/__locusAsset[\s\S]{0,800}/)?.[0] ?? "";
-  const keys = LOCUS_ASSET_API.filter((key) => new RegExp(`\\b${key}\\b`).test(apiBlob));
+  const keys = /\bcreateAssetStudio\b/.test(text)
+    ? [...LOCUS_ASSET_API]
+    : LOCUS_ASSET_API.filter((key) => new RegExp(`\\b${key}\\b`).test(apiBlob));
   const relativePhoto =
     /\.locus-attachments\/|["'](?:\.\/|\.\.\/)?(?!https?:|data:|blob:)[^"']+\.(?:png|jpe?g|gif|webp)["']/i.test(
       text,
@@ -1198,6 +1191,8 @@ const ASSET_CLIP_CLICK = new RegExp(
   "i",
 );
 
+const ASSET_THREE = /three\.module|studio3d\.js|from\s+['"]\.\/vendor\/three|\bTHREE\./i;
+
 /** True when HTML claims 3D but has no canvas / WebGL / Three mesh. */
 export function looksUnwiredAsset(html?: string | null): boolean {
   const text = html?.trim() ?? "";
@@ -1214,7 +1209,7 @@ export function looksWiredAsset(html?: string | null): boolean {
     /<canvas\b/i.test(text) ||
     /getContext\s*\(\s*['"]webgl/i.test(text) ||
     /\bWebGLRenderingContext\b|\bWebGL2RenderingContext\b/i.test(text) ||
-    /three\.module|from\s+['"]\.\/vendor\/three|\bTHREE\./i.test(text)
+    ASSET_THREE.test(text)
   );
 }
 
@@ -1223,7 +1218,7 @@ export const MAX_ASSET_SCULPT_NUDGES = 2;
 const ASSET_PRIMITIVE_GEO = /\b(?:Box|Sphere|Plane|Cylinder|Capsule)Geometry\b/;
 const ASSET_ANY_GEO = /\b[A-Z][A-Za-z]*Geometry\b/;
 const ASSET_SCULPT =
-  /reconstructFromPhoto|reconstruct\.js|GLTFLoader|\.glb\b|GLBLoader|OBJLoader|FBXLoader|ExtrudeGeometry|LatheGeometry|ShapeGeometry|setAttribute\s*\(\s*['"]position/;
+  /reconstructFromPhoto|reconstruct\.js|loadGlb|GLTFLoader|\.glb\b|GLBLoader|OBJLoader|FBXLoader|ExtrudeGeometry|LatheGeometry|ShapeGeometry|setAttribute\s*\(\s*['"]position/;
 
 /** Strip host chrome so `source.png` in the operator hook is not counted as a sculpt pass. */
 function assetAuthoredHtml(html: string): string {
@@ -1232,7 +1227,7 @@ function assetAuthoredHtml(html: string): string {
 
 function looksWebGlStudio(text: string): boolean {
   return (
-    /three\.module|from\s+['"]\.\/vendor\/three|\bTHREE\./i.test(text) ||
+    ASSET_THREE.test(text) ||
     /getContext\s*\(\s*['"]webgl/i.test(text) ||
     /\bWebGLRenderingContext\b|\bWebGL2RenderingContext\b/i.test(text)
   );
@@ -1396,5 +1391,29 @@ export const ASSET_STATS_EVAL = `(() => {
     return raw;
   } catch {
     return null;
+  }
+})()`;
+
+/** Runs the studio's GLB exporter in the page. Null when it has none or only starts a download. */
+export const ASSET_GLB_EVAL = `(async () => {
+  const api = window.__locusAsset;
+  if (!api || typeof api.exportGlb !== "function") return null;
+  try {
+    const wait = new Promise((_, fail) => setTimeout(() => fail(new Error("timed out")), 15000));
+    let value = await Promise.race([api.exportGlb(), wait]);
+    if (value && typeof value.arrayBuffer === "function") value = await value.arrayBuffer();
+    if (ArrayBuffer.isView(value)) {
+      value = value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength);
+    }
+    if (!(value instanceof ArrayBuffer)) return null;
+    if (value.byteLength > ${25 * 1024 * 1024}) return { glbError: "the file is over 25 MB" };
+    const bytes = new Uint8Array(value);
+    let text = "";
+    for (let i = 0; i < bytes.length; i += 8192) {
+      text += String.fromCharCode(...bytes.subarray(i, i + 8192));
+    }
+    return { glb: btoa(text) };
+  } catch (err) {
+    return { glbError: String((err && err.message) || err) };
   }
 })()`;

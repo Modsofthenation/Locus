@@ -20,6 +20,7 @@ import {
   parseGameRuntimeReport,
   readGameSource,
   reviewGame,
+  readGameScripts,
   scoreGameVariant,
 } from "./models/gameReview.js";
 import {
@@ -369,6 +370,26 @@ describe("shipping gate", () => {
   });
 });
 
+describe("game scripts", () => {
+  it("follows relative imports, once each, and leaves vendor kits out", async () => {
+    const files: Record<string, string> = {
+      "src/main.js":
+        'import { THREE } from "../vendor/boot-three.js"; import "./player.js"; import("../levels.js");',
+      "src/player.js": 'export { x } from "./main.js";',
+      "levels.js": "export const levels = [];",
+    };
+    const html = '<script type="module" src="./src/main.js"></script>';
+    const read = async (path: string) => files[path];
+    expect(Object.keys(await readGameScripts(read, html))).toEqual([
+      "src/main.js",
+      "src/player.js",
+      "levels.js",
+    ]);
+    const inline = '<script type="module">import "./levels.js";</script>';
+    expect(Object.keys(await readGameScripts(read, inline))).toEqual(["levels.js"]);
+  });
+});
+
 describe("variant ranking", () => {
   it("ranks playable, juicy, genre-complete, crafted builds highest", () => {
     const flat = scoreGameVariant({
@@ -385,6 +406,23 @@ describe("variant ranking", () => {
     });
     expect(better).toBeGreaterThan(flat);
     expect(scoreGameVariant({ html: PLAYABLE, playable: false, juicy: true })).toBe(0);
+  });
+
+  it("puts a direction that crashes when played below a plainer one that runs", () => {
+    const crashed = scoreGameVariant({
+      html: `${PLAYABLE}<script>undo(); level++; ctx.createLinearGradient(); ctx.shadowBlur=4;</script>`,
+      playable: true,
+      juicy: true,
+      playtest: report(["stats score=0", "runtime errors:", "  TypeError: boom"]),
+    });
+    const plain = scoreGameVariant({
+      html: PLAYABLE,
+      playable: true,
+      juicy: false,
+      playtest: report(["stats score=2 deaths=0 time=3"]),
+    });
+    expect(plain).toBeGreaterThan(crashed);
+    expect(crashed).toBeGreaterThan(0);
   });
 });
 

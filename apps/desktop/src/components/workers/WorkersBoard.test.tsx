@@ -9,6 +9,7 @@ import { Store, initialState, type Action } from "@/state/store";
 
 vi.mock("@/lib/api", () => ({
   api: {
+    brain: vi.fn().mockResolvedValue({ memories: [] }),
     workerBoard: vi.fn(),
     workerDiffs: vi.fn(async () => []),
     mergeWorker: vi.fn(),

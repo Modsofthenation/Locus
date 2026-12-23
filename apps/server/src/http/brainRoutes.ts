@@ -1,4 +1,5 @@
 import type { Hono } from "hono";
+import { isBrainMemoryAction, isBrainMemoryKind } from "@locus/shared";
 import type { BrainService } from "../brain/brain.js";
 import { draftBrainIssueBrief, postBrainIssueBrief } from "../brain/issueBrief.js";
 import { isLocalOperator } from "../core/localguard.js";
@@ -45,6 +46,8 @@ export function registerBrainRoutes(
         const result = await brain.indexPath(body.path.trim(), {
           repo: body.repo,
           actor: "indexer:build",
+          // Asking for a folder by name means read it now, committed or not.
+          force: true,
         });
         return c.json({ ...(await brain.get()), output: result.output });
       }
@@ -106,8 +109,76 @@ export function registerBrainRoutes(
 
   app.post("/api/brain/search", async (c) => {
     if (!brain) return c.json({ error: "Brain unavailable" }, 503);
-    const body = (await c.req.json().catch(() => ({}))) as { q?: string };
-    return c.json({ output: await brain.search(typeof body.q === "string" ? body.q : "") });
+    const body = (await c.req.json().catch(() => ({}))) as { q?: string; repo?: string };
+    const repo = typeof body.repo === "string" && body.repo.trim() ? body.repo : undefined;
+    return c.json({ output: await brain.search(typeof body.q === "string" ? body.q : "", repo) });
+  });
+
+  /** Indexed checkouts compared with what is on disk now. */
+  app.get("/api/brain/repos", async (c) => {
+    if (!brain) return c.json({ error: "Brain unavailable" }, 503);
+    try {
+      return c.json({ repos: await brain.freshness() });
+    } catch (err) {
+      return c.json({ error: errorMessage(err) }, 400);
+    }
+  });
+
+  app.post("/api/brain/repos/remove", async (c) => {
+    if (!brain) return c.json({ error: "Brain unavailable" }, 503);
+    try {
+      const body = (await c.req.json().catch(() => ({}))) as { key?: string };
+      const result = await brain.removeRepo(typeof body.key === "string" ? body.key : "");
+      if (!result.ok) return c.json({ error: result.output }, 400);
+      return c.json({ ...(await brain.get()), output: result.output });
+    } catch (err) {
+      return c.json({ error: errorMessage(err) }, 400);
+    }
+  });
+
+  app.post("/api/brain/memory", async (c) => {
+    if (!brain) return c.json({ error: "Brain unavailable" }, 503);
+    try {
+      const body = (await c.req.json().catch(() => ({}))) as {
+        id?: unknown;
+        action?: unknown;
+        claim?: unknown;
+        kind?: unknown;
+        repo?: unknown;
+      };
+      if (!isBrainMemoryAction(body.action)) return c.json({ error: "Unknown action" }, 400);
+      const result = await brain.memoryAction(
+        typeof body.id === "string" ? body.id : "",
+        body.action,
+        {
+          ...(typeof body.claim === "string" ? { claim: body.claim } : {}),
+          ...(typeof body.kind === "string" && isBrainMemoryKind(body.kind)
+            ? { kind: body.kind }
+            : {}),
+          ...(typeof body.repo === "string" || body.repo === null ? { repo: body.repo } : {}),
+        },
+      );
+      if (!result.ok) return c.json({ error: result.output }, 400);
+      return c.json({ ...(await brain.get()), output: result.output });
+    } catch (err) {
+      return c.json({ error: errorMessage(err) }, 400);
+    }
+  });
+
+  /** Hide a package or route from agents, or show it again. */
+  app.post("/api/brain/node", async (c) => {
+    if (!brain) return c.json({ error: "Brain unavailable" }, 503);
+    try {
+      const body = (await c.req.json().catch(() => ({}))) as { id?: unknown; wrong?: unknown };
+      const result = await brain.markNode(
+        typeof body.id === "string" ? body.id : "",
+        body.wrong === true,
+      );
+      if (!result.ok) return c.json({ error: result.output }, 400);
+      return c.json({ ...(await brain.get()), output: result.output });
+    } catch (err) {
+      return c.json({ error: errorMessage(err) }, 400);
+    }
   });
 
   app.post("/api/brain/export", async (c) => {
@@ -163,7 +234,11 @@ export function registerBrainRoutes(
         action?: "accepted" | "dismissed";
       };
       if (body.id && (body.action === "accepted" || body.action === "dismissed")) {
-        const result = await brain.resolveCorrection(body.id, body.action);
+        const result = await brain.resolveCorrection(
+          body.id,
+          body.action,
+          typeof body.claim === "string" ? body.claim : undefined,
+        );
         if (!result.ok) return c.json({ error: result.output, ...(await brain.get()) }, 400);
         return c.json({ ...(await brain.get()), output: result.output });
       }

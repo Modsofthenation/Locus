@@ -3,6 +3,7 @@ import {
   apply,
   changedLocks,
   find,
+  fixViewportHeight,
   identify,
   key,
   layers,
@@ -134,4 +135,43 @@ it("remaps prototype destinations when a board is removed", () => {
   expect(remaining.map((b) => b.name)).toEqual(["a", "c"]);
   expect(remaining[0].links).toEqual({ l2: 1, l3: 0 });
   expect(boards[0].links.l1).toBe(1);
+});
+
+it("applies a responsive change to its own screen size only", () => {
+  const raw = JSON.stringify([
+    { id: "l2", reason: "Phone", responsive: { phone: { "font-size": "14px" } } },
+    { id: "l3", reason: "All", styles: { color: "red" } },
+  ]);
+  const changes = proposals(fixture(), [], raw, true);
+  expect(changes.map((c) => c.blocked)).toEqual([undefined, "Would change every screen size"]);
+  const next = read(apply(fixture(), changes));
+  expect(find(next, "l2")!.style.fontSize).toBe("");
+  expect(next.querySelector('[data-locus-rule="l2-390-font-size"]')?.textContent).toContain(
+    "@media (max-width:599px)",
+  );
+  expect(proposals(fixture(), [], raw)[1].blocked).toBeUndefined();
+  const locked = fixture();
+  find(locked, "l2")!.dataset.locusLock = "styling";
+  expect(proposals(locked, [], raw)[0].blocked).toMatch(/styling locked/);
+});
+
+it("lets a draft load only its own files", () => {
+  const html =
+    '<head><link rel="stylesheet" href="kit.css"><link rel="stylesheet" href="https://x.test/a.css"><link rel="stylesheet" href="//x.test/b.css"><link rel="preload" href="c.js"></head><body><img src="a.png"></body>';
+  expect(preview(html, "auto", "Normal")).not.toContain("<link");
+  const files = "http://127.0.0.1:7420/api/sessions/s1/canvas-files/";
+  const doc = read(preview(html, "auto", "Normal", files));
+  expect([...doc.querySelectorAll("link")].map((el) => el.getAttribute("href"))).toEqual([
+    "kit.css",
+  ]);
+  const policy = doc.querySelector("meta")!.content;
+  expect(policy).toContain("img-src data: https: " + files);
+  expect(policy).toContain("default-src 'none'");
+  expect(doc.head.firstElementChild?.localName).toBe("meta");
+});
+
+it("fixes vh to one window without touching selectors", () => {
+  expect(fixViewportHeight(".h-100vh{height:100vh;margin:-50dvh 0;top:calc(100% - 10vh)}")).toBe(
+    ".h-100vh{height:860px;margin:-430px 0;top:calc(100% - 86px)}",
+  );
 });

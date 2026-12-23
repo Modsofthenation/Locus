@@ -2,11 +2,11 @@
 
 First-party Grafana tools run on the host with a vaulted API key. Agents only see them after Settings → Integrations has a Grafana account with a token.
 
-The **Grafana** rail is a custom explorer on that same token: a **dashboard grid** (click a dashboard in the catalog — timeseries, stats, tables, logs, and text panels, queried live through Grafana `/api/ds/query`), template variables (query, custom, textbox), firing alerts, annotations on the charts, plus Lucene query + time range, histogram and log stream, extracted stack frames / services / trace ids, a Tempo or Jaeger span list, links into **linked repos** at the file and line, an embedded AI brief, and **Investigate** (starts an Ops loop agent from the log view or from a panel). `grafana_query` stays the agent log path. Dashboards are not an iframe of Grafana; tokens stay in the vault.
+The **Grafana** rail shows your dashboards, logs, and firing alerts, read live with that same token. It is not an iframe of Grafana, and tokens stay in the vault. Any panel, log line, or alert can be handed to an agent with **Investigate**.
 
-`grafana_query` sends a **Lucene query from the operator prompt** to the Elasticsearch datasource. Locus does not invent product-specific filters; the agent should copy the query the operator asked for (or the equivalent Explore view).
+`grafana_query` is the agents' log search. It sends the query from the operator prompt as it is: **Lucene** for an Elasticsearch datasource, **LogQL** for a Loki one. Locus does not invent product-specific filters.
 
-Works with **Grafana 8.5** (Elasticsearch via the datasource proxy; dashboards that need Prometheus/Loki should use Grafana 9+) and Grafana 9+ (`/api/ds/query`, with a proxy fallback).
+Works with **Grafana 8.5** (Elasticsearch via the datasource proxy; dashboards and log searches that need Prometheus or Loki should use Grafana 9+) and Grafana 9+ (`/api/ds/query`, with a proxy fallback).
 
 ## Setup
 
@@ -30,12 +30,12 @@ Cursor Cloud still cannot call Locus host tools; use Cursor CLI or a Locus-nativ
 
 | Argument | Default | Purpose |
 | --- | --- | --- |
-| `query` | required | Lucene query from the operator prompt (`q` / `lucene` aliases) |
+| `query` | required | Lucene query from the operator prompt, or LogQL for a Loki datasource (`q` / `lucene` aliases) |
 | `from` | `now-1h` | Grafana range start (`now-15m`, `now-6h`, `now-7d`, or ISO-8601) |
 | `to` | `now` | Grafana range end |
 | `mode` | `both` | `count`, `logs`, or `both` |
 | `limit` | `25` | Max log documents |
-| `datasource` | auto | Elasticsearch datasource name, uid, or id |
+| `datasource` | auto | Elasticsearch or Loki datasource name, uid, or id |
 | `explore_url_only` | off | Skip the API call |
 
 Examples:
@@ -44,27 +44,55 @@ Examples:
 - Longer range: `{ "query": "status:500", "from": "now-6h" }`
 - Count only: `{ "query": "message:timeout", "from": "now-24h", "mode": "count" }`
 - Log documents only: `{ "query": "logger.level:error", "from": "now-15m", "mode": "logs", "limit": 25 }`
+- Loki: `{ "query": "{app=\"checkout\"} |= \"error\"", "datasource": "Loki" }`
 - Explore URL without calling Grafana: `{ "query": "logger.level:error", "from": "now-7d", "explore_url_only": true }`
 
-`grafana_search` and `grafana_get` still search and fetch dashboards. The rail uses the same APIs, then queries each panel so you can see the board without leaving Locus.
+`grafana_search` and `grafana_get` still search and fetch dashboards. 
 
-## Explorer
+## The Grafana rail
 
-Open **Grafana** on the icon rail (command palette: Grafana). The pane talks to the same vaulted account:
+Open **Grafana** on the icon rail, or from the command palette. The sidebar lists firing alerts, pinned dashboards, your log searches, and every dashboard by folder. Its search box filters all of them. The pane has three tabs, and leaving the section keeps your place.
 
-| Action | What it does |
+### Dashboards
+
+| | |
 | --- | --- |
-| Dashboards | `GET /api/grafana/dashboards` then `POST /api/grafana/dashboards/:uid/query` — live panel grid. Catalog groups by folder, filters by tag, and pins boards in `~/.locus/grafana/pins.json` |
-| Variables | Query, custom, and textbox variables from `templating.list`. Ad-hoc filters and repeated panels are left alone. `$var` / `${var}` / `[[var]]` are substituted before `/api/ds/query`. Empty Prometheus `label_values` queries load options from the datasource |
-| Firing | `GET /api/grafana/alerts` — Grafana Alertmanager, then the Prometheus alerts API. A firing row opens its dashboard on a window around `startsAt`, or seeds Lucene from the labels |
-| Annotations | `GET /api/annotations` for the open board. Markers sit on timeseries. The card shows the text plus any SHA or PR in it |
-| Run | `POST /api/grafana/query` — Lucene + histogram + recent documents. Range chips, a custom from/to, or a histogram bucket set the window. The open dashboard can refresh every 15s, 30s, or 1m |
-| Trace | Extracts files, SHAs, PRs, services, and exceptions, then matches linked repo checkouts. A trace id also queries Tempo or Jaeger and lists spans |
-| AI brief | One-shot host model (or a heuristic fallback) with severity, hypotheses, and follow-up Lucene |
-| Investigate | Creates an Ops loop agent (`grafana_query` / Jira / Slack / incident.io / Portainer) from the log view or from any panel that has a query. Log excerpts are wrapped as untrusted data. A PromQL or LogQL panel is labeled as a panel query, not Lucene |
-| Open in Grafana | Dashboard URL with the selected range, or the Explore URL `grafana_query` already returns |
-| Repo link | Opens the linked checkout at the file and line when a session for that repo is already running. Otherwise selects the repo |
-| Query logs / Open query | Jumps back to the Lucene explorer with that panel's query |
+| Panels | Time series, bars, stats, gauges, bar gauges, pies (as ranked bars), tables, logs, and text, laid out as in Grafana. Rows fold. Units, decimals, thresholds, and stacking come from the panel. Images in text panels are not loaded |
+| Reading a chart | Point at it, or focus it and press Left and Right. Click a name in the legend to hide a series |
+| Zoom | Drag across a chart. The whole dashboard moves to that range. **Reset zoom** goes back |
+| One panel | **View** shows it large, with last, min, max, and average for each series, and the query |
+| Range | Presets, or your own: `now-3h`, `now-1d/d`, or `2026-01-31 14:00` |
+| Refresh | By hand, or every 15s, 30s, 1m, or 5m. It pauses while the window is hidden |
+| Variables | Query, custom, text, datasource, interval, and constant. Multi-value variables take several. Ad-hoc filters and repeated panels are left alone |
+| Annotations | Markers on the charts. Click one for its text, plus links for any commit or PR it names in a linked repo |
+
+A dashboard loads up to 60 panels. When it has more, the pane says so.
+
+### Logs
+
+Pick a datasource and search with Lucene (Elasticsearch) or LogQL (Loki). Drag across the volume chart to narrow the time. Level chips filter the lines already loaded, and **Load older lines** fetches the next 100.
+
+Open a line for its full message, its fields, and links to the file and line in a linked repo. **+** and **−** on a field add it to the query or leave it out. **Show trace** finds the trace in Tempo or Jaeger and draws its spans in order.
+
+The summary beside the lines is worked out in Locus. **Write a fuller brief** sends the log excerpts to your model. Star a search to save it. Saved searches stay when newer ones push the rest out.
+
+### Alerts
+
+Firing alerts, the most severe first, checked every minute. **Open panel** goes to the panel that fired, from 15 minutes before it started. **Search logs** looks for the service or host in the alert's labels. If Grafana cannot be reached, the tab says so.
+
+### Investigate
+
+Starts an Ops loop agent with the query, the range, and what you were looking at. Log excerpts and alert text are wrapped as untrusted data. A panel's PromQL or SQL is labelled as a panel query, not a log search.
+
+### Endpoints
+
+| Endpoint | |
+| --- | --- |
+| `GET /api/grafana/dashboards`, `POST /api/grafana/dashboards/:uid/query` | List dashboards, and run one. `panelId` runs a single panel |
+| `POST /api/grafana/query` | Search logs. `remember: false` leaves it out of the recent searches |
+| `GET /api/grafana/recents`, `POST` and `DELETE /api/grafana/recents/:id` | Recent searches. `POST` with `{ "saved": true }` saves one |
+| `GET /api/grafana/alerts` | Grafana Alertmanager, then the Prometheus alerts API |
+| `GET`, `POST /api/grafana/pins`, `DELETE /api/grafana/pins/:uid` | Pinned dashboards |
 
 Grafana 9+ uses `/api/ds/query` for Prometheus, Loki, Elasticsearch, SQL, and the rest. Grafana 8.5 Elasticsearch panels fall back to the same datasource proxy as `grafana_query`. Other 8.5 panel types show **Open in Grafana** when live query is missing.
 
@@ -74,10 +102,10 @@ Grafana 9+ uses `/api/ds/query` for Prometheus, Loki, Elasticsearch, SQL, and th
 npx locus grafana status
 npx locus grafana dashboards [query]
 npx locus grafana get <uid-or-title> [--from now-1h] [--to now]
-npx locus grafana query <lucene> [--from now-1h] [--to now] [--datasource name] [--limit 25]
+npx locus grafana query <lucene|logql> [--from now-1h] [--to now] [--datasource name] [--limit 25]
 ```
 
-Recent queries persist under `~/.locus/grafana/recents.json`. Tokens never leave the vault.
+Recent and saved searches are kept in `~/.locus/grafana/recents.json`, and pins in `~/.locus/grafana/pins.json`. Tokens never leave the vault.
 
 ## Automations
 

@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+## 0.50.0 — 2026-12-23
+
+Codebase, Board, Grafana, Brain, IDE, Games, Assets, Design studio, occasion themes, and Slack reviewer personas. Settings → About is **0.50.0**.
+
+**Codebase.** All repos lists pull requests that need you across every linked repository. Read any file on any branch without cloning it. Review in the diff, merge with commit, squash or rebase, and file or fix issues. Failed checks show the failing part of the log.
+
+**Board.** A new canvas with a tool dock, alignment, labelled connectors, tables, timelines, templates, a minimap and Present. Your edits and the agent's no longer overwrite each other. Export PNG, PDF, SVG or Markdown. Boards on the phone match the desktop.
+
+**Grafana.** Dashboards draw real charts with axes, thresholds and zoom. Search Loki with LogQL as well as Elasticsearch. Firing alerts, traces as a timeline, and a sidebar of alerts, pins, searches and dashboards.
+
+**Brain.** Agents get knowledge from the repo they are in, not every repo. Review what they learn before it is used. Knowledge lists memories by repo. Existing Brains are cleaned of git-config fragments that could include a token from a remote URL; replace any token that was in an earlier export or backup.
+
+**IDE.** A new editor with folding, multiple carets, agent-change review and docked Problems, Search and Debug. Saving a file that changed on disk asks first.
+
+**Games, Assets and Design.** Play, Fix this, Compare and share a play link without interrupting a run. Assets ships a 3D studio with measured meshes. Approve Blender scripts in the chat. Design studio shows the real page, tokens and checks.
+
+**Appearance and Slack.** Snow, Christmas, New Year and occasion themes, with drawn backdrops that show in the app. Filter Slack conversations, search messages, and browse activity by day. Slack reviews can use a persona, split a long review across several comments, and keep finished parts on retry.
+
 ## 0.40.0 — 2026-12-22
 
 Design studio and canvas tools, collapsible desktop plans, Slack reviewers that recover from failed posts and adapt to risk, review chats, and Dismiss all on Needs you. Settings → About is **0.40.0**.

@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { extractLogSignals, grafanaDisplayMessage, heuristicGrafanaBriefing } from "@locus/shared";
+import {
+  extractLogSignals,
+  grafanaDisplayMessage,
+  heuristicGrafanaBriefing,
+  parseGrafanaTime,
+} from "@locus/shared";
 import {
   buildExploreUrl,
   buildMsearchBody,
@@ -7,8 +12,8 @@ import {
   grafanaUsesBackendEsQuery,
   histogramInterval,
   parseDatasourceList,
+  parseDsQueryResponse,
   parseGrafanaQueryArgs,
-  parseGrafanaTime,
   parseMsearchResponse,
   pickElasticsearchDatasource,
   queryGrafanaLogs,
@@ -413,3 +418,80 @@ function json(body: unknown): Response {
     headers: { "Content-Type": "application/json" },
   });
 }
+
+describe("Grafana log frames and Loki", () => {
+  it("reads the level and flat fields from a backend log frame", () => {
+    const { logs } = parseDsQueryResponse({
+      results: {
+        A: {
+          frames: [
+            {
+              schema: {
+                meta: { preferredVisualisationType: "logs" },
+                fields: [
+                  { name: "@timestamp", type: "time" },
+                  { name: "line", type: "string" },
+                  { name: "level", type: "string" },
+                  { name: "host.name", type: "string" },
+                ],
+              },
+              data: { values: [[1_700_000_000_000], ["boom"], ["error"], ["web-1"]] },
+            },
+          ],
+        },
+      },
+    });
+    expect(logs).toEqual([
+      {
+        timestamp: "2023-11-14T22:13:20.000Z",
+        level: "error",
+        message: "boom",
+        source: { level: "error", "host.name": "web-1" },
+      },
+    ]);
+  });
+
+  it("searches Loki with LogQL and still shows lines when the volume query fails", async () => {
+    const sent: string[] = [];
+    let volumeFails = false;
+    const fetchFn = (async (url: unknown, init?: RequestInit) => {
+      const href = String(url);
+      const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+      if (href.endsWith("/api/health")) return reply({ version: "11.0.0" });
+      if (href.endsWith("/api/datasources")) {
+        return reply([{ id: 3, uid: "loki", name: "Loki", type: "loki" }]);
+      }
+      const query = (JSON.parse(String(init?.body)) as { queries: Array<{ expr: string }> })
+        .queries[0]!;
+      sent.push(query.expr);
+      const isVolume = query.expr.startsWith("sum(");
+      if (isVolume && volumeFails) return reply({ message: "too many series" }, 500);
+      const fields = isVolume
+        ? [
+            { name: "Time", type: "time" },
+            { name: "Value", type: "number" },
+          ]
+        : [
+            { name: "labels", type: "other" },
+            { name: "Time", type: "time" },
+            { name: "Line", type: "string" },
+          ];
+      const values = isVolume
+        ? [
+            [1_000, 2_000],
+            [3, 4],
+          ]
+        : [[{ app: "web", level: "warn" }], [1_700_000_000_000], ["slow"]];
+      return reply({ results: { A: { frames: [{ schema: { fields }, data: { values } }] } } });
+    }) as typeof fetch;
+    const args = { query: '{app="web"}', from: "now-1h" };
+    const result = await queryGrafanaLogs(grafanaAccount, args, fetchFn);
+    expect(result).toMatchObject({ language: "logql", count: 7 });
+    expect(result.logs?.[0]).toMatchObject({ level: "warn", source: { app: "web" } });
+    expect(sent).toContain('sum(count_over_time({app="web"} [1m]))');
+    volumeFails = true;
+    const partial = await queryGrafanaLogs(grafanaAccount, args, fetchFn);
+    expect(partial.logs).toHaveLength(1);
+    expect(partial.histogram).toBeUndefined();
+  });
+});

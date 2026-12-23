@@ -145,4 +145,22 @@ describe("game review: studio review", () => {
     const rows = note?.split("\n").filter((line) => line.startsWith("- ")) ?? [];
     expect(rows[0]).toMatch(/^- direction-2:/);
   });
+
+  it("ranks a direction that breaks when played below one that runs", async () => {
+    const juicy = `${PLAYABLE}<script>new AudioContext();screenShake();</script>`;
+    const read = async (path: string) =>
+      path.endsWith("direction-1.html")
+        ? juicy
+        : path.startsWith(".locus-variants/")
+          ? PLAYABLE
+          : undefined;
+    const note = await gameVariantRankNote(read, session(), async (id) =>
+      id === "direction-1"
+        ? "Playwright (live) phone\nruntime errors:\n  TypeError: boom"
+        : "Playwright (live) phone\nstats score=2 deaths=0 time=3",
+    );
+    expect(note).toMatch(/each one played in a browser/);
+    const rows = note?.split("\n").filter((line) => line.startsWith("- ")) ?? [];
+    expect(rows[2]).toMatch(/^- direction-1:.*breaks when played/);
+  });
 });

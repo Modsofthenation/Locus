@@ -28,7 +28,7 @@ If the HTML loads but the console shows `Failed to load resource: 503` for `/src
 
 ## What it does not do
 
-- Publish 7420 through Tailscale Funnel. Funnel stays `/api/hooks` only.
+- Publish 7420 through Tailscale Funnel. Funnel carries `/api/hooks`, and `/play` if you open game play links to the internet.
 - Run Docker / QEMU / the vault on the phone.
 - Replace the loopback bind in Settings → Advanced. That field is still loopback-only.
 

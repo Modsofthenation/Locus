@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   GAME_EVAL_RECIPE_IDS,
   formatGameEvalReport,
+  gameEvalBaselineFrom,
+  gameEvalGate,
   gameEvalRecipes,
   runGameEval,
   scoreGameRun,
@@ -148,5 +150,30 @@ describe("game eval", () => {
       timeoutMs: 100,
     });
     expect(row).toMatchObject({ status: "error", reason: "no provider" });
+  });
+});
+
+describe("gameEvalGate", () => {
+  const row = (score: number) => ({ score }) as Parameters<typeof gameEvalGate>[0][number];
+
+  it("says when the baseline was never measured, and saves a full run as the next one", () => {
+    const guess = { meanScore: 50, maxDrop: 20, placeholder: true };
+    expect(gameEvalGate([row(60)], guess).message).toContain("placeholder");
+    const from = { model: "m", maxDrop: 20, at: "2026-12-23T00:00:00.000Z" };
+    expect(gameEvalBaselineFrom([row(60), row(71)], from)).toEqual({
+      meanScore: 66,
+      maxDrop: 20,
+      model: "m",
+      updatedAt: "2026-12-23",
+    });
+    expect(gameEvalBaselineFrom([row(60), { ...row(0), status: "error" }], from)).toBeUndefined();
+  });
+
+  it("fails when the mean falls further than allowed", () => {
+    const baseline = { meanScore: 70, maxDrop: 15 };
+    expect(gameEvalGate([row(80), row(40)], baseline).ok).toBe(true);
+    expect(gameEvalGate([row(60), row(40)], baseline).ok).toBe(false);
+    expect(gameEvalGate([row(60), row(40)], baseline, 20).ok).toBe(true);
+    expect(gameEvalGate([], baseline).ok).toBe(false);
   });
 });

@@ -4,6 +4,7 @@ import {
   isWorkspaceWriteTool,
   offsetsToLines,
   workspaceFollowFromTool,
+  workspacePathsFromTool,
   workspaceRelativePath,
 } from "./workspaceFollow.js";
 
@@ -54,6 +55,28 @@ describe("workspace follow", () => {
       path: "src/app.ts",
       line: 10,
     });
+  });
+
+  it("lists every file a write tool touched", () => {
+    const patch = [
+      "diff --git a/src/a.ts b/src/a.ts",
+      "--- a/src/a.ts",
+      "+++ b/src/a.ts",
+      "@@ -1 +1 @@",
+      "-old",
+      "+new",
+      "diff --git a/src/b.ts b/src/b.ts",
+      "--- a/src/b.ts",
+      "+++ b/src/b.ts",
+      "@@ -1 +1 @@",
+      "-old",
+      "+new",
+    ].join("\n");
+    expect(workspacePathsFromTool("apply_patch", { patch })).toEqual(["src/a.ts", "src/b.ts"]);
+    expect(workspacePathsFromTool("Write", { file_path: "/workspace/x.md", content: "x" })).toEqual(
+      ["x.md"],
+    );
+    expect(workspacePathsFromTool("exec", { command: "ls" })).toEqual([]);
   });
 
   it("ignores tools that do not touch files", () => {

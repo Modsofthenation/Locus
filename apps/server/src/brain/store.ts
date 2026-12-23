@@ -9,6 +9,7 @@ import {
   type BrainCorpusRow,
   type BrainDocument,
   type BrainEdge,
+  type BrainForgotten,
   type BrainIndexedRepo,
   type BrainCorrection,
   type BrainJournalRow,
@@ -57,10 +58,11 @@ CREATE TABLE IF NOT EXISTS corrections (
   id TEXT PRIMARY KEY,
   json TEXT NOT NULL
 );
-CREATE VIRTUAL TABLE IF NOT EXISTS search_fts USING fts5(
-  id UNINDEXED,
-  text,
-  source UNINDEXED
+CREATE TABLE IF NOT EXISTS memory_use (
+  id TEXT PRIMARY KEY,
+  sent_at TEXT,
+  found_at TEXT,
+  found_count INTEGER NOT NULL DEFAULT 0
 );
 `;
 
@@ -82,16 +84,14 @@ export class BrainSqliteStore {
     if (this.db) return this.db;
     mkdirSync(dirname(this.sqlitePath), { recursive: true });
     const db = new DatabaseSync(this.sqlitePath);
+    // Overwrite deleted rows, so a removed memory or a cleaned tag is gone from the file.
+    db.exec("PRAGMA secure_delete = ON");
+    db.exec(SCHEMA);
     try {
-      db.exec(SCHEMA);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      if (/fts5|no such module/i.test(message)) {
-        throw new Error(
-          `Brain needs Node.js with SQLite FTS5 (22.22 or newer). This process is ${process.version}. ${message}`,
-        );
-      }
-      throw err;
+      // Search reads the loaded document now; older files carry a copy of every row here.
+      db.exec("DROP TABLE IF EXISTS search_fts");
+    } catch {
+      /* this Node has no FTS5 module, so it cannot open the old table either */
     }
     this.db = db;
     return db;
@@ -119,7 +119,7 @@ export class BrainSqliteStore {
       title: title || (this.id === DEFAULT_BRAIN_ID ? "Brain" : this.id),
       nodes: rowsJson<BrainNode>(db, "SELECT json FROM nodes"),
       edges: rowsJson<BrainEdge>(db, "SELECT json FROM edges"),
-      memories: rowsJson<BrainMemory>(db, "SELECT json FROM memories"),
+      memories: withUse(db, rowsJson<BrainMemory>(db, "SELECT json FROM memories")),
       corpus: (
         db.prepare("SELECT id, text, source, created_at AS createdAt FROM corpus").all() as Array<
           Record<string, unknown>
@@ -137,6 +137,7 @@ export class BrainSqliteStore {
       activity: rowsJson<BrainActivity>(db, "SELECT json FROM activity ORDER BY at DESC"),
       repos: rowsJson<BrainIndexedRepo>(db, "SELECT json FROM repos"),
       corrections: rowsJson<BrainCorrection>(db, "SELECT json FROM corrections"),
+      forgotten: parseList<BrainForgotten>(metaGet(db, "forgotten")),
       updatedAt: updatedAt || new Date().toISOString(),
     };
   }
@@ -150,16 +151,20 @@ export class BrainSqliteStore {
       db.exec(
         "DELETE FROM nodes; DELETE FROM edges; DELETE FROM memories; DELETE FROM corpus; DELETE FROM journal; DELETE FROM activity; DELETE FROM repos; DELETE FROM corrections;",
       );
-      db.exec("DELETE FROM search_fts;");
       metaSet(db, "title", doc.title);
       metaSet(db, "updatedAt", doc.updatedAt);
       metaSet(db, "id", doc.id);
+      metaSet(db, "forgotten", JSON.stringify(doc.forgotten ?? []));
       const insertNode = db.prepare("INSERT INTO nodes(id, json) VALUES (?, ?)");
       for (const row of doc.nodes) insertNode.run(row.id, JSON.stringify(row));
       const insertEdge = db.prepare("INSERT INTO edges(id, json) VALUES (?, ?)");
       for (const row of doc.edges) insertEdge.run(row.id, JSON.stringify(row));
       const insertMem = db.prepare("INSERT INTO memories(id, claim, json) VALUES (?, ?, ?)");
-      for (const row of doc.memories) insertMem.run(row.id, row.claim, JSON.stringify(row));
+      for (const row of doc.memories) {
+        const { lastSentAt: _sent, lastFoundAt: _found, foundCount: _count, ...own } = row;
+        insertMem.run(row.id, row.claim, JSON.stringify(own));
+      }
+      db.exec("DELETE FROM memory_use WHERE id NOT IN (SELECT id FROM memories)");
       const insertCorpus = db.prepare(
         "INSERT INTO corpus(id, text, source, created_at) VALUES (?, ?, ?, ?)",
       );
@@ -177,15 +182,6 @@ export class BrainSqliteStore {
       }
       const insertCorrection = db.prepare("INSERT INTO corrections(id, json) VALUES (?, ?)");
       for (const row of doc.corrections ?? []) insertCorrection.run(row.id, JSON.stringify(row));
-      const insertFts = db.prepare("INSERT INTO search_fts(id, text, source) VALUES (?, ?, ?)");
-      for (const row of doc.corpus) insertFts.run(row.id, row.text, row.source);
-      for (const row of doc.nodes) {
-        const text = [row.name, row.description, row.evidence, ...(row.aliases ?? [])]
-          .filter(Boolean)
-          .join(" ");
-        if (text.trim()) insertFts.run(row.id, text, `node:${row.type}`);
-      }
-      for (const row of doc.memories) insertFts.run(row.id, row.claim, `memory:${row.kind}`);
       db.exec("COMMIT");
     } catch (err) {
       db.exec("ROLLBACK");
@@ -193,19 +189,15 @@ export class BrainSqliteStore {
     }
   }
 
-  searchFts(q: string, limit = 24): Array<{ id: string; text: string; source: string }> {
-    const match = toFtsQuery(q);
-    if (!match) return [];
-    const db = this.open();
-    try {
-      return db
-        .prepare(
-          "SELECT id, text, source FROM search_fts WHERE search_fts MATCH ? ORDER BY rank LIMIT ?",
-        )
-        .all(match, limit) as Array<{ id: string; text: string; source: string }>;
-    } catch {
-      return [];
-    }
+  /** Note that agents got these memories. One small write, not a snapshot. */
+  noteUse(ids: string[], how: "sent" | "found", at = new Date().toISOString()): void {
+    if (!ids.length) return;
+    const statement = this.open().prepare(
+      how === "sent"
+        ? "INSERT INTO memory_use(id, sent_at) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET sent_at = excluded.sent_at"
+        : "INSERT INTO memory_use(id, found_at, found_count) VALUES (?, ?, 1) ON CONFLICT(id) DO UPDATE SET found_at = excluded.found_at, found_count = found_count + 1",
+    );
+    for (const id of ids) statement.run(id, at);
   }
 
   close(): void {
@@ -233,6 +225,7 @@ export class BrainSqliteStore {
         activity: Array.isArray(raw.activity) ? raw.activity : [],
         repos: Array.isArray(raw.repos) ? raw.repos : [],
         corrections: Array.isArray(raw.corrections) ? raw.corrections : [],
+        forgotten: Array.isArray(raw.forgotten) ? raw.forgotten : [],
       };
       await this.save(doc);
       try {
@@ -273,13 +266,33 @@ function rowsJson<T>(db: DatabaseSync, sql: string): T[] {
   return out;
 }
 
-function toFtsQuery(q: string): string | undefined {
-  const tokens = q
-    .toLowerCase()
-    .split(/[^a-z0-9_]+/i)
-    .map((token) => token.trim())
-    .filter((token) => token.length >= 2)
-    .slice(0, 8);
-  if (!tokens.length) return undefined;
-  return tokens.map((token) => `"${token.replace(/"/g, "")}"*`).join(" AND ");
+function parseList<T>(raw: string | undefined): T[] {
+  try {
+    const rows = JSON.parse(raw ?? "[]") as unknown;
+    return Array.isArray(rows) ? (rows as T[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function withUse(db: DatabaseSync, memories: BrainMemory[]): BrainMemory[] {
+  const use = new Map(
+    (
+      db.prepare("SELECT id, sent_at, found_at, found_count FROM memory_use").all() as Array<{
+        id: string;
+        sent_at: string | null;
+        found_at: string | null;
+        found_count: number;
+      }>
+    ).map((row) => [row.id, row]),
+  );
+  return memories.map((row) => {
+    const seen = use.get(row.id);
+    if (!seen) return row;
+    return {
+      ...row,
+      ...(seen.sent_at ? { lastSentAt: seen.sent_at } : {}),
+      ...(seen.found_at ? { lastFoundAt: seen.found_at, foundCount: seen.found_count } : {}),
+    };
+  });
 }

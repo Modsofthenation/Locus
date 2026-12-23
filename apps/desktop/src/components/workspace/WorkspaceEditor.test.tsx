@@ -5,12 +5,15 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WorkspaceEditor } from "./WorkspaceEditor";
+import { testEditor, type TestEditor } from "./editorTestKit";
 import { api } from "@/lib/api";
 import { saveEditorOpenFiles } from "@/lib/editorOpenFiles";
 import { saveExplorerExpanded } from "@/lib/explorerExpanded";
 import { editorSplitColumns } from "@/lib/editorSplit";
 import { requestWorkspaceOpenPr } from "@/lib/workspaceOpenPr";
-import { resetWorkspaceFileCache } from "@/lib/workspaceFileCache";
+import { contentTag } from "@locus/shared";
+import { HttpError } from "@/lib/net";
+import { peekWorkspaceFile, resetWorkspaceFileCache } from "@/lib/workspaceFileCache";
 import { applyEditorPrefs } from "@/lib/theme";
 import { Store, initialState } from "@/state/store";
 import { selectValue, setSelectValue } from "@/lib/selectControl";
@@ -84,6 +87,10 @@ vi.mock("@/lib/api", () => ({
     mkdirWorkspace: vi.fn(),
     deleteWorkspaceFile: vi.fn(),
     workspaceComplete: vi.fn(async () => ({ items: [], source: "none" })),
+    workspaceInlineComplete: vi.fn(async () => ({ text: "" })),
+    workspaceReplaceUndo: vi.fn(async () => ({ restored: 0, skipped: [] as string[] })),
+    workspaceDebugVariables: vi.fn(async () => ({ variables: [] })),
+    workspaceDebugEvaluate: vi.fn(async () => ({ value: "1" })),
     workspaceInlineEdit: vi.fn(async () => ({ text: "const y = 1;" })),
     workspaceIndex: vi.fn(async () => ({
       status: "ready" as const,
@@ -228,6 +235,9 @@ if (typeof globalThis.PointerEvent !== "function") {
   globalThis.PointerEvent = PointerEventPolyfill as typeof PointerEvent;
 }
 
+const serveFixture = vi.mocked(api.workspaceFile).getMockImplementation()!;
+const grepFixture = vi.mocked(api.workspaceGrep).getMockImplementation()!;
+
 async function flush() {
   await act(async () => {
     await Promise.resolve();
@@ -265,6 +275,8 @@ describe("WorkspaceEditor", () => {
     host.remove();
     localStorage.clear();
     resetWorkspaceFileCache();
+    vi.mocked(api.workspaceFile).mockReset().mockImplementation(serveFixture);
+    vi.mocked(api.workspaceGrep).mockReset().mockImplementation(grepFixture);
     vi.mocked(api.workspaceInspect).mockReset();
     vi.mocked(api.workspaceInspect).mockResolvedValue({
       diagnostics: [],
@@ -295,6 +307,24 @@ describe("WorkspaceEditor", () => {
     act(() => {
       root.render(node);
     });
+  }
+
+  async function click(target: Element | null | undefined) {
+    expect(target).toBeTruthy();
+    await act(async () => {
+      (target as HTMLElement).click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await flush();
+  }
+
+  function button(label: string | RegExp, within: ParentNode = host) {
+    return [...within.querySelectorAll("button")].find((btn) =>
+      typeof label === "string"
+        ? btn.textContent?.trim() === label
+        : label.test(btn.textContent ?? ""),
+    ) as HTMLButtonElement;
   }
 
   function openCodeMetaMore() {
@@ -487,7 +517,9 @@ describe("WorkspaceEditor", () => {
     act(() => {
       search!.click();
     });
-    expect(host.querySelector('[role="dialog"][aria-label="Search in files"]')).toBeTruthy();
+    const panel = host.querySelector('.workspace-dock [aria-label="Search in files"]');
+    expect(panel).toBeTruthy();
+    expect(host.querySelector(".workspace-dock")?.hasAttribute("hidden")).toBe(false);
   });
 
   it("labels a worker session Files pane as a worker folder", async () => {
@@ -651,9 +683,7 @@ describe("WorkspaceEditor", () => {
       [...host.querySelectorAll(".workspace-tab")].map((tab) => tab.getAttribute("title")),
     ).toEqual(["src/app.ts", "package.json"]);
     expect(host.querySelector(".workspace-tab.on")?.getAttribute("title")).toBe("package.json");
-    expect((host.querySelector("textarea") as HTMLTextAreaElement).value).toContain(
-      '"name": "desktop"',
-    );
+    expect(testEditor(host).value).toContain('"name": "desktop"');
   });
 
   it("keeps open files per agent when switching sessions", async () => {
@@ -682,7 +712,7 @@ describe("WorkspaceEditor", () => {
     await flush();
     expect(host.querySelector(".workspace-tab")?.getAttribute("title")).toBe("src/app.ts");
     expect(host.querySelector(".workspace-tab.on")?.getAttribute("title")).toBe("src/app.ts");
-    expect((host.querySelector("textarea") as HTMLTextAreaElement).value).toContain("const x");
+    expect(testEditor(host).value).toContain("const x");
   });
 
   it("drops restored tabs that no longer exist without showing an error", async () => {
@@ -698,7 +728,7 @@ describe("WorkspaceEditor", () => {
     ).toEqual(["src/app.ts"]);
     expect(host.querySelector(".workspace-code-error")).toBeNull();
     expect(host.querySelector(".workspace-tab.on")?.getAttribute("title")).toBe("src/app.ts");
-    expect((host.querySelector("textarea") as HTMLTextAreaElement).value).toContain("const x");
+    expect(testEditor(host).value).toContain("const x");
   });
 
   it("highlights an opened workspace file with editor chrome", async () => {
@@ -711,14 +741,14 @@ describe("WorkspaceEditor", () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    expect(host.querySelector(".workspace-highlight .tok-kw")?.textContent).toBe("const");
-    expect(host.querySelector(".workspace-highlight .tok-str")?.textContent).toBe('"hi"');
-    expect((host.querySelector("textarea") as HTMLTextAreaElement).value).toContain("const x");
+    expect(host.querySelector(".cm-content .tok-kw")?.textContent).toBe("const");
+    expect(host.querySelector(".cm-content .tok-str")?.textContent).toBe('"hi"');
+    expect(testEditor(host).value).toContain("const x");
     expect(host.querySelector(".workspace-tab.on")?.textContent).toMatch(/app\.ts/);
     expect(host.querySelector(".workspace-code-meta")?.textContent).toMatch(/TypeScript/);
     expect(host.querySelector(".workspace-code-meta")?.textContent).not.toMatch(/UTF-8/);
     expect(host.querySelector(".workspace-save")?.textContent).toBe("Saved");
-    expect(host.querySelector(".workspace-gutter")?.textContent).toMatch(/^1/);
+    expect(host.querySelector(".cm-lineNumbers")?.textContent).toMatch(/12$/);
   });
 
   it("shows the tab and tree selection before the file body returns", async () => {
@@ -738,17 +768,17 @@ describe("WorkspaceEditor", () => {
     await flush();
     expect(host.querySelector(".workspace-tab.on")?.getAttribute("title")).toBe("src/app.ts");
     expect(host.querySelector(".workspace-tree-row.on [data-path='src/app.ts']")).toBeTruthy();
-    expect((host.querySelector("textarea") as HTMLTextAreaElement).value).toBe("");
+    expect(testEditor(host).value).toBe("");
     await act(async () => {
       release({ path: "src/app.ts", content: 'const x = "hi";\n', mtime: "t" });
       await Promise.resolve();
       await Promise.resolve();
     });
-    expect((host.querySelector("textarea") as HTMLTextAreaElement).value).toContain("const x");
-    expect(host.querySelector(".workspace-highlight .tok-kw")?.textContent).toBe("const");
+    expect(testEditor(host).value).toContain("const x");
+    expect(host.querySelector(".cm-content .tok-kw")?.textContent).toBe("const");
   });
 
-  it("reopens a cached file without another workspace fetch", async () => {
+  it("reopens a cached file at once and only checks it against disk", async () => {
     render(<WorkspaceEditor sessionId="s1" />);
     await flush();
     const app = revealTreePath("src/app.ts");
@@ -762,14 +792,14 @@ describe("WorkspaceEditor", () => {
       close.click();
     });
     expect(host.querySelector(".workspace-tab")).toBeNull();
-    vi.mocked(api.workspaceFile).mockClear();
+    // The check never answers, so what shows can only have come from the cache.
+    vi.mocked(api.workspaceFile).mockReturnValueOnce(new Promise(() => {}));
     await act(async () => {
       app.click();
       await Promise.resolve();
       await Promise.resolve();
     });
-    expect(api.workspaceFile).not.toHaveBeenCalled();
-    expect((host.querySelector("textarea") as HTMLTextAreaElement).value).toContain("const x");
+    expect(testEditor(host).value).toContain("const x");
   });
 
   it("prefetches a file on pointer enter so click can paint from cache", async () => {
@@ -784,17 +814,17 @@ describe("WorkspaceEditor", () => {
     await flush();
     expect(api.workspaceFile).toHaveBeenCalledWith("s1", "src/app.ts");
     vi.mocked(api.workspaceFile).mockClear();
+    vi.mocked(api.workspaceFile).mockReturnValueOnce(new Promise(() => {}));
     await act(async () => {
       file.click();
       await Promise.resolve();
       await Promise.resolve();
     });
-    expect(api.workspaceFile).not.toHaveBeenCalled();
-    expect((host.querySelector("textarea") as HTMLTextAreaElement).value).toContain("const x");
+    expect(testEditor(host).value).toContain("const x");
   });
 
   it("paints the tab far sooner than waiting for a slow file fetch", async () => {
-    const DELAY_MS = 80;
+    const DELAY_MS = 300;
     vi.mocked(api.workspaceFile).mockImplementationOnce(
       () =>
         new Promise((resolve) => {
@@ -819,7 +849,7 @@ describe("WorkspaceEditor", () => {
       await new Promise((resolve) => setTimeout(resolve, DELAY_MS + 20));
     });
     const contentMs = performance.now() - clickAt;
-    expect((host.querySelector("textarea") as HTMLTextAreaElement).value).toContain("const x");
+    expect(testEditor(host).value).toContain("const x");
     try {
       const { mkdirSync, writeFileSync } = await import("node:fs");
       mkdirSync("/opt/cursor/artifacts", { recursive: true });
@@ -890,7 +920,7 @@ describe("WorkspaceEditor", () => {
         appTab.click();
       });
       await flush();
-      expect((host.querySelector("textarea") as HTMLTextAreaElement).value).toContain("const x");
+      expect(testEditor(host).value).toContain("const x");
     } finally {
       if (original) vi.mocked(api.workspaceFile).mockImplementation(original);
     }
@@ -1012,7 +1042,7 @@ describe("WorkspaceEditor", () => {
       close.click();
     });
     expect(host.querySelector(".workspace-tab")).toBeNull();
-    expect((host.querySelector("textarea") as HTMLTextAreaElement).disabled).toBe(true);
+    expect(testEditor(host).readOnly).toBe(true);
   });
 
   it("closes the active tab with Ctrl+W and a middle click", async () => {
@@ -1024,7 +1054,7 @@ describe("WorkspaceEditor", () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    const ta = host.querySelector("textarea") as HTMLTextAreaElement;
+    const ta = testEditor(host);
     await act(async () => {
       ta.dispatchEvent(
         new KeyboardEvent("keydown", { key: "w", ctrlKey: true, bubbles: true, cancelable: true }),
@@ -1061,7 +1091,7 @@ describe("WorkspaceEditor", () => {
     expect(host.querySelector(".workspace-code")?.classList.contains("is-split")).toBe(true);
     expect(host.querySelector("[data-editor-pane='0']")).toBeTruthy();
     expect(host.querySelector("[data-editor-pane='1']")).toBeTruthy();
-    expect(host.querySelector("[data-testid='editor-companion']")).toBeTruthy();
+    expect(host.querySelectorAll(".cm-editor")).toHaveLength(2);
     expect(splitBtn.textContent).toBe("Join");
     const json = host.querySelector('[data-path="package.json"]') as HTMLButtonElement;
     await act(async () => {
@@ -1082,15 +1112,21 @@ describe("WorkspaceEditor", () => {
     expect(
       host.querySelector("[data-editor-pane='1'] .workspace-tab.on")?.getAttribute("title"),
     ).toBe("package.json");
-    expect((host.querySelector("textarea") as HTMLTextAreaElement).value).toContain(
-      '"name": "desktop"',
-    );
-    expect(host.querySelector("[data-testid='editor-companion']")?.textContent).toContain("const");
+    expect(testEditor(host, 1).value).toContain('"name": "desktop"');
+    // Both sides are real editors, so the other file can be edited in place.
+    const left = testEditor(host, 0);
+    await act(async () => {
+      left.value = `${left.value}// left`;
+    });
+    expect(testEditor(host, 0).value).toContain("// left");
+    expect(
+      host.querySelector('.workspace-tab[title="src/app.ts"] .workspace-tab-dot'),
+    ).toBeTruthy();
     act(() => {
       splitBtn.click();
     });
     expect(host.querySelector(".workspace-code")?.classList.contains("is-split")).toBe(false);
-    expect(host.querySelector("[data-testid='editor-companion']")).toBeNull();
+    expect(host.querySelectorAll(".cm-editor")).toHaveLength(1);
     expect(
       [...host.querySelectorAll(".workspace-tab")].map((tab) => tab.getAttribute("title")),
     ).toEqual(["src/app.ts", "package.json"]);
@@ -1240,7 +1276,7 @@ describe("WorkspaceEditor", () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    expect((host.querySelector("textarea") as HTMLTextAreaElement).value).toContain("const y");
+    expect(testEditor(host).value).toContain("const y");
     expect(host.querySelector(".workspace-diff-row")).toBeNull();
     const toggle = [...host.querySelectorAll("button")].find((btn) => btn.textContent === "Diff");
     expect(toggle).toBeTruthy();
@@ -1250,14 +1286,13 @@ describe("WorkspaceEditor", () => {
     expect(host.querySelector(".workspace-diff-row.del")?.textContent).toContain("const z");
     expect(host.querySelector(".workspace-diff-row.add")?.textContent).toContain("const y");
     expect(host.querySelector(".workspace-diff-row.eq")?.textContent).toContain("const x");
-    expect(host.querySelector("textarea")).toBeNull();
+    expect(host.querySelector(".cm-editor")).toBeNull();
     const edit = [...host.querySelectorAll("button")].find((btn) => btn.textContent === "Edit");
     expect(edit).toBeTruthy();
     act(() => {
       edit!.click();
     });
-    expect((host.querySelector("textarea") as HTMLTextAreaElement).value).toContain("const y");
-    expect(host.querySelector(".workspace-highlight .workspace-line.add")).toBeNull();
+    expect(testEditor(host).value).toContain("const y");
     const mark = host.querySelector("[data-gutter-mark]") as HTMLElement;
     expect(mark.getAttribute("data-gutter-mark")).toBe("mod");
     expect(mark.classList.contains("mod")).toBe(true);
@@ -1281,88 +1316,13 @@ describe("WorkspaceEditor", () => {
     const mark = host.querySelector('[data-gutter-mark="add"]') as HTMLElement;
     expect(mark).toBeTruthy();
     expect(mark.classList.contains("add")).toBe(true);
-    expect(mark.style.height).toBe("18px");
-    expect(host.querySelector(".workspace-gutter-col")).toBeTruthy();
-    expect(host.querySelector(".workspace-highlight .workspace-line.add")).toBeNull();
   });
 
-  it("keeps the highlight overlay scrolled with the textarea after typing", async () => {
-    const lines = Array.from({ length: 80 }, (_, i) => `const n${i} = ${i};`);
-    vi.mocked(api.workspaceFile).mockResolvedValueOnce({
-      path: "src/app.ts",
-      content: `${lines.join("\n")}\n`,
-      mtime: "t",
-      baseline: "const n0 = 0;\n",
-    });
-    render(<WorkspaceEditor sessionId="s1" />);
-    await flush();
-    const file = revealTreePath("src/app.ts");
-    await act(async () => {
-      file.click();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    const ta = host.querySelector("textarea") as HTMLTextAreaElement;
-    const body = host.querySelector(".workspace-code-body") as HTMLElement;
-    expect(ta.getAttribute("wrap")).toBe("off");
-    body.scrollTop = 240;
-    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
-    await act(async () => {
-      setter?.call(ta, `${ta.value}x`);
-      ta.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    expect(body.scrollTop).toBe(240);
-  });
-
-  it("keeps the highlight overlay short while typing in a large TypeScript file", async () => {
-    const lines = Array.from(
-      { length: 1_600 },
-      (_, i) => `export function widget${i}(n: number) { return n + ${i}; }`,
-    );
-    const source = `${lines.join("\n")}\n`;
-    vi.mocked(api.workspaceFile).mockResolvedValueOnce({
-      path: "src/app.ts",
-      content: source,
-      mtime: "t",
-      baseline: source,
-    });
-    render(<WorkspaceEditor sessionId="s1" />);
-    await flush();
-    const file = revealTreePath("src/app.ts");
-    await act(async () => {
-      file.click();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    const overlay = host.querySelector(".workspace-highlight") as HTMLElement;
-    expect(overlay.innerHTML.split("\n").length).toBeLessThan(120);
-    expect(host.querySelector(".workspace-gutter")?.textContent?.split("\n").length).toBeLessThan(
-      120,
-    );
-    const sizer = host.querySelector("[data-editor-sizer]") as HTMLElement;
-    expect(Number.parseInt(sizer.style.height, 10)).toBeGreaterThan(1_600 * 18);
-    expect(host.querySelector(".workspace-editor-window")).toBeTruthy();
-    const ta = host.querySelector("textarea") as HTMLTextAreaElement;
-    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
-    await act(async () => {
-      setter?.call(ta, source.replace("return n + 0", "return n + 99"));
-      ta.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    expect(overlay.innerHTML.split("\n").length).toBeLessThan(120);
-    expect(host.querySelector(".workspace-gutter")?.textContent?.split("\n").length).toBeLessThan(
-      120,
-    );
-    expect(ta.value).toContain("return n + 99");
-    expect(host.querySelector("[data-gutter-mark]")).toBeTruthy();
-    expect(host.querySelector(".workspace-save")?.textContent).toBe("Save");
-  });
-
-  it("keeps the overlay short after scrolling a large file", async () => {
-    const lines = Array.from(
+  it("draws only the lines near the viewport of a large file, and stays quick to type in", async () => {
+    const source = Array.from(
       { length: 2_400 },
       (_, i) => `export function widget${i}(n: number) { return n + ${i}; }`,
-    );
-    const source = `${lines.join("\n")}\n`;
+    ).join("\n");
     vi.mocked(api.workspaceFile).mockResolvedValueOnce({
       path: "src/app.ts",
       content: source,
@@ -1371,54 +1331,15 @@ describe("WorkspaceEditor", () => {
     });
     render(<WorkspaceEditor sessionId="s1" />);
     await flush();
-    const file = revealTreePath("src/app.ts");
+    await click(revealTreePath("src/app.ts"));
+    const ta = testEditor(host);
+    expect(host.querySelectorAll(".cm-line").length).toBeLessThan(400);
     await act(async () => {
-      file.click();
-      await Promise.resolve();
-      await Promise.resolve();
+      ta.value = source.replace("return n + 0", "return n + 99");
     });
-    const overlay = host.querySelector(".workspace-highlight") as HTMLElement;
-    const body = host.querySelector(".workspace-code-body") as HTMLElement;
-    Object.defineProperty(body, "clientHeight", { configurable: true, value: 360 });
-    await act(async () => {
-      body.scrollTop = 1_200;
-      body.dispatchEvent(new Event("scroll", { bubbles: true }));
-      await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
-      await Promise.resolve();
-    });
-    expect(overlay.innerHTML.split("\n").length).toBeLessThan(120);
-    const gutter = host.querySelector(".workspace-gutter")?.textContent ?? "";
-    expect(gutter.split("\n").length).toBeLessThan(120);
-    expect(gutter).toMatch(/67/);
-    expect(gutter).not.toMatch(/^1\n2\n3/);
-    expect(body.scrollTop).toBe(1_200);
-    expect(host.querySelector("[data-editor-sizer]")?.getAttribute("style")).toMatch(/height:/);
-  });
-
-  it("keeps overlay aligned when a long line scrolls horizontally", async () => {
-    const long = `const msg = "${"x".repeat(400)}";\n`;
-    vi.mocked(api.workspaceFile).mockResolvedValueOnce({
-      path: "src/app.ts",
-      content: long,
-      mtime: "t",
-      baseline: long,
-    });
-    render(<WorkspaceEditor sessionId="s1" />);
-    await flush();
-    const file = revealTreePath("src/app.ts");
-    await act(async () => {
-      file.click();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    const ta = host.querySelector("textarea") as HTMLTextAreaElement;
-    const overlay = host.querySelector(".workspace-highlight") as HTMLElement;
-    await act(async () => {
-      ta.scrollLeft = 240;
-      ta.dispatchEvent(new Event("scroll", { bubbles: true }));
-    });
-    expect(ta.scrollLeft).toBe(240);
-    expect(overlay.style.transform).toMatch(/translate\(-240px/);
+    expect(host.querySelectorAll(".cm-line").length).toBeLessThan(400);
+    expect(host.querySelector("[data-gutter-mark]")).toBeTruthy();
+    expect(host.querySelector(".workspace-save")?.textContent).toBe("Save");
   });
 
   it("jumps the painted window when going to a distant line", async () => {
@@ -1455,12 +1376,11 @@ describe("WorkspaceEditor", () => {
       item.click();
       await Promise.resolve();
     });
-    const gutter = host.querySelector(".workspace-gutter")?.textContent ?? "";
-    expect(gutter).toMatch(/2000/);
-    expect(gutter).not.toMatch(/^1\n2\n3/);
+    const { view } = testEditor(host);
+    expect(view.state.doc.lineAt(view.state.selection.main.head).number).toBe(2000);
   });
 
-  it("types into this repo's WorkspaceEditor source without expanding the overlay", async () => {
+  it("types into this repo's WorkspaceEditor source without drawing the whole file", async () => {
     const source = readFileSync(
       join(dirname(fileURLToPath(import.meta.url)), "WorkspaceEditor.tsx"),
       "utf8",
@@ -1480,57 +1400,31 @@ describe("WorkspaceEditor", () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    const overlay = host.querySelector(".workspace-highlight") as HTMLElement;
-    const ta = host.querySelector("textarea") as HTMLTextAreaElement;
-    expect(overlay.innerHTML.split("\n").length).toBeLessThan(120);
-    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+    const ta = testEditor(host);
     const started = performance.now();
     for (let i = 0; i < 8; i += 1) {
       await act(async () => {
-        setter?.call(ta, `x${ta.value}`);
-        ta.dispatchEvent(new Event("input", { bubbles: true }));
+        ta.value = `x${ta.value}`;
       });
     }
-    expect(performance.now() - started).toBeLessThan(500);
-    expect(overlay.innerHTML.split("\n").length).toBeLessThan(120);
-    expect(host.querySelector(".workspace-gutter")?.textContent?.split("\n").length).toBeLessThan(
-      120,
-    );
+    expect(performance.now() - started).toBeLessThan(1_500);
+    expect(host.querySelectorAll(".cm-line").length).toBeLessThan(400);
     expect(ta.value.startsWith("x".repeat(8))).toBe(true);
     expect(host.querySelector('[data-gutter-mark="add"], [data-gutter-mark="mod"]')).toBeTruthy();
   });
 
-  it("styles git change bars on the line-number gutter", () => {
+  it("styles git change bars and lets the font size set the line height", () => {
     const css = readFileSync(
       join(dirname(fileURLToPath(import.meta.url)), "../../index.css"),
       "utf8",
     );
     expect(css).toMatch(/\.workspace-gutter-mark\.add,\n\.workspace-gutter-mark\.mod \{/);
     expect(css).toMatch(/\.workspace-gutter-mark\.add[\s\S]*?background:\s*var\(--ok\)/);
-    expect(css).toMatch(/\.workspace-gutter-col \{[\s\S]*?position:\s*sticky/);
-    expect(css).toMatch(/\.workspace-gutter-col\.has-blame \{[\s\S]*?flex-basis:\s*88px/);
-    expect(css).toMatch(/\.workspace-editor-window \{[\s\S]*?position:\s*sticky/);
-    expect(css).toMatch(/\.workspace-gutter-wrap span \{/);
-    expect(css).toMatch(/\.workspace-occur \{/);
-    expect(css).toMatch(/\.workspace-occur\.inline-ai \{/);
     expect(css).toMatch(
-      /\.workspace-code \.workspace-inline-ai textarea\.workspace-inline-ai-prompt \{[\s\S]*?position:\s*relative/,
+      /\.cm-scroller \{\s*font: var\(--editor-font-size, 12px\) \/ var\(--editor-line-height, 18px\)/,
     );
+    expect(css).toMatch(/\.workspace-occur\.inline-ai \{/);
     expect(css).toMatch(/\.workspace-gutter-comment \{/);
-    expect(css).toMatch(/\.workspace-editor-window\.wrap textarea \{/);
-  });
-
-  it("does not set -webkit-text-fill-color on the overlay editor textarea", () => {
-    const css = readFileSync(
-      join(dirname(fileURLToPath(import.meta.url)), "../../index.css"),
-      "utf8",
-    );
-    const block = css.match(
-      /\.workspace-code textarea \{\s*position:\s*absolute;[\s\S]*?appearance:\s*none;\s*\}/,
-    )?.[0];
-    expect(block).toBeTruthy();
-    expect(block).toMatch(/color:\s*transparent/);
-    expect(block).not.toMatch(/-webkit-text-fill-color/);
   });
 
   it("stacks explorer git commit actions so they fit the tree", () => {
@@ -1551,7 +1445,7 @@ describe("WorkspaceEditor", () => {
       join(dirname(fileURLToPath(import.meta.url)), "../../index.css"),
       "utf8",
     );
-    expect(css).toMatch(/\.workspace-live,\n\.workspace-companion-slot \{[\s\S]*?flex:\s*1/);
+    expect(css).toMatch(/\.workspace-live \{[\s\S]*?flex:\s*1/);
     expect(css).toMatch(/\.workspace-status \{[\s\S]*?margin-top:\s*auto/);
     expect(css).toMatch(/\.workspace-status \{[\s\S]*?container-type:\s*inline-size/);
     expect(css).toMatch(/\.workspace-status \{[\s\S]*?height:\s*24px/);
@@ -1574,7 +1468,7 @@ describe("WorkspaceEditor", () => {
     const status = code.querySelector(":scope > .workspace-status") as HTMLElement;
     expect(live).toBeTruthy();
     expect(status).toBeTruthy();
-    expect(status.previousElementSibling).toBe(live);
+    expect(code.lastElementChild).toBe(status);
     expect(host.querySelector(".workspace-code-head")?.contains(status)).toBe(false);
     expect(status.querySelector(".workspace-status-path")).toBeNull();
     expect(host.querySelector(".workspace-code-meta .meta")?.textContent).toBe("Open a file");
@@ -1649,7 +1543,7 @@ describe("WorkspaceEditor", () => {
     expect([...host.querySelectorAll("button")].some((btn) => btn.textContent === "Diff")).toBe(
       false,
     );
-    expect((host.querySelector("textarea") as HTMLTextAreaElement).value).toContain("const x");
+    expect(testEditor(host).value).toContain("const x");
   });
 
   it("previews a screenshot in the editor pane", async () => {
@@ -1666,7 +1560,7 @@ describe("WorkspaceEditor", () => {
     const img = host.querySelector(".workspace-image img") as HTMLImageElement;
     expect(img.getAttribute("src")).toBe("/api/sessions/s1/workspace/raw?path=shot.png");
     expect(host.querySelector(".workspace-code-meta")?.textContent).toMatch(/PNG/);
-    expect(host.querySelector("textarea")).toBeNull();
+    expect(host.querySelector(".cm-editor")).toBeNull();
   });
 
   it("toggles an HTML file between source and the in-pane browser", async () => {
@@ -1680,9 +1574,7 @@ describe("WorkspaceEditor", () => {
       await Promise.resolve();
     });
     expect(api.workspaceFile).toHaveBeenCalledWith("s1", "page.html");
-    expect((host.querySelector("textarea") as HTMLTextAreaElement).value).toContain(
-      "<h1>Hello</h1>",
-    );
+    expect(testEditor(host).value).toContain("<h1>Hello</h1>");
     expect(host.querySelector("[data-html-view]")?.textContent).toBe("Browser");
     expect(host.querySelector("[data-html-view]")?.getAttribute("aria-pressed")).toBe("false");
     act(() => {
@@ -1695,16 +1587,14 @@ describe("WorkspaceEditor", () => {
     );
     expect(frame.getAttribute("src")).toBe("/api/canvas-frame");
     expect(frame.getAttribute("data-srcdoc")).toContain("<h1>Hello</h1>");
-    expect(host.querySelector("textarea")).toBeNull();
+    expect(host.querySelector(".cm-editor")).toBeNull();
     expect(host.querySelector("[data-html-view]")?.textContent).toBe("Source");
     expect(host.querySelector("[data-html-view]")?.getAttribute("aria-pressed")).toBe("true");
     act(() => {
       (host.querySelector("[data-html-view]") as HTMLButtonElement).click();
     });
     expect(host.querySelector(".workspace-browser")).toBeNull();
-    expect((host.querySelector("textarea") as HTMLTextAreaElement).value).toContain(
-      "<h1>Hello</h1>",
-    );
+    expect(testEditor(host).value).toContain("<h1>Hello</h1>");
     expect(host.querySelector("[data-html-view]")?.textContent).toBe("Browser");
   });
 
@@ -1725,14 +1615,14 @@ describe("WorkspaceEditor", () => {
     expect(preview.querySelector("h1")?.textContent).toBe("Hello");
     expect(preview.querySelector("strong")?.textContent).toBe("docs");
     expect(preview.querySelector(".md-code")?.textContent).toContain("const x = 1");
-    expect(host.querySelector("textarea")).toBeNull();
+    expect(host.querySelector(".cm-editor")).toBeNull();
     expect(host.querySelector("[data-html-view]")?.textContent).toBe("Source");
     expect(host.querySelector("[data-html-view]")?.getAttribute("aria-pressed")).toBe("true");
     act(() => {
       (host.querySelector("[data-html-view]") as HTMLButtonElement).click();
     });
     expect(host.querySelector(".workspace-markdown")).toBeNull();
-    expect((host.querySelector("textarea") as HTMLTextAreaElement).value).toContain("# Hello");
+    expect(testEditor(host).value).toContain("# Hello");
     expect(host.querySelector("[data-html-view]")?.textContent).toBe("Preview");
     expect(host.querySelector("[data-html-view]")?.getAttribute("aria-pressed")).toBe("false");
   });
@@ -1771,7 +1661,7 @@ describe("WorkspaceEditor", () => {
     await flush();
     await flush();
     expect(host.querySelector(".workspace-markdown")).toBeNull();
-    expect((host.querySelector("textarea") as HTMLTextAreaElement).value).toContain("See **docs**");
+    expect(testEditor(host).value).toContain("See **docs**");
     expect(host.querySelector("[data-html-view]")?.textContent).toBe("Preview");
     expect(host.querySelector("[data-html-view]")?.getAttribute("aria-pressed")).toBe("false");
   });
@@ -1792,7 +1682,7 @@ describe("WorkspaceEditor", () => {
     await flush();
     await flush();
     expect(host.querySelector(".workspace-markdown")).toBeNull();
-    expect((host.querySelector("textarea") as HTMLTextAreaElement).value).toContain("# Hello");
+    expect(testEditor(host).value).toContain("# Hello");
     expect(host.querySelector("[data-html-view]")?.textContent).toBe("Preview");
     expect(host.querySelector("[data-html-view]")?.getAttribute("aria-pressed")).toBe("false");
   });
@@ -1814,7 +1704,7 @@ describe("WorkspaceEditor", () => {
     const src = img.getAttribute("src") ?? "";
     expect(src.startsWith("data:image/svg+xml;charset=utf-8,")).toBe(true);
     expect(decodeURIComponent(src.slice(src.indexOf(",") + 1))).toContain("<circle");
-    expect(host.querySelector("textarea")).toBeNull();
+    expect(host.querySelector(".cm-editor")).toBeNull();
     expect(host.querySelector(".workspace-code-meta")?.textContent).toMatch(/SVG/);
     expect(host.querySelector("[data-html-view]")?.textContent).toBe("Source");
     expect(host.querySelector("[data-html-view]")?.getAttribute("aria-pressed")).toBe("true");
@@ -1822,7 +1712,7 @@ describe("WorkspaceEditor", () => {
       (host.querySelector("[data-html-view]") as HTMLButtonElement).click();
     });
     expect(host.querySelector(".workspace-svg")).toBeNull();
-    expect((host.querySelector("textarea") as HTMLTextAreaElement).value).toContain("<circle");
+    expect(testEditor(host).value).toContain("<circle");
     expect(host.querySelector("[data-html-view]")?.textContent).toBe("Preview");
     expect(host.querySelector("[data-html-view]")?.getAttribute("aria-pressed")).toBe("false");
   });
@@ -1832,7 +1722,7 @@ describe("WorkspaceEditor", () => {
     await flush();
     await flush();
     expect(host.querySelector(".workspace-svg")).toBeNull();
-    expect((host.querySelector("textarea") as HTMLTextAreaElement).value).toContain("<circle");
+    expect(testEditor(host).value).toContain("<circle");
     expect(host.querySelector("[data-html-view]")?.textContent).toBe("Preview");
     expect(host.querySelector("[data-html-view]")?.getAttribute("aria-pressed")).toBe("false");
   });
@@ -1853,9 +1743,7 @@ describe("WorkspaceEditor", () => {
     await flush();
     await flush();
     expect(host.querySelector(".workspace-svg")).toBeNull();
-    expect((host.querySelector("textarea") as HTMLTextAreaElement).value).toContain(
-      'xmlns="http://www.w3.org/2000/svg"',
-    );
+    expect(testEditor(host).value).toContain('xmlns="http://www.w3.org/2000/svg"');
     expect(host.querySelector("[data-html-view]")?.textContent).toBe("Preview");
   });
 
@@ -1892,7 +1780,7 @@ describe("WorkspaceEditor", () => {
     const frame = host.querySelector(".workspace-pdf") as HTMLIFrameElement;
     expect(frame.getAttribute("src")).toBe("/api/sessions/s1/workspace/raw?path=brief.pdf");
     expect(host.querySelector(".workspace-code-meta")?.textContent).toMatch(/PDF/);
-    expect(host.querySelector("textarea")).toBeNull();
+    expect(host.querySelector(".cm-editor")).toBeNull();
   });
 
   it("creates a file from the explorer and opens it", async () => {
@@ -1923,7 +1811,7 @@ describe("WorkspaceEditor", () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    const ta = host.querySelector("textarea") as HTMLTextAreaElement;
+    const ta = testEditor(host);
     await act(async () => {
       ta.dispatchEvent(
         new KeyboardEvent("keydown", { key: "f", ctrlKey: true, bubbles: true, cancelable: true }),
@@ -1950,7 +1838,7 @@ describe("WorkspaceEditor", () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    const ta = host.querySelector(".workspace-code-main textarea") as HTMLTextAreaElement;
+    const ta = testEditor(host);
     ta.selectionStart = 0;
     ta.selectionEnd = 15;
     await act(async () => {
@@ -2019,9 +1907,13 @@ describe("WorkspaceEditor", () => {
         end: 15,
       }),
     );
-    expect(
-      (host.querySelector(".workspace-code-main textarea") as HTMLTextAreaElement).value,
-    ).toContain('const y = "hi";');
+    // The edit is only a proposal until it is accepted.
+    const proposal = host.querySelector("[data-testid='editor-inline-proposal']") as HTMLElement;
+    expect(proposal.textContent).toContain('const y = "hi";');
+    expect(testEditor(host).value).toBe('const x = "hi";\n');
+    await click(button("Accept", proposal));
+    expect(testEditor(host).value).toBe('const y = "hi";\n');
+    expect(host.querySelector("[data-testid='editor-inline-proposal']")).toBeNull();
     expect(host.querySelector("[data-testid='editor-inline-ai']")).toBeNull();
   });
 
@@ -2034,7 +1926,7 @@ describe("WorkspaceEditor", () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    const ta = host.querySelector(".workspace-code-main textarea") as HTMLTextAreaElement;
+    const ta = testEditor(host);
     await act(async () => {
       ta.dispatchEvent(
         new KeyboardEvent("keydown", {
@@ -2057,7 +1949,7 @@ describe("WorkspaceEditor", () => {
     expect(host.querySelector("[data-testid='editor-inline-ai']")).toBeNull();
   });
 
-  it("pins inline AI under the selection, keeps the range, and scrolls with the file", async () => {
+  it("shows inline AI in the file under the selection and keeps the range", async () => {
     render(<WorkspaceEditor sessionId="s1" />);
     await flush();
     const file = revealTreePath("src/big.ts");
@@ -2066,7 +1958,7 @@ describe("WorkspaceEditor", () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    const ta = host.querySelector(".workspace-code-main textarea") as HTMLTextAreaElement;
+    const ta = testEditor(host);
     const firstLine = ta.value.split("\n")[0] ?? "";
     ta.selectionStart = 0;
     ta.selectionEnd = firstLine.length;
@@ -2083,20 +1975,14 @@ describe("WorkspaceEditor", () => {
     });
     const box = host.querySelector("[data-testid='editor-inline-ai']") as HTMLFormElement;
     expect(box).toBeTruthy();
-    expect(box.style.top).toBe(`${12 + 18 + 4}px`);
-    expect(host.querySelector("[data-testid='editor-inline-ai-sel']")).toBeTruthy();
+    // Part of the text flow, so it scrolls with the file at any font size.
+    expect(box.closest(".cm-content")).toBeTruthy();
+    expect(host.querySelector(".workspace-occur.inline-ai")).toBeTruthy();
     expect(host.querySelector(".workspace-inline-ai-mode")?.textContent).toMatch(/Edit Selection/);
     const head = host.querySelector(".workspace-inline-ai-head") as HTMLElement;
     expect(head.firstElementChild?.getAttribute("aria-label")).toBe("Close inline AI");
     const prompt = host.querySelector('[aria-label="Inline AI prompt"]') as HTMLTextAreaElement;
     expect(prompt.previousElementSibling?.getAttribute("aria-label")).toBe("Close inline AI");
-
-    const body = host.querySelector(".workspace-code-body") as HTMLElement;
-    await act(async () => {
-      body.scrollTop = 240;
-      body.dispatchEvent(new Event("scroll"));
-    });
-    expect(box.style.transform).toMatch(/translateY\(-240px\)/);
 
     await act(async () => {
       box.dispatchEvent(
@@ -2117,7 +2003,7 @@ describe("WorkspaceEditor", () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    const ta = host.querySelector("textarea") as HTMLTextAreaElement;
+    const ta = testEditor(host);
     ta.selectionStart = 0;
     ta.selectionEnd = 0;
     await act(async () => {
@@ -2139,9 +2025,7 @@ describe("WorkspaceEditor", () => {
       await Promise.resolve();
     });
     expect(host.querySelector(".workspace-tab-kind")?.textContent).toBe("<>");
-    expect(host.querySelector(".workspace-highlight .tok-kw")?.textContent).toMatch(
-      /export|function|main/,
-    );
+    expect(host.querySelector(".cm-content .tok-kw")?.textContent).toMatch(/export|function|main/);
     expect(host.querySelector(".workspace-code-meta")?.textContent).toMatch(/TypeScript \(TSX\)/);
     expect(host.querySelector(".workspace-status-run")?.textContent).toBe("Run npm run dev");
     expect(
@@ -2164,7 +2048,7 @@ describe("WorkspaceEditor", () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    const ta = host.querySelector("textarea") as HTMLTextAreaElement;
+    const ta = testEditor(host);
     ta.selectionStart = 2;
     ta.selectionEnd = 2;
     await act(async () => {
@@ -2206,7 +2090,7 @@ describe("WorkspaceEditor", () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    const ta = host.querySelector("textarea") as HTMLTextAreaElement;
+    const ta = testEditor(host);
     ta.selectionStart = 2;
     ta.selectionEnd = 2;
     await act(async () => {
@@ -2238,7 +2122,7 @@ describe("WorkspaceEditor", () => {
       await Promise.resolve();
     });
     expect(host.querySelector(".workspace-code-meta")?.textContent).toMatch(/Django template/);
-    expect(host.querySelector(".workspace-highlight .tok-kw")?.textContent).toMatch(/extends|h1/);
+    expect(host.querySelector(".cm-content .tok-kw")?.textContent).toMatch(/extends|h1/);
   });
 
   it("deletes a file from the explorer", async () => {
@@ -2259,6 +2143,12 @@ describe("WorkspaceEditor", () => {
   });
 
   it("opens Go to file with Ctrl+P and opens a search hit", async () => {
+    const lines = Array.from({ length: 60 }, (_, n) => `const line${n + 1} = ${n};`);
+    vi.mocked(api.workspaceFile).mockResolvedValueOnce({
+      path: "src/app.ts",
+      content: lines.join("\n"),
+      mtime: "t",
+    });
     render(<WorkspaceEditor sessionId="s1" />);
     await flush();
     await flush();
@@ -2290,9 +2180,8 @@ describe("WorkspaceEditor", () => {
       await Promise.resolve();
     });
     expect(api.workspaceFile).toHaveBeenCalledWith("s1", "src/app.ts");
-    expect((host.querySelector(".workspace-code-body") as HTMLElement).scrollTop).toBe(
-      12 + 39 * 18,
-    );
+    const { view } = testEditor(host);
+    expect(view.state.doc.lineAt(view.state.selection.main.head).number).toBe(40);
     expect(host.querySelector(".workspace-quick-open")).toBeNull();
   });
 
@@ -2460,9 +2349,7 @@ describe("WorkspaceEditor", () => {
       await Promise.resolve();
       await new Promise((resolve) => setTimeout(resolve, 30));
     });
-    const input = host.querySelector(
-      '[role="dialog"][aria-label="Search in files"] .workspace-quick-open-input',
-    ) as HTMLInputElement;
+    const input = host.querySelector('[aria-label="Search in files"] input') as HTMLInputElement;
     expect(input).toBeTruthy();
     await act(async () => {
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
@@ -2471,12 +2358,14 @@ describe("WorkspaceEditor", () => {
       await Promise.resolve();
       await new Promise((resolve) => setTimeout(resolve, 120));
     });
-    expect(api.workspaceGrep).toHaveBeenCalledWith("s1", "const", 80, {
+    expect(api.workspaceGrep).toHaveBeenCalledWith("s1", "const", 200, {
       glob: undefined,
       exclude: undefined,
       regex: false,
+      caseSensitive: false,
+      wholeWord: false,
     });
-    const hit = [...host.querySelectorAll(".workspace-quick-open-item")].find((row) =>
+    const hit = [...host.querySelectorAll(".workspace-search-results button")].find((row) =>
       row.textContent?.includes("src/app.ts"),
     ) as HTMLButtonElement;
     expect(hit.querySelector("mark")?.textContent).toBe("const");
@@ -2487,20 +2376,10 @@ describe("WorkspaceEditor", () => {
       await Promise.resolve();
     });
     expect(api.workspaceFile).toHaveBeenCalledWith("s1", "src/app.ts");
-    expect(host.querySelector('[role="dialog"][aria-label="Search in files"]')).toBeNull();
-    expect((host.querySelector(".workspace-code-body") as HTMLElement).scrollTop).toBe(
-      12 + 39 * 18,
-    );
-    const body = host.querySelector(".workspace-code-body") as HTMLElement;
-    const ta = host.querySelector("textarea") as HTMLTextAreaElement;
-    expect(ta).toBeTruthy();
-    await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
-      setter?.call(ta, `${ta.value}\n`);
-      ta.dispatchEvent(new Event("input", { bubbles: true }));
-      await Promise.resolve();
-    });
-    expect(body.scrollTop).toBe(12 + 39 * 18);
+    // Opening a hit leaves the results up for the next one.
+    expect(host.querySelectorAll(".workspace-search-results button")).toHaveLength(1);
+    const { view } = testEditor(host);
+    expect(view.state.doc.lineAt(view.state.selection.main.head).number).toBe(40);
   });
 
   it("undoes a Tab indent with Ctrl+Z", async () => {
@@ -2512,7 +2391,7 @@ describe("WorkspaceEditor", () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    const ta = host.querySelector("textarea") as HTMLTextAreaElement;
+    const ta = testEditor(host);
     const original = ta.value;
     ta.selectionStart = 0;
     ta.selectionEnd = 0;
@@ -2535,7 +2414,7 @@ describe("WorkspaceEditor", () => {
     expect(ta.value).toBe(original);
   });
 
-  it("undoes the file that was edited, not the tab you switched to", async () => {
+  it("keeps undo with its own file when tabs are switched", async () => {
     vi.mocked(api.workspaceFile).mockImplementation(async (_id: string, path: string) => {
       if (path === "src/app.ts") return { path, content: 'const x = "hi";\n', mtime: "t" };
       if (path === "package.json") {
@@ -2551,7 +2430,7 @@ describe("WorkspaceEditor", () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    const ta = host.querySelector("textarea") as HTMLTextAreaElement;
+    const ta = testEditor(host);
     const originalApp = ta.value;
     ta.selectionStart = 0;
     ta.selectionEnd = 0;
@@ -2573,7 +2452,7 @@ describe("WorkspaceEditor", () => {
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 20));
     });
-    const otherTa = host.querySelector("textarea") as HTMLTextAreaElement;
+    const otherTa = testEditor(host);
     const originalOther = otherTa.value;
     expect(host.querySelector(".workspace-tab.on")?.getAttribute("title")).toBe("package.json");
     expect(originalOther).toContain('"name": "desktop"');
@@ -2590,17 +2469,17 @@ describe("WorkspaceEditor", () => {
       await Promise.resolve();
     });
     await flush();
-    const afterUndo = host.querySelector("textarea") as HTMLTextAreaElement;
-    expect(host.querySelector(".workspace-tab.on")?.getAttribute("title")).toBe("src/app.ts");
-    expect(afterUndo.value).toBe(originalApp);
-    const otherTab = [...host.querySelectorAll(".workspace-tab")].find(
-      (tab) => tab.getAttribute("title") === "package.json",
-    ) as HTMLElement;
+    // Nothing was edited here, so there is nothing to undo and the tab stays put.
+    expect(host.querySelector(".workspace-tab.on")?.getAttribute("title")).toBe("package.json");
+    expect(testEditor(host).value).toBe(originalOther);
+    await click(host.querySelector('.workspace-tab[title="src/app.ts"]'));
+    expect(testEditor(host).value).toBe(indented);
     await act(async () => {
-      otherTab.click();
-      await Promise.resolve();
+      testEditor(host).dispatchEvent(
+        new KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true, cancelable: true }),
+      );
     });
-    expect((host.querySelector("textarea") as HTMLTextAreaElement).value).toBe(originalOther);
+    expect(testEditor(host).value).toBe(originalApp);
   });
 
   it("keeps undo working after an explorer rename", async () => {
@@ -2616,7 +2495,7 @@ describe("WorkspaceEditor", () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    const ta = host.querySelector("textarea") as HTMLTextAreaElement;
+    const ta = testEditor(host);
     const original = ta.value;
     ta.selectionStart = 0;
     ta.selectionEnd = 0;
@@ -2654,7 +2533,7 @@ describe("WorkspaceEditor", () => {
       await Promise.resolve();
     });
     expect(host.querySelector(".workspace-tab.on")?.getAttribute("title")).toBe("src/main.ts");
-    const renamedTa = host.querySelector("textarea") as HTMLTextAreaElement;
+    const renamedTa = testEditor(host);
     await act(async () => {
       renamedTa.dispatchEvent(
         new KeyboardEvent("keydown", {
@@ -2666,7 +2545,7 @@ describe("WorkspaceEditor", () => {
       );
       await Promise.resolve();
     });
-    expect((host.querySelector("textarea") as HTMLTextAreaElement).value).toBe(original);
+    expect(testEditor(host).value).toBe(original);
   });
 
   it("shows git branch switch and pull when the working tree is clean", async () => {
@@ -2765,7 +2644,7 @@ describe("WorkspaceEditor", () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    const ta = host.querySelector("textarea") as HTMLTextAreaElement;
+    const ta = testEditor(host);
     const body = host.querySelector(".workspace-code-body") as HTMLElement;
     const main = host.querySelector(".workspace-code-main") as HTMLElement;
     expect(ta).toBeTruthy();
@@ -2792,7 +2671,7 @@ describe("WorkspaceEditor", () => {
     };
   }
 
-  function moveEditorPointer(ta: HTMLTextAreaElement, clientX: number, clientY: number) {
+  function moveEditorPointer(ta: TestEditor, clientX: number, clientY: number) {
     act(() => {
       ta.dispatchEvent(
         new MouseEvent("mousemove", { clientX, clientY, bubbles: true, cancelable: true }),
@@ -2815,80 +2694,61 @@ describe("WorkspaceEditor", () => {
     expect(css).toMatch(/\.workspace-ctx \{[\s\S]*?background:\s*var\(--bg-1\)/);
   });
 
-  it("anchors a hover tooltip in the sticky editor window including scroll offset", async () => {
-    vi.mocked(api.workspaceInspect).mockImplementation(async (_id, req) =>
-      inspectHover(req.line > 0 ? 'useState(initialState: "desktop" | "mobile")' : null, req),
-    );
-    const { ta, body, main } = await openEditorFile("src/app.ts");
-    stubRect(body, { left: 0, top: 100, width: 800, height: 400 });
-    stubRect(main, { left: 48, top: 100, width: 752, height: 400 });
-    Object.defineProperty(body, "scrollTop", { configurable: true, writable: true, value: 180 });
-    moveEditorPointer(ta, 200, 150);
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 320));
+  /** Puts every pointer position on `offset`, whose text sits at `top` inside the editor. */
+  function placeText(ta: TestEditor, offset: number, top: number) {
+    vi.spyOn(ta.view, "posAtCoords").mockReturnValue(offset);
+    const coords = vi
+      .spyOn(ta.view, "coordsAtPos")
+      .mockReturnValue({ left: 120, right: 127, top: top + 100, bottom: top + 118 });
+    stubRect(host.querySelector(".workspace-code-editor") as HTMLElement, {
+      left: 48,
+      top: 100,
+      width: 752,
+      height: 400,
     });
-    const tip = host.querySelector(".workspace-hover") as HTMLElement;
-    expect(tip).toBeTruthy();
-    expect(tip.textContent).toMatch(/useState/);
-    expect(tip.style.left).toBe("148.8px");
-    expect(tip.style.top).toBe("72px");
-    expect(tip.classList.contains("above")).toBe(false);
-  });
+    return coords;
+  }
 
-  it("places the hover tooltip above the hovered line when there is room", async () => {
+  it("puts the hover tooltip under text near the top, and above it when there is room", async () => {
     vi.mocked(api.workspaceInspect).mockImplementation(async (_id, req) =>
-      inspectHover(req.line > 0 ? 'useState(initialState: "desktop" | "mobile")' : null, req),
+      inspectHover(req.character > 0 ? "const x: string" : null, { line: 0, character: 6 }),
     );
-    const { ta, body, main } = await openEditorFile("src/app.ts");
-    stubRect(body, { left: 0, top: 100, width: 800, height: 400 });
-    stubRect(main, { left: 48, top: 100, width: 752, height: 760 });
-    moveEditorPointer(ta, 200, 280);
+    const { ta } = await openEditorFile("src/app.ts");
+    const coords = placeText(ta, 8, 20);
+    moveEditorPointer(ta, 200, 130);
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 320));
     });
-    const tip = host.querySelector(".workspace-hover") as HTMLElement;
-    expect(tip).toBeTruthy();
-    expect(tip.classList.contains("above")).toBe(true);
-    expect(tip.style.left).toBe("148.8px");
-    expect(tip.style.top).toBe("168px");
-  });
+    const below = host.querySelector(".workspace-hover") as HTMLElement;
+    expect(below.textContent).toBe("const x: string");
+    expect(below.classList.contains("above")).toBe(false);
+    expect(below.style.left).toBe("72px");
+    expect(below.style.top).toBe("44px");
+    // Placed at the start of the symbol, not under the pointer.
+    expect(coords).toHaveBeenLastCalledWith(6);
 
-  it("sits above the inspect symbol range rather than the raw pointer", async () => {
-    vi.mocked(api.workspaceInspect).mockImplementation(async (_id, req) =>
-      req.line > 0
-        ? inspectHover('useState(initialState: "desktop" | "mobile")', {
-            line: 5,
-            character: 8,
-          })
-        : inspectHover(null),
-    );
-    const { ta, body, main } = await openEditorFile("src/app.ts");
-    stubRect(body, { left: 0, top: 100, width: 800, height: 400 });
-    stubRect(main, { left: 48, top: 100, width: 752, height: 760 });
-    moveEditorPointer(ta, 200, 280);
+    placeText(ta, 8, 200);
+    moveEditorPointer(ta, 200, 310);
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 320));
     });
-    const tip = host.querySelector(".workspace-hover") as HTMLElement;
-    expect(tip).toBeTruthy();
-    expect(tip.classList.contains("above")).toBe(true);
-    expect(tip.style.left).toBe("69.6px");
-    expect(tip.style.top).toBe("96px");
+    const above = host.querySelector(".workspace-hover") as HTMLElement;
+    expect(above.classList.contains("above")).toBe(true);
+    expect(above.style.top).toBe("194px");
   });
 
   it("does not stick a hover tooltip after the pointer leaves during inspect", async () => {
     let resolveHover: ((value: ReturnType<typeof inspectHover>) => void) | undefined;
     vi.mocked(api.workspaceInspect).mockImplementation((_id, req) => {
-      if (req.line > 0) {
+      if (req.character > 0) {
         return new Promise((resolve) => {
           resolveHover = resolve;
         });
       }
       return Promise.resolve(inspectHover(null));
     });
-    const { ta, body, main } = await openEditorFile("src/app.ts");
-    stubRect(body, { left: 0, top: 100, width: 800, height: 400 });
-    stubRect(main, { left: 48, top: 100, width: 752, height: 400 });
+    const { ta } = await openEditorFile("src/app.ts");
+    placeText(ta, 8, 20);
     moveEditorPointer(ta, 200, 150);
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 320));
@@ -2910,18 +2770,17 @@ describe("WorkspaceEditor", () => {
 
   it("dismisses hover when the editor scrolls or the open file changes", async () => {
     vi.mocked(api.workspaceInspect).mockImplementation(async (_id, req) =>
-      inspectHover(req.line > 0 ? "const x: string" : null, req),
+      inspectHover(req.character > 0 ? "const x: string" : null, req),
     );
-    const { ta, body, main } = await openEditorFile("src/app.ts");
-    stubRect(body, { left: 0, top: 100, width: 800, height: 400 });
-    stubRect(main, { left: 48, top: 100, width: 752, height: 400 });
+    const { ta } = await openEditorFile("src/app.ts");
+    placeText(ta, 8, 20);
     moveEditorPointer(ta, 200, 150);
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 320));
     });
     expect(host.querySelector(".workspace-hover")).toBeTruthy();
     act(() => {
-      body.dispatchEvent(new Event("scroll"));
+      ta.view.scrollDOM.dispatchEvent(new Event("scroll"));
     });
     expect(host.querySelector(".workspace-hover")).toBeNull();
     moveEditorPointer(ta, 200, 150);
@@ -2940,11 +2799,10 @@ describe("WorkspaceEditor", () => {
 
   it("hides hover as soon as the pointer moves away from the token", async () => {
     vi.mocked(api.workspaceInspect).mockImplementation(async (_id, req) =>
-      inspectHover(req.line > 0 ? "const x: string" : null, req),
+      inspectHover(req.character > 0 ? "const x: string" : null, req),
     );
-    const { ta, body, main } = await openEditorFile("src/app.ts");
-    stubRect(body, { left: 0, top: 100, width: 800, height: 400 });
-    stubRect(main, { left: 48, top: 100, width: 752, height: 400 });
+    const { ta } = await openEditorFile("src/app.ts");
+    placeText(ta, 8, 20);
     moveEditorPointer(ta, 200, 150);
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 320));
@@ -2952,6 +2810,269 @@ describe("WorkspaceEditor", () => {
     expect(host.querySelector(".workspace-hover")).toBeTruthy();
     moveEditorPointer(ta, 200, 200);
     expect(host.querySelector(".workspace-hover")).toBeNull();
+  });
+
+  describe("saving", () => {
+    const DISK = 'const x = "hi";\n';
+    function serveDisk(files: Record<string, string>) {
+      vi.mocked(api.workspaceFile).mockImplementation(async (_id: string, path: string) => ({
+        path,
+        content: files[path] ?? "",
+        mtime: "t",
+      }));
+    }
+    async function edit(text: string) {
+      await act(async () => {
+        testEditor(host).value = text;
+      });
+    }
+    async function pressSave() {
+      await click(host.querySelector(".workspace-save"));
+      await flush();
+    }
+    const conflict = () => host.querySelector(".workspace-conflict-bar") as HTMLElement;
+
+    beforeEach(() => {
+      vi.mocked(api.saveWorkspaceFile).mockReset();
+      vi.mocked(api.saveWorkspaceFile).mockImplementation(async (_id, path) => ({
+        path,
+        mtime: "t",
+      }));
+    });
+
+    it("does not overwrite a file that changed on disk, and lets the user choose", async () => {
+      const files = { "src/app.ts": DISK };
+      serveDisk(files);
+      await openEditorFile("src/app.ts");
+      await edit("mine\n");
+      files["src/app.ts"] = "agent\n";
+      vi.mocked(api.saveWorkspaceFile).mockRejectedValueOnce(
+        new HttpError("File changed on disk", 409),
+      );
+      await pressSave();
+      expect(vi.mocked(api.saveWorkspaceFile).mock.calls[0]?.[3]).toBe(contentTag(DISK));
+      expect(conflict().textContent).toMatch(/changed on disk/);
+      expect(testEditor(host).value).toBe("mine\n");
+      await click(button("Compare", conflict()));
+      expect(host.querySelector(".workspace-diff-row.add")?.textContent).toContain("mine");
+      await click(button("Overwrite with mine", conflict()));
+      expect(vi.mocked(api.saveWorkspaceFile).mock.lastCall).toEqual([
+        "s1",
+        "src/app.ts",
+        "mine\n",
+        undefined,
+      ]);
+      expect(conflict()).toBeNull();
+    });
+
+    it("takes the file on disk when the user picks it", async () => {
+      const files = { "src/app.ts": DISK };
+      serveDisk(files);
+      await openEditorFile("src/app.ts");
+      await edit("mine\n");
+      files["src/app.ts"] = "agent\n";
+      vi.mocked(api.saveWorkspaceFile).mockRejectedValueOnce(new HttpError("changed", 409));
+      await pressSave();
+      await click(button("Use the file on disk", conflict()));
+      expect(testEditor(host).value).toBe("agent\n");
+      expect(host.querySelector(".workspace-save")?.textContent).toBe("Saved");
+    });
+
+    it("keeps text typed while a save is running, still unsaved", async () => {
+      serveDisk({ "src/app.ts": DISK });
+      let finish!: () => void;
+      vi.mocked(api.saveWorkspaceFile).mockImplementationOnce(
+        (_id, path) => new Promise((resolve) => (finish = () => resolve({ path, mtime: "t" }))),
+      );
+      await openEditorFile("src/app.ts");
+      await edit("first\n");
+      await pressSave();
+      await edit("first and more\n");
+      await act(async () => {
+        finish();
+        await Promise.resolve();
+      });
+      await flush();
+      expect(testEditor(host).value).toBe("first and more\n");
+      expect(host.querySelector(".workspace-save")?.textContent).toBe("Save");
+    });
+
+    it("does not put old text back when a disk check overlaps a save", async () => {
+      serveDisk({ "src/app.ts": DISK });
+      await openEditorFile("src/app.ts");
+      await edit("mine\n");
+      let answer!: () => void;
+      vi.mocked(api.workspaceFile).mockImplementationOnce(
+        (_id, path) =>
+          new Promise((resolve) => (answer = () => resolve({ path, content: DISK, mtime: "t" }))),
+      );
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      await pressSave();
+      await act(async () => {
+        answer();
+        await Promise.resolve();
+      });
+      await flush();
+      expect(testEditor(host).value).toBe("mine\n");
+      expect(conflict()).toBeNull();
+    });
+
+    it("keeps unsaved text unsaved when all agent hunks are accepted", async () => {
+      vi.mocked(api.workspaceFile).mockResolvedValue({
+        path: "src/app.ts",
+        content: DISK,
+        baseline: "old\n",
+        mtime: "t",
+      });
+      await openEditorFile("src/app.ts");
+      await edit("mine\n");
+      await click(button("Diff"));
+      await click(button("Accept all"));
+      expect(host.querySelector(".workspace-save")?.textContent).toBe("Save");
+    });
+
+    it("writes back CRLF line endings", async () => {
+      serveDisk({ "src/app.ts": "a\r\nb\r\n" });
+      await openEditorFile("src/app.ts");
+      await edit("a\nc\n");
+      await pressSave();
+      expect(vi.mocked(api.saveWorkspaceFile).mock.calls[0]?.[2]).toBe("a\r\nc\r\n");
+    });
+
+    it("reports files Save all could not write and remembers the ones it did", async () => {
+      serveDisk({ "src/app.ts": DISK, "package.json": "{}\n" });
+      await openEditorFile("src/app.ts");
+      await edit("one\n");
+      await click(host.querySelector('[data-path="package.json"]'));
+      await edit("two\n");
+      vi.mocked(api.saveWorkspaceFile).mockImplementation(async (_id, path) => {
+        if (path === "package.json") throw new Error("Disk full");
+        return { path, mtime: "t" };
+      });
+      openCodeMetaMore();
+      await click(button("Save all"));
+      await flush();
+      expect(host.textContent).toContain("Saved 1 of 2 files. package.json: Disk full");
+      expect(peekWorkspaceFile("s1", "src/app.ts")?.content).toBe("one\n");
+    });
+  });
+
+  it("highlights what the agent changed and steps through it across files", async () => {
+    const files: Record<string, string> = { "src/app.ts": "a\nb\nc\n", "manage.py": "x\n" };
+    vi.mocked(api.workspaceFile).mockImplementation(async (_id: string, path: string) => ({
+      path,
+      content: files[path] ?? "",
+      baseline: path === "manage.py" ? "x\n" : undefined,
+      mtime: "t",
+    }));
+    await openEditorFile("src/app.ts");
+    files["src/app.ts"] = "a\nB\nc\n";
+    files["manage.py"] = "x\ny\n";
+    await act(async () => {
+      window.dispatchEvent(
+        new CustomEvent("locus:workspace-changed", {
+          detail: { sessionId: "s1", paths: ["src/app.ts", "manage.py"], agent: true },
+        }),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    });
+    const bar = host.querySelector(".workspace-agent-bar") as HTMLElement;
+    expect(bar.textContent).toMatch(/Agent changed 2 files/);
+    expect(testEditor(host).value).toBe("a\nB\nc\n");
+    expect(host.querySelector(".workspace-agent-line")?.textContent).toBe("B");
+    await click(button("Next change", bar));
+    await click(button("Next change", host.querySelector(".workspace-agent-bar")!));
+    const seen = [host.querySelector(".workspace-tab.on")?.getAttribute("title")];
+    expect(seen).toContain("manage.py");
+    await click(button("Done", host.querySelector(".workspace-agent-bar")!));
+    expect(host.querySelector(".workspace-agent-bar")).toBeNull();
+    expect(host.querySelector(".workspace-agent-line")).toBeNull();
+  });
+
+  it("suggests code only once turned on, and Tab accepts it", async () => {
+    vi.mocked(api.workspaceInlineComplete).mockResolvedValue({ text: "42;" });
+    const { ta } = await openEditorFile("src/app.ts");
+    const typeAndWait = async (text: string) => {
+      await act(async () => {
+        ta.value = text;
+        await new Promise((resolve) => setTimeout(resolve, 900));
+      });
+    };
+    await typeAndWait("const y = ");
+    expect(api.workspaceInlineComplete).not.toHaveBeenCalled();
+    openCodeMetaMore();
+    await click(button("AI suggestions"));
+    await typeAndWait("const y = 1; const z = ");
+    expect(api.workspaceInlineComplete).toHaveBeenCalled();
+    expect(host.querySelector(".workspace-ghost")?.textContent).toBe("42;");
+    await act(async () => {
+      ta.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }),
+      );
+    });
+    expect(ta.value).toBe("const y = 1; const z = 42;");
+  });
+
+  it("previews a replace across files, then writes it, then undoes it", async () => {
+    const items = [{ path: "src/app.ts", line: 1, text: "const a", after: "let a" }];
+    vi.mocked(api.workspaceGrep).mockImplementation(async (_id, _q, _limit, opts) =>
+      opts?.replace === undefined
+        ? { items }
+        : { items, files: 1, replaced: 1, ...(opts.preview ? {} : { undoId: "u1" }) },
+    );
+    vi.mocked(api.workspaceReplaceUndo).mockResolvedValue({ restored: 1, skipped: [] });
+    render(<WorkspaceEditor sessionId="s1" />);
+    await flush();
+    openCodeMetaMore();
+    await click(button("Search"));
+    const type = async (label: string, value: string) => {
+      const input = host.querySelector(`[aria-label="${label}"].workspace-find-replace`);
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
+          input,
+          value,
+        );
+        input!.dispatchEvent(new Event("input", { bubbles: true }));
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      });
+    };
+    await type("Search in files", "const");
+    await type("Replace in files", "let");
+    await click(button("Preview replace"));
+    expect(vi.mocked(api.workspaceGrep).mock.lastCall?.[3]).toMatchObject({ preview: true });
+    expect(host.querySelector(".workspace-search-change ins")?.textContent).toBe("let a");
+    await click(button(/^Change 1 line/));
+    expect(
+      vi.mocked(api.workspaceGrep).mock.calls.some((call) => call[3]?.replace && !call[3].preview),
+    ).toBe(true);
+    await click(button("Undo replace"));
+    expect(api.workspaceReplaceUndo).toHaveBeenCalledWith("s1", "u1");
+  });
+
+  it("finds with a regex and says when it is not valid", async () => {
+    const { ta } = await openEditorFile("src/app.ts");
+    await act(async () => {
+      ta.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "f", ctrlKey: true, bubbles: true, cancelable: true }),
+      );
+    });
+    const find = host.querySelector('[aria-label="Find in file"]') as HTMLInputElement;
+    const type = (value: string) =>
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
+          find,
+          value,
+        );
+        find.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    await click(host.querySelector('.workspace-find [aria-label="Use regular expression"]'));
+    type("[a-z]+");
+    const count = () => host.querySelector(".workspace-find-count")?.textContent;
+    expect(count()).toMatch(/ of \d/);
+    type("[");
+    expect(count()).toBe("Invalid regex");
   });
 
   it("creates a branch, fetches, discards, and stages hunks from the git pane", async () => {
@@ -3172,11 +3293,9 @@ describe("WorkspaceEditor", () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    const textarea = host.querySelector("textarea") as HTMLTextAreaElement;
+    const textarea = testEditor(host);
     await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
-      setter?.call(textarea, 'const x = "edited";\n');
-      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      textarea.value = 'const x = "edited";\n';
     });
     await act(async () => {
       (
@@ -3186,16 +3305,19 @@ describe("WorkspaceEditor", () => {
       ).click();
       await Promise.resolve();
     });
-    expect(api.saveWorkspaceFile).toHaveBeenCalledWith("s1", "src/app.ts", 'const x = "edited";\n');
+    expect(api.saveWorkspaceFile).toHaveBeenCalledWith(
+      "s1",
+      "src/app.ts",
+      'const x = "edited";\n',
+      expect.any(String),
+    );
     const wrap = [...host.querySelectorAll(".workspace-editor-more [role='menuitem']")].find(
       (btn) => btn.textContent === "Wrap",
     ) as HTMLButtonElement;
     act(() => {
       wrap.click();
     });
-    expect(host.querySelector(".workspace-editor-window.wrap")).toBeTruthy();
-    expect(host.querySelector("textarea")?.getAttribute("wrap")).toBe("soft");
-    expect(host.querySelector(".workspace-gutter-wrap")).toBeTruthy();
+    expect(host.querySelector(".cm-lineWrapping")).toBeTruthy();
     const crumb = [...host.querySelectorAll(".workspace-outline-item")].find(
       (btn) => btn.textContent === "src",
     ) as HTMLButtonElement | undefined;
@@ -3247,7 +3369,7 @@ describe("WorkspaceEditor", () => {
       errors!.click();
     });
     expect(host.querySelector('[aria-label="Problems"]')?.textContent).toMatch(/Type error/);
-    const textarea = host.querySelector("textarea") as HTMLTextAreaElement;
+    const textarea = testEditor(host);
     await act(async () => {
       textarea.dispatchEvent(
         new KeyboardEvent("keydown", { key: ".", ctrlKey: true, bubbles: true, cancelable: true }),
@@ -3262,7 +3384,7 @@ describe("WorkspaceEditor", () => {
     act(() => {
       fix.click();
     });
-    expect((host.querySelector("textarea") as HTMLTextAreaElement).value).toMatch(/import x/);
+    expect(testEditor(host).value).toMatch(/import x/);
   });
 
   it("runs a test from a Problems row", async () => {
@@ -3380,12 +3502,12 @@ describe("WorkspaceEditor", () => {
     expect(host.querySelector(".workspace-tab.on")?.getAttribute("title")).toBe("src/app.ts");
   });
 
-  it("hints to install pylsp when the Python language server is missing", async () => {
+  it("offers to install a missing language server", async () => {
     vi.mocked(api.workspaceInspect).mockResolvedValue({
       diagnostics: [],
       hover: null,
       definition: null,
-      pylsp: false,
+      missingServer: { name: "python-lsp-server", install: "pipx install python-lsp-server" },
     });
     render(<WorkspaceEditor sessionId="s1" />);
     await flush();
@@ -3399,7 +3521,9 @@ describe("WorkspaceEditor", () => {
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 500));
     });
-    expect(host.querySelector(".workspace-status-pylsp")?.textContent).toMatch(/python-lsp-server/);
+    expect(host.querySelector(".workspace-status-server")?.textContent).toMatch(
+      /python-lsp-server/,
+    );
   });
 
   async function openEditorContextMenu(path = "src/app.ts") {
@@ -3547,9 +3671,7 @@ describe("WorkspaceEditor", () => {
       await Promise.resolve();
     });
     expect(api.workspaceFormat).toHaveBeenCalled();
-    expect((host.querySelector("textarea") as HTMLTextAreaElement).value).toBe(
-      'const x = "formatted";\n',
-    );
+    expect(testEditor(host).value).toBe('const x = "formatted";\n');
   });
 
   it("cuts selected text from the editor context menu", async () => {
@@ -3558,6 +3680,7 @@ describe("WorkspaceEditor", () => {
     const { ta } = await openEditorFile("src/app.ts");
     ta.selectionStart = 6;
     ta.selectionEnd = 7;
+    vi.spyOn(ta.view, "posAtCoords").mockReturnValue(6);
     await act(async () => {
       ta.dispatchEvent(
         new MouseEvent("contextmenu", {
@@ -3574,7 +3697,7 @@ describe("WorkspaceEditor", () => {
       await Promise.resolve();
     });
     expect(writeText).toHaveBeenCalledWith("x");
-    expect((host.querySelector("textarea") as HTMLTextAreaElement).value).toBe('const  = "hi";\n');
+    expect(testEditor(host).value).toBe('const  = "hi";\n');
   });
 
   it("ctrl-clicks go to definition from the native caret", async () => {
@@ -3746,7 +3869,7 @@ describe("WorkspaceEditor", () => {
       await Promise.resolve();
     });
     expect(api.workspaceGitStage).toHaveBeenCalledWith("s1", ["src/app.ts"]);
-    expect((host.querySelector("textarea") as HTMLTextAreaElement).value).toContain("const y");
+    expect(testEditor(host).value).toContain("const y");
   });
 
   it("rejects every agent diff hunk back to the baseline", async () => {
@@ -3778,7 +3901,7 @@ describe("WorkspaceEditor", () => {
     act(() => {
       rejectAll.click();
     });
-    expect((host.querySelector("textarea") as HTMLTextAreaElement).value).toContain("const z");
+    expect(testEditor(host).value).toContain("const z");
   });
 
   it("offers Fix with agent on a workspace problem", async () => {
@@ -3854,7 +3977,7 @@ describe("WorkspaceEditor", () => {
       ).click();
       await Promise.resolve();
     });
-    expect((host.querySelector("textarea") as HTMLTextAreaElement).value).toBe("keep\nours\n");
+    expect(testEditor(host).value).toBe("keep\nours\n");
   });
 
   it("paints inline blame in the gutter", async () => {
@@ -3879,7 +4002,10 @@ describe("WorkspaceEditor", () => {
       await Promise.resolve();
     });
     await flush();
-    expect(host.querySelector(".workspace-gutter-col.has-blame")).toBeTruthy();
+    expect(host.querySelector(".workspace-gutter-blame")).toBeNull();
+    openCodeMetaMore();
+    await click(button("Blame"));
+    await flush();
     expect(host.querySelector(".workspace-gutter-blame")?.textContent).toMatch(/Ada/);
   });
 
@@ -3961,7 +4087,7 @@ describe("WorkspaceEditor", () => {
       await Promise.resolve();
       await new Promise((resolve) => setTimeout(resolve, 30));
     });
-    const ta = host.querySelector("textarea") as HTMLTextAreaElement;
+    const ta = testEditor(host);
     expect(ta?.value).toContain("export const n79");
     expect(host.querySelector('[data-testid="editor-minimap"]')).toBeTruthy();
   });

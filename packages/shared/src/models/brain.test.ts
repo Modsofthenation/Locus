@@ -30,7 +30,7 @@ import {
   filterBrainActivity,
   brainIndexedRepoLabel,
   BRAIN_DISTILL_TAIL_CHARS,
-} from "./brain.js";
+} from "../index.js";
 
 describe("brain issue briefing", () => {
   it("parses a Jira URL and formats owning service, evidence, and decisions", () => {

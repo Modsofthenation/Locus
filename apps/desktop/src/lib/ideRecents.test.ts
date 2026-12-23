@@ -28,8 +28,10 @@ describe("ideRecents", () => {
 describe("editorDrafts", () => {
   it("persists unsaved buffers per session", () => {
     const storage = memoryStore();
-    saveEditorDrafts("s1", { "src/app.ts": "const x = 1;" }, storage);
-    expect(loadEditorDrafts("s1", storage)).toEqual({ "src/app.ts": "const x = 1;" });
+    saveEditorDrafts("s1", { "src/app.ts": { content: "const x = 1;", base: "t" } }, storage);
+    expect(loadEditorDrafts("s1", storage)).toEqual({
+      "src/app.ts": { content: "const x = 1;", base: "t" },
+    });
     saveEditorDrafts("s1", {}, storage);
     expect(loadEditorDrafts("s1", storage)).toEqual({});
   });
@@ -44,7 +46,7 @@ describe("editorDrafts", () => {
         throw new Error("QuotaExceededError");
       },
     };
-    expect(() => saveEditorDrafts("s1", { "a.ts": "x" }, storage)).not.toThrow();
+    expect(() => saveEditorDrafts("s1", { "a.ts": { content: "x" } }, storage)).not.toThrow();
     expect(() => rememberIdeRecent("/tmp/a", "a", storage)).not.toThrow();
   });
 });

@@ -672,8 +672,12 @@ describe("paletteItems", () => {
       "Alt+Shift+F",
       "Tab then Enter",
       "R P D M",
-      "V H N T R L F C",
+      "V H N T R P L F C M",
       "Ctrl/Cmd+0",
+      "Ctrl/Cmd+F",
+      "J K",
+      "Ctrl/Cmd+Shift+L",
+      "Tab",
       "Ctrl/Cmd+] [",
     ]);
     expect(isPaletteShortcutsQuery("?")).toBe(true);

@@ -43,6 +43,7 @@ import {
   sessionLiveChrome,
   workerComputeUsd,
   configuredToolsForRuntime,
+  isBlenderScriptCall,
   toolNeedsApproval,
   toolNeedsGuest,
   compactMessages,
@@ -196,6 +197,7 @@ import {
   offlineProviderFetch,
 } from "../projects/offlineProject.js";
 import { now, type SessionInternals } from "./sessionInternals.js";
+import { readBlenderScript } from "../blender/runner.js";
 import { providerRetryNote, showTurnStatus } from "./turnUsage.js";
 import { reportedWindows } from "./reportedWindows.js";
 
@@ -794,7 +796,10 @@ export async function runAgentLoop(
         compactNote,
         brain:
           sessionOffersBrain(session) && svc.brain
-            ? await svc.brain.orient(session.repo?.url).catch(() => "")
+            ? await svc
+                .brainScope(session)
+                .then((scope) => svc.brain?.orient(scope))
+                .catch(() => "")
             : undefined,
         messages: folded.messages,
       });
@@ -1228,12 +1233,19 @@ export async function runAgentLoop(
               return { ok: false, output: planToolRefusal(name, true, call.arguments)! };
             }
             let testGate: TestGateChoice | undefined;
+            let approvedScript: string | undefined;
             if (kind === "approval") {
               if (stop()) return undefined;
               if (name === "brain_brief") {
                 const prepared = await svc.prepareBrainBrief(sessionId, call.arguments);
                 if (!prepared.ok) return { ok: false, output: prepared.output };
                 call.arguments = prepared.args;
+              }
+              if (isBlenderScriptCall(name, call.arguments)) {
+                approvedScript = await readBlenderScript(
+                  await svc.blenderProjectRoot(sessionId),
+                  call.arguments.script,
+                );
               }
               approvals += 1;
               const setup = isRequestIntegrationToolName(name)
@@ -1254,7 +1266,12 @@ export async function runAgentLoop(
               }
               if (!isAskUserToolName(call.name) && !setup) {
                 try {
-                  if (isMutatingBrowserTool(name, call.arguments) || name === "desktop_action") {
+                  if (approvedScript !== undefined) {
+                    call.result = approvedScript;
+                  } else if (
+                    isMutatingBrowserTool(name, call.arguments) ||
+                    name === "desktop_action"
+                  ) {
                     call.result = `Computer action awaiting approval: ${JSON.stringify({ tool: name, effect: call.arguments.effect ?? "unspecified", ref: call.arguments.ref, action: call.arguments.action })}`;
                   } else {
                     const preview = await svc.executeTool(
@@ -1311,7 +1328,12 @@ export async function runAgentLoop(
                 name: name as ComputerUseToolName,
                 args: call.arguments,
               },
-              { fence: false, toolCallId: call.id, ...(testGate ? { testGate } : {}) },
+              {
+                fence: false,
+                toolCallId: call.id,
+                ...(testGate ? { testGate } : {}),
+                ...(approvedScript !== undefined ? { approvedScript } : {}),
+              },
             );
           } catch (err) {
             return { ok: false, output: err instanceof Error ? err.message : "tool failed" };

@@ -3,19 +3,39 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { act, type Dispatch } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { GrafanaPane } from "./Grafana";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type {
+  AgentSession,
+  GrafanaDashboardQueryResult,
+  GrafanaPanelResult,
+  LocusConfig,
+} from "@locus/shared";
 import { api } from "@/lib/api";
+import {
+  grafanaState,
+  openGrafanaDashboard,
+  resetGrafanaNav,
+  searchGrafanaLogs,
+  setGrafanaRefresh,
+  showGrafanaView,
+  zoomGrafanaRange,
+} from "@/lib/grafanaNav";
 import { Store, initialState, type Action, type UiState } from "@/state/store";
-import type { AgentSession, GrafanaDashboardQueryResult } from "@locus/shared";
-import { selectValue } from "@/lib/selectControl";
+import { GrafanaPane } from "./Grafana";
+import { GrafanaCatalog } from "./GrafanaCatalog";
+import { toggleVariableValue } from "./GrafanaControls";
+import { logFields } from "./GrafanaLogs";
+import { panelLogSource } from "./GrafanaPanels";
+import { traceRows } from "./GrafanaTrace";
+import { mergeLines } from "./useGrafanaLogs";
 
 vi.mock("@/lib/api", () => ({
   api: {
     grafanaStatus: vi.fn(),
     grafanaRecents: vi.fn(),
+    grafanaSaveRecent: vi.fn(),
+    grafanaRemoveRecent: vi.fn(),
     grafanaDashboards: vi.fn(),
-    grafanaDashboard: vi.fn(),
     grafanaDashboardQuery: vi.fn(),
     grafanaQuery: vi.fn(),
     grafanaTrace: vi.fn(),
@@ -31,992 +51,586 @@ vi.mock("@/lib/api", () => ({
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../index.css"), "utf8");
+const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "grafana.css"), "utf8");
+const link = {
+  repoId: "r1",
+  repoName: "billing",
+  url: "https://github.com/acme/billing",
+  path: "src/charge.ts",
+  line: 12,
+  reason: "file src/charge.ts",
+  score: 10,
+};
+const connected: UiState = {
+  ...initialState,
+  section: "grafana",
+  config: {
+    ...(initialState.config ?? ({} as LocusConfig)),
+    integrations: [
+      {
+        id: "g1",
+        kind: "grafana",
+        name: "Grafana",
+        enabled: true,
+        baseUrl: "https://g",
+        token: "••••",
+      },
+    ],
+  } as LocusConfig,
+};
 
-describe("GrafanaPane", () => {
+function panel(patch: Partial<GrafanaPanelResult>): GrafanaPanelResult {
+  return {
+    id: 1,
+    title: "Latency",
+    type: "timeseries",
+    gridPos: { x: 0, y: 0, w: 12, h: 8 },
+    queries: ["rate(x[5m])"],
+    ...patch,
+  };
+}
+
+function board(patch: Partial<GrafanaDashboardQueryResult> = {}): GrafanaDashboardQueryResult {
+  return {
+    uid: "check",
+    title: "Checkout",
+    url: "https://g/d/check",
+    from: "now-6h",
+    to: "now",
+    panels: [
+      panel({
+        display: { unit: "ms" },
+        series: [
+          { name: "api", points: points([100, 200, 300]) },
+          { name: "web", points: points([10, null, 30]) },
+        ],
+      }),
+    ],
+    ...patch,
+  };
+}
+
+function points(values: Array<number | null>) {
+  const start = Date.now() - 3_600_000;
+  return values.map((value, i) => ({ t: start + i * 60_000, value }));
+}
+
+function logPage(count = 1, patch = {}) {
+  return {
+    lucene: "logger.level:error",
+    explore_url: "https://g/explore",
+    from: "now-1h",
+    to: "now",
+    count,
+    histogram: [{ t: Date.now() - 60_000, count }],
+    datasource: { name: "logs" },
+    logs: Array.from({ length: count }, (_, i) => ({
+      timestamp: new Date(1_790_000_000_000 - i * 1_000).toISOString(),
+      level: i % 2 ? "warn" : "error",
+      message: `TimeoutError ${i} at src/charge.ts:12`,
+      source: { service: "billing", kubernetes: { pod: "p-1" } },
+    })),
+    links: [link],
+    ...patch,
+  };
+}
+
+describe("Grafana", () => {
   let root: Root | undefined;
   let host: HTMLDivElement;
+  let dispatch: Dispatch<Action>;
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+    resetGrafanaNav();
+    vi.mocked(api.grafanaStatus).mockResolvedValue({
+      connected: true,
+      baseUrl: "https://g",
+      datasources: [
+        { name: "logs", type: "elasticsearch", isDefault: true },
+        { name: "Loki", type: "loki" },
+        { name: "Prom", type: "prometheus" },
+      ],
+    });
+    vi.mocked(api.grafanaRecents).mockResolvedValue([]);
+    vi.mocked(api.grafanaAlerts).mockResolvedValue([]);
+    vi.mocked(api.grafanaPins).mockResolvedValue([]);
+    vi.mocked(api.grafanaDashboards).mockResolvedValue([
+      { uid: "check", title: "Checkout", folderTitle: "Payments", tags: ["prod"] },
+      { uid: "pg", title: "Postgres", tags: ["db"] },
+    ]);
+    vi.mocked(api.grafanaDashboardQuery).mockResolvedValue(board());
+    vi.mocked(api.grafanaQuery).mockResolvedValue(logPage());
+    vi.mocked(api.grafanaTrace).mockResolvedValue({
+      signals: [],
+      links: [],
+      suggestedQueries: [],
+    });
+    vi.mocked(api.grafanaInvestigate).mockResolvedValue({ sessionId: "s1", created: true });
+  });
 
   afterEach(() => {
     act(() => root?.unmount());
     host.remove();
+    vi.useRealTimers();
   });
 
-  function render(state: UiState = { ...initialState, section: "grafana" }) {
+  async function render(state: UiState = connected, filter?: string): Promise<void> {
     host = document.createElement("div");
     document.body.appendChild(host);
-    const dispatch = vi.fn() as unknown as Dispatch<Action>;
+    dispatch = vi.fn() as unknown as Dispatch<Action>;
     root = createRoot(host);
-    act(() => {
+    await act(async () => {
       root!.render(
         <Store.Provider value={{ state, dispatch }}>
+          {filter == null ? null : <GrafanaCatalog filter={filter} />}
           <GrafanaPane />
         </Store.Provider>,
       );
     });
-    return { dispatch };
+    await settle();
+  }
+  async function settle(): Promise<void> {
+    await act(async () => {
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+    });
+  }
+  function button(name: string | RegExp): HTMLButtonElement {
+    const found = [...host.querySelectorAll<HTMLButtonElement>("button")].find((el) => {
+      const text = el.getAttribute("aria-label") ?? el.textContent?.trim() ?? "";
+      return typeof name === "string" ? text === name : name.test(text);
+    });
+    if (!found) throw new Error(`No button ${name}`);
+    return found;
+  }
+  async function click(el: Element | null | undefined): Promise<void> {
+    expect(el).toBeTruthy();
+    act(() => el!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })));
+    await settle();
+  }
+  async function go(change: () => void): Promise<void> {
+    act(change);
+    await settle();
   }
 
   it("asks to add Grafana when the integration is missing", async () => {
-    vi.mocked(api.grafanaStatus).mockResolvedValue({ connected: false, datasources: [] });
-    vi.mocked(api.grafanaRecents).mockResolvedValue([]);
-    vi.mocked(api.grafanaDashboards).mockResolvedValue([]);
-    const { dispatch } = render();
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(host.textContent).toMatch(/Connect Grafana/);
-    expect(host.textContent).toMatch(/Add Grafana/);
-    const add = [...host.querySelectorAll("button")].find((el) => el.textContent === "Add Grafana");
-    act(() => add?.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+    await render({ ...connected, config: { ...connected.config!, integrations: [] } });
+    expect(host.textContent).toContain("Connect Grafana");
+    expect(api.grafanaStatus).not.toHaveBeenCalled();
+    await click(button("Add Grafana"));
     expect(dispatch).toHaveBeenCalledWith(
       expect.objectContaining({ type: "settings", open: true }),
     );
   });
 
-  it("runs a query, traces a file into a repo, and starts Investigate", async () => {
+  it("waits for settings instead of flashing the connect card", async () => {
+    await render({ ...connected, config: null });
+    expect(host.querySelector("[data-testid=grafana-booting]")).toBeTruthy();
+    expect(host.textContent).not.toContain("Connect Grafana");
+  });
+
+  it("says so when Grafana does not answer", async () => {
     vi.mocked(api.grafanaStatus).mockResolvedValue({
       connected: true,
-      baseUrl: "https://grafana.example.com",
-      datasources: [{ name: "logs", type: "elasticsearch", isDefault: true }],
+      datasources: [],
+      error: "HTTP 401",
     });
-    vi.mocked(api.grafanaRecents).mockResolvedValue([]);
-    vi.mocked(api.grafanaDashboards).mockResolvedValue([
-      { uid: "check", title: "Checkout", url: "https://g/d/check" },
-    ]);
-    vi.mocked(api.grafanaQuery).mockResolvedValue({
-      lucene: "logger.level:error",
-      explore_url: "https://grafana.example.com/explore",
-      from: "now-1h",
-      to: "now",
-      count: 1,
-      histogram: [{ t: 1, count: 3 }],
-      logs: [
-        {
-          timestamp: "2026-10-20T09:00:00.000Z",
-          level: "error",
-          message: "TimeoutError at src/charge.ts:12",
-          source: { service: "billing" },
-        },
-      ],
-      trace: {
-        signals: [{ kind: "file", value: "src/charge.ts", line: 12 }],
-        links: [
-          {
-            repoId: "r1",
-            repoName: "billing",
-            url: "https://github.com/acme/billing",
-            path: "src/charge.ts",
-            line: 12,
-            reason: "file src/charge.ts",
-            score: 10,
-          },
+    await render();
+    expect(host.querySelector("[role=alert]")?.textContent).toContain("HTTP 401");
+  });
+
+  it("filters dashboards by tag and pins one", async () => {
+    vi.mocked(api.grafanaPin).mockResolvedValue([{ uid: "pg", title: "Postgres", at: "" }]);
+    await render();
+    await click(button("db 1"));
+    expect(host.querySelector(".grafana-cards")?.textContent).toContain("Postgres");
+    expect(host.textContent).not.toContain("Checkout");
+    await click(button("Pin Postgres"));
+    expect(api.grafanaPin).toHaveBeenCalledWith({ uid: "pg", title: "Postgres" });
+    expect(button("Unpin Postgres").getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("draws a dashboard with axes, a legend, and gaps", async () => {
+    await render();
+    await click(host.querySelector(".grafana-cards button"));
+    expect(api.grafanaDashboardQuery).toHaveBeenCalledWith("check", {});
+    expect(host.querySelector(".grafana-dash h2")?.textContent).toBe("Checkout");
+    const ticks = [...host.querySelectorAll(".grafana-tick")].map((el) => el.textContent);
+    expect(ticks).toContain("200 ms");
+    expect(host.querySelectorAll(".grafana-line")).toHaveLength(2);
+    await click(button("web"));
+    expect(host.querySelectorAll(".grafana-line")).toHaveLength(1);
+  });
+
+  it("reads chart values with the arrow keys", async () => {
+    await render();
+    await go(() => openGrafanaDashboard("check"));
+    act(() =>
+      host
+        .querySelector(".grafana-chart")!
+        .dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true })),
+    );
+    expect(document.querySelector(".grafana-tooltip")?.textContent).toContain("300 ms");
+    expect(host.querySelector(".grafana-chart [aria-live]")?.textContent).toContain("api 300 ms");
+  });
+
+  it("groups panels under collapsible rows and says when some are missing", async () => {
+    vi.mocked(api.grafanaDashboardQuery).mockResolvedValue(
+      board({
+        panels: [
+          panel({ id: 1, title: "Up", sectionId: "a" }),
+          panel({ id: 2, title: "Disk", sectionId: "b" }),
         ],
-        suggestedQueries: ["logger.level:error"],
-      },
-      links: [
-        {
-          repoId: "r1",
-          repoName: "billing",
-          url: "https://github.com/acme/billing",
-          path: "src/charge.ts",
-          line: 12,
-          reason: "file src/charge.ts",
-          score: 10,
-        },
-      ],
-    });
-    vi.mocked(api.grafanaInvestigate).mockResolvedValue({ sessionId: "s1", created: true });
-    const { dispatch } = render();
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(host.textContent).toContain("Checkout");
-    const form = host.querySelector(".grafana-toolbar") as HTMLFormElement;
-    await act(async () => {
-      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(api.grafanaQuery).toHaveBeenCalledWith(
-      expect.objectContaining({ query: "logger.level:error", from: "now-1h", enrich: true }),
+        sections: [
+          { id: "a", title: "Overview", collapsed: false },
+          { id: "b", title: "Database", collapsed: true },
+        ],
+        panelTotal: 9,
+      }),
     );
-    expect(host.textContent).toMatch(/TimeoutError/);
-    expect(host.textContent).toMatch(/billing/);
-    expect(host.textContent).toMatch(/charge\.ts/);
-    expect(host.querySelector(".grafana-source-json")).toBeTruthy();
-    expect(host.querySelector(".grafana-fields")?.textContent).toMatch(/billing/);
-    expect(host.querySelector("[data-testid='grafana-brief']")?.textContent).toMatch(
-      /TimeoutError|log/i,
-    );
-    const openRepo = [...host.querySelectorAll(".grafana-links button")].find((el) =>
-      el.textContent?.includes("billing"),
-    );
-    act(() => openRepo?.dispatchEvent(new MouseEvent("click", { bubbles: true })));
-    expect(dispatch).toHaveBeenCalledWith({ type: "selectRepo", id: "r1" });
-    const investigate = host.querySelector(".grafana-investigate") as HTMLFormElement;
-    await act(async () => {
-      investigate.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-      await Promise.resolve();
-      await Promise.resolve();
-    });
+    await render();
+    await go(() => openGrafanaDashboard("check"));
+    const titles = () =>
+      [...host.querySelectorAll(".grafana-panel h4")].map((el) => el.textContent);
+    expect(titles()).toEqual(["Up"]);
+    expect(host.textContent).toContain("first 2 of 9 panels");
+    await click(button(/^Database/));
+    expect(titles()).toEqual(["Up", "Disk"]);
+  });
+
+  it("shows one panel large with a table of its series", async () => {
+    await render();
+    await go(() => openGrafanaDashboard("check"));
+    await click(button("View Latency"));
+    const row = host.querySelector(".grafana-focus tbody tr");
+    expect(row?.textContent).toContain("300 ms");
+    expect(row?.textContent).toContain("200 ms");
+    expect(host.querySelector(".grafana-query-text")?.textContent).toContain("rate(x[5m])");
+    await click(button("Investigate"));
     expect(api.grafanaInvestigate).toHaveBeenCalledWith(
-      expect.objectContaining({ query: "logger.level:error", repoId: "r1" }),
+      expect.objectContaining({ query: "rate(x[5m])", panelType: "timeseries" }),
     );
     expect(dispatch).toHaveBeenCalledWith({ type: "select", id: "s1" });
-    expect(css).toMatch(/\.grafana-pane \{[\s\S]*?display:\s*flex/);
-    expect(css).toMatch(/\.grafana-log-msg mark/);
-    expect(css).toMatch(/\.grafana-fields/);
-    expect(css).toMatch(/\.grafana-dash-grid \{[\s\S]*?grid-template-columns:\s*repeat\(24/);
   });
 
-  it("lays dashboard tags out as chips and keeps pin actions beside titles", async () => {
-    const style = document.createElement("style");
-    style.textContent = css;
-    document.head.appendChild(style);
-    vi.mocked(api.grafanaStatus).mockResolvedValue({
-      connected: true,
-      baseUrl: "https://grafana.example.com",
-      datasources: [{ name: "logs", type: "elasticsearch", isDefault: true }],
+  it("retries one failed panel without reloading the rest", async () => {
+    vi.mocked(api.grafanaDashboardQuery)
+      .mockResolvedValueOnce(board({ panels: [panel({ error: "bad_data" }), panel({ id: 2 })] }))
+      .mockResolvedValueOnce(board({ panels: [panel({ text: "back" })] }));
+    await render();
+    await go(() => openGrafanaDashboard("check"));
+    expect(host.textContent).toContain("bad_data");
+    await click(button("Retry"));
+    expect(api.grafanaDashboardQuery).toHaveBeenLastCalledWith("check", { panelId: 1 });
+    expect(host.textContent).not.toContain("bad_data");
+    expect(host.querySelectorAll(".grafana-panel")).toHaveLength(2);
+  });
+
+  it("does not load images from a dashboard's text panel", async () => {
+    vi.mocked(api.grafanaDashboardQuery).mockResolvedValue(
+      board({ panels: [panel({ type: "text", text: "**Runbook** ![x](https://evil/x.png)" })] }),
+    );
+    await render();
+    await go(() => openGrafanaDashboard("check"));
+    expect(host.querySelector(".grafana-md strong")?.textContent).toBe("Runbook");
+    expect(host.querySelector(".grafana-md img")).toBeNull();
+  });
+
+  it("ignores a slower dashboard after another one is opened", async () => {
+    let slow: (value: GrafanaDashboardQueryResult) => void = () => undefined;
+    vi.mocked(api.grafanaDashboardQuery)
+      .mockImplementationOnce(() => new Promise((resolve) => (slow = resolve)))
+      .mockResolvedValueOnce(board({ uid: "pg", title: "Postgres" }));
+    await render();
+    await go(() => openGrafanaDashboard("check"));
+    expect(host.querySelector(".ui-skeleton")).toBeTruthy();
+    await go(() => openGrafanaDashboard("pg"));
+    await go(() => slow(board()));
+    expect(host.querySelector(".grafana-dash h2")?.textContent).toBe("Postgres");
+    expect(host.querySelectorAll(".grafana-panel")).toHaveLength(1);
+  });
+
+  it("applies a variable and zooms, then goes back to the saved range", async () => {
+    vi.mocked(api.grafanaDashboardQuery).mockResolvedValue(
+      board({
+        variables: [
+          {
+            name: "svc",
+            label: "Service",
+            type: "custom",
+            current: "a",
+            options: [
+              { text: "a", value: "a" },
+              { text: "b", value: "b" },
+            ],
+            multi: true,
+            includeAll: false,
+          },
+          {
+            name: "secret",
+            label: "Hidden one",
+            type: "constant",
+            current: "x",
+            options: [],
+            multi: false,
+            includeAll: false,
+            hidden: true,
+          },
+        ],
+      }),
+    );
+    await render();
+    await go(() => openGrafanaDashboard("check"));
+    expect(host.textContent).not.toContain("Hidden one");
+    act(() => host.querySelector<HTMLElement>(".grafana-var summary")!.click());
+    await settle();
+    const option = [
+      ...document.querySelectorAll<HTMLElement>(".grafana-var [role=menuitemcheckbox]"),
+    ].find((el) => el.textContent?.includes("b"));
+    await click(option);
+    expect(api.grafanaDashboardQuery).toHaveBeenLastCalledWith("check", {
+      variables: { svc: "a|b" },
     });
-    vi.mocked(api.grafanaRecents).mockResolvedValue([
-      {
-        id: "q1",
+    await go(() => zoomGrafanaRange(1_000, 61_000));
+    expect(api.grafanaDashboardQuery).toHaveBeenLastCalledWith(
+      "check",
+      expect.objectContaining({ from: new Date(1_000).toISOString() }),
+    );
+    await click(button("Reset zoom"));
+    expect(api.grafanaDashboardQuery).toHaveBeenLastCalledWith("check", {
+      variables: { svc: "a|b" },
+    });
+  });
+
+  it("refreshes on a timer while the window is visible", async () => {
+    await render();
+    await go(() => openGrafanaDashboard("check"));
+    vi.useFakeTimers();
+    act(() => setGrafanaRefresh(15_000));
+    const before = vi.mocked(api.grafanaDashboardQuery).mock.calls.length;
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(15_000)));
+    expect(api.grafanaDashboardQuery).toHaveBeenCalledTimes(before);
+    hidden.mockReturnValue(false);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(15_000)));
+    expect(api.grafanaDashboardQuery).toHaveBeenCalledTimes(before + 1);
+    hidden.mockRestore();
+  });
+
+  it("searches logs, links a file to a repo, and starts an agent", async () => {
+    await render({
+      ...connected,
+      sessions: [{ id: "chat", repoId: "r1", runtime: "host" } as AgentSession],
+    });
+    await go(() => showGrafanaView("logs"));
+    expect(api.grafanaQuery).not.toHaveBeenCalled();
+    await click(button("Show errors"));
+    expect(api.grafanaQuery).toHaveBeenCalledWith(
+      expect.objectContaining({
         query: "logger.level:error",
         from: "now-1h",
-        to: "now",
-        at: "2026-10-21T00:00:00.000Z",
-        count: 10000,
-      },
-    ]);
-    vi.mocked(api.grafanaDashboards).mockResolvedValue([
-      {
-        uid: "cw",
-        title: "CloudWatch logs",
-        folderTitle: "Test",
-        tags: ["cloudwatch", "monitoringartist", "postgres"],
-      },
-      { uid: "pg", title: "Postgres", folderTitle: "Test", tags: ["postgres", "database"] },
-      { uid: "bb", title: "Blackbox", tags: ["blackbox", "prometheus"] },
-    ]);
-    vi.mocked(api.grafanaAlerts).mockResolvedValue([]);
-    vi.mocked(api.grafanaPins).mockResolvedValue([]);
-    render();
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    const recent = host.querySelector(".grafana-rail section ul button") as HTMLElement;
-    const pin = host.querySelector(".grafana-pin") as HTMLElement;
-    const tag = host.querySelector(".grafana-tags .btn") as HTMLElement;
-    const row = host.querySelector(".grafana-dash-row") as HTMLElement;
-    const pane = host.querySelector(".grafana-pane") as HTMLElement;
-    expect(tag.textContent).toBe("All");
-    expect(host.querySelectorAll(".grafana-tags .btn").length).toBeGreaterThan(3);
-    expect(getComputedStyle(recent).width).toBe("100%");
-    expect(getComputedStyle(pin).width).toBe("auto");
-    expect(getComputedStyle(tag).width).toBe("auto");
-    expect(getComputedStyle(tag).flex).toContain("0 0 auto");
-    expect(getComputedStyle(row).flexDirection).toBe("row");
-    expect(getComputedStyle(host.querySelector(".grafana-tags")!).flexWrap).toBe("wrap");
-    expect(getComputedStyle(host.querySelector(".grafana-dash-row .muted")!).whiteSpace).toBe(
-      "nowrap",
+        datasource: "logs",
+        remember: true,
+      }),
     );
-    expect(pane.classList.contains("grafana-empty")).toBe(false);
-    expect(css).toMatch(/\.grafana-pane:not\(\.grafana-empty\)\s*\{[^}]*background:\s*var\(--bg\)/);
-    expect(css).toMatch(/\.grafana-rail \.grafana-pin\s*\{[^}]*width:\s*auto/);
-    expect(css).toMatch(/\.grafana-tags \.btn\s*\{[^}]*width:\s*auto/);
-    style.remove();
-  });
-
-  it("opens a dashboard in the pane instead of a new tab", async () => {
-    vi.mocked(api.grafanaStatus).mockResolvedValue({
-      connected: true,
-      baseUrl: "https://grafana.example.com",
-      datasources: [{ name: "logs", type: "elasticsearch", isDefault: true }],
-    });
-    vi.mocked(api.grafanaRecents).mockResolvedValue([]);
-    vi.mocked(api.grafanaDashboards).mockResolvedValue([
-      { uid: "check", title: "Checkout", url: "https://g/d/check", tags: ["prod"] },
-    ]);
-    vi.mocked(api.grafanaDashboardQuery).mockResolvedValue({
-      uid: "check",
-      title: "Checkout",
-      url: "https://grafana.example.com/d/check/checkout",
-      from: "now-6h",
-      to: "now",
-      panels: [
-        {
-          id: 2,
-          title: "Error rate",
-          type: "timeseries",
-          gridPos: { x: 0, y: 0, w: 12, h: 8 },
-          queries: ["rate(http_errors[5m])"],
-          series: [
-            {
-              name: "checkout",
-              points: [
-                { t: 1_000, value: 1 },
-                { t: 2_000, value: 4 },
-              ],
-            },
-          ],
-        },
-        {
-          id: 3,
-          title: "Notes",
-          type: "text",
-          gridPos: { x: 12, y: 0, w: 12, h: 4 },
-          queries: [],
-          text: "Watch checkout timeouts.",
-        },
-        {
-          id: 4,
-          title: "Error logs",
-          type: "logs",
-          gridPos: { x: 0, y: 8, w: 24, h: 8 },
-          queries: ["logger.level:error"],
-          logs: [{ timestamp: "2026-10-20T09:00:00.000Z", message: "TimeoutError" }],
-        },
-      ],
-    });
-    render();
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    const dashBtn = [...host.querySelectorAll("button")].find((el) =>
-      el.textContent?.includes("Checkout"),
+    await click(button(/^billing · src\/charge/));
+    expect(dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "openWorkspace",
+        open: expect.objectContaining({ sessionId: "chat", path: "src/charge.ts", line: 12 }),
+      }),
     );
-    expect(host.querySelector("a[href='https://g/d/check']")).toBeNull();
-    await act(async () => {
-      dashBtn?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(api.grafanaDashboardQuery).toHaveBeenCalledWith("check", {});
-    expect(host.querySelector("[data-testid='grafana-dashboard']")?.textContent).toMatch(
-      /Error rate/,
-    );
-    expect(host.querySelector("[aria-label='Refresh'], [aria-label^='Refresh: ']")).toBeTruthy();
-    expect(host.textContent).toContain("Watch checkout timeouts.");
-    expect(host.textContent).toContain("TimeoutError");
-    const investigatePanel = [...host.querySelectorAll("button")].find(
-      (el) => el.textContent === "Investigate",
-    );
-    vi.mocked(api.grafanaInvestigate).mockResolvedValue({ sessionId: "s-panel", created: true });
-    await act(async () => {
-      investigatePanel?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-      await Promise.resolve();
-      await Promise.resolve();
-    });
+    await click(button("Start an agent"));
     expect(api.grafanaInvestigate).toHaveBeenCalledWith(
       expect.objectContaining({
-        query: "rate(http_errors[5m])",
-        note: expect.stringContaining("Error rate"),
-        panelType: "timeseries",
+        query: "logger.level:error",
+        to: "now",
+        repoId: "r1",
+        language: "lucene",
       }),
     );
-    expect([...host.querySelectorAll("button")].some((el) => el.textContent === "Open query")).toBe(
-      true,
-    );
-    const queryLogs = [...host.querySelectorAll("button")].find(
-      (el) => el.textContent === "Query logs",
-    );
-    vi.mocked(api.grafanaQuery).mockResolvedValue({
-      lucene: "logger.level:error",
-      explore_url: "https://grafana.example.com/explore",
-      from: "now-6h",
-      to: "now",
-      count: 1,
-      logs: [{ message: "TimeoutError" }],
-      trace: { signals: [], links: [], suggestedQueries: [] },
-      links: [],
-    });
-    await act(async () => {
-      queryLogs?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(api.grafanaQuery).toHaveBeenCalledWith(
-      expect.objectContaining({ query: "logger.level:error" }),
-    );
   });
 
-  it("shows a dashboard skeleton when opening or swapping boards", async () => {
-    vi.mocked(api.grafanaStatus).mockResolvedValue({
-      connected: true,
-      baseUrl: "https://grafana.example.com",
-      datasources: [{ name: "logs", type: "elasticsearch", isDefault: true }],
-    });
-    vi.mocked(api.grafanaRecents).mockResolvedValue([]);
-    vi.mocked(api.grafanaDashboards).mockResolvedValue([
-      { uid: "check", title: "Checkout", tags: ["prod"] },
-      { uid: "bill", title: "Billing", tags: ["prod"] },
-    ]);
-    vi.mocked(api.grafanaAlerts).mockResolvedValue([]);
-    vi.mocked(api.grafanaPins).mockResolvedValue([]);
-    let resolveCheck: (value: GrafanaDashboardQueryResult) => void = () => {};
-    let resolveBill: (value: GrafanaDashboardQueryResult) => void = () => {};
-    const checkBoard = {
-      uid: "check",
-      title: "Checkout",
-      url: "https://grafana.example.com/d/check",
-      from: "now-6h",
-      to: "now",
-      panels: [
-        {
-          id: 2,
-          title: "Error rate",
-          type: "timeseries",
-          gridPos: { x: 0, y: 0, w: 12, h: 8 },
-          queries: ["up"],
-          series: [{ name: "checkout", points: [{ t: 1, value: 1 }] }],
-        },
-      ],
-    };
-    const billBoard = {
-      uid: "bill",
-      title: "Billing",
-      url: "https://grafana.example.com/d/bill",
-      from: "now-6h",
-      to: "now",
-      panels: [
-        {
-          id: 9,
-          title: "Charge latency",
-          type: "timeseries",
-          gridPos: { x: 0, y: 0, w: 12, h: 8 },
-          queries: ["charge_latency"],
-          series: [{ name: "billing", points: [{ t: 1, value: 4 }] }],
-        },
-      ],
-    };
-    vi.mocked(api.grafanaDashboardQuery).mockImplementation((uid: string) => {
-      if (uid === "check")
-        return new Promise((resolve) => {
-          resolveCheck = resolve;
-        });
-      if (uid === "bill")
-        return new Promise((resolve) => {
-          resolveBill = resolve;
-        });
-      return Promise.reject(new Error(`unexpected uid ${uid}`));
-    });
-    render();
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    const checkoutBtn = [...host.querySelectorAll("button")].find((el) =>
-      el.textContent?.includes("Checkout"),
+  it("filters by level and by a field of the picked line", async () => {
+    vi.mocked(api.grafanaQuery).mockResolvedValue(logPage(4));
+    await render();
+    await go(() => searchGrafanaLogs({ query: "logger.level:error" }));
+    await click(button("Warn 2"));
+    expect(host.querySelectorAll(".grafana-line-row")).toHaveLength(2);
+    await click(host.querySelector(".grafana-line-row"));
+    expect(host.querySelector(".grafana-fields")?.textContent).toContain("kubernetes.pod");
+    await click(button("Exclude service billing"));
+    expect(api.grafanaQuery).toHaveBeenLastCalledWith(
+      expect.objectContaining({ query: "logger.level:error AND NOT service:billing" }),
     );
-    await act(async () => {
-      checkoutBtn?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-      await Promise.resolve();
-    });
-    const loading = host.querySelector("[data-testid='grafana-dashboard']") as HTMLElement;
-    expect(loading.getAttribute("aria-busy")).toBe("true");
-    expect(loading.getAttribute("aria-label")).toBe("Loading dashboard");
-    expect(host.querySelectorAll(".grafana-dash-skel-panel").length).toBe(3);
-    expect(host.querySelector(".grafana-dash-title")?.textContent).toBe("Checkout");
-    expect(host.textContent).not.toContain("Error rate");
-
-    await act(async () => {
-      resolveCheck(checkBoard);
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(
-      host.querySelector("[data-testid='grafana-dashboard']")?.getAttribute("aria-busy"),
-    ).toBeNull();
-    expect(host.textContent).toContain("Error rate");
-
-    const billingBtn = [...host.querySelectorAll("button")].find((el) =>
-      el.textContent?.includes("Billing"),
-    );
-    await act(async () => {
-      billingBtn?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-      await Promise.resolve();
-    });
-    expect(host.querySelector("[data-testid='grafana-dashboard']")?.getAttribute("aria-busy")).toBe(
-      "true",
-    );
-    expect(host.querySelector(".grafana-dash-title")?.textContent).toBe("Billing");
-    expect(host.textContent).not.toContain("Error rate");
-    expect(host.textContent).not.toContain("Charge latency");
-
-    await act(async () => {
-      resolveBill(billBoard);
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(
-      host.querySelector("[data-testid='grafana-dashboard']")?.getAttribute("aria-busy"),
-    ).toBeNull();
-    expect(host.textContent).toContain("Charge latency");
-    expect(host.textContent).not.toContain("Error rate");
+    expect(host.querySelector<HTMLInputElement>(".grafana-query-input")?.value).toContain("NOT");
   });
 
-  it("ignores a slower dashboard query after a swap", async () => {
-    vi.mocked(api.grafanaStatus).mockResolvedValue({
-      connected: true,
-      baseUrl: "https://grafana.example.com",
-      datasources: [{ name: "logs", type: "elasticsearch", isDefault: true }],
-    });
-    vi.mocked(api.grafanaRecents).mockResolvedValue([]);
-    vi.mocked(api.grafanaDashboards).mockResolvedValue([
-      { uid: "check", title: "Checkout" },
-      { uid: "bill", title: "Billing" },
-    ]);
-    vi.mocked(api.grafanaAlerts).mockResolvedValue([]);
-    vi.mocked(api.grafanaPins).mockResolvedValue([]);
-    let resolveCheck: (value: GrafanaDashboardQueryResult) => void = () => {};
-    let resolveBill: (value: GrafanaDashboardQueryResult) => void = () => {};
-    vi.mocked(api.grafanaDashboardQuery).mockImplementation((uid: string) => {
-      if (uid === "check")
-        return new Promise((resolve) => {
-          resolveCheck = resolve;
-        });
-      return new Promise((resolve) => {
-        resolveBill = resolve;
-      });
-    });
-    render();
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    const checkoutBtn = [...host.querySelectorAll("button")].find((el) =>
-      el.textContent?.includes("Checkout"),
+  it("pages back through older lines without repeating any", async () => {
+    const first = logPage(100);
+    const last = first.logs[99]!;
+    vi.mocked(api.grafanaQuery)
+      .mockResolvedValueOnce(first)
+      .mockResolvedValueOnce(
+        logPage(0, {
+          logs: [last, { ...last, timestamp: "2026-01-01T00:00:00.000Z", message: "older one" }],
+        }),
+      );
+    await render();
+    await go(() => searchGrafanaLogs({ query: "logger.level:error" }));
+    await click(button("Load older lines"));
+    expect(api.grafanaQuery).toHaveBeenLastCalledWith(
+      expect.objectContaining({ to: last.timestamp, mode: "logs", remember: false }),
     );
-    const billingBtn = [...host.querySelectorAll("button")].find((el) =>
-      el.textContent?.includes("Billing"),
-    );
-    await act(async () => {
-      checkoutBtn?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-      await Promise.resolve();
-    });
-    await act(async () => {
-      billingBtn?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-      await Promise.resolve();
-    });
-    await act(async () => {
-      resolveCheck({
-        uid: "check",
-        title: "Checkout",
-        from: "now-1h",
-        to: "now",
-        panels: [
-          {
-            id: 2,
-            title: "Error rate",
-            type: "stat",
-            gridPos: { x: 0, y: 0, w: 8, h: 4 },
-            queries: [],
-            stat: { value: "1" },
-          },
-        ],
-      });
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(host.querySelector("[data-testid='grafana-dashboard']")?.getAttribute("aria-busy")).toBe(
-      "true",
-    );
-    expect(host.textContent).not.toContain("Error rate");
-    await act(async () => {
-      resolveBill({
-        uid: "bill",
-        title: "Billing",
-        from: "now-1h",
-        to: "now",
-        panels: [
-          {
-            id: 9,
-            title: "Charge latency",
-            type: "stat",
-            gridPos: { x: 0, y: 0, w: 8, h: 4 },
-            queries: [],
-            stat: { value: "4" },
-          },
-        ],
-      });
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(host.textContent).toContain("Charge latency");
-    expect(host.textContent).not.toContain("Error rate");
+    expect(host.querySelectorAll(".grafana-line-row")).toHaveLength(101);
+    expect(host.textContent).toContain("Start of the range");
   });
 
-  it("shows dashboard variable values and toggles multi options", async () => {
-    const style = document.createElement("style");
-    style.textContent = css;
-    document.head.appendChild(style);
-    vi.mocked(api.grafanaStatus).mockResolvedValue({
-      connected: true,
-      baseUrl: "https://grafana.example.com",
-      datasources: [{ name: "logs", type: "elasticsearch", isDefault: true }],
-    });
-    vi.mocked(api.grafanaRecents).mockResolvedValue([]);
-    vi.mocked(api.grafanaDashboards).mockResolvedValue([
-      { uid: "req", title: "Core Request Statistics Copy", tags: ["prod"] },
-    ]);
-    vi.mocked(api.grafanaAlerts).mockResolvedValue([]);
-    vi.mocked(api.grafanaPins).mockResolvedValue([]);
-    vi.mocked(api.grafanaDashboardQuery).mockResolvedValue({
-      uid: "req",
-      title: "Core Request Statistics Copy",
-      from: "now-6h",
-      to: "now",
-      variables: [
-        {
-          name: "environment",
-          label: "Environment",
-          type: "custom",
-          current: "prod",
-          options: [
-            { text: "prod", value: "prod" },
-            { text: "staging", value: "staging" },
-          ],
-          multi: false,
-          includeAll: false,
-        },
-        {
-          name: "target_groups",
-          label: "Target groups",
-          type: "query",
-          current: "tg-a|tg-b",
-          options: [
-            { text: "tg-a", value: "tg-a" },
-            { text: "tg-b", value: "tg-b" },
-            { text: "tg-c", value: "tg-c" },
-          ],
-          multi: true,
-          includeAll: true,
-        },
-      ],
-      panels: [
-        {
-          id: 2,
-          title: "Requests",
-          type: "stat",
-          gridPos: { x: 0, y: 0, w: 8, h: 4 },
-          queries: ["env=$environment"],
-          stat: { value: "12" },
-        },
-      ],
-    });
-    render();
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    const dashBtn = [...host.querySelectorAll("button")].find((el) =>
-      el.textContent?.includes("Core Request Statistics Copy"),
+  it("keeps its place when you leave, and does not log the search again", async () => {
+    await render();
+    await go(() => searchGrafanaLogs({ query: "level:warn" }));
+    act(() => root!.unmount());
+    host.remove();
+    await render();
+    expect(host.querySelector<HTMLInputElement>(".grafana-query-input")?.value).toBe("level:warn");
+    expect(api.grafanaQuery).toHaveBeenLastCalledWith(
+      expect.objectContaining({ query: "level:warn", remember: false }),
     );
-    await act(async () => {
-      dashBtn?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    const env = host.querySelector(
-      "[aria-label='Environment'], [aria-label^='Environment: ']",
-    ) as HTMLElement;
-    const groups = host.querySelector(".grafana-var-menu summary") as HTMLElement;
-    expect(selectValue(host, "Environment")).toBe("prod");
-    expect(getComputedStyle(env).minWidth).toBe("148px");
-    expect(getComputedStyle(env).paddingLeft).not.toBe("0px");
-    expect(groups.textContent).toBe("2 selected");
-    expect(host.querySelector(".grafana-var-name")?.textContent).toBe("Environment");
-    await act(async () => {
-      groups.click();
-    });
-    const boxes = [...host.querySelectorAll(".grafana-var-option input")] as HTMLInputElement[];
-    expect(boxes.map((el) => el.checked)).toEqual([false, true, true, false]);
-    vi.mocked(api.grafanaDashboardQuery).mockClear();
-    await act(async () => {
-      boxes[3]!.click();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(api.grafanaDashboardQuery).toHaveBeenCalledWith(
-      "req",
-      expect.objectContaining({
-        variables: expect.objectContaining({ target_groups: "tg-a|tg-b|tg-c" }),
-      }),
-    );
-    style.remove();
+    expect(api.grafanaStatus).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps dashboard sparkline actions below the series and lets dense points shrink", async () => {
-    const style = document.createElement("style");
-    style.textContent = css;
-    document.head.appendChild(style);
-    vi.mocked(api.grafanaStatus).mockResolvedValue({
-      connected: true,
-      baseUrl: "https://grafana.example.com",
-      datasources: [{ name: "logs", type: "elasticsearch", isDefault: true }],
-    });
-    vi.mocked(api.grafanaRecents).mockResolvedValue([]);
-    vi.mocked(api.grafanaDashboards).mockResolvedValue([
-      { uid: "weaver", title: "Weaver", url: "https://g/d/weaver", tags: ["prod"] },
-    ]);
-    vi.mocked(api.grafanaAlerts).mockResolvedValue([]);
-    vi.mocked(api.grafanaPins).mockResolvedValue([]);
-    const points = Array.from({ length: 80 }, (_, i) => ({
-      t: 1_000 + i * 1_000,
-      value: i % 9,
-    }));
-    vi.mocked(api.grafanaDashboardQuery).mockResolvedValue({
-      uid: "weaver",
-      title: "Weaver",
-      url: "https://grafana.example.com/d/weaver",
-      from: "now-6h",
-      to: "now",
-      panels: [
-        {
-          id: 2,
-          title: "Core Weaver Prod Consumer Count",
-          type: "timeseries",
-          gridPos: { x: 0, y: 0, w: 12, h: 8 },
-          queries: ["weaver_digital_renderer_fair"],
-          series: [
-            { name: "renderer", points: points.map((row) => ({ ...row, value: 0 })) },
-            { name: "weaver_digital_renderer_fair", points },
-          ],
-        },
-      ],
-    });
-    render();
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    const dashBtn = [...host.querySelectorAll("button")].find((el) =>
-      el.textContent?.includes("Weaver"),
+  it("does not carry Lucene over to Loki", async () => {
+    await render();
+    await go(() => searchGrafanaLogs({ query: "logger.level:error" }));
+    act(() => host.querySelector<HTMLElement>(".grafana-search summary")!.click());
+    await settle();
+    await click(
+      [...document.querySelectorAll(".grafana-search [role=menuitem]")].find((el) =>
+        el.textContent?.includes("Loki"),
+      ),
     );
-    await act(async () => {
-      dashBtn?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    const panel = host.querySelector(".grafana-dash-panel") as HTMLElement;
-    const series = host.querySelector(".grafana-dash-series") as HTMLElement;
-    const spark = host.querySelector(".grafana-dash-spark") as HTMLElement;
-    const name = host.querySelector(".grafana-dash-spark-name") as HTMLElement;
-    const histogram = host.querySelector(".grafana-dash-spark .grafana-histogram") as HTMLElement;
-    const bar = host.querySelector(".grafana-dash-spark .grafana-histogram span") as HTMLElement;
-    const actions = host.querySelector(".grafana-dash-actions") as HTMLElement;
-    const actionBtn = host.querySelector(".grafana-dash-actions .btn") as HTMLElement;
-    expect(panel.querySelectorAll(".grafana-dash-spark").length).toBe(2);
-    expect(name.textContent).toBe("renderer");
-    expect(getComputedStyle(series).overflow).toBe("hidden");
-    expect(getComputedStyle(spark).flex).toContain("1 1 0");
-    expect(getComputedStyle(spark).position).toBe("relative");
-    expect(getComputedStyle(name).position).toBe("absolute");
-    expect(getComputedStyle(name).whiteSpace).toBe("nowrap");
-    expect(getComputedStyle(name).textOverflow).toBe("ellipsis");
-    expect(getComputedStyle(histogram).gap).toBe("0px");
-    expect(getComputedStyle(bar).flex).toContain("1 1 0");
-    expect(getComputedStyle(bar).minWidth).toBe("0px");
-    expect(getComputedStyle(actions).flex).toContain("0 0 auto");
-    expect(getComputedStyle(actionBtn).width).toBe("auto");
-    expect(getComputedStyle(actionBtn).whiteSpace).toBe("nowrap");
-    expect([...actions.querySelectorAll("button")].map((el) => el.textContent)).toEqual([
-      "Open query",
-      "Investigate",
-    ]);
-    expect(css).toMatch(/\.grafana-dash-series \{[\s\S]*?overflow:\s*hidden/);
-    expect(css).toMatch(/\.grafana-dash-spark-name \{[\s\S]*?text-overflow:\s*ellipsis/);
-    expect(css).toMatch(/\.grafana-dash-actions \{[\s\S]*?flex:\s*0 0 auto/);
-    expect(css).toMatch(
-      /\.grafana-dash-spark \.grafana-histogram span,[\s\S]*?\.grafana-dash-spark \.grafana-histogram button \{[\s\S]*?min-width:\s*0/,
-    );
-    style.remove();
+    const input = host.querySelector<HTMLInputElement>(".grafana-query-input")!;
+    expect(input.value).toBe("");
+    expect(input.getAttribute("aria-label")).toBe("LogQL query");
   });
 
-  it("renders highlighted terms as marks and structured fields instead of raw tags", async () => {
-    vi.mocked(api.grafanaStatus).mockResolvedValue({
-      connected: true,
-      baseUrl: "https://grafana.example.com",
-      datasources: [{ name: "logs", type: "elasticsearch", isDefault: true }],
-    });
-    vi.mocked(api.grafanaRecents).mockResolvedValue([]);
-    vi.mocked(api.grafanaDashboards).mockResolvedValue([]);
-    vi.mocked(api.grafanaQuery).mockResolvedValue({
-      lucene: "logger.level:error",
-      explore_url: "https://grafana.example.com/explore",
-      from: "now-1h",
-      to: "now",
-      count: 10000,
-      histogram: [{ t: 1, count: 3 }],
-      logs: [
-        {
-          timestamp: "2026-10-20T07:37:12.000Z",
-          level: "error",
-          message: "@HIGHLIGHT@error@/HIGHLIGHT@",
-          source: {
-            task_name: "workers.tasks.queue.flush.flush_a",
-            hostname: "e7c182fc85e0",
-            task_id: "7d8a8226f1cbec3818b4478557a981ed",
-            tags: ["application logs", "beats_input_raw_event"],
-          },
-        },
-        {
-          timestamp: "2026-10-20T07:37:11.000Z",
-          level: "error",
-          message: "payment @HIGHLIGHT@timeout@/HIGHLIGHT@",
-          source: { service: "billing" },
-        },
-      ],
-      trace: { signals: [], links: [], suggestedQueries: ["logger.level:error"] },
-      links: [],
-    });
-    render();
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    const form = host.querySelector(".grafana-toolbar") as HTMLFormElement;
-    await act(async () => {
-      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(host.textContent).not.toContain("@HIGHLIGHT@");
-    expect(host.textContent).toMatch(/10,000 hits|10000 hits/);
-    expect(host.textContent).toContain("workers.tasks.queue.flush.flush_a");
-    expect(host.querySelector(".grafana-log-msg mark")?.textContent).toBe("timeout");
-    expect(host.querySelector(".grafana-fields dt")?.textContent).toBe("task_name");
-    expect(host.querySelector(".grafana-source-json")).toBeTruthy();
-    expect(host.querySelector(".grafana-links")).toBeNull();
-  });
-
-  it("opens a firing alert, pins a dashboard, and jumps to a file line", async () => {
-    vi.mocked(api.grafanaStatus).mockResolvedValue({
-      connected: true,
-      baseUrl: "https://grafana.example.com",
-      datasources: [{ name: "logs", type: "elasticsearch", isDefault: true }],
-    });
-    vi.mocked(api.grafanaRecents).mockResolvedValue([]);
-    vi.mocked(api.grafanaDashboards).mockResolvedValue([
-      { uid: "check", title: "Checkout", folderTitle: "Prod", tags: ["prod"] },
-    ]);
+  it("orders alerts by severity and opens the panel that fired", async () => {
     vi.mocked(api.grafanaAlerts).mockResolvedValue([
       {
-        fingerprint: "abc",
-        name: "HighErrorRate",
+        fingerprint: "b",
+        name: "DiskFilling",
         state: "firing",
-        summary: "errors up",
-        labels: { service: "billing" },
+        labels: { severity: "warning", service: "postgres" },
+      },
+      {
+        fingerprint: "a",
+        name: "LatencyHigh",
+        state: "firing",
+        startsAt: new Date(Date.now() - 600_000).toISOString(),
+        labels: { severity: "critical" },
         dashboardUid: "check",
-        startsAt: "2026-10-21T12:00:00.000Z",
+        panelId: 1,
       },
     ]);
-    vi.mocked(api.grafanaPins).mockResolvedValue([]);
-    vi.mocked(api.grafanaPin).mockResolvedValue([
-      { uid: "check", title: "Checkout", at: "2026-10-21T00:00:00.000Z" },
-    ]);
-    vi.mocked(api.grafanaDashboardQuery).mockResolvedValue({
-      uid: "check",
-      title: "Checkout",
-      from: "2026-10-21T11:45:00.000Z",
-      to: "now",
-      variables: [
-        {
-          name: "service",
-          label: "Service",
-          type: "custom",
-          current: "billing",
-          options: [{ text: "billing", value: "billing" }],
-          multi: false,
-          includeAll: false,
-        },
-      ],
-      annotations: [
-        {
-          id: 9,
-          time: 1_000,
-          text: "deploy 9f3c1ab",
-          tags: ["deploy"],
-          panelId: 2,
-          signals: [{ kind: "sha", value: "9f3c1ab" }],
-        },
-      ],
-      panels: [
-        {
-          id: 2,
-          title: "Error rate",
-          type: "timeseries",
-          gridPos: { x: 0, y: 0, w: 12, h: 8 },
-          queries: ["up"],
-          series: [
-            {
-              name: "errors",
-              points: [
-                { t: 1_000, value: 2 },
-                { t: 2_000, value: 4 },
-              ],
-            },
-          ],
-        },
-      ],
-    });
-    vi.mocked(api.grafanaQuery).mockResolvedValue({
-      lucene: "logger.level:error",
-      explore_url: "https://grafana.example.com/explore",
-      from: "now-1h",
-      to: "now",
-      count: 1,
-      histogram: [
-        { t: 1_000, count: 2 },
-        { t: 2_000, count: 1 },
-      ],
-      logs: [{ timestamp: "2026-10-21T12:00:00.000Z", level: "error", message: "TimeoutError" }],
-      trace: {
-        signals: [{ kind: "trace", value: "abc123def456" }],
-        links: [
-          {
-            repoId: "r1",
-            repoName: "billing",
-            url: "https://github.com/acme/billing",
-            path: "src/charge.ts",
-            line: 12,
-            reason: "file src/charge.ts:12",
-            score: 14,
-          },
-        ],
-        suggestedQueries: [],
-      },
-      traceHop: {
-        traceId: "abc123def456",
-        datasource: "Tempo",
-        spans: [
-          { traceId: "abc123def456", service: "billing", operation: "charge", durationMs: 12 },
-        ],
-        links: [],
-      },
-      links: [
-        {
-          repoId: "r1",
-          repoName: "billing",
-          url: "https://github.com/acme/billing",
-          path: "src/charge.ts",
-          line: 12,
-          reason: "file src/charge.ts:12",
-          score: 14,
-        },
-      ],
-    });
-    const { dispatch } = render({
-      ...initialState,
-      section: "grafana",
-      sessions: [
-        {
-          id: "sess",
-          title: "billing",
-          repoId: "r1",
-          archived: false,
-          runtime: "host",
-        } as AgentSession,
-      ],
-    });
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(host.textContent).toContain("HighErrorRate");
-    expect(host.textContent).toContain("Prod");
-    const alert = [...host.querySelectorAll("button")].find((el) =>
-      el.textContent?.includes("HighErrorRate"),
+    await render();
+    await click(button("Alerts2"));
+    const names = [...host.querySelectorAll(".grafana-alert-head h3")].map((el) => el.textContent);
+    expect(names).toEqual(["LatencyHigh", "DiskFilling"]);
+    await click(button("Open panel"));
+    expect(grafanaState().nav).toMatchObject({ dashboardUid: "check", panelId: 1 });
+    expect(host.querySelector(".grafana-focus")).toBeTruthy();
+    await go(() => showGrafanaView("alerts"));
+    const searches = [...host.querySelectorAll("button")].filter(
+      (el) => el.textContent === "Search logs",
     );
-    await act(async () => {
-      alert?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(api.grafanaDashboardQuery).toHaveBeenCalledWith(
-      "check",
-      expect.objectContaining({ from: "2026-10-21T11:45:00.000Z", to: "now" }),
+    await click(searches[1]);
+    expect(api.grafanaQuery).toHaveBeenLastCalledWith(
+      expect.objectContaining({ query: "service:postgres" }),
     );
-    vi.mocked(api.grafanaInvestigate).mockResolvedValue({ sessionId: "s-up", created: true });
-    const investigatePanel = [...host.querySelectorAll("button")].find(
-      (el) => el.textContent === "Investigate",
-    );
-    await act(async () => {
-      investigatePanel?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(api.grafanaInvestigate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        query: "up",
-        panelType: "timeseries",
-        links: undefined,
-        repoId: undefined,
-      }),
-    );
-    expect(host.querySelector("[aria-label='Service'], [aria-label^='Service: ']")).toBeTruthy();
-    const marker = host.querySelector("[aria-label='deploy 9f3c1ab']");
-    expect(marker).toBeTruthy();
-    await act(async () => {
-      marker?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-    expect(host.textContent).toContain("9f3c1ab");
-    const pin = [...host.querySelectorAll("button")].find((el) => el.textContent === "Pin");
-    await act(async () => {
-      pin?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-      await Promise.resolve();
-    });
-    expect(api.grafanaPin).toHaveBeenCalledWith({ uid: "check", title: "Checkout" });
+  });
 
-    const logs = [...host.querySelectorAll("button")].find((el) => el.textContent === "Logs");
-    await act(async () => {
-      logs?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    });
-    const form = host.querySelector(".grafana-toolbar") as HTMLFormElement;
-    await act(async () => {
-      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(host.querySelector("[data-testid='grafana-spans']")?.textContent).toMatch(/billing/);
-    const openRepo = [...host.querySelectorAll(".grafana-links button")].find((el) =>
-      el.textContent?.includes("charge.ts"),
+  it("does not call failed alerts quiet", async () => {
+    vi.mocked(api.grafanaAlerts).mockRejectedValue(new Error("HTTP 403"));
+    await render();
+    await go(() => showGrafanaView("alerts"));
+    expect(host.textContent).toContain("HTTP 403");
+    expect(host.textContent).not.toContain("Nothing is firing");
+  });
+
+  it("lists alerts, searches, and dashboards in the sidebar, and filters them", async () => {
+    vi.mocked(api.grafanaRecents).mockResolvedValue([
+      { id: "1", query: "level:warn", from: "now-6h", to: "now", at: "", datasource: "logs" },
+    ]);
+    await render(connected, "");
+    const side = () => host.querySelector(".grafana-catalog")!;
+    expect(side().textContent).toContain("Last 6 hours");
+    await click(side().querySelector(".grafana-recent button"));
+    expect(api.grafanaQuery).toHaveBeenCalledWith(
+      expect.objectContaining({ query: "level:warn", from: "now-6h" }),
     );
-    act(() => openRepo?.dispatchEvent(new MouseEvent("click", { bubbles: true })));
-    expect(dispatch).toHaveBeenCalledWith({ type: "select", id: "sess" });
-    expect(dispatch).toHaveBeenCalledWith({
-      type: "openWorkspace",
-      open: expect.objectContaining({ sessionId: "sess", path: "src/charge.ts", line: 12 }),
-    });
-    const dashBtn = [...host.querySelectorAll("button")].find((el) =>
-      el.textContent?.includes("Checkout"),
+    act(() => root!.unmount());
+    host.remove();
+    await render(connected, "postg");
+    expect(side().textContent).toContain("Postgres");
+    expect(side().textContent).not.toContain("Checkout");
+  });
+
+  it("moves between tabs with the arrow keys", async () => {
+    await render();
+    act(() =>
+      host
+        .querySelector("[role=tab]")!
+        .dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })),
     );
-    await act(async () => {
-      dashBtn?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-      await Promise.resolve();
-      await Promise.resolve();
+    expect(host.querySelector("[role=tab][aria-selected=true]")?.textContent).toBe("Logs");
+    expect(document.activeElement?.textContent).toBe("Logs");
+  });
+
+  it("stacks panels and swaps the log detail on narrow panes", () => {
+    expect(css).toMatch(/container: grafana \/ inline-size/);
+    expect(css).toMatch(/@container grafana \(max-width: 860px\)/);
+    expect(css).toMatch(/\.grafana-panel \{\s*grid-column: 1 \/ -1;/);
+  });
+});
+
+describe("Grafana helpers", () => {
+  it("toggles values of a multi variable", () => {
+    expect(toggleVariableValue("a", "b")).toBe("a|b");
+    expect(toggleVariableValue("a|b", "a")).toBe("b");
+    expect(toggleVariableValue("a", "a")).toBe("a");
+    expect(toggleVariableValue("$__all", "b")).toBe("b");
+    expect(toggleVariableValue("a|b", "$__all")).toBe("$__all");
+  });
+
+  it("only sends log queries to the log search", () => {
+    const sources = [
+      { name: "Loki", uid: "l1", type: "loki" },
+      { name: "Prom", uid: "p1", type: "prometheus" },
+    ];
+    expect(panelLogSource(panel({ type: "logs", datasource: "l1" }), sources)?.name).toBe("Loki");
+    expect(panelLogSource(panel({ datasource: "l1" }), sources)).toBeUndefined();
+    expect(panelLogSource(panel({ type: "logs", datasource: "Prom" }), sources)).toBeUndefined();
+  });
+
+  it("nests spans, and keeps orphans and cycles", () => {
+    const span = (spanId: string, parentSpanId?: string) => ({
+      traceId: "t",
+      spanId,
+      parentSpanId,
     });
-    vi.mocked(api.grafanaInvestigate).mockClear();
-    const again = [...host.querySelectorAll("button")].find(
-      (el) => el.textContent === "Investigate",
-    );
-    await act(async () => {
-      again?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(api.grafanaInvestigate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        query: "up",
-        panelType: "timeseries",
-        repoId: undefined,
-        links: undefined,
-      }),
-    );
+    const rows = traceRows([span("c", "b"), span("a"), span("b", "a"), span("x", "gone")]);
+    expect(rows.map((row) => `${row.depth}${row.span.spanId}`)).toEqual(["0a", "1b", "2c", "0x"]);
+    expect(traceRows([span("p", "q"), span("q", "p")])).toHaveLength(2);
+  });
+
+  it("flattens fields and keeps two identical lines from one page", () => {
+    expect(logFields({ a: { b: 1 }, list: [1], none: null })).toEqual([
+      { key: "a.b", value: "1" },
+      { key: "list", value: "[1]" },
+    ]);
+    const line = { timestamp: "t", message: "m" };
+    const page = mergeLines([], [line, line]);
+    expect(page).toHaveLength(2);
+    expect(mergeLines(page, [line])).toHaveLength(2);
   });
 });

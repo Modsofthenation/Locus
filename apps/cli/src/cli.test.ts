@@ -236,7 +236,13 @@ describe("locus CLI", () => {
         token: "pl_abc",
         url: "http://127.0.0.1:7420/play/pl_abc/",
         lanUrls: [],
+        outdated: true,
       }),
+      "DELETE /api/sessions/g1/play-link": () => ({ ok: true }),
+      "POST /api/tailscale/play": (_req, _url, body) =>
+        (body as { enabled: boolean }).enabled
+          ? { loggedIn: true, playUrl: "https://box.ts.net/play" }
+          : { loggedIn: true },
       "POST /api/sessions/g1/generate-asset": (_req, _url, body) => ({
         game: { ...session, id: "g1", kind: "game", title: "Arena" },
         asset: (body as { kind?: string }).kind === "sfx" ? undefined : { ...session, id: "a1" },
@@ -259,6 +265,14 @@ describe("locus CLI", () => {
     const link = await cli(["game", "play-link", "g1"]);
     expect(link.code).toBe(0);
     expect(link.stdout).toContain("/play/pl_abc/");
+    expect(link.stderr).toContain("--update");
+    const open = await cli(["game", "play-link", "g1", "--public"]);
+    expect(open.stdout).toContain("https://box.ts.net/play/pl_abc/");
+    const closed = await cli(["game", "play-link", "g1", "--private"]);
+    expect(closed.code).toBe(0);
+    expect(closed.stdout).not.toContain("box.ts.net");
+    const off = await cli(["game", "play-link", "g1", "--off"]);
+    expect(off.stdout).toContain("turned off");
     const generated = await cli(["game", "generate", "g1", "sfx"]);
     expect(generated.code).toBe(0);
     expect(generated.stdout).toContain("Queued sfx");
@@ -739,6 +753,27 @@ describe("locus CLI", () => {
     expect(scaled.stdout).toContain("3/3");
   });
 
+  it("runs a board frame with a target", async () => {
+    const targets: unknown[] = [];
+    mock = await listen({
+      "GET /api/boards": () => [{ id: "b1", title: "Plan" }],
+      "GET /api/boards/b1": () => ({ id: "b1", title: "Plan" }),
+      "POST /api/boards/b1/run-frame": (_req, _url, body) => {
+        targets.push(body);
+        return { sessionId: "s1" };
+      },
+    });
+    expect((await cli(["board", "run", "b1", "f1"])).code).toBe(0);
+    expect((await cli(["board", "run", "b1", "f1", "--target", "plan"])).code).toBe(0);
+    expect(targets).toEqual([
+      { frameId: "f1", target: "agent" },
+      { frameId: "f1", target: "plan" },
+    ]);
+    const bad = await cli(["board", "run", "b1", "f1", "--target", "nope"]);
+    expect(bad.code).not.toBe(0);
+    expect(bad.stderr).toContain("agent, design, or plan");
+  });
+
   it("lists Grafana dashboards and prints live panel values", async () => {
     mock = await listen({
       "GET /api/grafana/dashboards": () => [{ uid: "check", title: "Checkout", tags: ["prod"] }],
@@ -951,6 +986,88 @@ describe("locus CLI", () => {
     expect(diff.stdout).toContain("+two");
   });
 
+  it("works with a repo's issues, files and merges", async () => {
+    const sent: Array<[string, unknown]> = [];
+    const issue = {
+      number: 7,
+      title: "Login 500",
+      state: "open",
+      labels: ["bug"],
+      url: "https://github.com/acme/app/issues/7",
+      author: "ada",
+      body: "Stack overflow",
+      comments: [{ id: "c1", author: "sam", body: "Same here" }],
+    };
+    const note = (name: string, result: unknown) => (_req: unknown, url: URL, body: unknown) => {
+      sent.push([name, body ?? url.search]);
+      return result;
+    };
+    mock = await listen({
+      "GET /api/repos": () => [
+        {
+          id: "repo-1",
+          name: "acme/app",
+          checkout: { forge: "github", url: "https://github.com/acme/app" },
+        },
+      ],
+      "GET /api/repos/repo-1/issues": () => [issue, { ...issue, number: 8, labels: [] }],
+      "GET /api/repos/repo-1/issues/7": () => issue,
+      "POST /api/repos/repo-1/issues": note("new", issue),
+      "PATCH /api/repos/repo-1/issues/7": note("state", issue),
+      "POST /api/repos/repo-1/issues/7/fix": note("fix", session),
+      "POST /api/repos/repo-1/pulls/12/merge": note("merge", { ok: true }),
+      "POST /api/repos/repo-1/pulls/12/reviews": note("review", { ok: true }),
+      "GET /api/repos/repo-1/tree": note("tree", {
+        ref: "main",
+        truncated: false,
+        entries: [
+          { path: "src", type: "dir" },
+          { path: "src/lib", type: "dir" },
+          { path: "src/lib/a.ts", type: "file" },
+          { path: "src/b.ts", type: "file" },
+        ],
+      }),
+      "GET /api/repos/repo-1/file": (_req, url) =>
+        url.searchParams.get("path") === "src/b.ts"
+          ? { path: "src/b.ts", ref: "main", text: "const b = 1;\n" }
+          : { path: "x.png", ref: "main", reason: "binary" },
+      "GET /api/repos/repo-1/commits": () => [
+        { sha: "abcdef1234567", message: "Fix login\n\nbody", author: "ada" },
+      ],
+    });
+    const listed = await cli(["repo", "issues", "repo-1", "--label", "bug"]);
+    expect(listed.stderr).toBe("");
+    expect(listed.stdout).toContain("Login 500");
+    expect(listed.stdout).not.toMatch(/^8 /m);
+    expect((await cli(["repo", "issue", "repo-1", "7"])).stdout).toContain("Same here");
+    expect(
+      (await cli(["repo", "issue", "new", "repo-1", "--title", "T", "--label", "a, b"])).code,
+    ).toBe(0);
+    expect((await cli(["repo", "issue", "close", "repo-1", "7"])).stdout).toContain(
+      "Closed acme/app#7",
+    );
+    expect((await cli(["repo", "fix-issue", "repo-1", "7", "--host-dir", "/src"])).code).toBe(0);
+    expect((await cli(["repo", "merge", "repo-1", "12", "--method", "squash"])).code).toBe(0);
+    expect((await cli(["repo", "merge", "repo-1", "12", "--method", "octopus"])).code).not.toBe(0);
+    expect((await cli(["repo", "review", "repo-1", "12", "--event", "approve"])).code).toBe(0);
+    expect((await cli(["repo", "ls", "repo-1", "src/", "--ref", "next"])).stdout.trim()).toBe(
+      "src/lib/\nsrc/b.ts",
+    );
+    expect((await cli(["repo", "ls", "repo-1", "nope"])).code).not.toBe(0);
+    expect((await cli(["repo", "cat", "repo-1", "src/b.ts"])).stdout).toBe("const b = 1;\n");
+    expect((await cli(["repo", "cat", "repo-1", "x.png"])).code).not.toBe(0);
+    expect((await cli(["repo", "log", "repo-1"])).stdout).toContain("Fix login");
+    expect(sent).toEqual([
+      ["new", { title: "T", body: "", labels: ["a", "b"] }],
+      ["state", { state: "closed" }],
+      ["fix", { runtime: "host", hostDir: "/src" }],
+      ["merge", expect.objectContaining({ method: "squash" })],
+      ["review", { event: "APPROVE" }],
+      ["tree", "?ref=next"],
+      ["tree", expect.anything()],
+    ]);
+  });
+
   it("lists and creates projects", async () => {
     let created: unknown;
     mock = await listen({
@@ -1056,6 +1173,41 @@ describe("locus CLI", () => {
     expect(ok.code).toBe(0);
     expect(ok.stdout).toContain("Accepted");
     expect(accepted).toEqual(["fix:abc"]);
+  });
+
+  it("lists memories waiting for review, then keeps and forgets by id", async () => {
+    const row = {
+      kind: "note",
+      source: "session",
+      ambient: true,
+      evidenceCount: 1,
+      contradictionCount: 0,
+      createdAt: "2026-01-01T00:00:00Z",
+    };
+    const calls: unknown[] = [];
+    mock = await listen({
+      "GET /api/brain": () => ({
+        memories: [
+          { ...row, id: "mem:kept", claim: "Use UTC" },
+          { ...row, id: "mem:waiting", claim: "Cache items", status: "pending" },
+        ],
+      }),
+      "POST /api/brain/memory": (_req, _url, body) => {
+        calls.push(body);
+        return { output: "Done." };
+      },
+    });
+    const review = await cli(["brain", "memories", "--review"]);
+    expect(review.stderr).toBe("");
+    expect(review.stdout).toContain("mem:waiting");
+    expect(review.stdout).not.toContain("mem:kept");
+    expect((await cli(["brain", "memories"])).stdout).toContain("mem:kept");
+    expect((await cli(["brain", "keep", "mem:waiting"])).code).toBe(0);
+    expect((await cli(["brain", "forget", "mem:kept"])).code).toBe(0);
+    expect(calls).toEqual([
+      { id: "mem:waiting", action: "keep" },
+      { id: "mem:kept", action: "delete" },
+    ]);
   });
 
   it("writes personal brain hooks that post a transcript tail to loopback", async () => {

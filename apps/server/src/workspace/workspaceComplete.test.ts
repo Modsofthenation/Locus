@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -219,6 +219,24 @@ describe("inspectWorkspaceFile", () => {
     });
     expect(result.diagnostics.some((row) => row.severity === "error")).toBe(true);
     expect(result.hover?.text).toMatch(/number/);
+  });
+
+  it("still reports errors with the caret in a comment at the end of the file", async () => {
+    const root = await mkdtemp(join(tmpdir(), "locus-inspect-"));
+    try {
+      const content = "export const n: number = 'x';\n// from outside\n// note\n";
+      await writeFile(join(root, "a.ts"), content);
+      const result = await inspectWorkspaceFile({
+        root,
+        rel: "a.ts",
+        content,
+        line: 2,
+        character: 7,
+      });
+      expect(result.diagnostics[0]?.severity).toBe("error");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it("reports CSS hover, diagnostics, and custom-property highlights", async () => {

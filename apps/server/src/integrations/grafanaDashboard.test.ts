@@ -394,3 +394,141 @@ function json(body: unknown): Response {
     headers: { "Content-Type": "application/json" },
   });
 }
+
+describe("Grafana panels as drawn", () => {
+  const frame = (values: unknown[][], field: Record<string, unknown> = {}) => ({
+    results: {
+      A: {
+        frames: [
+          {
+            schema: {
+              fields: [
+                { name: "Time", type: "time" },
+                { name: "Value", type: "number", ...field },
+              ],
+            },
+            data: { values },
+          },
+        ],
+      },
+    },
+  });
+
+  it("keeps gaps, units, and thresholds", () => {
+    const panel = {
+      options: { reduceOptions: { calcs: ["max"] } },
+      fieldConfig: {
+        defaults: {
+          unit: "percentunit",
+          thresholds: {
+            mode: "absolute",
+            steps: [
+              { color: "green", value: null },
+              { color: "#e02f44", value: 0.05 },
+            ],
+          },
+        },
+      },
+    };
+    const graph = parseGrafanaPanelFrames(
+      frame([
+        [1, 2, 3],
+        [4, null, 6],
+      ]),
+      "timeseries",
+      panel,
+    );
+    expect(graph.series?.[0]?.points[1]).toEqual({ t: 2, value: null });
+    const stat = parseGrafanaPanelFrames(
+      frame([
+        [1, 2],
+        [0.08, 0.02],
+      ]),
+      "stat",
+      panel,
+    );
+    expect(stat.stat).toMatchObject({ value: "8%", tone: "danger" });
+  });
+
+  it("puts panels under the row they follow", () => {
+    const panel = (id: number, y: number) => ({
+      id,
+      type: "stat",
+      title: `P${id}`,
+      gridPos: { x: 0, y, w: 6, h: 4 },
+    });
+    const view = parseGrafanaDashboard(
+      {
+        dashboard: {
+          uid: "u",
+          panels: [
+            panel(1, 0),
+            { type: "row", title: "Open", collapsed: false, gridPos: { y: 4 }, panels: [] },
+            panel(2, 5),
+            {
+              type: "row",
+              title: "Shut",
+              collapsed: true,
+              gridPos: { y: 9 },
+              panels: [panel(3, 10)],
+            },
+          ],
+        },
+      },
+      "https://g",
+      "u",
+    );
+    expect(view.sections?.map((row) => [row.title, row.collapsed])).toEqual([
+      ["Open", false],
+      ["Shut", true],
+    ]);
+    expect(view.panels.map((row) => row.sectionId)).toEqual([undefined, "row-1", "row-2"]);
+    expect(view.panelTotal).toBe(3);
+  });
+
+  it("runs panels on the datasource a $datasource variable picks", async () => {
+    let sent: Record<string, unknown> | undefined;
+    const fetchFn = (async (url: unknown, init?: RequestInit) => {
+      const href = String(url);
+      const reply = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
+      if (href.endsWith("/api/health")) return reply({ version: "11.0.0" });
+      if (href.endsWith("/api/datasources")) {
+        return reply([
+          { id: 1, uid: "es", name: "logs", type: "elasticsearch", isDefault: true },
+          { id: 2, uid: "prom-eu", name: "EU", type: "prometheus" },
+        ]);
+      }
+      if (href.includes("/api/dashboards/uid/")) {
+        return reply({
+          dashboard: {
+            uid: "u",
+            templating: {
+              list: [
+                { name: "ds", type: "datasource", query: "prometheus", current: { value: "EU" } },
+              ],
+            },
+            panels: [
+              {
+                id: 1,
+                type: "timeseries",
+                datasource: { type: "prometheus", uid: "${ds}" },
+                targets: [{ refId: "A", expr: "up" }],
+              },
+            ],
+          },
+        });
+      }
+      if (href.endsWith("/api/ds/query")) {
+        sent = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        return reply({ results: {} });
+      }
+      return reply([]);
+    }) as typeof fetch;
+    const result = await queryGrafanaDashboard(account, "u", {}, fetchFn);
+    expect(result.variables?.[0]).toMatchObject({
+      current: "prom-eu",
+      options: [{ text: "EU", value: "prom-eu" }],
+    });
+    expect(sent?.queries).toMatchObject([{ datasource: { type: "prometheus", uid: "prom-eu" } }]);
+  });
+});

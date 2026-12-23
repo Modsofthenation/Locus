@@ -27,8 +27,8 @@ import {
   clampAssetZoom,
   stepAssetZoom,
   formatAssetZoom,
-  briefGameGenre,
-  genreAwarePlaytestSteps,
+  feelFromTune,
+  fixFromPlaytestPrompt,
   sessionRuntime,
   type AgentSession,
   type DesignSystem,
@@ -53,6 +53,9 @@ import { Mascot } from "@/components/layout/Mascot";
 import { Select } from "@/components/layout/Select";
 import { AssetBuildPicker } from "@/components/assets/AssetBuildPicker";
 import { useAssetBuild } from "@/components/assets/useAssetBuild";
+import { GamePlaytestSummary } from "@/components/game/GamePlaytestSummary";
+import { useGamePlaytest } from "@/components/game/useGamePlaytest";
+import { actionError } from "@/lib/actionError";
 
 function tokenCanvasFiles(html: string, sessionId: string): string {
   const files = `/api/sessions/${encodeURIComponent(sessionId)}/canvas-files/`;
@@ -176,6 +179,7 @@ export function MobileDesignCanvas(props: {
   const [note, setNote] = useState("");
   const [pinned, setPinned] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [fixing, setFixing] = useState(false);
   const [promoting, setPromoting] = useState(false);
   const [scaffold, setScaffold] = useState<PromoteScaffold>(() =>
     isAssetSession(props.session)
@@ -185,7 +189,6 @@ export function MobileDesignCanvas(props: {
         : "vite-react",
   );
   const [error, setError] = useState<string | null>(null);
-  const [playtesting, setPlaytesting] = useState(false);
   const [muted, setMuted] = useState(false);
   const [orbitOn, setOrbitOn] = useState(true);
   const [wireframeOn, setWireframeOn] = useState(false);
@@ -277,6 +280,58 @@ export function MobileDesignCanvas(props: {
   const httpSrc = httpFrame ? withPhoneToken(httpFrame.src) : "";
   const httpIsolated = Boolean(httpFrame?.isolated);
   useCanvasFrameHtml(srcDoc, frame);
+
+  const playtest = useGamePlaytest({
+    session: game ? session : undefined,
+    html,
+    files: undefined,
+    viewport: "phone",
+    onShot: (id, image) => dispatch({ type: "gameShot", sessionId: id, image }),
+    onError: setError,
+  });
+
+  // A game built for a keyboard cannot be played here without on-screen buttons.
+  useEffect(() => {
+    if (!game) return;
+    function onMessage(event: MessageEvent) {
+      const page = frame.current?.contentWindow;
+      if (!page || event.source !== page) return;
+      if ((event.data as { type?: string } | null)?.type !== "locus-game-ready") return;
+      page.postMessage({ type: "locus-game-touch-auto" }, "*");
+    }
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [game]);
+
+  async function fixPlaytest() {
+    if (fixing || !playtest.report) return;
+    setFixing(true);
+    setError(null);
+    try {
+      await api.chat(
+        session.id,
+        fixFromPlaytestPrompt({
+          report: playtest.report,
+          feel: feelFromTune(session.designTune),
+          seed: playtest.lastRun?.seed ?? session.designTune?.seed ?? 0,
+          tape: playtest.lastRun?.tape ?? [],
+          lastRun: playtest.lastRun,
+        }),
+        playtest.shot
+          ? {
+              attachments: [
+                { name: "playtest.png", mime: "image/png", contentBase64: playtest.shot },
+              ],
+            }
+          : undefined,
+      );
+      playtest.dismiss();
+    } catch (err) {
+      setError(actionError(err, "Could not send the fix"));
+    } finally {
+      setFixing(false);
+    }
+  }
 
   async function promote() {
     if (promoting) return;
@@ -435,30 +490,10 @@ export function MobileDesignCanvas(props: {
             <button
               type="button"
               className="btn small ghost"
-              disabled={!html?.trim() || playtesting}
-              onClick={() => {
-                if (playtesting) return;
-                setPlaytesting(true);
-                void api
-                  .execTool(session.id, "playwright", {
-                    steps: genreAwarePlaytestSteps(html ?? "", briefGameGenre(session)),
-                    screenshot: true,
-                    viewport: "phone",
-                  })
-                  .then((result) => {
-                    if (result.screenshotBase64) {
-                      dispatch({
-                        type: "gameShot",
-                        sessionId: session.id,
-                        image: result.screenshotBase64,
-                      });
-                    }
-                  })
-                  .catch(() => undefined)
-                  .finally(() => setPlaytesting(false));
-              }}
+              disabled={!html?.trim() || playtest.running}
+              onClick={() => void playtest.run()}
             >
-              {playtesting ? "Playtesting…" : "Playtest"}
+              {playtest.running ? "Playtesting…" : "Playtest"}
             </button>
             <button
               type="button"
@@ -679,6 +714,14 @@ export function MobileDesignCanvas(props: {
           </>
         ) : null}
       </div>
+      {game && playtest.report ? (
+        <GamePlaytestSummary
+          report={playtest.report}
+          fixing={fixing}
+          onFix={() => void fixPlaytest()}
+          onDismiss={playtest.dismiss}
+        />
+      ) : null}
       {assets && buildOpen ? (
         <div
           className="asset-build-tune mobile-asset-build"

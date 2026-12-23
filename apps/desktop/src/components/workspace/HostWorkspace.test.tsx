@@ -250,6 +250,36 @@ describe("HostWorkspace", () => {
     ).toBe(0);
   });
 
+  it("shows the editor panels as tabs beside the terminal without starting a shell", async () => {
+    render({
+      ...initialState,
+      section: "ide",
+      selectedId: session.id,
+      sessions: [{ ...session, kind: "ide" }],
+    });
+    const tab = (label: string) =>
+      [...host.querySelectorAll(".term-tabs button")].find(
+        (btn) => btn.textContent === label,
+      ) as HTMLButtonElement;
+    const press = async (label: string) => {
+      await act(async () => {
+        tab(label).click();
+        await Promise.resolve();
+      });
+    };
+    await press("Search");
+    const body = host.querySelector(".host-term .workspace-dock-body") as HTMLElement;
+    expect(host.querySelector(".host-term.collapsed")).toBeNull();
+    expect(body.hidden).toBe(false);
+    expect(body.querySelector('[aria-label="Search in files"]')).toBeTruthy();
+    expect(host.querySelector("[data-testid='workspace-terminal']")).toBeNull();
+    await press("Problems");
+    expect(body.textContent).toContain("No problems in the open files.");
+    await press("Terminal");
+    expect(body.hidden).toBe(true);
+    expect(host.querySelector("[data-testid='workspace-terminal'][data-active='1']")).toBeTruthy();
+  });
+
   it("lists Terminal once: the bottom shell tab, with the agent terminal under More", async () => {
     render({ ...initialState, vmCollapsed: false, selectedId: session.id, sessions: [session] });
     await act(async () => {

@@ -1,5 +1,7 @@
 import { ContextDrops, contextMime } from "./ContextDrops";
 import { useChatScroll } from "./useChatScroll";
+import "@/components/brain/brain.css";
+import { rememberBrainInbox } from "@/lib/brainViewPrefs";
 import { jumpToLatestLabel, pinThreadToLatest } from "@/lib/threadScroll";
 import { DraftOptions } from "./DraftOptions";
 import { askConfirm } from "@/lib/dialog";
@@ -3206,9 +3208,15 @@ export function ChatPane({ chatSlot }: { chatSlot?: HTMLDivElement | null }) {
                     type="button"
                     className="brain-composer-chip"
                     title="Open Brain"
-                    onClick={() => dispatch({ type: "section", section: "brain" })}
+                    onClick={() => {
+                      if (state.brain?.pendingCount) rememberBrainInbox();
+                      dispatch({ type: "section", section: "brain" });
+                    }}
                   >
-                    Brain · {state.brain.nodeCount} claims
+                    Brain ·{" "}
+                    {state.brain.pendingCount
+                      ? `${state.brain.pendingCount} to review`
+                      : `${state.brain.memoryCount} ${state.brain.memoryCount === 1 ? "memory" : "memories"}`}
                   </button>
                 )}
                 <div className="composer-actions">

@@ -63,7 +63,7 @@ export async function registerVariantHtml(
   if (!/^[A-Za-z0-9._-]+$/.test(id)) throw new Error("Invalid variant id");
   const existing = variants.find((row) => row.id === id);
   if (!existing && variants.length >= MAX_DESIGN_VARIANTS)
-    throw new Error(`At most ${MAX_DESIGN_VARIANTS} variants`);
+    throw new Error(`At most ${MAX_DESIGN_VARIANTS} variants. Delete one first.`);
   await files.write(variantRel(id), html);
   const next = existing
     ? variants.map((row) => (row.id === id ? { ...row, name: sanitizeVariantName(name) } : row))
@@ -76,7 +76,7 @@ export async function snapshotDesignVariant(
   session: AgentSession,
   name?: string,
   opts?: { id?: string; keepActive?: boolean },
-): Promise<{ variants: DesignVariant[]; activeVariantId?: string }> {
+): Promise<{ id: string; variants: DesignVariant[]; activeVariantId?: string }> {
   const canvas = await files.read("index.html");
   if (!canvas?.content.trim()) throw new Error("Canvas is empty");
   const variants = parseDesignVariants(session.designVariants);
@@ -85,13 +85,14 @@ export async function snapshotDesignVariant(
     requested && /^[A-Za-z0-9._-]+$/.test(requested) ? requested : randomUUID().slice(0, 8);
   const existing = variants.find((row) => row.id === id);
   if (!existing && variants.length >= MAX_DESIGN_VARIANTS)
-    throw new Error(`At most ${MAX_DESIGN_VARIANTS} variants`);
+    throw new Error(`At most ${MAX_DESIGN_VARIANTS} variants. Delete one first.`);
   await files.write(variantRel(id), canvas.content);
   const label = sanitizeVariantName(name) || existing?.name || `Variant ${variants.length + 1}`;
   const next = existing
     ? variants.map((row) => (row.id === id ? { ...row, name: label } : row))
     : [...variants, { id, name: label }];
   return {
+    id,
     variants: next,
     activeVariantId: opts?.keepActive ? session.activeVariantId : id,
   };

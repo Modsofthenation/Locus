@@ -1,8 +1,18 @@
+import { get as httpGet } from "node:http";
 import { WebSocket as WsWebSocket } from "ws";
 import type { ToolResult } from "@locus/guest-agent";
 import { launchHostChrome, LiveCdp, rewriteCdpWs, type WsCtor } from "@locus/guest-agent";
 import {
+  CANVAS_PREVIEW_HOST,
+  isCanvasFilesPath,
+  isolateCanvasFrameOrigin,
+  ASSET_GLB_EVAL,
   ASSET_STATS_EVAL,
+  assetPolyBudgetFaces,
+  formatMeshReport,
+  inspectGlb,
+  meshBuildProblems,
+  type AssetBuild,
   looksUnwiredAsset,
   looksWiredAsset,
   PLAYWRIGHT_CHROME_MISSING,
@@ -52,6 +62,20 @@ export type CanvasBrowser = {
   title(): Promise<string>;
   close(): Promise<void>;
 };
+
+const ASSET_STUDIO_WAIT_MS = 10_000;
+
+/** Module studios load Three.js and the photo first; wait until stats describe a mesh. */
+async function waitForAssetStudio(browser: CanvasBrowser): Promise<void> {
+  const deadline = Date.now() + ASSET_STUDIO_WAIT_MS;
+  while (Date.now() < deadline) {
+    const raw = await browser.evaluate<unknown>(ASSET_STATS_EVAL).catch(() => undefined);
+    if (raw && typeof raw === "object" && (raw as { faces?: unknown }).faces !== 0) return;
+    const errors = (await browser.errors?.().catch(() => [])) ?? [];
+    if (errors.length) return;
+    await sleep(100);
+  }
+}
 
 const FIND = `function locusFind(locator){
   const loc = String(locator || "").trim();
@@ -162,12 +186,43 @@ async function waitForGameDriveTime(
   return time;
 }
 
-async function probeUrl(url: string): Promise<boolean> {
+async function probeUrl(raw: string): Promise<boolean> {
   try {
-    const res = await fetch(url);
-    return res.ok;
+    const url = new URL(raw);
+    if (url.hostname !== CANVAS_PREVIEW_HOST) return (await fetch(url)).ok;
+    // Chrome sends *.localhost to loopback by itself. Node asks the system, which may not know it.
+    return await new Promise<boolean>((resolve) => {
+      const req = httpGet(
+        {
+          host: "127.0.0.1",
+          port: url.port || 80,
+          path: `${url.pathname}${url.search}`,
+          headers: { host: url.host },
+        },
+        (res) => {
+          res.resume();
+          resolve((res.statusCode ?? 500) < 300);
+        },
+      );
+      req.setTimeout(5000, () => req.destroy(new Error("timeout")));
+      req.on("error", () => resolve(false));
+    });
   } catch {
     return false;
+  }
+}
+
+/**
+ * Canvas pages load from the isolated canvas host. The server refuses them on 127.0.0.1, where
+ * a page would share the operator's origin.
+ */
+export function canvasPlaytestUrl(raw: string): string {
+  try {
+    const url = new URL(raw);
+    if (!isCanvasFilesPath(url.pathname)) return raw;
+    return `${isolateCanvasFrameOrigin(url.origin) ?? url.origin}${url.pathname}${url.search}`;
+  } catch {
+    return raw;
   }
 }
 
@@ -394,12 +449,36 @@ function runStaticStep(html: string, step: PlaywrightStep): PlaywrightStepResult
   };
 }
 
+/** Export the studio's GLB in the page and measure it. Undefined when it exports no file. */
+async function measureStudioGlb(
+  browser: CanvasBrowser,
+  build?: AssetBuild,
+): Promise<{ ok: boolean; line: string } | undefined> {
+  const raw = await browser.evaluate<unknown>(ASSET_GLB_EVAL).catch(() => undefined);
+  const { glb, glbError } = (raw ?? {}) as { glb?: unknown; glbError?: unknown };
+  if (typeof glbError === "string") {
+    return { ok: false, line: `GLB export failed: ${glbError.slice(0, 300)}` };
+  }
+  if (typeof glb !== "string") return undefined;
+  const found = inspectGlb(Buffer.from(glb, "base64"));
+  if (!found.ok) return { ok: false, line: `GLB export is broken: ${found.error}` };
+  const line = formatMeshReport(found.report);
+  const problems = build
+    ? meshBuildProblems(found.report, { ...build, faces: assetPolyBudgetFaces(build.polyBudget) })
+    : [];
+  return problems.length
+    ? { ok: false, line: `${line} — fix: ${problems.join("; ")}` }
+    : { ok: true, line };
+}
+
 export async function runDesignPlaywright(input: {
   html?: string | null;
   url: string;
   args: Record<string, unknown>;
   requireHtml?: boolean;
   assetStats?: boolean;
+  /** Asset sessions: build settings the exported GLB is checked against. */
+  assetBuild?: AssetBuild;
   gameDrive?: boolean;
   driveWaitMs?: number;
   /** Web design sessions: run contrast / label / tap-target / overflow checks on the page. */
@@ -449,6 +528,9 @@ export async function runDesignPlaywright(input: {
   if (browser) {
     try {
       await browser.goto(input.url);
+      if (input.assetStats && /createAssetStudio|__locusAsset/.test(html)) {
+        await waitForAssetStudio(browser);
+      }
       const drives = Boolean(input.gameDrive) && playwrightStepsWantDrive(steps);
       let before: GameRunStats | undefined;
       if (drives) {
@@ -530,6 +612,12 @@ export async function runDesignPlaywright(input: {
           if (fail) {
             ok = false;
             statsLine = `${statsLine} — ${fail}`;
+          } else if (stats.mode !== "2d") {
+            const mesh = await measureStudioGlb(browser, input.assetBuild);
+            if (mesh) {
+              statsLine = `${statsLine}\n${mesh.line}`;
+              if (!mesh.ok) ok = false;
+            }
           }
         } else {
           const html = input.html ?? "";

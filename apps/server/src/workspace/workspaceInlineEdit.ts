@@ -1,4 +1,4 @@
-import { offsetsToLines, type AiProvider } from "@locus/shared";
+import { INLINE_EDIT_MAX_SNIPPET, offsetsToLines, type AiProvider } from "@locus/shared";
 import { collectText, type ChatEngine } from "@locus/providers";
 
 export const INLINE_EDIT_TIMEOUT_MS = 60_000;
@@ -8,7 +8,13 @@ export const INLINE_EDIT_NO_COMPLETIONS =
 export const INLINE_EDIT_SYSTEM =
   "You perform inline code edits. Reply with the code to insert or substitute only. Do not explain. Do not wrap the answer in markdown fences unless the replacement itself is a markdown document.";
 
-const MAX_SNIPPET = 16_000;
+export const INLINE_COMPLETE_TIMEOUT_MS = 15_000;
+export const INLINE_COMPLETE_SYSTEM =
+  "You are a code completion engine. Reply with only the text to insert at <CURSOR>: finish the current statement or a few lines at most. Do not repeat code that is already before or after the cursor. Do not explain. Do not use markdown fences. Reply with nothing if no completion is useful.";
+
+const MAX_COMPLETE_BEFORE = 6_000;
+const MAX_COMPLETE_AFTER = 2_000;
+const MAX_SNIPPET = INLINE_EDIT_MAX_SNIPPET;
 const MAX_CONTEXT = 4_000;
 
 function clip(text: string, max: number): string {
@@ -122,4 +128,55 @@ export async function runWorkspaceInlineEdit(input: {
   const next = parseInlineEditReply(text);
   if (!next.trim() && start === end) throw new Error("The model returned an empty edit");
   return { text: next };
+}
+
+export function formatInlineCompletePrompt(input: {
+  path: string;
+  content: string;
+  offset: number;
+}): string {
+  const at = Math.max(0, Math.min(input.content.length, Math.round(input.offset) || 0));
+  const before = input.content.slice(Math.max(0, at - MAX_COMPLETE_BEFORE), at);
+  const after = input.content.slice(at, at + MAX_COMPLETE_AFTER);
+  return `File: ${input.path.trim() || "untitled"}\n\n${before}<CURSOR>${after}`;
+}
+
+/** Drop fences and any tail that only repeats what already follows the cursor. */
+export function cleanInlineCompletion(raw: string, after: string): string {
+  let text = raw.includes("```") ? parseInlineEditReply(raw) : raw.replace(/\s+$/, "");
+  text = text.replace(/<CURSOR>/g, "");
+  const rest = (after.split("\n")[0] ?? "").trimEnd();
+  if (rest && text.endsWith(rest)) text = text.slice(0, -rest.length);
+  return text.trim() ? text : "";
+}
+
+export async function runWorkspaceInlineComplete(input: {
+  provider: AiProvider;
+  model: string;
+  path: string;
+  content: string;
+  offset: number;
+  complete: ChatEngine;
+  signal?: AbortSignal;
+}): Promise<{ text: string }> {
+  const raw = await collectText(
+    input.complete({
+      provider: input.provider,
+      model: input.model,
+      system: INLINE_COMPLETE_SYSTEM,
+      messages: [
+        {
+          id: "inline-complete",
+          role: "user",
+          content: formatInlineCompletePrompt(input),
+          createdAt: new Date().toISOString(),
+        },
+      ],
+      allowedTools: [],
+      stream: false,
+      maxTokens: 256,
+      signal: input.signal,
+    }),
+  );
+  return { text: cleanInlineCompletion(raw, input.content.slice(input.offset)) };
 }

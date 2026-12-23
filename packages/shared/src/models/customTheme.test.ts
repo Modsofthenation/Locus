@@ -517,6 +517,73 @@ describe("engine extensions", () => {
     expect(css.split("{").length).toBe(css.split("}").length);
   });
 
+  it("draws the festive backdrops as one safe, repeating SVG tile", () => {
+    for (const background of [
+      "snow",
+      "fireworks",
+      "confetti",
+      "lights",
+      "hearts",
+      "bats",
+      "leaves",
+      "clovers",
+      "stars",
+      "bubbles",
+      "blizzard",
+      "pines",
+      "snowmen",
+      "santa",
+    ] as const) {
+      const css = customThemeCss(sample({ layout: { background, patternScale: 2 } }));
+      const uri = /url\("data:image\/svg\+xml,([^"]+)"\) 0 0 \/ \d+px \d+px/.exec(css)?.[1];
+      expect(uri, background).toBeTruthy();
+      const svg = decodeURIComponent(uri!);
+      expect(svg).toMatch(/^<svg [^]*<\/svg>$/);
+      expect(svg).not.toMatch(/NaN|undefined/);
+      expect(css.split("{").length).toBe(css.split("}").length);
+    }
+  });
+
+  it("keeps the user bubble's fill with its ink inside the desktop chat pane", () => {
+    const fill = (extra: Record<string, unknown>) =>
+      /#chat-pane \.msg\.user\.user \.bubble \{\s*background: ([^;]+);/.exec(
+        customThemeCss(sample(extra)),
+      )?.[1];
+    expect(fill({ layout: { bubble: "gradient" } })).toMatch(/^linear-gradient\(135deg/);
+    expect(fill({ layout: { bubble: "accent" } })).toMatch(/^#/);
+    expect(fill({ extraColors: { userBubble: "#224466" } })).toBe("#224466");
+    expect(fill({ layout: { bubble: "tail" } })).toBeUndefined();
+  });
+
+  it("inks the rail's More toggle like its buttons", () => {
+    const css = customThemeCss(sample({ extraColors: { rail: "#cc1f36" } }));
+    expect(css).toMatch(/\.rail-more:not\(\[open\]\) > summary \{\s*color: #[0-9a-f]{6};/);
+  });
+
+  it("lets the backdrop through the main area and chat pane", () => {
+    const css = customThemeCss(sample({ layout: { background: "lights" } }));
+    expect(css).toMatch(/\n {2}\.workspace \{\s*background: color-mix\([^;]+transparent\);/);
+    expect(css).toMatch(
+      /#chat-pane\.chat\.chat \{\s*background-color: color-mix\([^;]+transparent\);/,
+    );
+    for (const layout of [{}, { background: "solid" }]) {
+      expect(customThemeCss(sample({ layout }))).not.toContain("#chat-pane.chat.chat");
+    }
+  });
+
+  it("falls by exactly one pattern repeat, and drifts when a pattern has none", () => {
+    const css = (layout: Record<string, unknown>) =>
+      customThemeCss(sample({ layout, motion: { backdrop: "fall" } }));
+    const snow = css({ background: "snow", patternScale: 1.5 });
+    expect(snow).toContain("inset: -720px -14px 0 -14px;");
+    expect(snow).toContain("100% { transform: translate3d(0px, 720px, 0); }");
+    expect(snow).toMatch(
+      /prefers-reduced-motion: reduce\) \{\n[^@]*::before \{\s*animation: none;/,
+    );
+    expect(css({ background: "aurora" })).toContain("inset: -25%;");
+    expect(css({ background: "aurora" })).toContain("38s ease-in-out infinite");
+  });
+
   it("keeps ink readable on gradient fills", () => {
     expect(inkAcross(["#111111", "#222244"])).toBe("#ffffff");
     expect(inkAcross(["#ffee88", "#ccffee"])).toBe("#111111");

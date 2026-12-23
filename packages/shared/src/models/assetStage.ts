@@ -334,10 +334,10 @@ export function generateAssetPrompt(
     ? "Generate from the current operator build settings. Patch /workspace/index.html in place. Do not change the subject."
     : [
         "Generate the first viewable studio now.",
-        "Pipeline in this write: punch out ./source.png (and ./source-side.png / ./source-back.png when present) with ./vendor/reconstruct.js → a silhouette hull → a wired mesh with orbit and albedo on the subject only (Canvas 2D hull or vendored Three — CSS preserve-3d is not a mesh) → texture if Texture is on.",
+        "Pipeline in this write: punch out ./source.png (and ./source-side.png / ./source-back.png when present) with ./vendor/reconstruct.js → studio.setModel(photoHullMesh(hull)) in a ./vendor/studio3d.js studio → sculpt the forms the photo hides. CSS preserve-3d is not a mesh.",
         "Close </html> in the same write. Write ASSET.md after the first paint, not before.",
         "Skip the rig until the hull is on the canvas, unless the brief is a character that needs pose on first paint.",
-        "Keep exportGlb / exportPng / exportStl / exportTextures / stats.",
+        "For 3D, createAssetStudio() provides the toolbar API and exporters.",
       ].join(" ");
   return withAssetStylePrompt(
     [
@@ -347,6 +347,18 @@ export function generateAssetPrompt(
     ].join("\n"),
     style,
   );
+}
+
+/** After the operator's image-to-3D server has written ./model.glb. */
+export function loadGeneratedModelPrompt(hasCanvas: boolean, measured: string): string {
+  return [
+    `An image-to-3D model made ./model.glb from ./source.png (${measured}).`,
+    hasCanvas
+      ? "Patch /workspace/index.html to show it instead of the current mesh."
+      : "Write /workspace/index.html to show it.",
+    'Use createAssetStudio() from ./vendor/studio3d.js and await studio.loadGlb("./model.glb"). Do not reconstruct the photo again and do not redraw the subject. Do not file_read the GLB.',
+    "The model is one mesh without a rig. Honor the Build settings where the file allows it, and say what it does not meet.",
+  ].join(" ");
 }
 
 export function dropAssetPhotoPrompt(slot: AssetViewSlot, hasCanvas: boolean): string {
@@ -370,21 +382,6 @@ export function dropAssetPhotoPrompt(slot: AssetViewSlot, hasCanvas: boolean): s
     `It is already at ./${file}. Honor multi-view: the photos are one character, not two.`,
     "Patch the hull to match this angle. Do not file_read the PNG.",
   ].join(" ");
-}
-
-export function formatAssetMeshHealth(stats?: AssetStudioStats): string {
-  if (!stats) return "—";
-  const holes = stats.holes;
-  const nonManifold = stats.nonManifold;
-  const open = stats.openEdges;
-  if (holes == null && nonManifold == null && open == null) {
-    return stats.printable === true ? "Clean" : "—";
-  }
-  const bits: string[] = [];
-  if (holes) bits.push(`${holes} hole${holes === 1 ? "" : "s"}`);
-  if (nonManifold) bits.push(`${nonManifold} non-manifold`);
-  if (open) bits.push(`${open} open`);
-  return bits.length ? bits.join(", ") : "Clean";
 }
 
 export function assetWorkingChip(input: {

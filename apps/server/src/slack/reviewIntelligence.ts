@@ -25,6 +25,19 @@ export interface ReviewIntelligence {
   context: string;
   impact: string[];
 }
+const RISK_EMOJI: Record<string, string> = {
+  Critical: ":rotating_light:",
+  High: ":red_circle:",
+  Medium: ":large_yellow_circle:",
+  Low: ":large_green_circle:",
+};
+/** The score line of the final Slack reply: ":red_circle: *High risk* 50/100 · database +20". */
+export function formatRiskScoreLine(summary: string): string {
+  return summary.replace(
+    /^(\w+) risk\b/,
+    (whole, level: string) => `${RISK_EMOJI[level] ?? ""} *${whole}*`,
+  );
+}
 const safe = (s: string) => s.replace(/[<>&`*\r\n|]/g, " ").slice(0, 140);
 const testPath = /(^|[./_-])(specs?|tests?|__tests__)([./_-]|$)/i;
 export function historyFor(url: string, files: PullFile[], state: ReviewerState) {

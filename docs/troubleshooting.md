@@ -28,9 +28,9 @@ Source used, in order: `LOCUS_SOURCE_DIR`, the checkout Locus runs from (`npm ru
 
 No usable provider key is configured. Local servers (Ollama, loopback OpenCode) do not need a key but must be **enabled** in Settings → Providers. See [quickstart-ollama.md](quickstart-ollama.md).
 
-## Brain / knowledge graph fails with `no such module: fts5`
+## Brain fails to open its database
 
-Brain uses Node’s `node:sqlite` FTS5 module. Use **Node.js 22.22 or newer** (CI uses 22). Check `node -v`.
+Brain uses Node’s built-in `node:sqlite` module. Use **Node.js 22.22 or newer** (CI uses 22). Check `node -v`.
 
 ## Git tests hang or time out locally
 
@@ -46,7 +46,7 @@ The composer queue holds 32 prompts (configurable in Settings → Advanced). Sen
 
 ## Image tag `locus/agent:0.1`
 
-The runtime tag stays `locus/agent:0.1` so existing guests keep working. `npm run images` also tags `locus/agent:0.40.0`. Rebuild after Dockerfile changes.
+The runtime tag stays `locus/agent:0.1` so existing guests keep working. `npm run images` also tags `locus/agent:0.50.0`. Rebuild after Dockerfile changes.
 
 ## Worker VNC is blank
 

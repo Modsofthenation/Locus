@@ -250,3 +250,47 @@ export function formatGameEvalReport(results: GameEvalResult[]): string {
   }
   return lines.join("\n");
 }
+
+/** Recipes the weekly run plays: one real-time, one physics, one turn-based. */
+export const GAME_EVAL_WEEKLY_IDS = ["arcade", "platformer", "puzzle"];
+
+export type GameEvalBaseline = {
+  meanScore: number;
+  /** Points the mean score may fall before the run fails. */
+  maxDrop: number;
+  /** The score is a guess, not a measured run. Clear it by saving a real run. */
+  placeholder?: boolean;
+};
+
+/** A measured run as the next baseline. Undefined when nothing was scored. */
+export function gameEvalBaselineFrom(
+  results: GameEvalResult[],
+  from: { model: string; maxDrop: number; at: string },
+): (GameEvalBaseline & { model: string; updatedAt: string }) | undefined {
+  // A run that could not start says nothing about how good the games are.
+  const scored = results.filter((row) => row.status !== "error");
+  if (!scored.length || scored.length < results.length) return undefined;
+  return {
+    meanScore: Math.round(scored.reduce((sum, row) => sum + row.score, 0) / scored.length),
+    maxDrop: from.maxDrop,
+    model: from.model,
+    updatedAt: from.at.slice(0, 10),
+  };
+}
+
+export function gameEvalGate(
+  results: GameEvalResult[],
+  baseline: GameEvalBaseline,
+  maxDrop = baseline.maxDrop,
+): { ok: boolean; message: string } {
+  if (!results.length) return { ok: false, message: "No game was built." };
+  const mean = Math.round(results.reduce((sum, row) => sum + row.score, 0) / results.length);
+  const floor = baseline.meanScore - maxDrop;
+  const ok = mean >= floor;
+  return {
+    ok,
+    message: `mean score ${mean}, ${ok ? "at or above" : "below"} the floor of ${floor} (baseline ${baseline.meanScore}, allowed drop ${maxDrop})${
+      baseline.placeholder ? ". The baseline is a placeholder, not a measured score." : ""
+    }`,
+  };
+}

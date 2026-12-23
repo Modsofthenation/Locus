@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import type { BoardCite, BoardDocument, BoardRunTarget } from "@locus/shared";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { diffBoard, type BoardChanges, type BoardCite, type BoardDocument } from "@locus/shared";
 import { Modal } from "@/components/layout/Modal";
 import { api } from "@/lib/api";
 import { showNotice } from "@/lib/notice";
@@ -11,15 +11,20 @@ import { useDeferredCollapse } from "@/lib/useDeferredCollapse";
 import { ErrorBanner, InlineError, Skeleton } from "@/components/layout/Skeleton";
 import { BoardCanvas } from "./BoardCanvas";
 import { BoardEmpty } from "./BoardEmpty";
+import type { BoardRunInput } from "./BoardRunDialog";
+import { boardSnapshot, editBoard, flushBoard, receiveBoard, subscribeBoards } from "./boardSync";
 
 export function BoardPane() {
   const { state, dispatch } = useStore();
   const id = state.selectedBoardId;
   const cached = id ? state.boardDocuments[id] : undefined;
-  const [error, setError] = useState<string | null>(null);
+  const snapshot = useSyncExternalStore(
+    subscribeBoards,
+    useCallback(() => (id ? boardSnapshot(id) : undefined), [id]),
+  );
+  const [failed, setFailed] = useState<{ id: string; message: string } | null>(null);
+  const error = failed && failed.id === id ? failed.message : null;
   const [brief, setBrief] = useState<BrainBriefDraftState | null>(null);
-  const patchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pending = useRef<BoardDocument | null>(null);
 
   useEffect(() => {
     if (!id) return;
@@ -30,7 +35,8 @@ export function BoardPane() {
         if (!cancelled) dispatch({ type: "board", board });
       },
       (err: unknown) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : "Could not load board");
+        if (cancelled) return;
+        setFailed({ id, message: err instanceof Error ? err.message : "Could not load board" });
       },
     );
     return () => {
@@ -39,10 +45,19 @@ export function BoardPane() {
   }, [id, cached, dispatch]);
 
   useEffect(() => {
+    if (cached) receiveBoard(cached);
+  }, [cached]);
+
+  // Leaving the board must not drop the last edit.
+  useEffect(() => {
+    if (!id) return;
+    const save = () => void flushBoard(id);
+    window.addEventListener("pagehide", save);
     return () => {
-      if (patchTimer.current) clearTimeout(patchTimer.current);
+      window.removeEventListener("pagehide", save);
+      save();
     };
-  }, []);
+  }, [id]);
 
   useEffect(() => {
     if (!id || !cached || cached.id !== id) return;
@@ -66,22 +81,16 @@ export function BoardPane() {
         }
       }
       if (cancelled || !labels.size) return;
-      const current = pending.current ?? cached;
-      dispatch({
-        type: "board",
-        board: {
-          ...current,
-          objects: current.objects.map((row) =>
-            labels.has(row.id) && row.cite
-              ? {
-                  ...row,
-                  text: labels.get(row.id),
-                  cite: { ...row.cite, label: labels.get(row.id) },
-                }
-              : row,
-          ),
-        },
-      });
+      const current = boardSnapshot(id)?.board ?? cached;
+      const next = {
+        ...current,
+        objects: current.objects.map((row) =>
+          labels.has(row.id) && row.cite
+            ? { ...row, text: labels.get(row.id), cite: { ...row.cite, label: labels.get(row.id) } }
+            : row,
+        ),
+      };
+      editBoard(id, diffBoard(current, next));
     })();
     return () => {
       cancelled = true;
@@ -103,49 +112,48 @@ export function BoardPane() {
       </div>
     );
   }
-  const board = cached;
+  const board = snapshot?.board ?? cached;
 
-  function queuePatch(next: BoardDocument) {
+  function serverBoard(next: BoardDocument) {
+    receiveBoard(next);
     dispatch({ type: "board", board: next });
-    pending.current = next;
-    if (patchTimer.current) clearTimeout(patchTimer.current);
-    patchTimer.current = setTimeout(() => {
-      const body = pending.current;
-      pending.current = null;
-      if (!body) return;
-      void api.patchBoard(body.id, { objects: body.objects, comments: body.comments }).then(
-        (board) => dispatch({ type: "board", board }),
-        (err: unknown) => {
-          showNotice(err instanceof Error ? err.message : "Could not save board");
-        },
-      );
-    }, 400);
   }
 
-  async function runFrame(frameId: string, target: BoardRunTarget) {
+  function change(_next: BoardDocument, changes: BoardChanges) {
+    // The snapshot appears after the first effect; an edit cannot beat it, but do not lose one.
+    if (!boardSnapshot(board.id)) receiveBoard(board);
+    editBoard(board.id, changes);
+  }
+
+  async function run(input: BoardRunInput): Promise<boolean> {
     try {
-      const result = await api.runBoardFrame(board.id, frameId, target);
-      dispatch({ type: "board", board: result.board });
+      // The server reads the saved board, so save first.
+      await flushBoard(board.id);
+      const result = await api.runBoard(board.id, input);
+      serverBoard(result.board);
       const session = await api.session(result.sessionId);
       dispatch({ type: "session", session });
+      return true;
     } catch (err) {
-      showNotice(err instanceof Error ? err.message : "Could not run this frame");
+      showNotice(err instanceof Error ? err.message : "Could not start a run");
+      return false;
     }
   }
 
   async function pinPlan(frameId: string, sessionId: string) {
     try {
-      const next = await api.pinBoardPlan(board.id, frameId, sessionId);
-      dispatch({ type: "board", board: next });
+      await flushBoard(board.id);
+      serverBoard(await api.pinBoardPlan(board.id, frameId, sessionId));
     } catch (err) {
-      showNotice(err instanceof Error ? err.message : "Could not pin plan");
+      showNotice(err instanceof Error ? err.message : "Could not add the plan");
     }
   }
 
   async function askLocus(prompt?: string) {
     try {
+      await flushBoard(board.id);
       const result = await api.boardChat(board.id, prompt);
-      dispatch({ type: "board", board: result.board });
+      serverBoard(result.board);
       const session = await api.session(result.sessionId);
       dispatch({ type: "session", session });
       dispatch({ type: "select", id: session.id });
@@ -263,10 +271,15 @@ export function BoardPane() {
         chat={<BoardChat board={board} onOpen={() => void askLocus()} />}
         preview={
           <BoardCanvas
+            key={board.id}
             board={board}
-            onChange={queuePatch}
+            onChange={change}
+            onServerBoard={serverBoard}
             onOpenCite={openCite}
-            onRunFrame={(frameId, target) => void runFrame(frameId, target)}
+            onRun={run}
+            saveStatus={snapshot?.status}
+            saveError={snapshot?.error}
+            onRetrySave={() => void flushBoard(board.id)}
             onPinPlan={(frameId, sessionId) => void pinPlan(frameId, sessionId)}
             onAskLocus={(prompt) => void askLocus(prompt)}
             onBriefCite={(cite) => void openBrainBrief(cite)}

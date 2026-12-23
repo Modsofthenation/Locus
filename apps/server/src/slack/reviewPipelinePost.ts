@@ -3,10 +3,11 @@
  * threads of fixed findings), the reactions, the final Slack reply with its buttons, the triage
  * detail, and `finishReview`.
  */
-import { refreshDashboard } from "./reviewIntelligence.js";
+import { formatRiskScoreLine, refreshDashboard } from "./reviewIntelligence.js";
 import {
   formatSlackA11yLine,
   formatSlackCiFailureLines,
+  formatSlackPartSummaries,
   formatSlackReviewFindings,
   formatSlackStackLine,
   formatSlackReleaseNoteForge,
@@ -234,9 +235,23 @@ export async function postReviewResult(
     ? "warning"
     : slackReviewOutcomeReaction(outcome, reviewer.reactionMap, round);
   if (done) await reactToReview(ctx, job, done);
-  const resultTs = await ctx.say(
+  // A clean result that vouches for less than the whole PR doesn't say "looks good".
+  const neutral =
     outcome === "clean" &&
-      (run.partial || (reviewer.adaptiveReview && (run.intelligence?.score ?? 0) >= 65))
+    (run.partial || (reviewer.adaptiveReview && (run.intelligence?.score ?? 0) >= 65));
+  const scoreLine =
+    reviewer.adaptiveReview && run.intelligence
+      ? formatRiskScoreLine(run.intelligence.summary)
+      : "";
+  // The score goes with the risk line; a custom template without `{risk}` leads with it.
+  const scoreInRisk =
+    neutral || reviewer.status[outcome as keyof SlackReviewerStatusTemplates].includes("{risk}");
+  const vars = withCoverageVar(
+    finalReplyVars(run, reviewTriageVars(reviewer, triage, suggested.reviewers)),
+    run,
+  );
+  const resultTs = await ctx.say(
+    neutral
       ? {
           ...job,
           reviewer: {
@@ -251,10 +266,12 @@ export async function postReviewResult(
     outcome as keyof SlackReviewerStatusTemplates,
     {
       comments: reviewPlural(count, "comment"),
-      // Part summaries go one per line under the headline.
+      // Part summaries are a list of their own under the headline.
       summary: withCiLines(
         (movedNote ? `\n${movedNote.slack}` : "") +
-          (parts.length && summary.includes("\n") ? `\n${summary}` : summary),
+          (parts.length && summary.includes("\n")
+            ? `\n\n${formatSlackPartSummaries(summary)}\n`
+            : summary),
         formatSlackCiFailureLines(run.ciFailures.record, settled.findings),
       ),
       findings: formatSlackReviewFindings(settled.findings),
@@ -266,14 +283,12 @@ export async function postReviewResult(
       title: pull.title,
       author: pull.author,
       sha: pull.headSha.slice(0, 7),
-      ...withCoverageVar(
-        finalReplyVars(run, reviewTriageVars(reviewer, triage, suggested.reviewers)),
-        run,
-      ),
+      ...vars,
+      ...(scoreLine && scoreInRisk ? { risk: `\n${scoreLine}${vars.risk}` } : {}),
       overlaps: run.overlap.line,
     },
     (partialNote ? partialNote.slack + "\n" : "") +
-      (reviewer.adaptiveReview && run.intelligence ? run.intelligence.summary + "\n" : "") +
+      (scoreLine && !scoreInRisk ? scoreLine + "\n" : "") +
       slackReviewAuthorMention(reviewer, pull.author),
     finalReplyBlocks(reviewer, job, pull.headSha, settled.findings),
   );

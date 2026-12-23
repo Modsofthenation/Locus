@@ -6,14 +6,14 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import {
-  BOARD_RUN_TARGETS,
+  BOARD_STICKY_COLORS,
   cameraToFit,
-  isBoardRunTarget,
-  objectsInFrame,
   snapBoardCoord,
+  type BoardCiteLiveContext,
   type BoardDocument,
   type BoardObject,
   type BoardRunTarget,
+  type BoardStickyColor,
   type BoardSummary,
 } from "@locus/shared";
 import { api } from "@/lib/api";
@@ -26,6 +26,33 @@ import {
 import { useStore } from "@/state/store";
 import { IconChevron } from "@/components/layout/Icons";
 import { Mascot } from "@/components/layout/Mascot";
+import { BoardConnectors } from "./BoardConnectors";
+import { BoardObjectView, type BoardObjectActions } from "./BoardObjectView";
+import { boardObjectLabel } from "./BoardPanel";
+import { colorName } from "./BoardSelectionBar";
+
+const TARGETS: { id: BoardRunTarget; label: string }[] = [
+  { id: "agent", label: "Agent" },
+  { id: "plan", label: "Plan" },
+  { id: "design", label: "Design" },
+];
+
+const nothing = () => undefined;
+/** The phone draws the same objects as the desktop but edits them in a sheet. */
+const VIEW_ONLY: BoardObjectActions = {
+  change: nothing,
+  select: nothing,
+  edit: nothing,
+  finishText: nothing,
+  openCite: nothing,
+  openComments: nothing,
+  toggleDone: nothing,
+  run: nothing,
+};
+
+const NO_SELECTION: string[] = [];
+
+type Camera = { x: number; y: number; z: number };
 
 export function MobileBoardList(props: {
   onOpen: (id: string) => void;
@@ -114,10 +141,33 @@ export function MobileBoardView(props: {
   const [commentBody, setCommentBody] = useState("");
   const [editFor, setEditFor] = useState<string | null>(null);
   const [editBody, setEditBody] = useState("");
+  const [editColor, setEditColor] = useState<BoardStickyColor>("amber");
   const [runFor, setRunFor] = useState<string | null>(null);
-  const [cam, setCam] = useState({ x: 0, y: 0, z: 0.55 });
+  const [cam, setCam] = useState<Camera>({ x: 0, y: 0, z: 0.55 });
   const stage = useRef<HTMLDivElement>(null);
-  const drag = useRef<{ x: number; y: number; camX: number; camY: number } | null>(null);
+  const fingers = useRef(new Map<number, { x: number; y: number }>());
+  const moved = useRef(false);
+  const cites = useMemo<BoardCiteLiveContext>(
+    () => ({
+      sessions: state.sessions,
+      repos: state.repos,
+      slack: state.slackConversations,
+      automations: state.automations,
+    }),
+    [state.sessions, state.repos, state.slackConversations, state.automations],
+  );
+
+  function fit(objects: BoardObject[]) {
+    const rect = stage.current?.getBoundingClientRect();
+    setCam(cameraToFit(objects, { w: rect?.width || 360, h: rect?.height || 480 }));
+  }
+
+  const opened = Boolean(board);
+  useEffect(() => {
+    // Fit once the stage is on screen and has a size.
+    if (opened && board) fit(board.objects);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [opened, props.boardId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -126,7 +176,6 @@ export function MobileBoardView(props: {
         if (cancelled) return;
         setBoard(next);
         dispatch({ type: "board", board: next });
-        setCam(cameraToFit(next.objects, { w: 360, h: 480 }));
       },
       (err: unknown) => {
         if (!cancelled) setError(err instanceof Error ? err.message : "Could not load board");
@@ -156,11 +205,12 @@ export function MobileBoardView(props: {
     setBusy(true);
     setError(null);
     try {
+      const rect = stage.current?.getBoundingClientRect();
       const obj: BoardObject = {
         id: crypto.randomUUID(),
         type: "sticky",
-        x: snapBoardCoord(cam.x + 40),
-        y: snapBoardCoord(cam.y + 40),
+        x: snapBoardCoord(cam.x + (rect?.width || 360) / 2 / cam.z - 80),
+        y: snapBoardCoord(cam.y + (rect?.height || 480) / 2 / cam.z - 70),
         w: 160,
         h: 140,
         text: "",
@@ -170,6 +220,7 @@ export function MobileBoardView(props: {
       applyBoard(next);
       setEditFor(obj.id);
       setEditBody("");
+      setEditColor("amber");
       setCommentFor(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not add sticky");
@@ -196,12 +247,18 @@ export function MobileBoardView(props: {
 
   async function saveSticky() {
     if (!board || !editFor) return;
-    const obj = board.objects.find((row) => row.id === editFor);
-    if (!obj) return;
     setBusy(true);
     setError(null);
     try {
-      const next = await api.upsertBoardObjects(board.id, [{ ...obj, text: editBody }]);
+      // Only what this sheet edits, so a move made elsewhere meanwhile stays.
+      const next = await api.patchBoard(board.id, {
+        changes: {
+          add: [],
+          patch: [{ id: editFor, set: { text: editBody, color: editColor } }],
+          remove: [],
+          comments: [],
+        },
+      });
       applyBoard(next);
       setEditFor(null);
     } catch (err) {
@@ -211,8 +268,33 @@ export function MobileBoardView(props: {
     }
   }
 
-  function zoomBy(factor: number) {
-    setCam((prev) => ({ ...prev, z: Math.min(2.4, Math.max(0.2, prev.z * factor)) }));
+  /** Zoom around a point on the stage, so what is under the fingers stays there. */
+  function zoomBy(factor: number, at?: { x: number; y: number }) {
+    const rect = stage.current?.getBoundingClientRect();
+    const px = at ? at.x - (rect?.left ?? 0) : (rect?.width || 360) / 2;
+    const py = at ? at.y - (rect?.top ?? 0) : (rect?.height || 480) / 2;
+    setCam((prev) => {
+      const z = Math.min(3, Math.max(0.1, prev.z * factor));
+      return { z, x: prev.x + px / prev.z - px / z, y: prev.y + py / prev.z - py / z };
+    });
+  }
+
+  async function deleteSticky() {
+    if (!board || !editFor) return;
+    setBusy(true);
+    setError(null);
+    try {
+      applyBoard(
+        await api.patchBoard(board.id, {
+          changes: { add: [], patch: [], remove: [editFor], comments: [] },
+        }),
+      );
+      setEditFor(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not delete sticky");
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function runFrame(frameId: string, target: BoardRunTarget) {
@@ -220,7 +302,7 @@ export function MobileBoardView(props: {
     setBusy(true);
     setError(null);
     try {
-      const result = await api.runBoardFrame(board.id, frameId, target);
+      const result = await api.runBoard(board.id, { frameId, target });
       applyBoard(result.board);
       setRunFor(null);
       props.onOpenAgent?.(result.sessionId);
@@ -233,20 +315,53 @@ export function MobileBoardView(props: {
 
   function onPointerDown(event: ReactPointerEvent) {
     if (event.button !== 0) return;
-    if ((event.target as HTMLElement).closest(".mobile-board-obj")) return;
-    drag.current = { x: event.clientX, y: event.clientY, camX: cam.x, camY: cam.y };
-    (event.target as HTMLElement).setPointerCapture?.(event.pointerId);
+    if (!fingers.current.size) moved.current = false;
+    fingers.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
   }
 
   function onPointerMove(event: ReactPointerEvent) {
-    if (!drag.current) return;
-    const dx = (event.clientX - drag.current.x) / cam.z;
-    const dy = (event.clientY - drag.current.y) / cam.z;
-    setCam({ ...cam, x: drag.current.camX - dx, y: drag.current.camY - dy });
+    const last = fingers.current.get(event.pointerId);
+    if (!last) return;
+    const now = { x: event.clientX, y: event.clientY };
+    const dx = now.x - last.x;
+    const dy = now.y - last.y;
+    // A tap wobbles a little; only a real drag moves the board.
+    if (!moved.current && Math.hypot(dx, dy) < 6) return;
+    if (!moved.current) {
+      moved.current = true;
+      stage.current?.setPointerCapture?.(event.pointerId);
+    }
+    fingers.current.set(event.pointerId, now);
+    const other = [...fingers.current].find(([id]) => id !== event.pointerId)?.[1];
+    if (!other) {
+      setCam((prev) => ({ ...prev, x: prev.x - dx / prev.z, y: prev.y - dy / prev.z }));
+      return;
+    }
+    const before = Math.hypot(last.x - other.x, last.y - other.y) || 1;
+    const after = Math.hypot(now.x - other.x, now.y - other.y);
+    zoomBy(after / before, { x: (now.x + other.x) / 2, y: (now.y + other.y) / 2 });
   }
 
-  function onPointerUp() {
-    drag.current = null;
+  function onPointerUp(event: ReactPointerEvent) {
+    fingers.current.delete(event.pointerId);
+  }
+
+  function tap(row: BoardObject) {
+    if (moved.current) return;
+    setEditFor(null);
+    setCommentFor(null);
+    setRunFor(null);
+    if (row.type === "frame") {
+      setRunFor(row.id);
+      fit([row]);
+    } else if (row.type === "sticky" && !row.locked) {
+      setEditFor(row.id);
+      setEditBody(row.text ?? "");
+      setEditColor((row.color as BoardStickyColor | undefined) ?? "amber");
+    } else {
+      setCommentFor(row.id);
+      setCommentBody("");
+    }
   }
 
   if (error && !board) {
@@ -268,6 +383,22 @@ export function MobileBoardView(props: {
     );
   }
 
+  const comments = (id: string) =>
+    board.comments.filter((row) => row.objectId === id && !row.resolved).length;
+  const view = (row: BoardObject) => (
+    <BoardObjectView
+      key={row.id}
+      boardId={board.id}
+      obj={row}
+      selected={false}
+      editing={false}
+      comments={comments(row.id)}
+      fresh={false}
+      cites={cites}
+      actions={VIEW_ONLY}
+    />
+  );
+
   return (
     <div className="mobile-board" data-testid="mobile-board-view">
       <div className="mobile-board-head">
@@ -275,24 +406,6 @@ export function MobileBoardView(props: {
           Back
         </button>
         <h2>{clipOnWords(board.title, 36)}</h2>
-        <div className="mobile-board-zoom" data-testid="mobile-board-zoom">
-          <button
-            type="button"
-            className="mobile-text-btn"
-            aria-label="Zoom out"
-            onClick={() => zoomBy(0.92)}
-          >
-            −
-          </button>
-          <button
-            type="button"
-            className="mobile-text-btn"
-            aria-label="Zoom in"
-            onClick={() => zoomBy(1.08)}
-          >
-            +
-          </button>
-        </div>
         <button
           type="button"
           className="mobile-text-btn"
@@ -310,10 +423,9 @@ export function MobileBoardView(props: {
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
         onPointerCancel={onPointerUp}
-        onWheel={(event) => {
-          event.preventDefault();
-          zoomBy(event.deltaY < 0 ? 1.08 : 0.92);
-        }}
+        onWheel={(event) =>
+          zoomBy(event.deltaY < 0 ? 1.08 : 0.92, { x: event.clientX, y: event.clientY })
+        }
       >
         <div
           className="mobile-board-world"
@@ -321,40 +433,42 @@ export function MobileBoardView(props: {
             transform: `translate(${-cam.x * cam.z}px, ${-cam.y * cam.z}px) scale(${cam.z})`,
           }}
         >
-          {board.objects
+          <div inert>
+            {frames.map((row) => view(row))}
+            <svg className="board-wires" aria-hidden>
+              <BoardConnectors objects={board.objects} selected={NO_SELECTION} />
+            </svg>
+            {board.objects
+              .filter((row) => row.type !== "connector" && row.type !== "frame")
+              .map((row) => view(row))}
+          </div>
+          {[...frames, ...board.objects.filter((row) => row.type !== "frame")]
             .filter((row) => row.type !== "connector" && row.type !== "ink")
             .map((row) => (
               <button
                 key={row.id}
                 type="button"
-                className={`mobile-board-obj ${row.type}`}
+                className={`mobile-board-hit ${row.type}${[editFor, commentFor, runFor].includes(row.id) ? " active" : ""}`}
                 style={{ left: row.x, top: row.y, width: row.w, height: row.h }}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  if (row.type === "frame") {
-                    setRunFor(row.id);
-                    setCam(cameraToFit(objectsInFrame(board, row.id), { w: 360, h: 420 }));
-                    return;
-                  }
-                  if (row.type === "sticky") {
-                    setEditFor(row.id);
-                    setEditBody(row.text ?? "");
-                    setCommentFor(null);
-                    return;
-                  }
-                  setCommentFor(row.id);
-                  setCommentBody("");
-                }}
-              >
-                <span className="mobile-board-obj-label">
-                  {row.type === "frame"
-                    ? row.text || "Frame"
-                    : row.type === "card"
-                      ? row.cite?.label || row.text || "Card"
-                      : row.text || row.type}
-                </span>
-              </button>
+                aria-label={boardObjectLabel(row)}
+                onClick={() => tap(row)}
+              />
             ))}
+        </div>
+        <div
+          className="mobile-board-zoom"
+          data-testid="mobile-board-zoom"
+          onPointerDown={(event) => event.stopPropagation()}
+        >
+          <button type="button" aria-label="Zoom out" onClick={() => zoomBy(1 / 1.25)}>
+            −
+          </button>
+          <button type="button" aria-label="Zoom in" onClick={() => zoomBy(1.25)}>
+            +
+          </button>
+          <button type="button" onClick={() => fit(board.objects)}>
+            Fit
+          </button>
         </div>
       </div>
 
@@ -385,9 +499,29 @@ export function MobileBoardView(props: {
             placeholder="Write a note…"
             onChange={(event) => setEditBody(event.target.value)}
           />
+          <div className="mobile-board-colors" role="group" aria-label="Color">
+            {BOARD_STICKY_COLORS.map((color) => (
+              <button
+                key={color}
+                type="button"
+                className={`board-swatch color-${color}`}
+                aria-label={colorName(color)}
+                aria-pressed={editColor === color}
+                onClick={() => setEditColor(color)}
+              />
+            ))}
+          </div>
           <div className="mobile-board-sheet-actions">
             <button type="button" className="btn small" onClick={() => setEditFor(null)}>
               Cancel
+            </button>
+            <button
+              type="button"
+              className="btn small danger"
+              disabled={busy}
+              onClick={() => void deleteSticky()}
+            >
+              Delete
             </button>
             <button
               type="button"
@@ -415,7 +549,16 @@ export function MobileBoardView(props: {
 
       {commentFor ? (
         <div className="mobile-board-sheet" data-testid="mobile-board-comment">
-          <p className="mobile-row-mono">Comment on object</p>
+          <p className="mobile-row-mono">
+            Comment on {boardObjectLabel(board.objects.find((row) => row.id === commentFor))}
+          </p>
+          {board.comments
+            .filter((row) => row.objectId === commentFor && !row.resolved)
+            .map((row) => (
+              <p key={row.id}>
+                <strong>{row.author === "agent" ? "Locus" : "You"}</strong> {row.body}
+              </p>
+            ))}
           <textarea
             value={commentBody}
             rows={3}
@@ -442,18 +585,15 @@ export function MobileBoardView(props: {
         <div className="mobile-board-sheet" data-testid="mobile-board-run">
           <p className="mobile-row-mono">Run this frame</p>
           <div className="mobile-board-sheet-actions">
-            {BOARD_RUN_TARGETS.map((target) => (
+            {TARGETS.map((row) => (
               <button
-                key={target}
+                key={row.id}
                 type="button"
                 className="btn small primary"
                 disabled={busy}
-                onClick={() => {
-                  if (!isBoardRunTarget(target)) return;
-                  void runFrame(runFor, target);
-                }}
+                onClick={() => void runFrame(runFor, row.id)}
               >
-                {target}
+                {row.label}
               </button>
             ))}
             <button type="button" className="btn small" onClick={() => setRunFor(null)}>

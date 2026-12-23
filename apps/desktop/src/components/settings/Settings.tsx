@@ -2414,9 +2414,8 @@ export function Settings({
             <details className="advanced" open id="settings-advanced-brain">
               <summary>Brain</summary>
               <p className="scrim-note">
-                Shared knowledge graph + distilled memory. Coding agents orient on this
-                automatically. Workspace <code>.locus/memories.json</code> stays a manual override
-                via CLI.
+                What every coding agent knows about your repos: packages, APIs, and memories.
+                Workspace <code>.locus/memories.json</code> stays a manual override via CLI.
               </p>
               <SettingsToggleRow
                 label="Auto-index after git clone"
@@ -2430,7 +2429,19 @@ export function Settings({
                 }
               />
               <SettingsToggleRow
-                label="Pause remember and session distill ingest"
+                label="Review what agents learn before it is used"
+                hint="New memories from sessions wait in Brain → Review. Off sends them to agents right away."
+                on={draft.brain?.reviewLearned !== false}
+                testId="brain-reviewLearned"
+                onChange={(next) =>
+                  setDraft({
+                    ...draft,
+                    brain: { ...draft.brain, reviewLearned: next },
+                  })
+                }
+              />
+              <SettingsToggleRow
+                label="Pause learning"
                 on={draft.brain?.ingestPaused === true}
                 testId="brain-ingestPaused"
                 onChange={(next) =>
