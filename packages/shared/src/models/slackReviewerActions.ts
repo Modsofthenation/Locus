@@ -198,7 +198,10 @@ export function slackDismissReasonText(reason: SlackDismissReason): string {
       : "won't fix";
 }
 
-/** `text` cut into section-sized pieces on line breaks (a longer line is cut where it must be). */
+/**
+ * `text` cut into section-sized pieces, between paragraphs where one ends in the second half of the
+ * piece, else on a line break (a longer line is cut where it must be).
+ */
 export function slackSectionTexts(text: string, max = SLACK_SECTION_TEXT_MAX): string[] {
   const out: string[] = [];
   let current = "";
@@ -212,14 +215,45 @@ export function slackSectionTexts(text: string, max = SLACK_SECTION_TEXT_MAX): s
     }
     const next = current ? `${current}\n${rest}` : rest;
     if (next.length > max) {
-      out.push(current);
-      current = rest;
+      const gap = current.lastIndexOf("\n\n");
+      if (gap > max / 2) {
+        out.push(current.slice(0, gap));
+        const tail = current.slice(gap + 2);
+        current = tail ? `${tail}\n${rest}` : rest;
+        // The carried paragraph and a long line may not fit together.
+        if (current.length > max) {
+          out.push(tail);
+          current = rest;
+        }
+      } else {
+        out.push(current);
+        current = rest;
+      }
     } else {
       current = next;
     }
   }
   if (current.trim()) out.push(current);
   return out.length ? out : [text.slice(0, max) || " "];
+}
+
+/** Slack may post a `text` longer than about this as several messages. */
+export const SLACK_TEXT_SPLIT_CHARS = 3_800;
+
+/**
+ * Section blocks for a text Slack would split into several messages, so it stays one. Undefined
+ * for a shorter text, or one that wouldn't fit a message's blocks.
+ */
+export function slackLongTextBlocks(text: string): unknown[] | undefined {
+  if (text.length <= SLACK_TEXT_SPLIT_CHARS) return undefined;
+  const sections = slackSectionTexts(text);
+  if (sections.length > SLACK_MESSAGE_BLOCKS_MAX) return undefined;
+  return sections.map((part) => ({
+    type: "section",
+    text: { type: "mrkdwn", text: part },
+    // Without it Slack folds long sections behind "See more".
+    expand: true,
+  }));
 }
 
 function button(

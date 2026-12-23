@@ -1,4 +1,12 @@
-import { isLevelToken, stripGrafanaHighlights, type IntegrationAccount } from "@locus/shared";
+import {
+  grafanaLanguage,
+  isLevelToken,
+  parseGrafanaTime,
+  stripGrafanaHighlights,
+  type GrafanaLanguage,
+  type IntegrationAccount,
+} from "@locus/shared";
+import { parseLogFrame } from "./grafanaFrames.js";
 
 export type GrafanaQueryMode = "count" | "logs" | "both";
 
@@ -32,7 +40,9 @@ export interface GrafanaHistogramBucket {
 }
 
 export interface GrafanaQueryResult {
+  /** The query as it was sent. LogQL when `language` says so. */
   lucene: string;
+  language?: GrafanaLanguage;
   explore_url: string;
   from: string;
   to: string;
@@ -72,32 +82,6 @@ export function parseGrafanaQueryArgs(args: Record<string, unknown>): GrafanaQue
   };
 }
 
-export function parseGrafanaTime(value: string, now = Date.now()): number {
-  const trimmed = value.trim();
-  if (!trimmed || trimmed === "now") return now;
-  const rel = /^now-(\d+)([smhdw])$/i.exec(trimmed);
-  if (rel) {
-    const n = Number(rel[1]);
-    const unit = rel[2]!.toLowerCase();
-    const ms =
-      unit === "s"
-        ? 1_000
-        : unit === "m"
-          ? 60_000
-          : unit === "h"
-            ? 3_600_000
-            : unit === "d"
-              ? 86_400_000
-              : 604_800_000;
-    return now - n * ms;
-  }
-  if (/^\d{13}$/.test(trimmed)) return Number(trimmed);
-  if (/^\d{10}$/.test(trimmed)) return Number(trimmed) * 1_000;
-  const parsed = Date.parse(trimmed);
-  if (!Number.isNaN(parsed)) return parsed;
-  throw new Error(`Invalid Grafana time: ${value}`);
-}
-
 export function histogramInterval(fromMs: number, toMs: number): string {
   const span = Math.max(1, toMs - fromMs);
   if (span <= 2 * 3_600_000) return "1m";
@@ -116,8 +100,9 @@ export function buildExploreUrl(input: {
   datasourceName: string;
   timeField?: string;
   orgId?: number;
+  language?: GrafanaLanguage;
 }): string {
-  const query = {
+  const lucene = {
     refId: "A",
     query: input.lucene,
     alias: "",
@@ -125,6 +110,8 @@ export function buildExploreUrl(input: {
     bucketAggs: [] as unknown[],
     timeField: input.timeField || "@timestamp",
   };
+  const query =
+    input.language === "logql" ? { refId: "A", expr: input.lucene, queryType: "range" } : lucene;
   // Grafana 8.5 compact Explore state: [from, to, datasourceName, query]
   const left = JSON.stringify([input.from, input.to, input.datasourceName, query]);
   const org = input.orgId ?? 1;
@@ -149,9 +136,14 @@ export function pickElasticsearchDatasource(
     if (!match) throw new Error(`Grafana datasource not found: ${want}`);
     return match;
   }
-  const preferred = elastic.find((row) => row.isDefault) ?? elastic[0];
+  const loki = rows.filter((row) => row.type === "loki");
+  const preferred =
+    elastic.find((row) => row.isDefault) ??
+    elastic[0] ??
+    loki.find((row) => row.isDefault) ??
+    loki[0];
   if (!preferred) {
-    throw new Error("No Elasticsearch datasource. Pass datasource (name or uid).");
+    throw new Error("No Elasticsearch or Loki datasource. Pass datasource (name or uid).");
   }
   return preferred;
 }
@@ -299,6 +291,8 @@ export function parseDsQueryResponse(
   const histogram: GrafanaHistogramBucket[] = [];
   const logs: GrafanaLogHit[] = [];
   for (const entry of Object.values(results)) {
+    const error = asRecord(entry).error;
+    if (typeof error === "string" && error.trim()) throw new Error(error.trim());
     const frames = Array.isArray(asRecord(entry).frames)
       ? (asRecord(entry).frames as unknown[])
       : [];
@@ -393,6 +387,7 @@ export async function queryGrafanaLogs(
   const datasources = await listDatasources(account, fetchFn);
   const ds = pickElasticsearchDatasource(datasources, input.datasource);
   const timeField = ds.jsonData?.timeField?.trim() || "@timestamp";
+  const language = grafanaLanguage(ds.type);
   const explore_url = buildExploreUrl({
     baseUrl,
     from: input.from,
@@ -400,11 +395,12 @@ export async function queryGrafanaLogs(
     lucene,
     datasourceName: ds.name || ds.uid || "Elasticsearch",
     timeField,
+    language,
   });
   const now = Date.now();
   const fromMs = parseGrafanaTime(input.from, now);
-  const toMs = parseGrafanaTime(input.to, now);
-  const parsed = await runQuery({
+  const toMs = parseGrafanaTime(input.to, now, true);
+  const parsed = await (language === "logql" ? queryLoki : runQuery)({
     account,
     fetchFn,
     version,
@@ -418,6 +414,7 @@ export async function queryGrafanaLogs(
   });
   return {
     lucene,
+    language,
     explore_url,
     from: input.from,
     to: input.to,
@@ -448,6 +445,48 @@ async function runQuery(input: {
     }
   }
   return queryViaMsearch(input);
+}
+
+/** Lines come from one query and the volume from a second, so a bad volume query hides nothing. */
+async function queryLoki(input: {
+  account: IntegrationAccount;
+  fetchFn: typeof fetch;
+  ds: GrafanaDatasource;
+  lucene: string;
+  fromMs: number;
+  toMs: number;
+  mode: GrafanaQueryMode;
+  limit: number;
+}): Promise<Pick<GrafanaQueryResult, "count" | "histogram" | "logs">> {
+  const datasource = { type: "loki", uid: input.ds.uid };
+  const send = async (query: Record<string, unknown>) =>
+    parseDsQueryResponse(
+      await grafanaJson(input.account, input.fetchFn, "/api/ds/query", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          from: String(input.fromMs),
+          to: String(input.toMs),
+          queries: [
+            { refId: "A", datasource, datasourceId: input.ds.id, queryType: "range", ...query },
+          ],
+        }),
+      }),
+    );
+  const step = histogramInterval(input.fromMs, input.toMs);
+  const volume = () =>
+    send({ expr: `sum(count_over_time(${input.lucene} [${step}]))`, step, legendFormat: "count" });
+  if (input.mode === "count") return volume();
+  const [lines, counts] = await Promise.all([
+    send({ expr: input.lucene, maxLines: input.limit, direction: "backward" }),
+    input.mode === "both" ? volume().catch(() => undefined) : undefined,
+  ]);
+  const logs = lines.logs?.sort((a, b) => (b.timestamp ?? "").localeCompare(a.timestamp ?? ""));
+  return {
+    logs,
+    histogram: counts?.histogram,
+    count: Math.round(counts?.count ?? logs?.length ?? 0),
+  };
 }
 
 /** Grafana 9+ Elasticsearch may still be frontend-only; 404/plugin errors fall back to the 8.5 proxy. */
@@ -559,7 +598,10 @@ export async function grafanaJson(
     },
   });
   const text = await res.text();
-  if (!res.ok) throw new Error(`HTTP ${res.status}${text.trim() ? `: ${text.slice(0, 400)}` : ""}`);
+  if (!res.ok) {
+    const reason = errorText(text);
+    throw new Error(`HTTP ${res.status}${reason ? `: ${reason.slice(0, 400)}` : ""}`);
+  }
   if (!text.trim()) return {};
   try {
     return JSON.parse(text) as unknown;
@@ -708,7 +750,8 @@ function parseDataFrame(frame: unknown): {
   const names = fields.map((field) => String(asRecord(field).name ?? ""));
   const timeIdx = names.findIndex((name) => /time/i.test(name));
   const valueIdx = names.findIndex(
-    (name) => name === "Value" || name === "count" || name === "doc_count",
+    (name, idx) =>
+      /^(?:Value|count|doc_count)$/i.test(name) || asRecord(fields[idx]).type === "number",
   );
   const lineIdx = names.findIndex((name) => /line|message/i.test(name));
   const meta = asRecord(schema.meta);
@@ -717,21 +760,10 @@ function parseDataFrame(frame: unknown): {
     meta.preferredVisualisationType === "logs" ||
     String(asRecord(meta.custom).preferredVisualisationType ?? "") === "logs";
   if (isLogs) {
-    const times = Array.isArray(values[timeIdx]) ? (values[timeIdx] as unknown[]) : [];
-    const lines = Array.isArray(values[lineIdx]) ? (values[lineIdx] as unknown[]) : [];
-    const logs: GrafanaLogHit[] = [];
-    const n = Math.max(times.length, lines.length);
-    for (let i = 0; i < n; i++) {
-      const ts = times[i];
-      logs.push({
-        timestamp:
-          typeof ts === "number" ? new Date(ts).toISOString() : ts != null ? String(ts) : undefined,
-        message: lines[i] != null ? String(lines[i]) : undefined,
-        source: {
-          fields: Object.fromEntries(names.map((name, idx) => [name, asArray(values[idx])[i]])),
-        },
-      });
-    }
+    const logs = parseLogFrame(fields.map(asRecord), values).map((row) => ({
+      ...row,
+      source: clipSource(row.source),
+    }));
     return { histogram: [], logs };
   }
   if (timeIdx >= 0 && valueIdx >= 0) {
@@ -823,4 +855,16 @@ function asRecord(value: unknown): Record<string, unknown> {
 
 function asArray(value: unknown): unknown[] {
   return Array.isArray(value) ? value : [];
+}
+
+/** Grafana wraps its errors in JSON. The message is the part worth reading. */
+function errorText(body: string): string {
+  try {
+    const { message, error } = asRecord(JSON.parse(body));
+    for (const row of [message, error])
+      if (typeof row === "string" && row.trim()) return row.trim();
+  } catch {
+    // Not JSON, for example a proxy's error page.
+  }
+  return body.trim();
 }

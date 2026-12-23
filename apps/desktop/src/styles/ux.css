@@ -337,11 +337,7 @@ details.advanced [hidden] {
 }
 
 .grafana-var .ui-select-toggle {
-  box-sizing: border-box;
-  min-width: 148px;
   max-width: 220px;
-  height: 30px;
-  padding: 0 28px 0 10px;
 }
 
 .prompt-modal-form {

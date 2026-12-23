@@ -73,6 +73,11 @@ export default defineConfig({
               priority: 15,
             },
             {
+              name: "codemirror",
+              test: /node_modules[\\/](?:@codemirror|@lezer|style-mod|crelt|w3c-keyname)[\\/]/,
+              priority: 15,
+            },
+            {
               name: "xterm",
               test: /node_modules[\\/]@xterm[\\/]/,
               priority: 15,
@@ -80,6 +85,12 @@ export default defineConfig({
             {
               name: "shared-canvas",
               test: /packages[\\/]shared[\\/]src[\\/]models[\\/](?:game|asset|board|playwright)/,
+              priority: 12,
+            },
+            {
+              // Theme catalogs load at startup but would otherwise swell the shared api chunk.
+              name: "shared-themes",
+              test: /packages[\\/]shared[\\/]src[\\/]models[\\/](?:\w*[tT]heme\w*|color(?:Space|Expr))\.ts$/,
               priority: 12,
             },
             {
@@ -114,6 +125,7 @@ export default defineConfig({
   },
   test: {
     environment: "jsdom",
+    setupFiles: ["./src/testSetup.ts"],
     exclude: ["**/node_modules/**", "**/dist/**", "**/e2e/**"],
   },
 });

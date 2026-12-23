@@ -2727,10 +2727,8 @@ export function IntegrationCard({
           {account.kind === "grafana" ? (
             <p className="hint">
               Grafana 8.5 API key or a later service account token with permission to query
-              datasources. Agents get grafana_query (Lucene logs from the operator prompt),
-              grafana_search, and grafana_get. The Grafana rail opens dashboards as a live grid and
-              the log explorer — query Lucene, trace stack frames into linked repos, and Investigate
-              with an Ops loop agent.
+              datasources. Agents get grafana_query (Lucene or LogQL log search), grafana_search,
+              and grafana_get. The Grafana rail shows live dashboards, logs, and firing alerts.
             </p>
           ) : null}
           {account.kind === "sentry" ? (

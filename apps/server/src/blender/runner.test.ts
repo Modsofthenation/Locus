@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it } from "vitest";
-import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -8,6 +8,9 @@ import {
   isBlenderAction,
   isBlenderExportFormat,
   latestBlenderJob,
+  latestBlenderPreview,
+  startBlenderJob,
+  waitForBlenderJob,
   ensureBlenderParents,
   restoreBlenderJobs,
   safeBlendRelative,
@@ -22,6 +25,7 @@ async function workspace(): Promise<string> {
   return dir;
 }
 afterEach(async () => {
+  vi.unstubAllEnvs();
   await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
 });
 describe("Blender Host integration", () => {
@@ -71,6 +75,7 @@ describe("Blender Host integration", () => {
     const result = await blenderExport(id, "blender-export-session");
     expect(result?.name).toBe("asset.glb");
     expect(result?.mime).toBe("model/gltf-binary");
+    await writeFile(join(output, "asset.zip"), "zip");
     expect(await blenderExport(id, "another-session")).toBeUndefined();
     await rm(join(output, "asset.glb"));
     await symlink(join(root, "job.json"), join(output, "asset.glb"));
@@ -97,6 +102,49 @@ describe("Blender Host integration", () => {
       /real workspace directory/,
     );
   });
+  it.skipIf(process.platform === "win32")(
+    "runs the approved text, not the file, and reports the preview",
+    async () => {
+      const root = await workspace();
+      const bin = join(root, "fake-blender");
+      // Stands in for Blender: records the script it was given and writes a report.
+      await writeFile(
+        bin,
+        `#!${process.execPath}
+const fs = require("node:fs"), path = require("node:path");
+const req = JSON.parse(fs.readFileSync(process.argv[process.argv.indexOf("--") + 1], "utf8"));
+const script = fs.readFileSync(req.script, "utf8");
+fs.writeFileSync(path.join(req.output, "preview.png"), "png");
+fs.writeFileSync(path.join(req.output, "report.json"), JSON.stringify({ script, preview: req.preview }));
+`,
+        { mode: 0o755 },
+      );
+      vi.stubEnv("LOCUS_BLENDER_PATH", bin);
+      await writeFile(join(root, "model.blend"), "blend");
+      await writeFile(join(root, "edit.py"), "changed after approval");
+      const job = await startBlenderJob({
+        root,
+        sessionId: "approved-script",
+        action: "script",
+        file: "model.blend",
+        source: "approved text",
+        preview: true,
+        onSuccess: async (done) => `Published ${done.file}`,
+      });
+      const done = await waitForBlenderJob(job.id, "approved-script", 20_000);
+      expect(done).toMatchObject({
+        status: "succeeded",
+        image: true,
+        data: { script: "approved text", preview: true },
+        message: "Blender script completed. Published model.blend",
+      });
+      expect((await latestBlenderPreview("approved-script", "model.blend"))?.toString()).toBe(
+        "png",
+      );
+      expect(await latestBlenderPreview("approved-script", "other.blend")).toBeUndefined();
+      expect(await readFile(join(root, ".locus-blender", ".gitignore"), "utf8")).toBe("*\n");
+    },
+  );
   it("requires a real local directory", async () => {
     const root = await workspace();
     expect(await validateBlenderWorkspace(root)).toBe(root);

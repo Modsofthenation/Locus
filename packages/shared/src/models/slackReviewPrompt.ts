@@ -868,11 +868,13 @@ export const SLACK_REVIEW_CI_LOGS_MAX = 5_000;
 /** Failing jobs whose logs are fetched per review. */
 export const SLACK_REVIEW_CI_LOG_JOBS = 2;
 
-/** This reviewer's own PR comments: the review body footer or a numbered inline finding. */
+/** This reviewer's own PR comments: a review body, a piece of a split one, or an inline finding. */
 export function isLocusReviewComment(body: string | undefined): boolean {
   if (!body) return false;
   return (
     body.includes("Automated review by Locus") ||
+    // A long review is split into comments, and only the last has the footer.
+    /^\*\*Locus review: (?:\d+ findings?|continued|no issues found)\b/.test(body.trimStart()) ||
     /^\*\*(?:#\d+ · )?(?:blocker|major|minor|nit)(?: · [a-z ]+)*\*\*: /.test(body.trimStart())
   );
 }

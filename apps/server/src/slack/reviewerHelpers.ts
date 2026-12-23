@@ -17,6 +17,7 @@ import {
   isSlackRereviewRequest,
   parsePullUrl,
   settleSlackReview,
+  splitSlackReviewBody,
   slackLinkedIssueNumbers,
   slackReviewPullKey,
   supportsPromptCompletion,
@@ -35,6 +36,7 @@ import {
 } from "@locus/shared";
 import serverPackage from "../../package.json" with { type: "json" };
 import type { PostReviewInput } from "../git/forgeAdapter.js";
+import { MAX_PR_COMMENT, PrCommentError } from "../git/forgeHttp.js";
 import { resolveCheckoutPath } from "./reviewCheckout.js";
 import { ReviewSandboxError } from "./reviewSandbox.js";
 import type { SlackReviewerForge } from "./reviewerDeps.js";
@@ -266,10 +268,12 @@ function hidesHtmlComments(account: GitForgeAccount): boolean {
 
 /**
  * Post the review: inline comments when the forge takes them, every finding in the body when it
- * won't anchor a line (422). Other refusals throw `ForgePostError`, so the run fails and says why
+ * won't anchor a line (422). A body over the forge's comment limit goes out as several comments:
+ * the first carries the verdict and the inline comments, the rest follow. Other refusals throw `ForgePostError`, so the run fails and says why
  * instead of reporting a review nobody can see. With `postKey`, the body carries a hidden marker,
  * and `checkPosted` first looks for that marker: an earlier attempt whose answer was lost may
- * have gone through, and posting again would leave the review twice.
+ * have gone through, and posting again would leave the review twice. Each comment of a split body
+ * has its own marker, so a retry posts only the ones still missing.
  */
 export async function postReviewWithFallback(
   forge: SlackReviewerForge,
@@ -295,14 +299,20 @@ export async function postReviewWithFallback(
     checkPosted?: boolean;
   },
 ): Promise<{ alreadyPosted?: boolean; foldedInline?: boolean }> {
-  const marker =
-    input.postKey && hidesHtmlComments(account) ? reviewPostMarker(input.postKey) : undefined;
-  if (marker && input.checkPosted && forge.reviewBodies) {
-    const bodies = await forge
-      .reviewBodies(account, pr.owner, pr.repo, pr.number)
-      .catch(() => [] as string[]);
-    if (bodies.some((body) => body.includes(marker))) return { alreadyPosted: true };
-  }
+  const marked = Boolean(input.postKey) && hidesHtmlComments(account);
+  /** The marker of comment `index`; a folded body splits elsewhere, so its comments differ. */
+  const markerOf = (index: number, folded: boolean) =>
+    marked
+      ? reviewPostMarker(
+          `${input.postKey}${folded ? ".folded" : ""}${index ? `.${index + 1}` : ""}`,
+        )
+      : "";
+  const onPr =
+    marked && input.checkPosted && forge.reviewBodies
+      ? await forge.reviewBodies(account, pr.owner, pr.repo, pr.number).catch(() => [] as string[])
+      : [];
+  const isPosted = (marker: string) =>
+    Boolean(marker) && onPr.some((text) => text.includes(marker));
   const findings = [...input.inline, ...input.general].sort((a, b) => (a.id ?? 0) - (b.id ?? 0));
   // Body-only: a suggestion block means nothing away from its line.
   const allInBody = () => findings.map(({ suggestion: _drop, ...row }) => row);
@@ -314,7 +324,14 @@ export async function postReviewWithFallback(
       footer: input.footer,
       progress: input.progress,
       ...(input.sections?.length ? { sections: input.sections } : {}),
-    }) + (marker ? `\n\n${marker}` : "");
+    });
+  const commentsOf = (general: typeof input.general, folded: boolean): string[] => {
+    // Markers differ only in the comment number: leave room for the longest.
+    const markerRoom = marked ? markerOf(999, folded).length + 2 : 0;
+    return splitSlackReviewBody(body(general), MAX_PR_COMMENT - markerRoom).map((text, i) =>
+      marked ? `${text}\n\n${markerOf(i, folded)}` : text,
+    );
+  };
   const send = async (review: PostReviewInput): Promise<void> => {
     let answer: Awaited<ReturnType<SlackReviewerForge["postReview"]>> | undefined;
     try {
@@ -324,6 +341,7 @@ export async function postReviewWithFallback(
       });
     } catch (err) {
       const message = errorText(err);
+      if (err instanceof PrCommentError) throw new ForgePostError(message);
       const status = /\b([45]\d\d)\b/.exec(message)?.[1];
       // A status in the error means the forge answered; anything else may have reached it.
       throw new ForgePostError(message, status ? Number(status) : undefined, !status);
@@ -336,9 +354,25 @@ export async function postReviewWithFallback(
       );
     }
   };
+  /** Send the comments of `texts` from `from` on that aren't on the PR yet; true if any went. */
+  const sendFrom = async (texts: string[], from: number, folded: boolean): Promise<boolean> => {
+    let sent = false;
+    for (let i = from; i < texts.length; i++) {
+      if (isPosted(markerOf(i, folded))) continue;
+      // The verdict goes once, on the first comment.
+      await send({ event: i ? "COMMENT" : input.event, body: texts[i]! });
+      sent = true;
+    }
+    return sent;
+  };
+  if (isPosted(markerOf(0, true))) {
+    // The attempt before folded the inline comments into the body and stopped part way.
+    const sent = await sendFrom(commentsOf(allInBody(), true), 1, true);
+    return sent ? { foldedInline: true } : { alreadyPosted: true };
+  }
   if (input.inlineComments === false) {
-    await send({ event: input.event, body: body(allInBody()) });
-    return {};
+    const sent = await sendFrom(commentsOf(allInBody(), false), 0, false);
+    return sent ? {} : { alreadyPosted: true };
   }
   const comments = input.inline.map((row) => ({
     path: row.path,
@@ -347,20 +381,25 @@ export async function postReviewWithFallback(
     side: "RIGHT" as const,
     body: formatSlackReviewComment(row, input.suggestionStyle),
   }));
-  try {
-    await send({
-      event: input.event,
-      body: body(input.general),
-      ...(comments.length ? { comments } : {}),
-    });
-    return {};
-  } catch (err) {
-    // A line the forge will not anchor (outdated diff) fails the whole review with a 422.
-    // Fold every finding into the body instead of losing it; any other refusal is a failure.
-    if (!comments.length || !(err instanceof ForgePostError) || err.httpStatus !== 422) throw err;
-    await send({ event: input.event, body: body(allInBody()) });
-    return { foldedInline: true };
+  const texts = commentsOf(input.general, false);
+  const firstPosted = isPosted(markerOf(0, false));
+  if (!firstPosted) {
+    try {
+      await send({
+        event: input.event,
+        body: texts[0]!,
+        ...(comments.length ? { comments } : {}),
+      });
+    } catch (err) {
+      // A line the forge will not anchor (outdated diff) fails the whole review with a 422.
+      // Fold every finding into the body instead of losing it; any other refusal is a failure.
+      if (!comments.length || !(err instanceof ForgePostError) || err.httpStatus !== 422) throw err;
+      await sendFrom(commentsOf(allInBody(), true), 0, true);
+      return { foldedInline: true };
+    }
   }
+  const sentRest = await sendFrom(texts, 1, false);
+  return firstPosted && !sentRest ? { alreadyPosted: true } : {};
 }
 
 const DURATION_UNITS: Array<[RegExp, number]> = [

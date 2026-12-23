@@ -1,16 +1,18 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { act, type ReactNode } from "react";
+import { act, useReducer, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentSession, LinkedRepo, PullRequestDetail } from "@locus/shared";
-import { CodebasePane, formatAgo } from "./Codebase";
-import { formatPrCreated, formatUpdatedPhrase } from "./PullTable";
+import { CodebasePane } from "./Codebase";
+import { formatPrCreated, formatUpdatedPhrase } from "./PullRow";
 import { api } from "@/lib/api";
+import { resetCodebaseNav } from "@/lib/codebaseNav";
 import { clearIssueCaches, rememberIssueList } from "@/lib/issueCache";
 import { clearPullCaches, rememberPullList } from "@/lib/pullCache";
-import { Store, initialState, type Action } from "@/state/store";
+import { Store, initialState, reducer, type Action } from "@/state/store";
+import { formatAgo } from "@/lib/timeAgo";
 import { selectOptionValues, setSelectValue } from "@/lib/selectControl";
 
 const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../index.css"), "utf8");
@@ -34,6 +36,17 @@ vi.mock("@/lib/api", () => ({
     ]),
     repoPull: vi.fn(async () => pull),
     commentPull: vi.fn(),
+    repoAbout: vi.fn(async () => ({})),
+    repoBranches: vi.fn(async () => ({ branches: ["main", "next"], defaultBranch: "main" })),
+    repoCommits: vi.fn(async () => []),
+    repoTree: vi.fn(),
+    repoFile: vi.fn(),
+    pullCi: vi.fn(async () => ({ runs: [] })),
+    updatePull: vi.fn(),
+    createIssue: vi.fn(),
+    setIssueState: vi.fn(),
+    startIssueSession: vi.fn(),
+    refreshRepo: vi.fn(),
     repoIssues: vi.fn(async () => [
       {
         repoId: "r1",
@@ -403,6 +416,7 @@ describe("CodebasePane", () => {
     localStorage.removeItem("locus.issueInboxListWidth");
     clearPullCaches();
     clearIssueCaches();
+    resetCodebaseNav();
     vi.mocked(api.createSession).mockReset();
     vi.restoreAllMocks();
   });
@@ -421,6 +435,24 @@ describe("CodebasePane", () => {
     );
     act(() => {
       root.render(node);
+    });
+  }
+
+  /** The pane on the real reducer, for tests that move between tabs. */
+  function renderLive(first: typeof initialState) {
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    function Live() {
+      const [state, dispatch] = useReducer(reducer, first);
+      return (
+        <Store.Provider value={{ state, dispatch }}>
+          <CodebasePane />
+        </Store.Provider>
+      );
+    }
+    act(() => {
+      root.render(<Live />);
     });
   }
 
@@ -679,7 +711,7 @@ describe("CodebasePane", () => {
     expect(link.getAttribute("href")).toBe("https://github.com/acme/app");
     expect(link.getAttribute("target")).toBe("_blank");
     expect(host.querySelector(".repo-url")?.getAttribute("title")).toBe(repo.checkout.url);
-    expect(host.querySelector(".meta-grid")?.textContent).toContain("Default branchmain");
+    expect(host.querySelector(".cb-facts")?.textContent).toContain("Default branchmain");
   });
 
   it("says the default branch is not fetched yet instead of unset", () => {
@@ -689,7 +721,7 @@ describe("CodebasePane", () => {
       repos: [{ ...repo, checkout: { ...repo.checkout, ref: undefined } }],
       selectedRepoId: "r1",
     });
-    expect(host.querySelector(".meta-grid")?.textContent).toContain("Not fetched yet");
+    expect(host.querySelector(".cb-facts")?.textContent).toContain("Not fetched yet");
     expect(host.textContent).not.toContain("unset");
   });
 
@@ -824,7 +856,7 @@ describe("CodebasePane", () => {
     expect(host.querySelector(".codebase-head h2")).toBeNull();
   });
 
-  it("renders the review inbox as a summary table", async () => {
+  it("lists the review inbox with what each pull request waits for", async () => {
     vi.mocked(api.repoPulls).mockResolvedValueOnce([
       {
         repoId: "r1",
@@ -868,20 +900,14 @@ describe("CodebasePane", () => {
     await act(async () => {
       await Promise.resolve();
     });
-    expect(host.querySelectorAll(".pr-table-row")).toHaveLength(2);
-    expect(host.querySelector(".pr-table-head")?.textContent).toContain("Summary");
-    expect(host.querySelector(".pr-table-head")?.textContent).toContain("Created");
-    expect(host.querySelector(".pr-table-head")?.textContent).toContain("Activity");
-    expect(host.querySelector(".pr-table-head")?.textContent).toContain("Reviewers");
-    expect(host.querySelector(".pr-table-head")?.textContent).toContain("Builds");
+    const rows = [...host.querySelectorAll(".cb-pull-row")].map((row) => row.textContent);
+    expect(rows).toHaveLength(2);
+    // What needs work comes before a draft.
+    expect(rows[0]).toContain("Second open PR");
+    expect(rows[0]).toContain("No reviewers");
+    expect(rows[0]).toContain("Checks failing");
+    expect(rows[1]).toContain("Fix the diff viewer");
     expect(host.querySelector(".pr-draft-badge")?.textContent).toBe("Draft");
-    expect(host.querySelector(".pr-summary-branches")?.textContent).toMatch(/feature\/diff/);
-    expect(host.querySelector(".pr-summary-branches")?.textContent).toMatch(/main/);
-    expect(host.textContent).toContain("No reviewers");
-    expect(host.querySelector(".pr-table-builds.ok")).toBeTruthy();
-    expect(host.querySelector(".pr-table-builds.bad")).toBeTruthy();
-    expect(css).toMatch(/\.pr-table-head/);
-    expect(css).toMatch(/grid-template-columns:\s*minmax\(0,\s*1fr\) 118px/);
   });
 
   it("puts Bitbucket in a badge beside the repo name", () => {
@@ -985,7 +1011,7 @@ describe("CodebasePane", () => {
     expect(host.textContent).toContain("Fix the diff viewer");
     expect(host.querySelector(".pr-state-chip")?.textContent).toBe("open");
     expect(host.textContent).toContain("feature/diff");
-    expect(host.querySelector(".pr-inline-meta")?.textContent).toMatch(/FILES/);
+    expect(host.querySelector(".pr-overview")?.textContent).toContain("Files changed");
     act(() => {
       const files = [...host.querySelectorAll(".codebase-tabs button")].find((btn) =>
         btn.textContent?.includes("Files"),
@@ -994,7 +1020,7 @@ describe("CodebasePane", () => {
     });
     expect(host.querySelector("[data-testid='patch-card']")).toBeTruthy();
     expect(host.querySelector(".patch-line.add")?.textContent).toContain("new");
-    expect(host.textContent).toContain("Click a diff line to comment");
+    expect(host.textContent).toContain("Click a line to comment on it");
     act(() => {
       (host.querySelector(".patch-line.add") as HTMLButtonElement).click();
     });
@@ -1067,7 +1093,8 @@ describe("CodebasePane", () => {
     await act(async () => {
       await Promise.resolve();
     });
-    expect(host.querySelector(".codebase-head .btn.primary")?.textContent).toBe("Continue");
+    // One primary button on screen, and here it belongs to the pull request.
+    expect(host.querySelector(".codebase-head .btn.primary")).toBeNull();
     expect(
       [...host.querySelectorAll(".codebase-head .btn")].some(
         (el) => el.textContent === "Open in IDE",
@@ -1628,7 +1655,7 @@ describe("CodebasePane", () => {
       setSelectValue(host, "Pull request filter", "draft");
       await Promise.resolve();
     });
-    expect(api.repoPulls).toHaveBeenCalledWith("r1", "draft");
+    expect(vi.mocked(api.repoPulls).mock.lastCall?.slice(0, 2)).toEqual(["r1", "draft"]);
     expect(host.querySelectorAll(".pr-inbox-item")).toHaveLength(1);
     expect(host.querySelector(".pr-inbox-item")?.textContent).toContain("WIP PR");
   });
@@ -1860,13 +1887,7 @@ describe("CodebasePane", () => {
         ],
       },
     });
-    act(() => {
-      const conversation = [...host.querySelectorAll(".codebase-tabs button")].find((btn) =>
-        btn.textContent?.includes("Conversation"),
-      );
-      (conversation as HTMLButtonElement).click();
-    });
-    const thread = host.querySelector(".pr-thread");
+    const thread = host.querySelector(".cb-description");
     expect(thread?.querySelector("h2")?.textContent).toBe("Review skipped");
     expect(thread?.querySelector("blockquote.md-quote")).toBeTruthy();
     expect(thread?.querySelector("details.md-details summary")?.textContent).toBe(
@@ -1876,8 +1897,14 @@ describe("CodebasePane", () => {
       "Pro needed for line reviews.",
     );
     expect(thread?.textContent).not.toContain("> ## Review");
-    expect(thread?.querySelector(".pr-comments .pr-md del")?.textContent).toBe("drop");
-    expect(thread?.querySelector(".pr-comments .pr-md strong")?.textContent).toBe("alice");
+    act(() => {
+      const conversation = [...host.querySelectorAll(".codebase-tabs button")].find((btn) =>
+        btn.textContent?.includes("Conversation"),
+      );
+      (conversation as HTMLButtonElement).click();
+    });
+    expect(host.querySelector(".pr-comments .pr-md del")?.textContent).toBe("drop");
+    expect(host.querySelector(".pr-comments .pr-md strong")?.textContent).toBe("alice");
   });
 
   it("resets the review event when switching pull requests", () => {
@@ -2071,10 +2098,8 @@ describe("CodebasePane", () => {
     expect(css).not.toMatch(/\.codebase-pane\.pr-inbox-pane/);
     expect(css).toMatch(/\.codebase-head \{[\s\S]*?flex-shrink:\s*0/);
     expect(css).toMatch(/\.codebase-head \{[\s\S]*?align-items:\s*center/);
-    expect(css).toMatch(/\.codebase-title \{[\s\S]*?align-items:\s*center/);
     expect(css).toMatch(/\.codebase-tabs \{[\s\S]*?flex-shrink:\s*0/);
     expect(css).toMatch(/\.pr-detail > \.codebase-tabs \{[\s\S]*?margin:[^}]*18px/);
-    expect(css).toMatch(/\.surface-pane-body \{[\s\S]*?gap:\s*var\(--space-2-5\)/);
     expect(css).toMatch(/\.codebase-body \{[\s\S]*?overflow:\s*auto/);
   });
 
@@ -2104,7 +2129,7 @@ describe("CodebasePane", () => {
   });
 
   it("keeps the same pane chrome class when leaving the pull requests tab", async () => {
-    render({
+    renderLive({
       ...initialState,
       section: "codebase",
       repos: [repo],
@@ -2223,7 +2248,9 @@ describe("CodebasePane", () => {
       await Promise.resolve();
     });
     expect(host.querySelector(".pr-loadpath")).toBeTruthy();
-    expect(host.querySelector(".loadpath-risk")?.textContent).toMatch(/high/);
+    expect(host.querySelector("[data-testid='pr-merge']")?.textContent).toContain(
+      "Load path risk is high",
+    );
     expect(host.textContent).toContain("auth · 1 file · 1 untested sink");
     expect(host.textContent).toContain("Untested sinks");
     expect(host.textContent).toContain("permissions.py");
@@ -2743,7 +2770,7 @@ describe("CodebasePane", () => {
       setSelectValue(host, "Issue filter", "closed");
       await Promise.resolve();
     });
-    expect(api.repoIssues).toHaveBeenCalledWith("r1", "closed");
+    expect(vi.mocked(api.repoIssues).mock.lastCall?.slice(0, 2)).toEqual(["r1", "closed"]);
     const textarea = host.querySelector(".pr-composer textarea") as HTMLTextAreaElement;
     await act(async () => {
       const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;

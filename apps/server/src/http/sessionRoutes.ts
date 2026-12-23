@@ -73,6 +73,7 @@ import {
   restoreBlenderJobs,
   startBlenderJob,
 } from "../blender/runner.js";
+import { blenderStatus, listBlenderFiles } from "../blender/install.js";
 
 export function registerSessionRoutes(
   app: Hono,
@@ -256,9 +257,41 @@ export function registerSessionRoutes(
           file: body.file,
           script: body.script,
           format: body.format,
+          preview: body.action === "script",
+          onSuccess: (job, folder) =>
+            opts.sessions.design.publishBlenderExport(sessionId, job, folder),
         }),
         202,
       );
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+    }
+  });
+
+  app.get("/api/sessions/:id/blender/status", async (c) => {
+    if (!isLocalOperator(c, opts.peerAddress) || !unityOriginAllowed(c))
+      return c.json({ error: "Blender status is local-operator only" }, 403);
+    try {
+      const root = await opts.sessions.blenderProjectRoot(c.req.param("id"));
+      const [status, files] = await Promise.all([blenderStatus(), listBlenderFiles(root)]);
+      return c.json({ ...status, ...files });
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+    }
+  });
+
+  app.get("/api/sessions/:id/blender/preview", async (c) => {
+    if (!isLocalOperator(c, opts.peerAddress) || !unityOriginAllowed(c))
+      return c.json({ error: "Blender image is local-operator only" }, 403);
+    try {
+      const image = await opts.sessions.design.readBlenderPreview(c.req.param("id"));
+      return image
+        ? c.body(Uint8Array.from(image), 200, {
+            "content-type": "image/png",
+            "cache-control": "no-store",
+            "x-content-type-options": "nosniff",
+          })
+        : c.json({ error: "Blender image not found" }, 404);
     } catch (error) {
       return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
     }
@@ -317,7 +350,10 @@ export function registerSessionRoutes(
       const asset = await blenderExport(c.req.param("jobId"), id);
       if (!asset) return c.json({ error: "Blender export not found" }, 404);
       c.header("content-type", asset.mime);
-      c.header("content-disposition", 'attachment; filename="' + asset.name + '"');
+      c.header(
+        "content-disposition",
+        'attachment; filename="' + asset.name.replace(/[^\w. ()-]/g, "_") + '"',
+      );
       c.header("cache-control", "no-store");
       c.header("x-content-type-options", "nosniff");
       c.header("content-length", String(asset.size));
@@ -837,6 +873,16 @@ export function registerSessionRoutes(
       body.decision === "approved" || body.decision === "denied" ? body.decision : undefined;
     if (!body.toolCallId?.trim() || !decision) {
       return c.json({ error: "toolCallId and decision (approved|denied) are required" }, 400);
+    }
+    if (
+      decision === "approved" &&
+      (!isLocalOperator(c, opts.peerAddress) || !unityOriginAllowed(c)) &&
+      (await opts.sessions.isBlenderScriptApproval(c.req.param("id"), body.toolCallId.trim()))
+    ) {
+      return c.json(
+        { error: "Blender scripts can only be approved on the computer that runs them" },
+        403,
+      );
     }
     try {
       return c.json(

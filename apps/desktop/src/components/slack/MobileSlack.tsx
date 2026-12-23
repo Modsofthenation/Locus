@@ -1,3 +1,5 @@
+import { ConversationFilters, matchesConversation, type ConversationFilter } from "./SlackFilters";
+import { useSlackDraft } from "./useSlackDraft";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   applySlackEmoji,
@@ -24,7 +26,12 @@ import {
 import { api } from "@/lib/api";
 import { useStore } from "@/state/store";
 import { clipOnWords, matchesMobileQuery } from "@/lib/mobileShell";
-import { LAST_SLACK_POST_AS_KEY, SlackBody, slackWorkspaceBooting } from "./Slack";
+import {
+  slackChannelGroups,
+  LAST_SLACK_POST_AS_KEY,
+  SlackBody,
+  slackWorkspaceBooting,
+} from "./Slack";
 import { IconLock, IconMore, IconSend } from "@/components/layout/Icons";
 import { Mascot } from "@/components/layout/Mascot";
 import { MobileFitPane } from "@/components/layout/MobileFitPane";
@@ -58,23 +65,6 @@ export function slackUnreadCount(rows: SlackConversation[]): number {
   return rows.filter((row) => row.unread).length;
 }
 
-function mobileSlackGroups(rows: SlackConversation[]): Array<{
-  id: string;
-  label: string;
-  items: SlackConversation[];
-}> {
-  const unreads = rows.filter((row) => row.unread);
-  const starred = rows.filter((row) => row.starred);
-  const channels = rows.filter((row) => row.kind === "channel" || row.kind === "private");
-  const dms = rows.filter((row) => row.kind === "im" || row.kind === "mpim");
-  return [
-    { id: "unreads", label: "Unreads", items: unreads },
-    { id: "starred", label: "Starred", items: starred },
-    { id: "channels", label: "Channels", items: channels },
-    { id: "dms", label: "Direct messages", items: dms },
-  ].filter((group) => group.items.length > 0);
-}
-
 export function MobileSlackList(props: { query?: string }) {
   const { state, dispatch } = useStore();
   const [error, setError] = useState<string | null>(null);
@@ -87,12 +77,20 @@ export function MobileSlackList(props: { query?: string }) {
     integrations: state.config?.integrations,
   });
   const query = props.query ?? "";
-  const filtered = state.slackConversations.filter((row) =>
-    matchesMobileQuery(`${conversationLabel(row)} ${row.topic ?? ""}`, query),
+  const [filter, setFilter] = useState<ConversationFilter>("all");
+  const filtered = state.slackConversations.filter(
+    (row) =>
+      matchesConversation(row, filter) &&
+      matchesMobileQuery(`${conversationLabel(row)} ${row.topic ?? ""}`, query),
   );
-  const groups = mobileSlackGroups(filtered);
+  const groups = slackChannelGroups(filtered, filter === "all");
   const who = state.slackStatus?.userName?.trim();
-  const activity = state.slackActivity;
+  const activity =
+    filter === "all"
+      ? state.slackActivity.filter((item) =>
+          matchesMobileQuery(slackActivityHeadline(item) + " " + item.text, query),
+        )
+      : [];
   const mentionNames = slackActivityMentionNames(state.slackStatus);
 
   useEffect(() => {
@@ -149,7 +147,7 @@ export function MobileSlackList(props: { query?: string }) {
     );
   }
 
-  if (!groups.length && !activity.length) {
+  if (!state.slackConversations.length && !state.slackActivity.length) {
     return (
       <div className="mobile-empty">
         <Mascot pose="idle" size={64} />
@@ -165,6 +163,10 @@ export function MobileSlackList(props: { query?: string }) {
   return (
     <div className="mobile-slack-list" data-testid="mobile-slack-list">
       {error ? <p className="mobile-error">{error}</p> : null}
+      <ConversationFilters value={filter} onChange={setFilter} />
+      {!activity.length && !groups.length && (
+        <p className="hint mobile-slack-hint">No matches. Try another filter or search.</p>
+      )}
       {activity.length ? (
         <section className="mobile-day">
           <h2>Activity</h2>
@@ -259,7 +261,14 @@ export function MobileSlackChat(props: { onBack: () => void }) {
   const { state, dispatch } = useStore();
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft, clearSent] = useSlackDraft(
+    state.selectedSlackChannelId,
+    state.slackThreadTs,
+  );
+  const currentThread = useRef(state.slackThreadTs);
+  useLayoutEffect(() => {
+    currentThread.current = state.slackThreadTs;
+  }, [state.slackThreadTs]);
   const [replies, setReplies] = useState<SlackMessage[]>([]);
   const [emoji, setEmoji] = useState<SlackEmojiMap>({});
   const [historyReady, setHistoryReady] = useState(false);
@@ -391,17 +400,17 @@ export function MobileSlackChat(props: { onBack: () => void }) {
     if (!id || !text || busy) return;
     setBusy(true);
     setError(null);
-    setDraft("");
+
     try {
       const posted = await api.slackPost(id, text, threadTs ?? undefined, undefined, sendAs);
+      clearSent();
       const message = withSlackPostedThread(posted, { threadTs: threadTs ?? undefined });
       dispatch({ type: "slackMessage", message });
-      if (threadTs) {
+      if (threadTs && threadTs === currentThread.current) {
         setReplies((rows) => mergeSlackMessageRows(rows, [message]));
         setRepliesReady(true);
       }
     } catch (err) {
-      setDraft(text);
       setError(err instanceof Error ? err.message : "Could not send");
     } finally {
       setBusy(false);

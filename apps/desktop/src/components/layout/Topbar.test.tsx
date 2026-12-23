@@ -212,6 +212,27 @@ describe("Topbar", () => {
     expect(dispatch).toHaveBeenCalledWith({ type: "toggleVmPane" });
   });
 
+  it("toggles a Blender project's panel from the topbar", () => {
+    const dispatch = renderTopbar({
+      section: "assets",
+      selectedId: "b1",
+      vmCollapsed: true,
+      sessions: [
+        {
+          ...designSession,
+          id: "b1",
+          kind: undefined,
+          runtime: "host" as const,
+          playbook: "LOCUS_BLENDER_WORKFLOW",
+        },
+      ],
+    });
+    const toggle = host.querySelector("[data-testid='topbar-panel-toggle']") as HTMLButtonElement;
+    expect(toggle.textContent).toContain("Blender");
+    act(() => toggle.click());
+    expect(dispatch).toHaveBeenCalledWith({ type: "toggleVmPane" });
+  });
+
   it("toggles a host chat's Files panel from the topbar", () => {
     renderTopbar({
       section: "agents",
@@ -404,8 +425,8 @@ describe("Topbar", () => {
   });
 
   it.each([
-    ["brain", "Brain", "Shared across agents"],
-    ["grafana", "Grafana", "Logs · traces · investigate"],
+    ["brain", "Brain", "What every agent knows"],
+    ["grafana", "Grafana", "Dashboards · logs · alerts"],
     ["docker", "Docker", ""],
     ["slack", "Slack", ""],
     ["board", "Board", ""],

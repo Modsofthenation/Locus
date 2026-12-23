@@ -24,6 +24,7 @@ Please use [GitHub private vulnerability reporting](https://docs.github.com/en/c
 - Refuse `file_read` / `grep` / `glob` / `file_list` of credential paths (`.env`, cloud keys, SSH private keys). `grep` without a path still drops hits on those leaves. Known secret formats are redacted from traces and tool output. `exec` / `powershell` that dump process environment (`printenv`, `env`, `/proc/*/environ`, `export -p`) are refused.
 - Gate `npm` / `pip` / `npx` / `apt` / `brew` / similar installs, `npm run` lifecycle scripts, and `package.json` lifecycle scripts (`postinstall`, …) on Approve / Deny unless `--ignore-scripts` is used. The same gate applies to `powershell`.
 - Rate-limit failed phone-token and webhook-secret checks (20 / minute / peer). Debug traces (`/api/debug/logs*`) are loopback-only. Worker probes (`POST /api/workers/test`) and indexing an arbitrary Brain path (`POST /api/brain/build` with `path`) are desktop/loopback-only.
+- A game **play link** needs no operator token: anyone who has the URL and can reach this machine can play. It serves the copy of the game you shared, never the live workspace, and **Turn off link** ends it. Notes players send are untrusted text, stored in the Locus data folder and capped at 200 per game.
 - Log restricted-jail CONNECT allow/deny as `egress` events in `~/.locus/traces`.
 
 ## What Locus does not claim
@@ -68,7 +69,7 @@ Please use [GitHub private vulnerability reporting](https://docs.github.com/en/c
 
 ## Practical rules
 
-1. Do not expose port **7420** (or guest forwards) on the public internet. Tailscale Funnel, if used, must proxy **only** `/api/hooks` to `127.0.0.1`. Phone remote is LAN/Tailscale plus a pairing token — still not a Funnel of the control plane. The Chrome extension talks only to loopback. Keep Settings → Advanced bind host on loopback.
+1. Do not expose port **7420** (or guest forwards) on the public internet. Tailscale Funnel, if used, must proxy **only** `/api/hooks` to `127.0.0.1`, plus `/play` if you choose **Open to the internet** for game play links (off by default; those pages hold a shared game and its feedback form, need the link's token, and cannot reach `/api`). Phone remote is LAN/Tailscale plus a pairing token — still not a Funnel of the control plane. The Chrome extension talks only to loopback. Keep Settings → Advanced bind host on loopback.
 2. Guests start **restricted**. Keep **none** for the tightest guests; Open is only for first-boot apt unless a managed policy forbids it.
 3. Keep forge tokens and provider keys in Settings; do not paste them into chat. The agent cannot read `.env` or cloud credential files into context.
 4. Review Approve/Deny for push, PR, MCP, Jira comments/creates/transitions, Linear comments/creates/updates, Slack posts, Sentry updates, Kubernetes apply/delete/scale, integration plugins, and package installs that can run postinstall scripts — or set Autonomy to Supervised if you want every mutating command, or Autonomous (with a spend cap; default $20) for unattended CI. Autonomous also auto-allows MCP, plugins, and installs. Host-runtime Guided also waits on exec. Guided/Supervised have no default USD cap. Automation MCP / integration allowlists are an explicit operator opt-in. Stop / take over / rewind cancels a pending gate.

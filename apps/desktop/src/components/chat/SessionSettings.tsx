@@ -5,6 +5,7 @@ import {
   formatLiveChrome,
   sessionLiveChrome,
   isCanvasSession,
+  isLiveBrainMemory,
   isDesignSession,
   isGameSession,
   isAssetSession,
@@ -145,7 +146,11 @@ export function SessionSettings() {
     void api
       .brain()
       .then((doc) =>
-        setMemories((doc.memories ?? []).filter((row) => row.sessionId === session.id).slice(0, 5)),
+        setMemories(
+          (doc.memories ?? [])
+            .filter((row) => row.sessionId === session.id && isLiveBrainMemory(row))
+            .slice(0, 5),
+        ),
       )
       .catch(() => setMemories([]));
   }, [state.sessionSettingsOpen, session?.id, hubMode]);

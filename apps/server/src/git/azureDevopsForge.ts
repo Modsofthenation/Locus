@@ -10,7 +10,7 @@ import {
   type RepoBranchList,
 } from "@locus/shared";
 import { fail, pullFlags, type ForgeFetcher } from "./forgeHttp.js";
-import { azJson, azurePullUrl, orgOf, refName, repoPath } from "./azureDevopsHttp.js";
+import { azJson, azPath, azurePullUrl, orgOf, refName, repoPath } from "./azureDevopsHttp.js";
 import {
   azureReviewHistory,
   azureThreadComments,
@@ -22,6 +22,14 @@ import {
   readAzureFile,
   setAzureStatus,
 } from "./azureDevopsReview.js";
+import { azureRecentCommits, azureTree } from "./forgeBrowse.js";
+import {
+  azureMergeable,
+  azureReviews,
+  replyAzure,
+  updateAzurePull,
+  voteAzure,
+} from "./forgeManage.js";
 import type {
   CreatePullInput,
   CreatedPull,
@@ -58,6 +66,13 @@ type AzPull = {
   lastMergeCommit?: { commitId?: string };
   repository?: { name?: string; webUrl?: string; project?: { name?: string } };
   labels?: Array<{ name?: string; active?: boolean }>;
+  mergeStatus?: string;
+  reviewers?: Array<{
+    displayName?: string;
+    uniqueName?: string;
+    vote?: number;
+    isContainer?: boolean;
+  }>;
 };
 
 function mapPull(
@@ -87,6 +102,16 @@ function mapPull(
     draft: flags.draft,
     createdAt: row.creationDate,
     updatedAt: row.closedDate ?? row.creationDate ?? new Date().toISOString(),
+  };
+}
+
+function azureLineContext(path: string, line: number, side?: "LEFT" | "RIGHT") {
+  const at = { line, offset: 1 };
+  return {
+    filePath: `/${azPath(path)}`,
+    ...(side === "LEFT"
+      ? { leftFileStart: at, leftFileEnd: at }
+      : { rightFileStart: at, rightFileEnd: at }),
   };
 }
 
@@ -164,6 +189,10 @@ export function createAzureDevOpsForgeAdapter(fetchFn: ForgeFetcher): ForgeAdapt
         comments: azureThreadComments(threads),
         commits,
         checks: [],
+        reviews: azureReviews(json.reviewers),
+        ...(summary.state === "open" || summary.state === "draft"
+          ? { mergeable: azureMergeable(json.mergeStatus) }
+          : {}),
       };
     },
 
@@ -202,6 +231,9 @@ export function createAzureDevOpsForgeAdapter(fetchFn: ForgeFetcher): ForgeAdapt
           body: JSON.stringify({
             comments: [{ parentCommentId: 0, content: input.body, commentType: 1 }],
             status: 1,
+            ...(input.path && input.line
+              ? { threadContext: azureLineContext(input.path, input.line, input.side) }
+              : {}),
           }),
         },
       );
@@ -238,7 +270,21 @@ export function createAzureDevOpsForgeAdapter(fetchFn: ForgeFetcher): ForgeAdapt
     reviewHistory: (account, owner, repo, number) =>
       azureReviewHistory(fetchFn, account, owner, repo, number),
 
-    async merge(account, owner, repo, number) {
+    vote: (account, owner, repo, number, event) =>
+      voteAzure(fetchFn, [account, owner, repo, number], event),
+
+    updatePull: (account, owner, repo, number, input) =>
+      updateAzurePull(fetchFn, [account, owner, repo, number], input),
+
+    replyToComment: (account, owner, repo, number, threadId, body) =>
+      replyAzure(fetchFn, [account, owner, repo, number], threadId, body),
+
+    listTree: (account, owner, repo, ref) => azureTree(fetchFn, [account, owner, repo], ref),
+
+    recentCommits: (account, owner, repo, input) =>
+      azureRecentCommits(fetchFn, [account, owner, repo], input),
+
+    async merge(account, owner, repo, number, method) {
       const current = await azJson<AzPull>(
         fetchFn,
         account,
@@ -254,6 +300,13 @@ export function createAzureDevOpsForgeAdapter(fetchFn: ForgeFetcher): ForgeAdapt
           body: JSON.stringify({
             status: "completed",
             lastMergeSourceCommit: current.json.lastMergeSourceCommit,
+            ...(method
+              ? {
+                  completionOptions: {
+                    mergeStrategy: method === "merge" ? "noFastForward" : method,
+                  },
+                }
+              : {}),
           }),
         },
       );

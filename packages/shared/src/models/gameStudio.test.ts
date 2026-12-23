@@ -1,3 +1,4 @@
+import { withGameChromeHook } from "./gameCanvas.js";
 import { describe, expect, it } from "vitest";
 import {
   GAME_CURVE_SEEDS,
@@ -7,14 +8,18 @@ import {
   feelKeysForRecipe,
   formatGameStudio,
   formatMomentFix,
-  formatReleaseNotes,
   gameReleaseChecklist,
+  GAME_WASD_MAP,
+  fixReleasePrompt,
+  formatReleaseNotes,
   itchBlurbFromGdd,
   parseBoothPayload,
   parseGameStudio,
   sanitizeInputMap,
   splitLiveGameHtml,
-  withBoothNote,
+  parseGameFeedback,
+  withGameFeedback,
+  MAX_GAME_FEEDBACK,
   withMoment,
   withPlayBooth,
   emptyGameStudio,
@@ -69,14 +74,17 @@ describe("game studio", () => {
   it("classifies a short seed sample", () => {
     expect(classifySeedSample({ time: 0.1, score: 0, deaths: 0 })).toBe("soft-lock");
     expect(classifySeedSample({ time: 1.2, score: 0, deaths: 1 })).toBe("too-hard");
-    expect(classifySeedSample({ time: 9, score: 0, deaths: 0 })).toBe("unwinnable");
-    expect(classifySeedSample({ time: 9, score: 20, deaths: 0 })).toBe("too-easy");
+    expect(classifySeedSample({ time: 9, score: 0, deaths: 0 })).toBe("no-progress");
+    expect(classifySeedSample({ score: 0 })).toBe("no-progress");
+    // Surviving eight seconds is not proof of an easy game; scoring by doing nothing is.
+    expect(classifySeedSample({ time: 9, score: 20, deaths: 0 })).toBe("playable");
+    expect(classifySeedSample({ time: 9, score: 20, idleScore: 20 })).toBe("too-easy");
     expect(classifySeedSample({ time: 4, score: 3, deaths: 1 })).toBe("playable");
     expect(GAME_CURVE_SEEDS).toHaveLength(5);
   });
 
   it("keeps a remap inside the control codes", () => {
-    expect(sanitizeInputMap({ ArrowLeft: "KeyA", Space: "Space", KeyZ: "ArrowUp" })).toEqual({});
+    expect(sanitizeInputMap({ ArrowLeft: "F5", Space: "Space", Escape: "ArrowUp" })).toEqual({});
     expect(sanitizeInputMap({ ArrowLeft: "ArrowRight", Space: "KeyR" })).toEqual({
       ArrowLeft: "ArrowRight",
       Space: "KeyR",
@@ -91,13 +99,69 @@ describe("game studio", () => {
       tape: ["ArrowUp@0+40"],
       score: 2,
     });
-    const studio = withBoothNote(emptyGameStudio(), note!);
-    expect(studio.booth[0]?.note).toBe("phone died on wave 2");
-    expect(studio.booth[0]?.seed).toBe(3);
+    expect(note).toMatchObject({ note: "phone died on wave 2", seed: 3 });
     const scored = parseBoothPayload({ score: 40, handle: "Ada" });
     expect(scored?.score).toBe(40);
     expect(scored?.handle).toBe("Ada");
     expect(playLinkScores([note!, scored!]).map((row) => row.score)).toEqual([40, 2]);
+  });
+
+  it("keeps notes older versions wrote to studio.json, once", () => {
+    const legacy = parseGameStudio({ booth: [{ at: "2026-01-01", note: "too fast" }] }).booth;
+    const first = parseGameFeedback(undefined, legacy);
+    expect(first.map((row) => row.note)).toEqual(["too fast"]);
+    const stored = { notes: [{ ...first[0], done: true }] };
+    expect(parseGameFeedback(stored, legacy)).toEqual([{ ...first[0], done: true }]);
+  });
+
+  it("drops notes already dealt with before new ones", () => {
+    const row = (n: number, done?: boolean) =>
+      parseBoothPayload({ id: `n${n}`, at: "2026-01-01", note: `note ${n}`, done })!;
+    const full = Array.from({ length: MAX_GAME_FEEDBACK }, (_, n) => row(n, n === 5));
+    const ids = withGameFeedback(full, row(900)).map((note) => note.id);
+    expect(ids).toHaveLength(MAX_GAME_FEEDBACK);
+    expect(ids).not.toContain("n5");
+    expect(ids).toContain("n0");
+  });
+
+  it("keeps the best scores when notes marked done make room for new ones", () => {
+    const row = (n: number, extra: object = {}) =>
+      parseBoothPayload({ id: `n${n}`, at: "2026-01-01", note: `note ${n}`, ...extra })!;
+    const best = row(5, { done: true, score: 9000, handle: "Ada" });
+    const full = Array.from({ length: MAX_GAME_FEEDBACK }, (_, n) =>
+      n === 5 ? best : row(n, { done: n === 8 }),
+    );
+    const next = withGameFeedback(full, row(900));
+    expect(next).toHaveLength(MAX_GAME_FEEDBACK);
+    expect(next.map((note) => note.id)).not.toContain("n8");
+    expect(playLinkScores(next)[0]).toMatchObject({ handle: "Ada", score: 9000 });
+  });
+
+  it("maps WASD to the arrows", () => {
+    expect(sanitizeInputMap(GAME_WASD_MAP)).toEqual(GAME_WASD_MAP);
+  });
+
+  it("bases the release check on a real playtest", () => {
+    const row = (playtest?: Parameters<typeof gameReleaseChecklist>[0]["playtest"]) =>
+      gameReleaseChecklist({ html: playable, playtest }).find((item) => item.id === "playtest")!;
+    expect(row()).toMatchObject({ ok: false, pending: true });
+    expect(row({ report: "ok  wait body" })).toMatchObject({ ok: true });
+    expect(row({ report: "ok  wait body", stale: true })).toMatchObject({
+      ok: false,
+      pending: true,
+    });
+    const failed = row({ report: "fail  press Space" });
+    expect(failed).toMatchObject({ ok: false });
+    expect(failed.pending).toBeUndefined();
+    expect(failed.detail).toContain("press Space");
+    // A computer without a browser is not something the agent can fix in the game.
+    expect(
+      row({ report: "Playwright desktop (static)\nfail  press ArrowRight\nInstall Chrome" }),
+    ).toMatchObject({ ok: false, pending: true });
+    expect(formatReleaseNotes([row()], "")).toContain("Bot playtest (not checked)");
+    const mute = gameReleaseChecklist({ html: "" }).find((item) => item.id === "mute")!;
+    expect(fixReleasePrompt(mute)).toContain("Mute persisted");
+    expect(fixReleasePrompt(mute)).toContain("Fix only this");
   });
 
   it("splits the loop into game.js and leaves chrome scripts in the boot", () => {
@@ -131,6 +195,10 @@ loop();
     expect(booth).toContain("data-locus-play-scores");
     expect(booth).toContain("Post score");
     expect(withPlayBooth(booth, "pl_abc")).toBe(booth);
+    // The page script knows about the form, which must not look like the form itself.
+    expect(withPlayBooth(withGameChromeHook("<html><body></body></html>"), "pl_abc")).toContain(
+      'action="/play/pl_abc/booth"',
+    );
     expect(checks.find((row) => row.id === "how-to-play")?.ok).toBe(false);
   });
 });

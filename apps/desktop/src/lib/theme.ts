@@ -400,6 +400,9 @@ export function applyTheme(value?: string, customThemes?: readonly CustomTheme[]
   return id;
 }
 
+/** Fired after the editor font size or line height changes, so open editors measure again. */
+export const EDITOR_PREFS_EVENT = "locus:editor-prefs";
+
 export function applyEditorPrefs(
   raw?: number,
   formatOnSave?: boolean,
@@ -412,6 +415,7 @@ export function applyEditorPrefs(
   root.style.setProperty("--editor-line-height", `${Math.round(size * 1.5)}px`);
   formatOnSavePref = formatOnSave !== false;
   showMinimapPref = showMinimap !== false;
+  window.dispatchEvent(new Event(EDITOR_PREFS_EVENT));
   return size;
 }
 

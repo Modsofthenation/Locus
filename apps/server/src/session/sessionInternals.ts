@@ -44,6 +44,7 @@ export type SessionInternals = Pick<SessionService, keyof SessionService> & {
   bootGuest: SessionService["bootGuest"];
   boots: SessionService["boots"];
   brain: SessionService["brain"];
+  brainScope: SessionService["brainScope"];
   broadcastCloneProgress: SessionService["broadcastCloneProgress"];
   broadcastImageProgress: SessionService["broadcastImageProgress"];
   broadcastToolOverlay: SessionService["broadcastToolOverlay"];

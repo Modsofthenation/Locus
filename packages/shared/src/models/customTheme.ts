@@ -156,6 +156,20 @@ export const CUSTOM_THEME_BACKGROUNDS = [
   "waves",
   "halftone",
   "bricks",
+  "snow",
+  "fireworks",
+  "confetti",
+  "lights",
+  "hearts",
+  "bats",
+  "leaves",
+  "clovers",
+  "stars",
+  "bubbles",
+  "blizzard",
+  "pines",
+  "snowmen",
+  "santa",
 ] as const;
 export type CustomThemeBackground = (typeof CUSTOM_THEME_BACKGROUNDS)[number];
 
@@ -275,6 +289,7 @@ export const CUSTOM_THEME_BACKDROP_MOTIONS = [
   "pan",
   "breathe",
   "sway",
+  "fall",
 ] as const;
 export type CustomThemeBackdropMotion = (typeof CUSTOM_THEME_BACKDROP_MOTIONS)[number];
 
@@ -2314,6 +2329,78 @@ function round(n: number, places = 2): string {
   return String(Number(n.toFixed(places)));
 }
 
+/** One repeating SVG tile as a background layer. Shapes only ever hold numbers and rgba() colours. */
+function svgTile(shapes: string[], w: number, h: number, size: string): string {
+  const svg = `<svg xmlns='http://www.w3.org/2000/svg' width='${w}' height='${h}' viewBox='0 0 ${w} ${h}'>${shapes.join("")}</svg>`;
+  return `url("data:image/svg+xml,${encodeURIComponent(svg)}") 0 0 / ${size}`;
+}
+
+/** Small filled shapes, about 24px across and centred on 0,0, for the scattered backdrops. */
+const GLYPHS = {
+  hearts: "M0 10C-14 0 -11 -10 -5 -10Q-1 -10 0 -5Q1 -10 5 -10C11 -10 14 0 0 10Z",
+  bats: "M0 -3L2 -6L3 -3Q8 -9 17 -7Q12 -3 12 3Q8 0 6 4Q3 2 0 8Q-3 2 -6 4Q-8 0 -12 3Q-12 -3 -17 -7Q-8 -9 -3 -3L-2 -6Z",
+  leaves: "M0 13L-0.8 7Q-10 5 -7 -3Q-5 -9 0 -13Q5 -9 7 -3Q10 5 0.8 7Z",
+  clovers:
+    "M0 0C-9 -3 -7 -12 0 -8C7 -12 9 -3 0 0C6 -7 14 -1 9 4C9 11 0 9 0 0C0 9 -9 11 -9 4C-14 -1 -6 -7 0 0ZM-0.7 1Q0 8 3 13L4.6 12Q1.6 7 0.7 1Z",
+  stars: "M0 -11Q1.5 -1.5 11 0Q1.5 1.5 0 11Q-1.5 1.5 -11 0Q-1.5 -1.5 0 -11Z",
+} as const;
+
+/** Where scattered shapes sit in a 360px tile: x, y, turn in degrees, scale. */
+const SCATTER: ReadonlyArray<readonly [number, number, number, number]> = [
+  [50, 45, -18, 1],
+  [170, 30, 24, 0.6],
+  [290, 70, 12, 1.15],
+  [110, 130, 40, 0.75],
+  [225, 150, -30, 0.95],
+  [330, 180, 20, 0.55],
+  [40, 215, 8, 0.6],
+  [150, 240, -14, 1.1],
+  [270, 260, 34, 0.7],
+  [70, 315, -36, 0.9],
+  [200, 325, 16, 0.55],
+  [325, 320, -10, 0.95],
+];
+
+/** Lines from a centre, between two radii: snowflake arms and firework sparks. */
+function spokes(x: number, y: number, count: number, from: number, to: number): string {
+  let d = "";
+  for (let i = 0; i < count; i++) {
+    const t = (i / count) * Math.PI * 2;
+    const at = (r: number) => `${round(x + Math.cos(t) * r, 1)} ${round(y + Math.sin(t) * r, 1)}`;
+    d += `M${at(from)}L${at(to)}`;
+  }
+  return d;
+}
+
+/**
+ * Height in px (at patternScale 1) after which a pattern repeats, so "fall" can
+ * loop without a jump. Patterns missing here do not tile and drift instead.
+ */
+const FALL_PERIOD: Partial<Record<CustomThemeBackground, number>> = {
+  dots: 480,
+  grid: 480,
+  lines: 476,
+  checker: 480,
+  zigzag: 480,
+  waves: 480,
+  halftone: 476,
+  bricks: 480,
+  snow: 480,
+  fireworks: 640,
+  confetti: 360,
+  lights: 440,
+  hearts: 360,
+  bats: 360,
+  leaves: 360,
+  clovers: 360,
+  stars: 360,
+  bubbles: 360,
+  blizzard: 360,
+  pines: 360,
+  snowmen: 360,
+  santa: 360,
+};
+
 function backgroundLayers(
   kind: CustomThemeBackground,
   c: CustomThemeColors,
@@ -2329,6 +2416,25 @@ function backgroundLayers(
     `rgba(${rgbList(stops[i % stops.length]!)}, ${round(alpha * strength, 3)})`;
   const a = tint(0);
   const b = tint(1);
+  // Character backdrops: opaque parts, one group opacity per figure.
+  const solid = (i: number) => `rgb(${rgbList(stops[i % stops.length]!)})`;
+  const fade = round(Math.min(1, 0.45 * strength), 3);
+  const figureTile = (
+    figure: string,
+    filler: (spot: (typeof SCATTER)[number], i: number) => string,
+  ) =>
+    svgTile(
+      SCATTER.map((spot, i) => {
+        const [x, y, deg, size] = spot;
+        // The larger spots hold a figure, the smaller ones whatever goes between.
+        return size < 0.9
+          ? filler(spot, i)
+          : `<g transform='translate(${x} ${y}) rotate(${round(deg / 4, 1)}) scale(${size})' opacity='${fade}'>${figure}</g>`;
+      }),
+      360,
+      360,
+      `${px(360)} ${px(360)}`,
+    );
   switch (kind) {
     case "solid":
       return undefined;
@@ -2387,6 +2493,216 @@ function backgroundLayers(
       // Courses every 24px; the vertical joints only fill half a 48px tile, offset per row.
       const joint = `conic-gradient(at 1px 50%, transparent 75%, ${line} 0)`;
       return `linear-gradient(${line} 1px, transparent 1px) 0 0 / ${px(48)} ${px(24)}, ${joint} 0 0 / ${px(48)} ${px(48)}, ${joint} ${px(24)} ${px(24)} / ${px(48)} ${px(48)}`;
+    }
+    case "snow": {
+      const flakes: Array<[number, number, number]> = [
+        [60, 70, 11],
+        [300, 40, 8],
+        [410, 210, 12],
+        [170, 250, 9],
+        [70, 400, 8],
+        [320, 390, 11],
+      ];
+      const dots: Array<[number, number, number]> = [
+        [150, 30, 2.4],
+        [225, 120, 3],
+        [380, 110, 2],
+        [30, 190, 2.6],
+        [120, 160, 1.8],
+        [280, 220, 2.2],
+        [450, 320, 3],
+        [230, 330, 2],
+        [150, 350, 2.8],
+        [390, 300, 1.8],
+        [20, 300, 2],
+        [200, 440, 2.4],
+        [440, 450, 2.2],
+        [340, 160, 1.6],
+        [460, 30, 2.4],
+      ];
+      return svgTile(
+        [
+          ...flakes.map(
+            ([x, y, r], i) =>
+              `<path d='${spokes(x, y, 6, 0, r)}' stroke='${tint(i, 0.34)}' stroke-width='1.5' stroke-linecap='round'/><circle cx='${x}' cy='${y}' r='${round(r * 0.55, 1)}' fill='none' stroke='${tint(i, 0.22)}'/>`,
+          ),
+          ...dots.map(
+            ([x, y, r], i) => `<circle cx='${x}' cy='${y}' r='${r}' fill='${tint(i, 0.34)}'/>`,
+          ),
+        ],
+        480,
+        480,
+        `${px(480)} ${px(480)}`,
+      );
+    }
+    case "fireworks": {
+      const bursts: Array<[number, number, number, number]> = [
+        [150, 150, 110, 20],
+        [470, 110, 74, 16],
+        [340, 350, 92, 18],
+        [100, 480, 66, 14],
+        [528, 500, 104, 20],
+      ];
+      return svgTile(
+        bursts.map(([x, y, r, n], i) => {
+          const c1 = tint(i, 0.34);
+          // Zero-length round-capped spokes draw the spark at the end of each trail.
+          return `<g fill='none' stroke='${c1}' stroke-linecap='round'><path d='${spokes(x, y, n, r * 0.34, r * 0.84)}' stroke-width='1.6'/><path d='${spokes(x, y, n, r, r)}' stroke-width='5'/><path d='${spokes(x, y, n / 2, r * 0.12, r * 0.24)}' stroke='${tint(i + 1, 0.34)}' stroke-width='2'/></g>`;
+        }),
+        640,
+        640,
+        `${px(640)} ${px(640)}`,
+      );
+    }
+    case "confetti": {
+      const bits: Array<[number, number, number]> = [
+        [40, 40, 20],
+        [130, 24, -35],
+        [220, 62, 60],
+        [316, 34, -15],
+        [84, 118, 75],
+        [180, 140, 10],
+        [276, 128, -50],
+        [336, 176, 35],
+        [30, 206, -25],
+        [126, 224, 45],
+        [222, 218, -70],
+        [298, 262, 15],
+        [70, 300, 55],
+        [168, 312, -10],
+        [250, 326, 30],
+        [332, 330, -60],
+      ];
+      return svgTile(
+        bits.map(([x, y, deg], i) => {
+          const fill = tint(i, 0.36);
+          const at = `transform='translate(${x} ${y}) rotate(${deg})'`;
+          if (i % 4 === 1) return `<circle cx='${x}' cy='${y}' r='3.4' fill='${fill}'/>`;
+          if (i % 4 === 3)
+            return `<path ${at} d='M-9 0q3 -6 6 0t6 0t6 0' fill='none' stroke='${fill}' stroke-width='2' stroke-linecap='round'/>`;
+          return `<rect ${at} x='-5.5' y='-2.5' width='11' height='5' rx='1' fill='${fill}'/>`;
+        }),
+        360,
+        360,
+        `${px(360)} ${px(360)}`,
+      );
+    }
+    case "hearts":
+    case "bats":
+    case "leaves":
+    case "clovers":
+    case "stars":
+      return svgTile(
+        SCATTER.map(
+          ([x, y, deg, size], i) =>
+            // Bats and stars stay close to upright; the rest tumble.
+            `<path d='${GLYPHS[kind]}' transform='translate(${x} ${y}) rotate(${kind === "bats" || kind === "stars" ? round(deg / 3, 1) : deg}) scale(${size})' fill='${tint(i, 0.3)}'/>`,
+        ),
+        360,
+        360,
+        `${px(360)} ${px(360)}`,
+      );
+    case "bubbles":
+      return svgTile(
+        SCATTER.map(([x, y, , size], i) => {
+          const r = round(size * 14, 1);
+          const shine = round(size * 9, 1);
+          return `<g transform='translate(${x} ${y})' stroke='${tint(i, 0.34)}' stroke-width='1.5' stroke-linecap='round'><circle r='${r}' fill='${tint(i, 0.07)}'/><path d='M-${shine} 0A${shine} ${shine} 0 0 1 0 -${shine}' fill='none'/></g>`;
+        }),
+        360,
+        360,
+        `${px(360)} ${px(360)}`,
+      );
+    case "blizzard": {
+      // Dense driven snow. A small fixed-seed generator scatters it, so it looks
+      // random but compiles to the same CSS every time.
+      let seed = 7;
+      const next = (span: number) => {
+        seed = (seed * 16807) % 2147483647;
+        return seed % span;
+      };
+      const flecks: string[] = [];
+      for (let i = 0; i < 110; i++) {
+        const x = 8 + next(344);
+        const y = 12 + next(336);
+        const r = [0.9, 1.6, 1.2, 2.4][i % 4]!;
+        flecks.push(
+          i % 5 === 0
+            ? `<path d='M${x} ${y - 9}l-3 18' stroke='${tint(i, 0.2)}' stroke-width='1.4' stroke-linecap='round'/>`
+            : `<circle cx='${x}' cy='${y}' r='${r}' fill='${tint(i, 0.34)}'/>`,
+        );
+      }
+      return svgTile(flecks, 360, 360, `${px(360)} ${px(360)}`);
+    }
+    case "pines": {
+      // First colour is the tree, second the snow on its boughs and in the air.
+      const trees = SCATTER.filter((_, i) => i % 2 === 0);
+      const flakes = SCATTER.filter((_, i) => i % 2 === 1);
+      return svgTile(
+        [
+          ...trees.map(
+            ([x, y, , size]) =>
+              `<g transform='translate(${x} ${y}) scale(${round(size * 1.3, 2)})'><path d='M0 -22L8 -9H5L12 3H8L16 16H2V22H-2V16H-16L-8 3H-12L-5 -9H-8Z' fill='${tint(0, 0.3)}'/><path d='M0 -22L5 -14Q2 -11 0 -14Q-2 -11 -5 -14ZM-7 -5L-10 0Q-6 2 -4 -1Q0 3 4 -1Q6 2 10 0L7 -5Q0 -2 -7 -5ZM-10 7L-14 13Q-9 15 -6 11Q0 16 6 11Q9 15 14 13L10 7Q0 11 -10 7Z' fill='${tint(1, 0.4)}'/></g>`,
+          ),
+          ...flakes.map(
+            ([x, y, , size]) =>
+              `<circle cx='${x}' cy='${y}' r='${round(size * 3.2, 1)}' fill='${tint(1, 0.4)}'/>`,
+          ),
+        ],
+        360,
+        360,
+        `${px(360)} ${px(360)}`,
+      );
+    }
+    case "snowmen": {
+      // Colours in order: snow, hat and coal, scarf, carrot. Each figure is drawn
+      // solid and faded as a group, so its overlapping parts do not show through.
+      const [snow, coal, scarf, carrot] = [0, 1, 2, 3].map(solid);
+      const figure = `<path d='M-11 3L-24 -5M-20 -3L-22 -10M11 3L24 -5M20 -3L22 -10' fill='none' stroke='${coal}' stroke-width='1.8' stroke-linecap='round'/><g fill='${snow}' stroke='${coal}' stroke-opacity='0.35'><circle cy='19' r='15'/><circle cy='1' r='11.5'/><circle cy='-14' r='9'/></g><path d='M-12 -20H12V-22.5H7V-35H-7V-22.5H-12Z' fill='${coal}'/><path d='M-7 -26H7V-22.5H-7ZM-9 -8Q0 -3 9 -8L10 -4Q7 -2 5 -1.5L7 9L2 10L0.5 -0.5Q-6 -0.5 -10 -4Z' fill='${scarf}'/><path d='M0 -15L12 -12L0 -11Z' fill='${carrot}'/><g fill='${coal}'><circle cx='-3.5' cy='-16' r='1.4'/><circle cx='3.5' cy='-16' r='1.4'/><circle cx='-2' cy='4' r='1.4'/><circle cy='13' r='1.6'/><circle cy='20' r='1.6'/></g>`;
+      return figureTile(
+        figure,
+        ([x, y, , size]) =>
+          `<circle cx='${x}' cy='${y}' r='${round(size * 6, 1)}' fill='${tint(0, 0.6)}'/>`,
+      );
+    }
+    case "santa": {
+      // Colours in order: suit, fur and beard, skin, gold. Presents fill the gaps.
+      const [suit, fur, skin, gold] = [0, 1, 2, 3].map(solid);
+      const figure = `<path d='M-15 -8Q-14 -31 5 -31Q20 -30 23 -12L18 -11Q15 -19 11 -19Q14 -14 15 -8Z' fill='${suit}'/><circle cx='21' cy='-9' r='5' fill='${fur}'/><path d='M-14 -5H14V8H-14Z' fill='${skin}'/><path d='M-16 1Q-13 4 -10 3Q-5 7 0 5Q5 7 10 3Q13 4 16 1Q19 18 9 25Q4 28 0 33Q-4 28 -9 25Q-19 18 -16 1Z' fill='${fur}'/><rect x='-18' y='-11' width='36' height='8' rx='4' fill='${fur}'/><path d='M0 7Q-6 3 -11 9Q-5 13 0 9Q5 13 11 9Q6 3 0 7Z' fill='${skin}' fill-opacity='0.45'/><circle cy='4' r='2.8' fill='${suit}'/><path d='M-3.5 13Q0 17 3.5 13Z' fill='${suit}'/><g fill='#26181a'><circle cx='-5.5' cy='0' r='1.5'/><circle cx='5.5' cy='0' r='1.5'/></g>`;
+      return figureTile(
+        figure,
+        ([x, y, deg, size]) =>
+          `<g transform='translate(${x} ${y}) rotate(${round(deg / 2, 1)}) scale(${size})' opacity='${fade}'><rect x='-13' y='-9' width='26' height='22' rx='2' fill='${suit}'/><path d='M-2.5 -9H2.5V13H-2.5ZM-13 -1H13V3H-13Z' fill='${gold}'/><path d='M0 -9Q-12 -10 -8 -16Q-3 -18 0 -9Q3 -18 8 -16Q12 -10 0 -9Z' fill='none' stroke='${gold}' stroke-width='2.4'/></g>`,
+      );
+    }
+    case "lights": {
+      // Two swags of wire per tile, the second row offset by half a swag.
+      const wire = `rgba(${rgbList(c.text)}, ${round(0.13 * strength, 3)})`;
+      const swag = (x: number, y: number) => `M${x} ${y}q160 90 320 0`;
+      const bulbs: string[] = [];
+      for (const [row, y0, shift] of [
+        [0, 30, 0],
+        [1, 250, 160],
+      ] as const)
+        for (let i = 0; i < 6; i++) {
+          const t = (i + 0.5) / 6;
+          const x = round((320 * t + shift) % 320, 1);
+          const y = y0 + 180 * t * (1 - t);
+          const at = (dy: number) => round(y + dy, 1);
+          const n = i + row;
+          bulbs.push(
+            `<circle cx='${x}' cy='${at(11)}' r='15' fill='${tint(n, 0.09)}'/><rect x='${round(Number(x) - 2, 1)}' y='${at(0)}' width='4' height='5' fill='${wire}'/><ellipse cx='${x}' cy='${at(11)}' rx='4.6' ry='7' fill='${tint(n, 0.46)}'/>`,
+          );
+        }
+      return svgTile(
+        [
+          `<path d='${swag(0, 30)}${swag(-160, 250)}${swag(160, 250)}' fill='none' stroke='${wire}' stroke-width='1.5'/>`,
+          ...bulbs,
+        ],
+        320,
+        440,
+        `${px(320)} ${px(440)}`,
+      );
     }
   }
 }
@@ -2579,6 +2895,9 @@ function accessibilityMediaCss(theme: CustomTheme, sel: string): string[] {
   return out;
 }
 
+/** Rail buttons plus the closed "More" toggle, which is a summary; open, it has its own fill. */
+const RAIL_ITEMS = ".side-rail button,\n  .side-rail .rail-more:not([open]) > summary";
+
 const COMPONENT_SELECTORS: Record<CustomThemeComponentKey, string> = {
   modal: ".modal",
   composer: ".composer,\n  .empty-composer",
@@ -2756,7 +3075,12 @@ function themeSchemeCss(theme: CustomTheme, selectorId: string, draft: boolean):
         ? backgroundLayers(l.background, c, l)
         : undefined;
   const reduce: string[] = [];
-  const backdropMotion = bg && m.backdrop && m.backdrop !== "none" ? m.backdrop : undefined;
+  const fallPeriod =
+    !backdrop && l.background && FALL_PERIOD[l.background]
+      ? FALL_PERIOD[l.background]! * (l.patternScale ?? 1)
+      : undefined;
+  const wantedMotion = bg && m.backdrop && m.backdrop !== "none" ? m.backdrop : undefined;
+  const backdropMotion = wantedMotion === "fall" && !fallPeriod ? "drift" : wantedMotion;
   if (bg && !backdropMotion && !draft) {
     out.push(
       `html${sel},\nhtml${sel} body {\n  background: ${bg}, ${c.bg};\n  background-attachment: fixed;\n}`,
@@ -2787,13 +3111,25 @@ function themeSchemeCss(theme: CustomTheme, selectorId: string, draft: boolean):
         "0%, 100% { transform: translate3d(0, 0, 0) rotate(-1.5deg); } 50% { transform: translate3d(2%, -1%, 0) rotate(1.5deg); }",
         "26s ease-in-out infinite",
       ],
+      // Exactly one pattern repeat, with a slight flutter, at about 20px a second.
+      fall: [
+        [0, 25, 50, 75, 100]
+          .map((pct) => {
+            const x = pct === 25 ? 14 : pct === 75 ? -14 : 0;
+            return `${pct}% { transform: translate3d(${x}px, ${round(((fallPeriod ?? 0) * pct) / 100, 1)}px, 0); }`;
+          })
+          .join(" "),
+        `${Math.round((fallPeriod ?? 0) / 20)}s linear infinite`,
+      ],
     };
+    const inset =
+      backdropMotion === "fall" ? `-${round(fallPeriod ?? 0, 1)}px -14px 0 -14px` : "-25%";
     const [kf, timing] = frames[backdropMotion];
     out.push(
       `html${sel} {\n  background: ${c.bg};\n}\nhtml${sel} body {\n  background: transparent;\n}`,
     );
     out.push(
-      `html${sel}::before {\n  content: "";\n  position: fixed;\n  inset: -25%;\n  z-index: -1;\n  pointer-events: none;\n  background: ${bg};\n  will-change: transform, opacity;\n  animation: ${anim} ${timing};\n}`,
+      `html${sel}::before {\n  content: "";\n  position: fixed;\n  inset: ${inset};\n  z-index: -1;\n  pointer-events: none;\n  background: ${bg};\n  will-change: transform, opacity;\n  animation: ${anim} ${timing};\n}`,
     );
     out.push(`@keyframes ${anim} {\n  ${kf}\n}`);
     reduce.push(`html${sel}::before {\n    animation: none;\n  }`);
@@ -2830,6 +3166,15 @@ function themeSchemeCss(theme: CustomTheme, selectorId: string, draft: boolean):
     rule(".empty,\n  .chat,\n  .settings-page,\n  .workspace-stage,\n  .theme-preview-stage", [
       "background: transparent",
     ]);
+  if (bg) {
+    // The backdrop is painted behind the whole window, so the main area has to
+    // let it through. A thin veil keeps loose text legible; the chat pane, where
+    // people read the most, keeps a thicker one.
+    rule(".workspace", ["background: color-mix(in srgb, var(--bg) 30%, transparent)"]);
+    rule("#chat-pane.chat.chat", [
+      "background-color: color-mix(in srgb, var(--bg) 60%, transparent)",
+    ]);
+  }
   if (theme.quietEffects) {
     rule(".empty,\n  .chat,\n  .theme-preview-stage,\n  .theme-thumb-stage", [
       "background: var(--bg)",
@@ -2951,7 +3296,7 @@ function themeSchemeCss(theme: CustomTheme, selectorId: string, draft: boolean):
           ? "#ffffff"
           : "#111111";
       rule(".side-rail", [`background: ${c.accent}`, `color: ${railInk}`]);
-      rule(".side-rail button", [`color: ${railInk}`]);
+      rule(RAIL_ITEMS, [`color: ${railInk}`]);
       rule('.side-rail button.on,\n  .side-rail button[aria-current="page"]', [
         `background: rgba(${rgbList(railInk)}, 0.18)`,
         `color: ${railInk}`,
@@ -2971,7 +3316,7 @@ function themeSchemeCss(theme: CustomTheme, selectorId: string, draft: boolean):
         `background: linear-gradient(180deg, ${c.accent}, ${c.accent2})`,
         `color: ${railInk}`,
       ]);
-      rule(".side-rail button", [`color: ${railInk}`]);
+      rule(RAIL_ITEMS, [`color: ${railInk}`]);
       rule('.side-rail button.on,\n  .side-rail button[aria-current="page"]', [
         `background: rgba(${rgbList(railInk)}, 0.2)`,
         `color: ${railInk}`,
@@ -2985,7 +3330,7 @@ function themeSchemeCss(theme: CustomTheme, selectorId: string, draft: boolean):
       const inv = c.text;
       const invInk = c.bg;
       rule(".side-rail", [`background: ${inv}`, `color: ${invInk}`]);
-      rule(".side-rail button", [`color: ${invInk}`]);
+      rule(RAIL_ITEMS, [`color: ${invInk}`]);
       rule('.side-rail button.on,\n  .side-rail button[aria-current="page"]', [
         `background: ${c.accent}`,
         `color: ${c.accentInk}`,
@@ -3001,7 +3346,7 @@ function themeSchemeCss(theme: CustomTheme, selectorId: string, draft: boolean):
   if (x.rail) {
     const railInk = inkOn(x.rail, c.text);
     rule(".side-rail", [`background: ${x.rail}`, `color: ${railInk}`]);
-    rule(".side-rail button", [`color: ${railInk}`]);
+    rule(RAIL_ITEMS, [`color: ${railInk}`]);
   }
 
   const topbarFill = x.topbar ?? (l.topbar === "accent" ? c.accent : undefined);
@@ -3040,6 +3385,11 @@ function themeSchemeCss(theme: CustomTheme, selectorId: string, draft: boolean):
   const bubbleWidth = l.messageWidth;
   if (bubbleWidth) rule(".msg,\n  .chat-new-divider", [`max-width: ${bubbleWidth}px`]);
 
+  // The desktop chat pane paints the user bubble through an id selector. When a
+  // theme picks ink for its own fill, that fill has to win there as well, or
+  // the ink lands on the pane's colour and cannot be read.
+  const paneBubbleFill = (fill: string) =>
+    rule("#chat-pane .msg.user.user .bubble", [`background: ${fill}`]);
   switch (l.bubble) {
     case "outline":
       rule(".msg.user .bubble", [
@@ -3053,6 +3403,7 @@ function themeSchemeCss(theme: CustomTheme, selectorId: string, draft: boolean):
         `color: ${c.accentInk}`,
         "border-color: transparent",
       ]);
+      paneBubbleFill(c.accent);
       break;
     case "quote":
       rule(".msg.user .bubble", [
@@ -3087,6 +3438,7 @@ function themeSchemeCss(theme: CustomTheme, selectorId: string, draft: boolean):
         `color: ${fg}`,
         "border-color: transparent",
       ]);
+      paneBubbleFill(`linear-gradient(135deg, ${c.accent}, ${c.accent2})`);
       break;
     }
     case "glass":
@@ -3103,10 +3455,9 @@ function themeSchemeCss(theme: CustomTheme, selectorId: string, draft: boolean):
     (x.userBubble && l.bubble !== "accent" && l.bubble !== "plain" && l.bubble !== "gradient") ||
     x.userBubbleText
   ) {
-    rule(
-      ".msg.user .bubble",
-      surfaceInk(x.userBubble ?? (l.bubble === "accent" ? c.accent : c.raised), x.userBubbleText),
-    );
+    const fill = x.userBubble ?? (l.bubble === "accent" ? c.accent : c.raised);
+    rule(".msg.user .bubble", surfaceInk(fill, x.userBubbleText));
+    paneBubbleFill(fill);
   }
   if (x.assistantBubble || x.assistantBubbleText) {
     rule(

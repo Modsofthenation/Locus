@@ -93,13 +93,32 @@ export type WorkspaceGrepHit = {
   path: string;
   line: number;
   text: string;
+  /** The line after the replacement, on a replace or its preview. */
+  after?: string;
+};
+
+export type WorkspaceGrepEdit = { path: string; before: string; after: string };
+
+export type WorkspaceGrepResult = {
+  items: WorkspaceGrepHit[];
+  truncated?: boolean;
+  /** Lines changed (or that would change, on a preview). */
+  replaced?: number;
+  error?: string;
+  /** Whole-file before and after for each changed file. Never sent to the client. */
+  edits?: WorkspaceGrepEdit[];
 };
 
 export type WorkspaceGrepOptions = {
   glob?: string;
   exclude?: string;
   regex?: boolean;
+  /** Unset keeps the defaults: plain text ignores case, a regex does not. */
+  caseSensitive?: boolean;
+  wholeWord?: boolean;
   replace?: string;
+  /** With `replace`: report what would change and write nothing. */
+  preview?: boolean;
   /** Test hook. Default tries ripgrep, then a git/walk scan. */
   engine?: "rg" | "walk";
 };
@@ -234,12 +253,18 @@ export function rankWorkspaceGrepHits(
 function compileMatcher(
   needle: string,
   opts: WorkspaceGrepOptions,
-): { matcher: (line: string) => boolean; regex?: RegExp; error?: string } {
+): {
+  matcher: (line: string) => boolean;
+  regex?: RegExp;
+  literal?: RegExp;
+  error?: string;
+} {
   if (opts.regex) {
     if (needle.length > MAX_REGEX_CHARS)
       return { matcher: () => false, error: "Regular expression is too long" };
     try {
-      const regex = new RegExp(needle, "g");
+      const source = opts.wholeWord ? `(?<!\\w)(?:${needle})(?!\\w)` : needle;
+      const regex = new RegExp(source, opts.caseSensitive === false ? "gi" : "g");
       return {
         regex,
         matcher: (line) => {
@@ -251,8 +276,17 @@ function compileMatcher(
       return { matcher: () => false, error: "Invalid regular expression" };
     }
   }
-  const lower = needle.toLowerCase();
-  return { matcher: (line) => line.toLowerCase().includes(lower) };
+  const literal = new RegExp(
+    opts.wholeWord ? `(?<!\\w)${escapeRegExp(needle)}(?!\\w)` : escapeRegExp(needle),
+    opts.caseSensitive ? "g" : "gi",
+  );
+  return {
+    literal,
+    matcher: (line) => {
+      literal.lastIndex = 0;
+      return literal.test(line);
+    },
+  };
 }
 
 let cachedRg: string | false | undefined;
@@ -339,7 +373,9 @@ export function ripgrepArgv(
     args.push("--glob", `!${name}/**`);
   }
   args.push("--glob", "!*.min.js", "--glob", "!*.min.css", "--glob", "!*.map");
-  if (!opts.regex) args.push("-F", "-i");
+  if (!opts.regex) args.push("-F");
+  if (opts.regex ? opts.caseSensitive === false : !opts.caseSensitive) args.push("-i");
+  if (opts.wholeWord) args.push("-w");
   for (const glob of expandWorkspaceGlobList(opts.glob ?? "")) {
     const trimmed = glob.trim();
     if (trimmed) args.push("--glob", trimmed);
@@ -618,45 +654,45 @@ async function walkCandidateFiles(root: string, ignore: IgnoreRule[]): Promise<s
 function scanFileHits(
   rel: string,
   original: string,
-  matcher: (line: string) => boolean,
+  compiled: ReturnType<typeof compileMatcher>,
   cap: number,
-  replacing: boolean,
-  needle: string,
-  regex: RegExp | undefined,
   replace: string | undefined,
 ): { hits: WorkspaceGrepHit[]; next?: string; replaced: number; truncated: boolean } {
-  const lines = original.split(/\r?\n/);
+  // Odd entries are the line endings, so a rewrite keeps LF, CRLF, mixed files and EOF as they were.
+  const parts = original.split(/(\r?\n)/);
   const hits: WorkspaceGrepHit[] = [];
-  let nextLines: string[] | undefined;
+  let changed = false;
   let replaced = 0;
   let truncated = false;
-  for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i] ?? "";
-    if (!matcher(line)) continue;
+  for (let i = 0; i < parts.length; i += 2) {
+    const line = parts[i] ?? "";
+    if (!compiled.matcher(line)) continue;
+    let after: string | undefined;
+    if (replace != null) {
+      if (compiled.regex) {
+        compiled.regex.lastIndex = 0;
+        after = line.replace(compiled.regex, replace);
+      } else if (compiled.literal) {
+        after = line.replace(compiled.literal, () => replace);
+      }
+      if (after === undefined || after === line) continue;
+      parts[i] = after;
+      changed = true;
+      replaced += 1;
+    }
     if (hits.length < cap) {
-      hits.push({ path: rel, line: i + 1, text: clipGrepLine(line) });
-    } else if (!replacing) {
+      hits.push({
+        path: rel,
+        line: i / 2 + 1,
+        text: clipGrepLine(line),
+        ...(after === undefined ? {} : { after: clipGrepLine(after) }),
+      });
+    } else if (replace == null) {
       truncated = true;
       break;
     }
-    if (replacing && replace != null) {
-      nextLines ??= [...lines];
-      if (regex) {
-        regex.lastIndex = 0;
-        nextLines[i] = line.replace(regex, replace);
-      } else {
-        nextLines[i] = line.replace(new RegExp(escapeRegExp(needle), "gi"), () => replace);
-      }
-      replaced += 1;
-    }
   }
-  return {
-    hits,
-    next:
-      nextLines && (original.endsWith("\n") ? `${nextLines.join("\n")}\n` : nextLines.join("\n")),
-    replaced,
-    truncated,
-  };
+  return { hits, next: changed ? parts.join("") : undefined, replaced, truncated };
 }
 
 async function grepByWalk(
@@ -664,7 +700,7 @@ async function grepByWalk(
   needle: string,
   cap: number,
   opts: WorkspaceGrepOptions,
-): Promise<{ items: WorkspaceGrepHit[]; truncated?: boolean; replaced?: number; error?: string }> {
+): Promise<WorkspaceGrepResult> {
   const compiled = compileMatcher(needle, opts);
   if (compiled.error) return { items: [], error: compiled.error };
   const ignore = await loadIgnore(root);
@@ -679,6 +715,7 @@ async function grepByWalk(
   }
   const ordered = opts.glob?.trim() ? files : [...source, ...rest];
   const items: WorkspaceGrepHit[] = [];
+  const edits: WorkspaceGrepEdit[] = [];
   let replaced = 0;
   let truncated = false;
   const limitFile = createLimiter(FILE_CONCURRENCY);
@@ -691,17 +728,19 @@ async function grepByWalk(
       const buf = await readFile(abs);
       if (!looksText(buf)) return undefined;
       const original = buf.toString("utf8");
+      // Decoding drops bytes that are not UTF-8, so a rewrite would damage the file.
+      if (replacing && !Buffer.from(original, "utf8").equals(buf)) return undefined;
       const scanned = scanFileHits(
         rel,
         original,
-        compiled.matcher,
+        compiled,
         replacing ? Number.POSITIVE_INFINITY : cap,
-        replacing,
-        needle,
-        compiled.regex,
         opts.replace,
       );
-      if (scanned.next) await writeFile(abs, scanned.next);
+      if (scanned.next !== undefined) {
+        if (!opts.preview) await writeFile(abs, scanned.next);
+        edits.push({ path: rel, before: original, after: scanned.next });
+      }
       return scanned;
     } catch {
       return undefined;
@@ -748,7 +787,7 @@ async function grepByWalk(
   return {
     items: rankWorkspaceGrepHits(items.slice(0, cap), needle, Boolean(opts.regex)),
     truncated: truncated || undefined,
-    replaced: opts.replace != null ? replaced : undefined,
+    ...(replacing ? { replaced, edits } : {}),
   };
 }
 
@@ -757,9 +796,7 @@ async function replaceWithRipgrepList(
   needle: string,
   cap: number,
   opts: WorkspaceGrepOptions,
-): Promise<
-  { items: WorkspaceGrepHit[]; truncated?: boolean; replaced?: number; error?: string } | undefined
-> {
+): Promise<WorkspaceGrepResult | undefined> {
   const bin = await resolveRipgrep();
   if (!bin) return undefined;
   const compiled = compileMatcher(needle, opts);
@@ -787,6 +824,7 @@ async function replaceWithRipgrepList(
       .map((rel) => rel.trim().replace(/\\/g, "/").replace(/^\.\//, ""))
       .filter(Boolean);
     const items: WorkspaceGrepHit[] = [];
+    const edits: WorkspaceGrepEdit[] = [];
     let replaced = 0;
     for (const rel of files) {
       const abs = join(root, rel);
@@ -794,17 +832,18 @@ async function replaceWithRipgrepList(
         const buf = await readFile(abs);
         if (!looksText(buf)) continue;
         const original = buf.toString("utf8");
+        if (!Buffer.from(original, "utf8").equals(buf)) continue;
         const scanned = scanFileHits(
           rel,
           original,
-          compiled.matcher,
+          compiled,
           Number.POSITIVE_INFINITY,
-          true,
-          needle,
-          compiled.regex,
           opts.replace,
         );
-        if (scanned.next) await writeFile(abs, scanned.next);
+        if (scanned.next !== undefined) {
+          if (!opts.preview) await writeFile(abs, scanned.next);
+          edits.push({ path: rel, before: original, after: scanned.next });
+        }
         replaced += scanned.replaced;
         for (const hit of scanned.hits) {
           if (items.length < cap) items.push(hit);
@@ -815,8 +854,9 @@ async function replaceWithRipgrepList(
     }
     return {
       items: rankWorkspaceGrepHits(items.slice(0, cap), needle, Boolean(opts.regex)),
-      truncated: items.length >= cap || undefined,
+      truncated: replaced > items.length || undefined,
       replaced,
+      edits,
     };
   } catch (err) {
     const message = err instanceof Error ? err.message : "";
@@ -824,7 +864,7 @@ async function replaceWithRipgrepList(
       return { items: [], error: "Invalid regular expression" };
     }
     const code = (err as { code?: string | number }).code;
-    if (code === 1) return { items: [], replaced: 0 };
+    if (code === 1) return { items: [], replaced: 0, edits: [] };
     return undefined;
   }
 }
@@ -834,7 +874,7 @@ export async function grepWorkspace(
   query: string,
   limit = WORKSPACE_GREP_MAX_HITS,
   opts: WorkspaceGrepOptions = {},
-): Promise<{ items: WorkspaceGrepHit[]; truncated?: boolean; replaced?: number; error?: string }> {
+): Promise<WorkspaceGrepResult> {
   const needle = query.trim();
   if (needle.length < 2) return { items: [] };
   const cap = Math.min(Math.max(1, Math.floor(limit)), 200);

@@ -1,6 +1,6 @@
 {
   "name": "@locus/server",
-  "version": "0.40.0",
+  "version": "0.50.0",
   "private": true,
   "description": "Locus control plane — loopback Hono API, WebSocket hub, and session services",
   "type": "module",
@@ -26,6 +26,7 @@
     "pixelmatch": "^8.0.0",
     "playwright-core": "^1.65.0",
     "pngjs": "^7.0.0",
+    "three": "^0.188.0",
     "typescript-ls": "npm:typescript@^5.9.3",
     "vscode-css-languageservice": "^6.3.10",
     "vscode-html-languageservice": "^5.6.2",

@@ -360,7 +360,7 @@ export const COMPUTER_USE_TOOLS: ToolSpec[] = [
   {
     name: "blender_editor",
     description:
-      "Use installed Blender on a local Host workspace to create, inspect, validate, render or export. Prepare .py editing scripts for local operator confirmation. Poll blender_result for results.",
+      "Use installed Blender on a local Host workspace to create, inspect, validate, render or export. action=script runs a workspace .py file after the operator approves it, then returns the result and a render. Poll blender_result for the other actions.",
     os: [...ALL_TOOL_OS],
   },
   {
@@ -1764,11 +1764,20 @@ export function fileReadPaths(args: Record<string, unknown> = {}): string[] {
   return out.slice(0, 8);
 }
 
+/**
+ * A Python script for Blender on this computer. The operator approves each run after reading
+ * the script: no policy, session allow-list, batch or phone can approve it for them.
+ */
+export function isBlenderScriptCall(name: string, args?: Record<string, unknown>): boolean {
+  return name === "blender_editor" && args?.action === "script";
+}
+
 export function toolNeedsApproval(
   name: string,
   policy?: ApprovalPolicy,
   args?: Record<string, unknown>,
 ): boolean {
+  if (isBlenderScriptCall(name, args)) return true;
   if (policy?.autoAllowCheckoutReads && name === "exec" && execIsCheckoutReadOrTest(args)) {
     return false;
   }

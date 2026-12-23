@@ -251,9 +251,9 @@ describe("WorkspaceTerminal", () => {
   it("restores the editor caret ahead of the composer", () => {
     const box = document.createElement("div");
     box.innerHTML =
-      '<div class="workspace-code"><textarea></textarea></div><div class="composer"><textarea></textarea></div>';
+      '<div class="workspace-code"><div class="cm-content" contenteditable="true" tabindex="0"></div></div><div class="composer"><textarea></textarea></div>';
     document.body.appendChild(box);
-    const editor = box.querySelector(".workspace-code textarea") as HTMLTextAreaElement;
+    const editor = box.querySelector(".cm-content") as HTMLElement;
     const composer = box.querySelector(".composer textarea") as HTMLTextAreaElement;
     composer.focus();
     expect(restoreIdeTypingFocus(box)).toBe(true);
@@ -264,7 +264,7 @@ describe("WorkspaceTerminal", () => {
   it("falls through to the composer when the editor is disabled", () => {
     const box = document.createElement("div");
     box.innerHTML =
-      '<div class="workspace-code"><textarea disabled></textarea></div><div class="composer"><textarea></textarea></div>';
+      '<div class="workspace-code"><div class="cm-content" contenteditable="false"></div></div><div class="composer"><textarea></textarea></div>';
     document.body.appendChild(box);
     const composer = box.querySelector(".composer textarea") as HTMLTextAreaElement;
     expect(restoreIdeTypingFocus(box)).toBe(true);

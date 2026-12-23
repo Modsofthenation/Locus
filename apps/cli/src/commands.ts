@@ -15,7 +15,9 @@ import {
   type HarnessGate,
   isGuestOs,
   GUEST_OSES,
+  isIssueListState,
   isPullListState,
+  pullMergeMethods,
   isSessionKind,
   isThemeId,
   selectFixedTheme,
@@ -23,6 +25,7 @@ import {
   recipeById,
   sessionKind,
   isProjectStarter,
+  isBoardRunTarget,
   isBoardStarter,
   ASSET_POLY_BUDGETS,
   ASSET_QUALITY_TIERS,
@@ -35,11 +38,19 @@ import {
   type Automation,
   openBrainCorrections,
   type BrainDocument,
+  type BrainMemory,
+  type BrainMemoryAction,
   type BrainSummary,
   type ChatMessage,
+  grafanaLastPoint,
   type CreateAutomationInput,
   type CreateSessionInput,
+  type IssueDetail,
+  type IssueRef,
   type LinkedRepo,
+  type PullCommit,
+  type RepoFileText,
+  type RepoTree,
   type LocusConfig,
   type ProjectDocument,
   type ProjectSummary,
@@ -274,6 +285,15 @@ const ROUTES: Array<{ path: string[]; run: Handler }> = [
   { path: ["repo", "pulls"], run: cmdRepoPulls },
   { path: ["repo", "pull"], run: cmdRepoPull },
   { path: ["repo", "comment"], run: cmdRepoComment },
+  { path: ["repo", "issues"], run: cmdRepoIssues },
+  { path: ["repo", "issue"], run: cmdRepoIssue },
+  { path: ["repo", "issue", "new"], run: cmdRepoIssueNew },
+  { path: ["repo", "issue", "close"], run: (ctx) => cmdRepoIssueState(ctx, "closed") },
+  { path: ["repo", "issue", "reopen"], run: (ctx) => cmdRepoIssueState(ctx, "open") },
+  { path: ["repo", "fix-issue"], run: cmdRepoFixIssue },
+  { path: ["repo", "ls"], run: cmdRepoLs },
+  { path: ["repo", "cat"], run: cmdRepoCat },
+  { path: ["repo", "log"], run: cmdRepoLog },
   { path: ["repo", "review"], run: cmdRepoReview },
   { path: ["repo", "merge"], run: cmdRepoMerge },
   { path: ["repo", "agent"], run: cmdRepoAgent },
@@ -370,6 +390,9 @@ const ROUTES: Array<{ path: string[]; run: Handler }> = [
   { path: ["brain", "search"], run: cmdBrainSearch },
   { path: ["brain", "remember"], run: cmdBrainRemember },
   { path: ["brain", "inbox"], run: cmdBrainInbox },
+  { path: ["brain", "memories"], run: cmdBrainMemories },
+  { path: ["brain", "keep"], run: (ctx) => brainMemoryAction(ctx, "keep") },
+  { path: ["brain", "forget"], run: (ctx) => brainMemoryAction(ctx, "delete") },
   { path: ["brain", "correct"], run: cmdBrainCorrect },
   { path: ["brain", "setup"], run: cmdBrainSetup },
   { path: ["brain"], run: cmdBrainHelp },
@@ -1370,13 +1393,40 @@ async function cmdGameAssets(ctx: Ctx): Promise<void> {
 
 async function cmdGamePlayLink(ctx: Ctx): Promise<void> {
   const session = await resolveSession(ctx, need(ctx.args, 0, "game session id"));
-  const result = await ctx.client.get<{ token: string; url: string; lanUrls: string[] }>(
-    `/api/sessions/${session.id}/play-link`,
-  );
+  const path = `/api/sessions/${session.id}/play-link`;
+  if (flagBool(ctx.flags, "off")) {
+    done(ctx, await ctx.client.delete<{ ok: boolean }>(path), () => "Play link turned off");
+    return;
+  }
+  type PlayLink = { token: string; url: string; lanUrls: string[]; outdated?: boolean };
+  const result = flagBool(ctx.flags, "update")
+    ? await ctx.client.post<PlayLink>(path)
+    : await ctx.client.get<PlayLink>(path);
+  if (result.outdated && !ctx.json) {
+    ctx.err("The game has changed since it was shared. Run again with --update to share it.");
+  }
+  type Funnel = { playUrl?: string; loggedIn?: boolean; error?: string };
+  const setPublic = flagBool(ctx.flags, "public");
+  const setPrivate = flagBool(ctx.flags, "private");
+  if (setPublic && setPrivate) throw new UsageError("Use --public or --private, not both");
+  const funnel =
+    setPublic || setPrivate
+      ? await ctx.client.post<Funnel>("/api/tailscale/play", { enabled: setPublic })
+      : await ctx.client.get<Funnel>("/api/tailscale").catch((): Funnel => ({}));
+  if ((setPublic && !funnel.playUrl) || (setPrivate && funnel.playUrl)) {
+    throw new Error(
+      funnel.error ??
+        (setPublic
+          ? "Play links are not public. Install Tailscale on this computer and sign in first."
+          : "Play links are still public"),
+    );
+  }
+  const publicUrl = funnel.playUrl ? `${funnel.playUrl}/${result.token}/` : undefined;
   done(
     ctx,
-    result,
-    () => [result.url, ...(result.lanUrls ?? [])].filter(Boolean).join("\n") || result.token,
+    { ...result, ...(publicUrl ? { publicUrl } : {}) },
+    () =>
+      [publicUrl, result.url, ...(result.lanUrls ?? [])].filter(Boolean).join("\n") || result.token,
   );
 }
 
@@ -1836,10 +1886,11 @@ async function cmdRepoReview(ctx: Ctx): Promise<void> {
   const repo = await resolveRepo(ctx, need(ctx.args, 0, "repo id"));
   const number = need(ctx.args, 1, "pull number");
   const body = flagStr(ctx.flags, "body") || restJoin(ctx.args, 2);
-  if (!body) throw new UsageError("Need --body");
+  const event = (flagStr(ctx.flags, "event") || "COMMENT").toUpperCase();
+  if (!body && event !== "APPROVE") throw new UsageError("Need --body");
   const result = await ctx.client.post(`/api/repos/${repo.id}/pulls/${number}/reviews`, {
-    body,
-    event: flagStr(ctx.flags, "event") || "COMMENT",
+    ...(body ? { body } : {}),
+    event,
   });
   done(ctx, result, () => `Review on ${repo.name}#${number}`);
 }
@@ -1847,9 +1898,14 @@ async function cmdRepoReview(ctx: Ctx): Promise<void> {
 async function cmdRepoMerge(ctx: Ctx): Promise<void> {
   const repo = await resolveRepo(ctx, need(ctx.args, 0, "repo id"));
   const number = need(ctx.args, 1, "pull number");
+  const method = flagStr(ctx.flags, "method");
+  const methods = pullMergeMethods(repo.checkout.forge);
+  if (method && !methods.some((name) => name === method)) {
+    throw new UsageError(`--method must be ${methods.join(", ")}`);
+  }
   const result = await ctx.client.post<Record<string, unknown>>(
     `/api/repos/${repo.id}/pulls/${number}/merge`,
-    riskGateBody(ctx),
+    { ...riskGateBody(ctx), ...(method ? { method } : {}) },
   );
   done(ctx, result, () => riskGatePending(result) ?? `Merged ${repo.name}#${number}`);
 }
@@ -1911,6 +1967,142 @@ async function cmdRepoReviewSession(ctx: Ctx): Promise<void> {
     `/api/repos/${repo.id}/pulls/${number}/review-session`,
   );
   done(ctx, session, () => formatSession(session));
+}
+
+async function cmdRepoIssues(ctx: Ctx): Promise<void> {
+  const repo = await resolveRepo(ctx, need(ctx.args, 0, "repo id"));
+  const state = flagStr(ctx.flags, "state") ?? "open";
+  if (!isIssueListState(state)) throw new UsageError("--state must be open, closed, or all");
+  const label = flagStr(ctx.flags, "label");
+  const qs = `state=${state}${flagBool(ctx.flags, "fresh") ? "&fresh=1" : ""}`;
+  const all = await ctx.client.get<IssueRef[]>(`/api/repos/${repo.id}/issues?${qs}`);
+  const rows = label ? all.filter((row) => row.labels?.includes(label)) : all;
+  done(ctx, rows, () =>
+    formatTable(rows, [
+      { key: "number", header: "#", value: (row) => String(row.number) },
+      { key: "title", header: "TITLE", value: (row) => truncate(row.title, 56) },
+      { key: "state", header: "STATE", value: (row) => row.state },
+      { key: "labels", header: "LABELS", value: (row) => (row.labels ?? []).join(", ") },
+    ]),
+  );
+}
+
+async function cmdRepoIssue(ctx: Ctx): Promise<void> {
+  const repo = await resolveRepo(ctx, need(ctx.args, 0, "repo id"));
+  const number = need(ctx.args, 1, "issue number");
+  const issue = await ctx.client.get<IssueDetail>(`/api/repos/${repo.id}/issues/${number}`);
+  done(ctx, issue, () =>
+    [
+      `#${issue.number} ${issue.title} (${issue.state})`,
+      [issue.author, ...(issue.labels ?? [])].filter(Boolean).join(" · "),
+      "",
+      issue.body?.trim() || "No description.",
+      ...issue.comments.flatMap((row) => ["", `${row.author ?? "someone"}:`, row.body.trim()]),
+    ].join("\n"),
+  );
+}
+
+async function cmdRepoIssueNew(ctx: Ctx): Promise<void> {
+  const repo = await resolveRepo(ctx, need(ctx.args, 0, "repo id"));
+  const title = flagStr(ctx.flags, "title") || restJoin(ctx.args, 1);
+  if (!title) throw new UsageError("Need --title");
+  const labels = (flagStr(ctx.flags, "label") ?? "")
+    .split(",")
+    .map((name) => name.trim())
+    .filter(Boolean);
+  const issue = await ctx.client.post<IssueDetail>(`/api/repos/${repo.id}/issues`, {
+    title,
+    body: flagStr(ctx.flags, "body") ?? "",
+    ...(labels.length ? { labels } : {}),
+  });
+  done(ctx, issue, () => `#${issue.number}  ${issue.url}`);
+}
+
+async function cmdRepoIssueState(ctx: Ctx, state: "open" | "closed"): Promise<void> {
+  const repo = await resolveRepo(ctx, need(ctx.args, 0, "repo id"));
+  const number = need(ctx.args, 1, "issue number");
+  const issue = await ctx.client.patch<IssueDetail>(`/api/repos/${repo.id}/issues/${number}`, {
+    state,
+  });
+  done(ctx, issue, () => `${state === "open" ? "Reopened" : "Closed"} ${repo.name}#${number}`);
+}
+
+async function cmdRepoFixIssue(ctx: Ctx): Promise<void> {
+  const repo = await resolveRepo(ctx, need(ctx.args, 0, "repo id"));
+  const number = need(ctx.args, 1, "issue number");
+  const hostDir = flagStr(ctx.flags, "host-dir") ?? flagStr(ctx.flags, "dir");
+  const runtime = ctx.flags.host || hostDir ? "host" : flagStr(ctx.flags, "runtime");
+  if (runtime !== undefined && runtime !== "docker" && runtime !== "host") {
+    throw new UsageError("--runtime must be docker or host");
+  }
+  const session = await ctx.client.post<AgentSession>(
+    `/api/repos/${repo.id}/issues/${number}/fix`,
+    { ...(runtime ? { runtime } : {}), ...(hostDir ? { hostDir } : {}) },
+  );
+  done(ctx, session, () => formatSession(session));
+}
+
+function refQuery(ctx: Ctx, more: Record<string, string | undefined> = {}): string {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries({ ref: flagStr(ctx.flags, "ref"), ...more })) {
+    if (value) params.set(key, value);
+  }
+  return params.size ? `?${params.toString()}` : "";
+}
+
+async function cmdRepoLs(ctx: Ctx): Promise<void> {
+  const repo = await resolveRepo(ctx, need(ctx.args, 0, "repo id"));
+  const dir = (ctx.args[1] ?? "").replace(/^\.?\/+|\/+$/g, "");
+  const tree = await ctx.client.get<RepoTree>(`/api/repos/${repo.id}/tree${refQuery(ctx)}`);
+  const under = dir && dir !== "." ? `${dir}/` : "";
+  const deep = flagBool(ctx.flags, "all");
+  const rows = tree.entries.filter((row) => {
+    if (!row.path.startsWith(under)) return false;
+    return deep ? row.type === "file" : !row.path.slice(under.length).includes("/");
+  });
+  if (!rows.length && under) throw new Error(`No folder ${dir} on ${tree.ref}`);
+  done(ctx, rows, () => {
+    const lines = rows.map((row) => `${row.path}${row.type === "dir" ? "/" : ""}`);
+    if (tree.truncated) lines.push("The forge cut this list short. The repo has more files.");
+    return lines.join("\n");
+  });
+}
+
+async function cmdRepoCat(ctx: Ctx): Promise<void> {
+  const repo = await resolveRepo(ctx, need(ctx.args, 0, "repo id"));
+  const path = need(ctx.args, 1, "file path");
+  const file = await ctx.client.get<RepoFileText>(
+    `/api/repos/${repo.id}/file${refQuery(ctx, { path })}`,
+  );
+  const { text } = file;
+  if (text === undefined) {
+    throw new Error(
+      file.reason === "binary"
+        ? `${path} is not text`
+        : `${path} is not on ${file.ref}, or is too large to read`,
+    );
+  }
+  done(ctx, file, () => text.replace(/\n$/, ""));
+}
+
+async function cmdRepoLog(ctx: Ctx): Promise<void> {
+  const repo = await resolveRepo(ctx, need(ctx.args, 0, "repo id"));
+  const max = flagNum(ctx.flags, "limit");
+  const rows = await ctx.client.get<PullCommit[]>(
+    `/api/repos/${repo.id}/commits${refQuery(ctx, { path: ctx.args[1], max: max ? String(max) : undefined })}`,
+  );
+  done(ctx, rows, () =>
+    formatTable(rows, [
+      { key: "sha", header: "COMMIT", value: (row) => row.sha.slice(0, 8) },
+      { key: "date", header: "DATE", value: (row) => row.createdAt?.slice(0, 10) ?? "" },
+      { key: "author", header: "AUTHOR", value: (row) => truncate(row.author ?? "", 20) },
+      {
+        key: "message",
+        header: "MESSAGE",
+        value: (row) => truncate(row.message.split("\n")[0]!, 72),
+      },
+    ]),
+  );
 }
 
 async function cmdSlackStatus(ctx: Ctx): Promise<void> {
@@ -2222,7 +2414,7 @@ async function cmdGrafanaGet(ctx: Ctx): Promise<void> {
       type: string;
       error?: string;
       stat?: { value: string; unit?: string };
-      series?: Array<{ name: string; points: Array<{ t: number; value: number }> }>;
+      series?: Array<{ name: string; points: Array<{ t: number; value: number | null }> }>;
       logs?: unknown[];
       table?: { rows: unknown[] };
       text?: string;
@@ -2278,7 +2470,7 @@ function grafanaDashboardText(row: {
     type: string;
     error?: string;
     stat?: { value: string; unit?: string };
-    series?: Array<{ name: string; points: Array<{ t: number; value: number }> }>;
+    series?: Array<{ name: string; points: Array<{ t: number; value: number | null }> }>;
     logs?: unknown[];
     table?: { rows: unknown[] };
     text?: string;
@@ -2299,7 +2491,7 @@ function grafanaDashboardText(row: {
         if (panel.error) return panel.error;
         if (panel.stat?.value)
           return panel.stat.unit ? `${panel.stat.value} ${panel.stat.unit}` : panel.stat.value;
-        const last = panel.series?.[0]?.points.at(-1);
+        const last = grafanaLastPoint(panel.series?.[0]?.points ?? []);
         if (last) return String(last.value);
         if (panel.logs?.length) return `${panel.logs.length} logs`;
         if (panel.table?.rows.length) return `${panel.table.rows.length} rows`;
@@ -2489,6 +2681,7 @@ async function cmdBrainStatus(ctx: Ctx): Promise<void> {
       ["updated", row.updatedAt],
       ["empty", yn(row.empty)],
       ["inbox", String(row.inboxCount ?? 0)],
+      ["to review", String(row.pendingCount ?? 0)],
     ]),
   );
 }
@@ -2529,6 +2722,38 @@ async function cmdBrainInbox(ctx: Ctx): Promise<void> {
         ])
       : "Inbox is empty.",
   );
+}
+
+async function cmdBrainMemories(ctx: Ctx): Promise<void> {
+  const doc = await ctx.client.get<BrainDocument>("/api/brain");
+  const pending = flagBool(ctx.flags, "review");
+  const rows = doc.memories.filter((row) => !pending || row.status === "pending");
+  const state = (row: BrainMemory) => {
+    if (row.status === "pending") return "review";
+    if (row.contradictionCount > 0) return "wrong";
+    return row.pinned ? "always sent" : "kept";
+  };
+  done(ctx, rows, () =>
+    rows.length
+      ? formatTable(rows, [
+          // Whole ids: keep and forget take them as they are.
+          { key: "id", header: "ID", value: (row) => row.id },
+          { key: "state", header: "STATE", value: state },
+          { key: "claim", header: "MEMORY", value: (row) => truncate(row.claim, 72) },
+        ])
+      : pending
+        ? "Nothing to review."
+        : "No memories yet.",
+  );
+}
+
+async function brainMemoryAction(ctx: Ctx, action: BrainMemoryAction): Promise<void> {
+  const id = need(ctx.args, 0, "memory id");
+  const row = await ctx.client.post<BrainDocument & { output?: string }>("/api/brain/memory", {
+    id,
+    action,
+  });
+  done(ctx, row, () => row.output || "Saved.");
 }
 
 async function cmdBrainCorrect(ctx: Ctx): Promise<void> {
@@ -3320,7 +3545,9 @@ async function cmdBoardChat(ctx: Ctx): Promise<void> {
 async function cmdBoardRun(ctx: Ctx): Promise<void> {
   const board = await resolveBoard(ctx, need(ctx.args, 0, "board id"));
   const frameId = need(ctx.args, 1, "frame id");
-  const result = await ctx.client.post(`/api/boards/${board.id}/run-frame`, { frameId });
+  const target = flagStr(ctx.flags, "target") ?? "agent";
+  if (!isBoardRunTarget(target)) throw new UsageError("--target is agent, design, or plan");
+  const result = await ctx.client.post(`/api/boards/${board.id}/run-frame`, { frameId, target });
   done(ctx, result, () => JSON.stringify(result, null, 2));
 }
 

@@ -11,7 +11,8 @@ import {
   stat,
   writeFile,
 } from "node:fs/promises";
-import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, join, relative, resolve, sep } from "node:path";
+import { blenderExecutable } from "./install.js";
 import { BLENDER_BRIDGE_SCRIPT } from "./script.js";
 
 export const BLENDER_ACTIONS = [
@@ -37,12 +38,18 @@ export interface BlenderJob {
   log?: string;
   data?: unknown;
   image?: boolean;
+  /** Project-relative .blend file the job ran on. */
+  file?: string;
 }
 type StoredJob = BlenderJob & { folder: string };
 const jobs = new Map<string, StoredJob>();
 const restored = new Set<string>();
 const busy = new Set<string>();
+const waiters = new Map<string, Set<() => void>>();
 const MAX_LOG = 24000;
+const MAX_SCRIPT_BYTES = 200_000;
+/** What an operator can reasonably read in an approval card. */
+const MAX_APPROVED_SCRIPT_BYTES = 60_000;
 const MAX_JOBS = 100;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -125,32 +132,6 @@ export async function validateBlenderWorkspace(selected: string): Promise<string
   if (!(await stat(root)).isDirectory()) throw new Error("Blender workspace must be a directory");
   return root;
 }
-async function executable(): Promise<string> {
-  const configured = process.env.LOCUS_BLENDER_PATH;
-  const names = configured
-    ? [configured]
-    : process.platform === "win32"
-      ? ["blender.exe"]
-      : ["blender"];
-  for (const name of names) {
-    const candidates = isAbsolute(name)
-      ? [name]
-      : (process.env.PATH ?? "")
-          .split(process.platform === "win32" ? ";" : ":")
-          .filter(Boolean)
-          .map((dir) => join(dir, name));
-    for (const candidate of candidates) {
-      try {
-        if ((await stat(candidate)).isFile()) return await realpath(candidate);
-      } catch {
-        /* continue */
-      }
-    }
-  }
-  throw new Error(
-    "Blender executable unavailable. Install Blender and set LOCUS_BLENDER_PATH or add blender to PATH.",
-  );
-}
 async function safeRunsDir(root: string): Promise<string> {
   let parent = root;
   for (const part of [".locus-blender", "runs"]) {
@@ -164,6 +145,9 @@ async function safeRunsDir(root: string): Promise<string> {
     if (!entry) await mkdir(parent);
     if ((await realpath(parent)) !== resolve(parent))
       throw new Error("Blender job directory contains a symbolic link");
+    // Runs and packs are generated, so keep them out of the project's own commits.
+    if (part === ".locus-blender")
+      await writeFile(join(parent, ".gitignore"), "*\n", { flag: "wx" }).catch(() => undefined);
   }
   return parent;
 }
@@ -174,6 +158,48 @@ function publicJob(job: StoredJob): BlenderJob {
 export function blenderJob(id: string, sessionId: string): BlenderJob | undefined {
   const job = jobs.get(id);
   return job && job.sessionId === sessionId ? publicJob(job) : undefined;
+}
+/** Resolves when the job stops, or after waitMs. */
+export async function waitForBlenderJob(
+  id: string,
+  sessionId: string,
+  waitMs: number,
+): Promise<BlenderJob | undefined> {
+  if (blenderJob(id, sessionId)?.status === "running" && waitMs > 0) {
+    await new Promise<void>((resolve) => {
+      const set = waiters.get(id) ?? new Set<() => void>();
+      const done = () => {
+        clearTimeout(timer);
+        set.delete(done);
+        resolve();
+      };
+      const timer = setTimeout(done, waitMs);
+      set.add(done);
+      waiters.set(id, set);
+    });
+  }
+  return blenderJob(id, sessionId);
+}
+/** Text of a project script, read once so the approved text is the text that runs. */
+export async function readBlenderScript(root: string, script: unknown): Promise<string> {
+  if (!safeBlendRelative(script, ".py"))
+    throw new Error("script must be a project-relative .py file");
+  const path = await safeProjectPath(await validateBlenderWorkspace(root), script, true);
+  if ((await stat(path)).size > MAX_APPROVED_SCRIPT_BYTES)
+    throw new Error("This script is too long to review. Split it into scripts under 60 KB.");
+  const source = await readFile(path, "utf8");
+  if (!source.trim()) throw new Error("The Blender script is empty");
+  return source;
+}
+/** Newest rendered PNG of one .blend file. */
+export async function latestBlenderPreview(
+  sessionId: string,
+  file: string,
+): Promise<Buffer | undefined> {
+  const job = [...jobs.values()]
+    .reverse()
+    .find((row) => row.sessionId === sessionId && row.image && row.file === file);
+  return job ? blenderImage(job.id, sessionId) : undefined;
 }
 export function latestBlenderJob(sessionId: string): BlenderJob | undefined {
   const job = [...jobs.values()].reverse().find((row) => row.sessionId === sessionId);
@@ -239,7 +265,7 @@ export async function blenderExport(
   if (!job || job.sessionId !== sessionId || job.action !== "export" || job.status !== "succeeded")
     return undefined;
   const filename = (job.data as { export?: unknown } | undefined)?.export;
-  if (typeof filename !== "string" || !/^asset\.(glb|fbx|obj|stl)$/.test(filename))
+  if (typeof filename !== "string" || !/^asset\.(glb|fbx|obj|stl|zip)$/.test(filename))
     return undefined;
   const folder = await realpath(job.folder).catch(() => undefined);
   if (folder !== resolve(job.folder)) return undefined;
@@ -247,12 +273,16 @@ export async function blenderExport(
   if ((await realpath(file).catch(() => undefined)) !== file) return undefined;
   const info = await stat(file).catch(() => undefined);
   if (!info?.isFile() || info.size > 250 * 1024 * 1024) return undefined;
-  const mime = filename.endsWith(".glb")
-    ? "model/gltf-binary"
-    : filename.endsWith(".obj") || filename.endsWith(".stl")
-      ? "application/octet-stream"
-      : "application/octet-stream";
-  return { file, name: filename, size: info.size, mime };
+  const ext = filename.slice(filename.lastIndexOf("."));
+  const mime =
+    ext === ".glb"
+      ? "model/gltf-binary"
+      : ext === ".zip"
+        ? "application/zip"
+        : "application/octet-stream";
+  const stem = job.file ? basename(job.file, ".blend") : "asset";
+  const name = stem + (ext === ".zip" ? "-obj" : "") + ext;
+  return { file, name, size: info.size, mime };
 }
 
 function runBlender(
@@ -320,7 +350,14 @@ export async function startBlenderJob(input: {
   action: BlenderAction;
   file?: string;
   format?: BlenderExportFormat;
+  /** Project-relative .py file to run. */
   script?: string;
+  /** Script text to run instead of a file: exactly what the operator approved. */
+  source?: string;
+  /** Render the saved scene after a script. */
+  preview?: boolean;
+  /** Runs before the job reports success. A failure is noted on the job, not raised. */
+  onSuccess?: (job: BlenderJob, folder: string) => Promise<string | undefined>;
 }): Promise<BlenderJob> {
   const root = await validateBlenderWorkspace(input.root);
   if (busy.has(root)) throw new Error("A Blender job is already running in this workspace");
@@ -330,7 +367,11 @@ export async function startBlenderJob(input: {
     throw new Error("New Blender file must be a project-relative .blend file");
   if (input.action === "export" && !isBlenderExportFormat(input.format))
     throw new Error("Select an export format: glb, fbx, obj or stl");
-  if (input.action === "script" && !safeBlendRelative(input.script, ".py"))
+  if (input.action === "script" && input.source !== undefined) {
+    if (!input.source.trim()) throw new Error("The Blender script is empty");
+    if (Buffer.byteLength(input.source) > MAX_SCRIPT_BYTES)
+      throw new Error("The Blender script is too large");
+  } else if (input.action === "script" && !safeBlendRelative(input.script, ".py"))
     throw new Error("Select a project-relative .py script");
   // Reserve the workspace before any asynchronous validation to prevent two
   // simultaneous requests launching Blender against the same .blend file.
@@ -353,8 +394,10 @@ export async function startBlenderJob(input: {
         throw new Error("Refusing to overwrite an existing Blender file");
     }
     script =
-      input.action === "script" ? await safeProjectPath(root, input.script!, true) : undefined;
-    binary = await executable();
+      input.action === "script" && input.source === undefined
+        ? await safeProjectPath(root, input.script!, true)
+        : undefined;
+    binary = await blenderExecutable();
     const runs = await safeRunsDir(root);
     folder = join(runs, randomUUID());
     await mkdir(folder, { mode: 0o700 });
@@ -370,6 +413,7 @@ export async function startBlenderJob(input: {
     status: "running",
     startedAt: new Date().toISOString(),
     message: "Running Blender " + input.action,
+    file: input.file!,
   };
   jobs.set(job.id, job);
   void (async () => {
@@ -377,6 +421,10 @@ export async function startBlenderJob(input: {
       const bridge = join(folder, "bridge.py");
       const config = join(folder, "request.json");
       await writeFile(bridge, BLENDER_BRIDGE_SCRIPT, { flag: "wx" });
+      if (input.action === "script" && input.source !== undefined) {
+        script = join(folder, "script.py");
+        await writeFile(script, input.source, { flag: "wx" });
+      }
       const stagingFile = join(folder, "new.blend");
       await writeFile(
         config,
@@ -385,6 +433,7 @@ export async function startBlenderJob(input: {
           file: input.action === "create" ? stagingFile : file,
           format: input.format,
           script,
+          preview: input.preview === true,
           output: folder,
         }),
       );
@@ -395,7 +444,7 @@ export async function startBlenderJob(input: {
         binary,
         args,
         root,
-        input.action === "render" ? 10 * 60_000 : 5 * 60_000,
+        input.action === "render" || input.preview ? 10 * 60_000 : 5 * 60_000,
       );
       job.exitCode = result.code;
       job.log = result.log;
@@ -404,6 +453,7 @@ export async function startBlenderJob(input: {
         error?: string;
         [key: string]: unknown;
       };
+      if (report.error && report.objects) job.data = report;
       if (result.code !== 0 || report.error)
         throw new Error(String(report.error ?? "Blender exited with code " + result.code));
       if (!(await stat(reportPath).catch(() => undefined))?.isFile())
@@ -417,10 +467,14 @@ export async function startBlenderJob(input: {
       }
       job.data = report;
       job.image =
-        input.action === "render" &&
+        (input.action === "render" || (input.preview === true && !report.previewError)) &&
         (await stat(join(folder, "preview.png")).catch(() => undefined))?.isFile() === true;
-      job.status = "succeeded";
       job.message = "Blender " + input.action + " completed";
+      const note = await input
+        .onSuccess?.({ ...publicJob(job), status: "succeeded" }, job.folder)
+        .catch((error: unknown) => (error instanceof Error ? error.message : String(error)));
+      if (note) job.message += ". " + note;
+      job.status = "succeeded";
     } catch (error) {
       job.status = "failed";
       job.message = error instanceof Error ? error.message : String(error);
@@ -430,7 +484,12 @@ export async function startBlenderJob(input: {
         () => undefined,
       );
       busy.delete(root);
-      while (jobs.size > MAX_JOBS) jobs.delete(jobs.keys().next().value!);
+      waiters.get(job.id)?.forEach((done) => done());
+      waiters.delete(job.id);
+      for (const [id, row] of jobs) {
+        if (jobs.size <= MAX_JOBS) break;
+        if (row.status !== "running") jobs.delete(id);
+      }
     }
   })();
   return publicJob(job);

@@ -10,6 +10,7 @@ import type {
   BoardDocument,
   BoardSummary,
   BrainDocument,
+  BrainRepoFreshness,
   BrainSummary,
   ProjectDocument,
   ProjectSummary,
@@ -56,6 +57,7 @@ import {
   isIdeSession,
   mergeSlackMessageRows,
 } from "@locus/shared";
+import { enginePanelLabel } from "@/lib/enginePanel";
 import type { InterfaceMode } from "@/lib/interfaceMode";
 import type { SettingsTab } from "@/lib/settingsNav";
 import { lastVisibleMessageId, startChatVisit, type ChatNewVisit } from "@/lib/chatNewMarker";
@@ -175,6 +177,10 @@ export interface UiState {
   slackMessages: SlackMessage[];
   slackThreadTs: string | null;
   brain: BrainSummary | null;
+  /** Indexed checkouts compared with the disk. Loaded while Brain is open. */
+  brainRepos?: BrainRepoFreshness[];
+  /** Repo picked in Brain, null for all. Unset until someone picks one this run. */
+  brainRepoKey?: string | null;
   section: UiSection;
   /** Rail Inbox is showing in the list and main pane instead of the section. */
   inboxOpen: boolean;
@@ -477,6 +483,8 @@ export type Action =
   | { type: "projects"; projects: ProjectSummary[] }
   | { type: "projectDeleted"; id: string }
   | { type: "brain"; brain: BrainSummary | BrainDocument }
+  | { type: "brainRepos"; repos: BrainRepoFreshness[] }
+  | { type: "brainRepoKey"; key: string | null }
   | { type: "run"; run: AutomationRun }
   | { type: "runs"; runs: AutomationRun[] }
   | { type: "repos"; repos: LinkedRepo[] }
@@ -544,6 +552,10 @@ const LEAVES_INBOX = new Set<Action["type"]>([
   "selectSlackActivity",
   "settings",
 ]);
+
+function opensWithPanel(session: AgentSession): boolean {
+  return isCanvasSession(session) || enginePanelLabel(session) !== undefined;
+}
 
 export function reducer(state: UiState, action: Action): UiState {
   const next = rememberChatOnLeave(state, action, reduceUiState(state, action));
@@ -770,9 +782,9 @@ function reduceUiState(state: UiState, action: Action): UiState {
             ? picked.projectId
             : state.selectedProjectId,
         unreadIds: action.id ? state.unreadIds.filter((id) => id !== action.id) : state.unreadIds,
-        // Design / Games / Assets open with the canvas beside the chat.
+        // Design / Games / Assets open with the canvas or engine panel beside the chat.
         vmCollapsed:
-          picked && picked.id !== state.selectedId && isCanvasSession(picked)
+          picked && picked.id !== state.selectedId && opensWithPanel(picked)
             ? false
             : state.vmCollapsed,
       };
@@ -927,6 +939,10 @@ function reduceUiState(state: UiState, action: Action): UiState {
         selectedProjectId: state.selectedProjectId === action.id ? null : state.selectedProjectId,
       };
     }
+    case "brainRepos":
+      return { ...state, brainRepos: action.repos };
+    case "brainRepoKey":
+      return { ...state, brainRepoKey: action.key };
     case "brain":
       return {
         ...state,
@@ -1083,6 +1099,8 @@ function reduceUiState(state: UiState, action: Action): UiState {
         section: "codebase",
         selectedPullNumber: action.number,
         activePull: action.number === state.selectedPullNumber ? state.activePull : null,
+        // One or the other is on screen, never both.
+        ...(action.number ? { selectedIssueNumber: null, activeIssue: null } : {}),
       };
     case "selectIssue":
       return {
@@ -1090,6 +1108,7 @@ function reduceUiState(state: UiState, action: Action): UiState {
         section: "codebase",
         selectedIssueNumber: action.number,
         activeIssue: action.number === state.selectedIssueNumber ? state.activeIssue : null,
+        ...(action.number ? { selectedPullNumber: null, activePull: null } : {}),
       };
     case "section": {
       if (action.section === state.section) return state;
@@ -1117,7 +1136,7 @@ function reduceUiState(state: UiState, action: Action): UiState {
         ...state,
         section: action.section,
         selectedId: next?.id ?? null,
-        vmCollapsed: next && isCanvasSession(next) ? false : state.vmCollapsed,
+        vmCollapsed: next && opensWithPanel(next) ? false : state.vmCollapsed,
         unreadIds: next ? state.unreadIds.filter((id) => id !== next.id) : state.unreadIds,
         pickedContainerIds: pickedIds,
       };

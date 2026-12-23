@@ -406,4 +406,57 @@ describe("Grafana explorer HTTP", () => {
     );
     expect(links[0]).toMatchObject({ repoId: "r1", path: "apps/server/src/app.ts", line: 4 });
   });
+
+  it("saves and removes queries, and investigates an alert with no query", async () => {
+    const ctx = await setup(async (url) => {
+      const href = String(url);
+      if (href.endsWith("/api/health")) return json({ version: "8.5.0" });
+      if (href.endsWith("/api/datasources")) return json([elasticDs]);
+      if (href.includes("_msearch")) return json({ responses: [{ hits: { total: 1, hits: [] } }] });
+      return new Response("forbidden", { status: 403 });
+    });
+    const post = async (path: string, body: unknown) => {
+      const res = await ctx.app.request(path, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      return { status: res.status, body: (await res.json()) as unknown };
+    };
+    const recents = async () =>
+      (await (await ctx.app.request("/api/grafana/recents")).json()) as Array<{
+        id: string;
+        query: string;
+        saved?: boolean;
+      }>;
+    await post("/api/grafana/query", { query: "keep:me" });
+    const [keep] = await recents();
+    await post(`/api/grafana/recents/${keep!.id}`, { saved: true });
+    for (let i = 0; i < 25; i++) await post("/api/grafana/query", { query: `n:${i}` });
+    await post("/api/grafana/query", { query: "page:2", remember: false });
+    const rows = await recents();
+    expect(rows).toHaveLength(21);
+    expect(rows.find((row) => row.query === "keep:me")?.saved).toBe(true);
+    expect(rows.some((row) => row.query === "page:2")).toBe(false);
+    // Running a saved query again keeps it saved.
+    await post("/api/grafana/query", { query: "keep:me" });
+    expect((await recents())[0]).toMatchObject({ id: keep!.id, saved: true });
+    await ctx.app.request(`/api/grafana/recents/${keep!.id}`, { method: "DELETE" });
+    expect((await recents()).some((row) => row.id === keep!.id)).toBe(false);
+
+    // A token that cannot read alerts is an error, not "nothing is firing".
+    expect((await ctx.app.request("/api/grafana/alerts")).status).toBe(400);
+
+    expect((await post("/api/grafana/investigate", { alert: { labels: {} } })).status).toBe(400);
+    const { providers } = await ctx.store.loadConfig();
+    const started = await post("/api/grafana/investigate", {
+      alert: { name: "DiskFull", state: "firing", labels: { service: "db" }, summary: "91%" },
+      providerId: providers[0]!.id,
+      model: providers[0]!.defaultModel,
+    });
+    expect(started.status).toBe(200);
+    const session = await ctx.sessions.get((started.body as { sessionId: string }).sessionId);
+    expect(session?.title).toBe("Grafana: DiskFull");
+    ctx.hypervisor.shutdown();
+  });
 });

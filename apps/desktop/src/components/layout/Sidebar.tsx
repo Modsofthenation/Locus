@@ -1,4 +1,9 @@
 import {
+  ConversationFilters,
+  matchesConversation,
+  type ConversationFilter,
+} from "../slack/SlackFilters";
+import {
   useEffect,
   useRef,
   useState,
@@ -37,6 +42,7 @@ import {
   sessionMatchesSurface,
   type AgentSession,
 } from "@locus/shared";
+import { forgetRepo, showLinkRepo } from "@/lib/codebaseNav";
 import { api } from "@/lib/api";
 import { useCanvasPrefetch } from "@/lib/useCanvasPrefetch";
 import {
@@ -75,7 +81,9 @@ import {
   IconStar,
   IconStop,
   IconInbox,
+  IconSearch,
 } from "./Icons";
+import { forgetBoard } from "@/components/board/boardSync";
 import { NativeProjectThumb } from "@/components/design/NativeProjectThumb";
 import { DesignThumb } from "@/components/design/DesignThumb";
 import { MenuItem, MenuLabel, MenuSep, OverflowMenu } from "./OverflowMenu";
@@ -190,6 +198,9 @@ import {
   railUsageSignals,
 } from "@/lib/railSuggest";
 import { useDrawerSidebar } from "@/lib/useDrawerSidebar";
+import { BrainRepoList } from "@/components/brain/BrainRepoList";
+import { GrafanaCatalog } from "@/components/grafana/GrafanaCatalog";
+import { showGrafanaView } from "@/lib/grafanaNav";
 import { EmptyListNote } from "./EmptyHero";
 
 /** Sort and bulk pause/enable only earn their rows once the list is long. */
@@ -203,6 +214,24 @@ const JOB_FILTER_OPTIONS: { value: AutomationJobFilter; label: string }[] = [
   { value: "paused", label: "Paused" },
   { value: "over-cap", label: "Over cap" },
 ];
+
+const IDE_LIST_OPEN_KEY = "locus.ideListOpen";
+
+function loadIdeListOpen(): boolean {
+  try {
+    return localStorage.getItem(IDE_LIST_OPEN_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function saveIdeListOpen(open: boolean): void {
+  try {
+    localStorage.setItem(IDE_LIST_OPEN_KEY, open ? "1" : "0");
+  } catch {
+    /* quota / private mode */
+  }
+}
 
 export function Sidebar() {
   const { state, dispatch } = useStore();
@@ -231,6 +260,7 @@ export function Sidebar() {
   const inboxOpen = state.inboxOpen;
   const [resizing, setResizing] = useState(false);
   const [hideAutomationChats, setHideAutomationChats] = useState(loadHideAutomationChats);
+  const [slackFilter, setSlackFilter] = useState<ConversationFilter>("all");
   const [slackGroups, setSlackGroups] = useState<SlackSidebarGroups>(loadSlackSidebarGroups);
   const [autoFilter, setAutoFilter] = useState(() => loadAutomationSidebarPrefs().filter);
   const [autoSort, setAutoSort] = useState<AutomationListSort>(
@@ -456,6 +486,7 @@ export function Sidebar() {
       row.name.toLowerCase().includes(q) || (row.orchestrator ?? "").toLowerCase().includes(q),
   );
   const slackConversations = state.slackConversations.filter((row) => {
+    if (!matchesConversation(row, slackFilter)) return false;
     const label = conversationLabel(row).toLowerCase();
     return (
       label.includes(q) ||
@@ -559,12 +590,12 @@ export function Sidebar() {
   const grafanaConnected = (state.config?.integrations ?? []).some(
     (row) => row.kind === "grafana" && Boolean(row.token?.trim()),
   );
-  function focusGrafanaInvestigate() {
-    const target =
-      document.querySelector<HTMLTextAreaElement>(".grafana-investigate textarea") ??
-      document.querySelector<HTMLInputElement>(".grafana-query input");
-    target?.scrollIntoView({ block: "nearest" });
-    target?.focus();
+  function searchGrafana() {
+    showGrafanaView("logs");
+    // The logs view may only just be mounting.
+    requestAnimationFrame(() =>
+      document.querySelector<HTMLInputElement>(".grafana-query-input")?.focus(),
+    );
   }
   const idleTargets = state.sessions.filter((s) => {
     if (!sessionFitsSection(s, state.section)) return false;
@@ -837,6 +868,33 @@ export function Sidebar() {
     }
     // Only react to crossing the breakpoint, not to every open / close.
   }, [drawer]); // eslint-disable-line react-hooks/exhaustive-deps
+  // The IDE needs the width, so the workspace list folds away once a workspace is open.
+  // Opening the list by hand is remembered and wins.
+  const ideOpen = state.section === "ide" && Boolean(state.selectedId);
+  const ideAutoClosed = useRef(false);
+  useEffect(() => {
+    if (drawer) return;
+    if (ideOpen) {
+      if (state.collapsed || loadIdeListOpen()) return;
+      ideAutoClosed.current = true;
+      dispatch({ type: "sidebarCollapsed", collapsed: true });
+    } else if (state.section !== "ide" && ideAutoClosed.current) {
+      ideAutoClosed.current = false;
+      dispatch({ type: "sidebarCollapsed", collapsed: false });
+    }
+  }, [ideOpen, state.section, drawer]); // eslint-disable-line react-hooks/exhaustive-deps
+  const wasCollapsed = useRef(state.collapsed);
+  useEffect(() => {
+    if (wasCollapsed.current === state.collapsed) return;
+    wasCollapsed.current = state.collapsed;
+    if (drawer || !ideOpen) return;
+    if (!state.collapsed) {
+      ideAutoClosed.current = false;
+      saveIdeListOpen(true);
+    } else if (!ideAutoClosed.current) {
+      saveIdeListOpen(false);
+    }
+  }, [state.collapsed]); // eslint-disable-line react-hooks/exhaustive-deps
   const pickKey = [
     state.section,
     state.selectedId,
@@ -960,7 +1018,7 @@ export function Sidebar() {
           detail:
             (state.brain.inboxCount ?? 0) > 0
               ? `${state.brain.inboxCount} waiting`
-              : `${state.brain.nodeCount} nodes`,
+              : `${state.brain.memoryCount} memories`,
         },
       ];
     }
@@ -1026,7 +1084,10 @@ export function Sidebar() {
           {
             key: "new",
             label: "Link repo",
-            run: go(() => dispatch({ type: "selectRepo", id: null })),
+            run: go(() => {
+              showLinkRepo(true);
+              dispatch({ type: "selectRepo", id: null });
+            }),
           },
         ];
       default:
@@ -1159,7 +1220,10 @@ export function Sidebar() {
         ))}
       </OverflowMenu>
     ) : state.section === "codebase" ? (
-      primaryButton("Link repo", () => dispatch({ type: "selectRepo", id: null }))
+      primaryButton("Link repo", () => {
+        showLinkRepo(true);
+        dispatch({ type: "selectRepo", id: null });
+      })
     ) : state.section === "slack" ? (
       state.slackStatus?.connected || slackConversations.length > 0 ? (
         <button
@@ -1225,7 +1289,7 @@ export function Sidebar() {
       </>
     ) : state.section === "brain" ? null : state.section === "grafana" ? (
       grafanaConnected ? (
-        primaryButton("Investigate", focusGrafanaInvestigate, <></>)
+        primaryButton("Search logs", searchGrafana, <IconSearch />)
       ) : (
         primaryButton("Add Grafana", () => openSettings(dispatch, "integrations"))
       )
@@ -1763,7 +1827,9 @@ export function Sidebar() {
                         </div>
                         <div className="meta">
                           {row.objectCount} {row.objectCount === 1 ? "object" : "objects"}
-                          {row.frameCount ? ` · ${row.frameCount} frames` : ""}
+                          {row.frameCount
+                            ? ` · ${row.frameCount} ${row.frameCount === 1 ? "frame" : "frames"}`
+                            : ""}
                           {row.updatedAt ? ` · ${formatWhen(row.updatedAt)}` : ""}
                         </div>
                       </span>
@@ -1803,9 +1869,13 @@ export function Sidebar() {
                               }))
                             )
                               return;
+                            forgetBoard(row.id);
                             void api
                               .deleteBoard(row.id)
-                              .then(() => dispatch({ type: "boardDeleted", id: row.id }));
+                              .then(() => dispatch({ type: "boardDeleted", id: row.id }))
+                              .catch((err: unknown) =>
+                                showNotice(err instanceof Error ? err.message : "Could not delete"),
+                              );
                           })();
                         }}
                       >
@@ -2009,6 +2079,19 @@ export function Sidebar() {
               )
             ) : state.section === "codebase" ? (
               <>
+                {state.repos.length > 1 && !q ? (
+                  <button
+                    type="button"
+                    className={`session-item repo-home-item ${state.selectedRepoId ? "" : "active"}`}
+                    onClick={() => {
+                      showLinkRepo(false);
+                      dispatch({ type: "selectRepo", id: null });
+                    }}
+                  >
+                    <span className="title">All repos</span>
+                    <span className="meta">Pull requests that need you</span>
+                  </button>
+                ) : null}
                 {repos.length === 0 ? (
                   <EmptyListNote>{q ? "No matching repos" : "No repos yet"}</EmptyListNote>
                 ) : (
@@ -2047,7 +2130,7 @@ export function Sidebar() {
                                   {claims > 0 ? (
                                     <span
                                       className="repo-flag"
-                                      title={`${claims} brain claims for this remote`}
+                                      title={`Brain knows ${claims} things about this repo`}
                                     >
                                       {claims}
                                     </span>
@@ -2083,7 +2166,10 @@ export function Sidebar() {
                                     )
                                       return;
                                     void api.deleteRepo(row.id).then(
-                                      () => dispatch({ type: "repoDeleted", id: row.id }),
+                                      () => {
+                                        forgetRepo(row.id);
+                                        dispatch({ type: "repoDeleted", id: row.id });
+                                      },
                                       (err: unknown) => {
                                         showNotice(
                                           err instanceof Error
@@ -2121,8 +2207,11 @@ export function Sidebar() {
                 onSelect={(id) => dispatch({ type: "select", id })}
                 groupBy={groupBy}
               />
-            ) : state.section === "brain" || state.section === "grafana" ? null : state.section ===
-              "slack" ? (
+            ) : state.section === "brain" ? (
+              <BrainRepoList />
+            ) : state.section === "grafana" ? (
+              <GrafanaCatalog filter={query} />
+            ) : state.section === "slack" ? (
               slackBooting ? (
                 <SlackChannelListSkeleton />
               ) : slackConversations.length === 0 && !state.slackStatus?.connected ? (
@@ -2155,12 +2244,17 @@ export function Sidebar() {
                       ) : null}
                     </button>
                   </div>
+                  <ConversationFilters value={slackFilter} onChange={setSlackFilter} />
                   {slackConversations.length === 0 ? (
-                    <EmptyListNote>{q ? "No matching channels" : "No channels yet"}</EmptyListNote>
+                    <EmptyListNote>
+                      {q || slackFilter !== "all" ? "No matching channels" : "No channels yet"}
+                    </EmptyListNote>
                   ) : (
-                    slackChannelGroups(slackConversations).map((group) => {
+                    slackChannelGroups(slackConversations, slackFilter === "all").map((group) => {
                       const open =
-                        Boolean(q) || slackGroups[group.id as SlackSidebarGroupId] !== false;
+                        Boolean(q) ||
+                        slackFilter !== "all" ||
+                        slackGroups[group.id as SlackSidebarGroupId] !== false;
                       const unread = group.items.filter((row) => row.unread).length;
                       return (
                         <div
@@ -2173,7 +2267,7 @@ export function Sidebar() {
                             className="session-group-toggle"
                             aria-expanded={open}
                             onClick={() => {
-                              if (q) return;
+                              if (q || slackFilter !== "all") return;
                               const id = group.id as SlackSidebarGroupId;
                               const next = { ...slackGroups, [id]: slackGroups[id] === false };
                               setSlackGroups(next);

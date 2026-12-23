@@ -37,6 +37,11 @@ export function allowPhoneAccess(input: {
   const peer = normalizePeer(input.peer);
   const loopbackPeer = !peer || isLoopbackHost(peer);
   const origin = input.origin;
+  // A play link is its own key: the token is in the path, and players have no pairing to show.
+  // Without this their notes and scores (a POST) are refused while the game itself loads.
+  if (input.path !== undefined && isPlayLinkPath(input.path)) {
+    return loopbackPeer || Boolean(input.remote?.enabled && isLanPeerHost(peer));
+  }
   if (origin && !isLoopbackOrigin(origin) && !isLanOrigin(origin)) return false;
   if (loopbackPeer && isLoopbackOrigin(origin)) {
     // Loopback alone is not the operator: sandboxed CLIs, guest forwards and
@@ -56,6 +61,10 @@ export function allowPhoneAccess(input: {
   if (tokensMatch(input.token, input.remote.token)) return true;
   // HTML/JS/CSS are not secret. Chrome on HTTP IP origins often drops the pairing cookie.
   return isPhoneUiRequest(input.method, input.path);
+}
+
+function isPlayLinkPath(path: string): boolean {
+  return /^\/play\/[A-Za-z0-9_-]+(?:\/|$)/.test(path) && !/(?:^|\/)\.\.(?:\/|$)/.test(path);
 }
 
 /** GET/HEAD of the desktop UI (not /api or /ws). `path` must be passed explicitly. */

@@ -1,6 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import type { DesignComment, StudioComponent, StudioSnapshot } from "@locus/shared";
 import { api } from "@/lib/api";
+import { paintCanvasHtml } from "@/lib/canvasPaint";
 import { StudioFrame } from "./StudioFrame";
 import {
   apply,
@@ -11,25 +13,44 @@ import {
   label,
   layers,
   locks,
-  properties,
+  parentLayer,
   read,
   setStyle,
   sizes,
   suggestions,
+  VIEW_HEIGHT,
   type Change,
 } from "./studioModel";
-import { fromScreenshot, imageData, suggest, regenerate } from "./studioAI";
-import { exportSelection } from "./studioExport";
+import {
+  agentPrompt,
+  describeIssues,
+  fromScreenshot,
+  imageData,
+  layerFor,
+  regenerate,
+  suggest,
+  type DesignContext,
+} from "./studioAI";
+import { draftScreenshot, exportSelection } from "./studioExport";
+import { auditDraft, filesPath, type StudioPaint } from "./studioAudit";
+import { ColorInput, StudioProperties } from "./StudioProperties";
+import { StudioChecks, StudioComments, StudioReviewChecks, StudioTokens } from "./StudioPanels";
 import "./studio.css";
-import { workspace, removeBoard, type Artboard, type StudioWorkspace } from "./studioWorkspace";
-import type { CanvasPaintInput } from "@/lib/canvasPaint";
+import {
+  loadComponents,
+  loadStudio,
+  removeBoard,
+  type Artboard,
+  type LoadedStudio,
+} from "./studioWorkspace";
 import { StudioLive } from "./StudioLive";
 
 type Board = Artboard & {
   past: string[];
   future: string[];
 };
-type Saved = { name: string; html: string };
+type Saved = StudioSnapshot;
+const tabs = ["Design", "Checks", "Tokens", "Comments"] as const;
 function board(html: string, name: string, index: number): Board {
   return { name, html, x: 40 + index * 1510, y: 50, width: 1440, links: {}, past: [], future: [] };
 }
@@ -41,43 +62,59 @@ function download(html: string, name: string) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
-function saved(name: string): Saved[] {
-  try {
-    return JSON.parse(localStorage.getItem(name) ?? "[]");
-  } catch {
-    return [];
-  }
-}
 interface Props {
-  paint: Omit<CanvasPaintInput, "html">;
+  paint: StudioPaint;
   session: string;
   source: string;
   variants: { name: string; id: string }[];
   busy: boolean;
   close: () => void;
   save: (html: string) => Promise<void>;
+  /** Put text in this design's chat composer. */
+  compose: (text: string) => void;
+  pins: DesignComment[];
+  comment: (selectors: string[], texts: string[], width: number) => Promise<void>;
+  setPin: (pin: DesignComment, status: "open" | "resolved") => Promise<void>;
+  deletePin: (id: string) => Promise<void>;
 }
 export function DesignStudio(props: Props) {
-  const [initial, loaded] = useState<StudioWorkspace | null>();
-  const [failure, failed] = useState(false);
+  const [initial, loaded] = useState<LoadedStudio>();
+  const [failure, failed] = useState("");
   useEffect(() => {
     let cancelled = false;
-    workspace(props.session)
+    loadStudio(props.session)
       .then((value) => {
-        if (!cancelled) loaded(value ?? null);
+        if (!cancelled) loaded(value);
       })
-      .catch(() => {
+      .catch((e) => {
         if (!cancelled) {
-          failed(true);
-          loaded(null);
+          failed(e instanceof Error ? e.message : String(e));
+          loaded({ workspace: null, checkpoints: [] });
         }
       });
     return () => {
       cancelled = true;
     };
   }, [props.session]);
-  if (initial === undefined) return null;
-  return <StudioEditor {...props} initial={initial} failure={failure} />;
+  // The paint inputs are rebuilt on every chat message. Frames should reload only on a real change.
+  const { session, systems, palette, paletteOff } = props.paint;
+  const { id, kind, designSystemId, designTune } = session;
+  const inputs = JSON.stringify({
+    session: {
+      id,
+      kind,
+      designSystemId,
+      designTune,
+      palette: session.palette,
+      paletteOff: session.paletteOff,
+    },
+    systems,
+    palette,
+    paletteOff,
+  });
+  const paint = useMemo(() => JSON.parse(inputs) as StudioPaint, [inputs]);
+  if (!initial) return null;
+  return <StudioEditor {...props} paint={paint} loaded={initial} failure={failure} />;
 }
 
 function StudioEditor({
@@ -88,9 +125,15 @@ function StudioEditor({
   close,
   save,
   paint,
-  initial,
+  compose,
+  pins,
+  comment,
+  setPin,
+  deletePin,
+  loaded,
   failure,
-}: Props & { initial: StudioWorkspace | null; failure: boolean }) {
+}: Props & { loaded: LoadedStudio; failure: string }) {
+  const initial = loaded.workspace;
   const modal = useRef<HTMLDialogElement>(null),
     stage = useRef<HTMLDivElement>(null),
     ask = useRef<HTMLInputElement>(null);
@@ -106,7 +149,7 @@ function StudioEditor({
   const [index, activate] = useState(diverged ? boards.length - 1 : (initial?.index ?? 0));
   const [live, showLive] = useState(false);
   const revision = useRef(initial?.revision ?? "");
-  const [status, setStatus] = useState(failure ? "Storage unavailable" : "Local draft");
+  const [status, setStatus] = useState(failure ? "Saving unavailable" : "Draft");
   const queue = useRef(Promise.resolve());
   const b = boards[index];
   const [selection, select] = useState<string[]>([]);
@@ -116,7 +159,7 @@ function StudioEditor({
   const [responsive, devices] = useState(false),
     [override, device] = useState(0);
   const [scale, zoom] = useState(initial?.scale ?? 0.65),
-    [sync, synchronize] = useState(true);
+    [heights, measure] = useState<Record<string, number>>({});
   const [space, pan] = useState(false),
     [simple, simplify] = useState(false),
     [play, prototype] = useState(false);
@@ -125,6 +168,11 @@ function StudioEditor({
   const [query, search] = useState<string | null>(null);
   const [prompt, instruct] = useState(""),
     [scope, restrict] = useState(true);
+  const [tab, open] = useState<(typeof tabs)[number]>("Design");
+  const [capture, attach] = useState(false);
+  const [stuck, offer] = useState("");
+  const [editing, type] = useState({ frame: 0, n: 0 });
+  const [inspected, inspect] = useState<{ id: string; values: Record<string, string> }>();
   const [changes, review] = useState<Change[]>([]),
     [ignored, ignore] = useState<number[]>([]);
   const [divider, split] = useState(0);
@@ -134,15 +182,33 @@ function StudioEditor({
   const [error, warn] = useState(
       diverged
         ? "The canvas changed outside Studio. Your previous boards are preserved alongside the latest canvas."
-        : "",
+        : failure
+          ? "Drafts cannot be saved: " + failure
+          : "",
     ),
     [pending, wait] = useState("");
-  const [library, store] = useState(() => saved("locus.studio.components"));
-  const checkpoints = "locus.studio." + session;
-  const [history, remember] = useState(() => saved(checkpoints));
+  const [library, store] = useState<StudioComponent[]>([]);
+  const [history, remember] = useState<Saved[]>(loaded.checkpoints);
   const [name, rename] = useState("");
   const [copied, copy] = useState("");
   const dragged = useRef("");
+  const burst = useRef("");
+  const nudged = useRef({ x: 0, y: 0, timer: 0, keys: [] as string[] });
+  useEffect(() => {
+    let active = true;
+    loadComponents()
+      .then((list) => {
+        if (active) store(list);
+      })
+      .catch((e) => {
+        if (active) warn("Components are unavailable: " + (e instanceof Error ? e.message : e));
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+  const files = location.origin + filesPath(session);
+  const render = useCallback((html: string) => paintCanvasHtml({ ...paint, html }), [paint]);
   const doc = useMemo(() => read(b.html), [b.html]);
   const id = selection.at(-1) ?? "";
   const el = find(doc, id);
@@ -160,7 +226,7 @@ function StudioEditor({
   const persist = useMemo(
     () => (source: string) => {
       const write = queue.current.then(async () => {
-        const result = await workspace(session, {
+        const result = await api.saveDesignStudio(session, {
           source,
           index,
           scale,
@@ -172,31 +238,33 @@ function StudioEditor({
             width,
             links,
           })),
+          checkpoints: history,
           revision: revision.current,
         });
-        revision.current = result!.revision;
+        revision.current = result.revision;
+        loaded.migrated?.();
       });
       queue.current = write.catch(() => {});
       return write;
     },
-    [boards, index, scale, session],
+    [boards, index, scale, session, history, loaded],
   );
   useEffect(() => {
     if (failure || pending) return;
     let active = true;
-    setStatus("Saving locally…");
+    setStatus("Saving…");
     const timer = setTimeout(() => {
       persist(base)
         .then(() => {
-          if (active) setStatus("Saved locally");
+          if (active) setStatus("Saved");
         })
         .catch((e) => {
           if (active) {
             setStatus("Unsaved");
-            warn(String(e));
+            warn(e instanceof Error ? e.message : String(e));
           }
         });
-    }, 400);
+    }, 600);
     return () => {
       active = false;
       clearTimeout(timer);
@@ -215,40 +283,77 @@ function StudioEditor({
     ? sizes.map((width, i) => ({ ...b, width, x: [40, 500, 1340][i], y: 50 }))
     : boards;
   const width = Math.max(...frames.map((v) => v.x + v.width)) + 80;
-  const height = Math.max(...frames.map((v) => v.y)) + 960;
+  const slot = (i: number) => (responsive ? "size" : "board") + i;
+  const tall = (i: number) => (live ? VIEW_HEIGHT : (heights[slot(i)] ?? VIEW_HEIGHT));
+  const height = Math.max(...frames.map((v, i) => v.y + tall(i))) + 100;
+  // With three sizes on screen, read values from the one being edited, or desktop.
+  const primary = responsive ? (override ? sizes.indexOf(override) : 2) : index;
   const activeFrame = () =>
-    stage.current?.querySelector<HTMLIFrameElement>('[data-current="true"] iframe');
+    stage.current?.querySelector<HTMLIFrameElement>('[data-primary="true"] iframe');
   function update(changes: Partial<Board>, at = index) {
     setBoards((all) => all.map((v, i) => (i === at ? { ...v, ...changes } : v)));
   }
-  function commit(html: string) {
+  /** Edits with the same `merge` label in a row, such as a colour drag, share one undo step. */
+  function commit(html: string, merge = "") {
     const next = read(html);
     select((prev) => prev.filter((k) => find(next, k)));
-    if (html !== b.html) update({ html, past: [...b.past.slice(-19), b.html], future: [] });
+    if (html === b.html) return;
+    const same = merge && burst.current === merge && b.past.length;
+    burst.current = merge;
+    update({ html, past: same ? b.past : [...b.past.slice(-19), b.html], future: [] });
   }
-  function edit(fn: (node: HTMLElement, doc: Document) => void, target = id) {
+  function edit(fn: (node: HTMLElement, doc: Document) => void, target = id, merge = "") {
     if (disabled) return;
     const next = read(b.html),
       node = find(next, target);
     if (!node) return;
     try {
       fn(node, next);
-      commit(identify(next));
+      commit(identify(next), merge);
       warn("");
     } catch (e) {
       warn(String(e));
     }
   }
-  function style(p: string, v: string) {
-    edit((_, d) =>
-      selection.forEach((k) => {
-        const item = find(d, k);
-        if (item) setStyle(item, p, v, override);
-      }),
+  function style(p: string, v: string, merge = "") {
+    edit(
+      (_, d) =>
+        selection.forEach((k) => {
+          const item = find(d, k);
+          if (item) setStyle(item, p, v, override);
+        }),
+      id,
+      merge && [merge, override, ...selection].join(" "),
     );
+  }
+  function showLiveStyle(p: string, v: string) {
+    const page = activeFrame()?.contentDocument;
+    if (page?.body && !disabled)
+      for (const k of selection) find(page, k)?.style.setProperty(p, v, "important");
+  }
+  function removeSelection() {
+    edit((_, d) => selection.forEach((k) => find(d, k)?.remove()));
+  }
+  function copySelection() {
+    copy(
+      selection
+        .map((k) => find(doc, k))
+        .filter(
+          (node) =>
+            node &&
+            !selection.some((k) => k !== node.getAttribute(key) && find(doc, k)?.contains(node)),
+        )
+        .map((node) => node!.outerHTML)
+        .join("\n"),
+    );
+  }
+  function selectParent() {
+    const parent = parentLayer(doc, id);
+    if (parent) locate(parent);
   }
   function undo(redo = false) {
     if (disabled) return;
+    burst.current = "";
     const html = (redo ? b.future : b.past).at(-1);
     if (html)
       select((prev) => {
@@ -269,12 +374,17 @@ function StudioEditor({
     pick(k);
     reveal((n) => n + 1);
   }
-  function fit() {
+  function fit(all = true) {
     const host = stage.current!;
-    zoom(
-      Math.min(1, Math.max(0.05, Math.min(host.clientWidth / width, host.clientHeight / height))),
+    const wide = host.clientWidth / (all || responsive ? width : b.width + 80);
+    const next = Math.min(
+      1,
+      Math.max(0.05, all ? Math.min(wide, host.clientHeight / height) : wide),
     );
-    host.scrollTo(0, 0);
+    zoom(next);
+    requestAnimationFrame(() =>
+      all || responsive ? host.scrollTo(0, 0) : host.scrollTo((b.x - 40) * next, (b.y - 40) * next),
+    );
   }
   function go(i: number) {
     activate(i);
@@ -300,23 +410,17 @@ function StudioEditor({
     select([]);
     requestAnimationFrame(() => stage.current?.scrollTo((next[0].x - 30) * scale, 0));
   }
-  function saveLocal(component: boolean) {
-    const item = {
-      name: name.trim() || (component && el ? label(el) : b.name),
-      html: component && el ? el.outerHTML : b.html,
-    };
-    const list = [item, ...(component ? library : history)].slice(0, 30);
-    try {
-      localStorage.setItem(
-        component ? "locus.studio.components" : checkpoints,
-        JSON.stringify(list),
-      );
-      (component ? store : remember)(list);
+  function checkpoint() {
+    remember([{ name: name.trim() || b.name, html: b.html }, ...history].slice(0, 30));
+    rename("");
+  }
+  function saveComponent() {
+    if (!el) return;
+    const item = { name: name.trim() || label(el), html: el.outerHTML };
+    void run("Saving component…", async () => {
+      store((await api.addStudioComponent(item)).components);
       rename("");
-      warn("");
-    } catch {
-      warn("Local storage is full. Export your HTML instead.");
-    }
+    });
   }
   function insert(html: string) {
     edit((node) => {
@@ -333,6 +437,7 @@ function StudioEditor({
     if (pending) return;
     wait(status);
     warn("");
+    offer("");
     try {
       await task();
     } catch (e) {
@@ -341,20 +446,100 @@ function StudioEditor({
       wait("");
     }
   }
-  function propose(text: string, critique = false) {
-    if (disabled || (!text && !critique)) return;
-    if (scope && selection.length && !el) {
+  /** An AI request. If it fails, offer to hand the same instruction to the design agent. */
+  async function think(status: string, instruction: string, task: () => Promise<void>) {
+    await run(status, async () => {
+      try {
+        await task();
+      } catch (e) {
+        offer(agentPrompt(doc, scope ? selection : [], instruction));
+        throw e;
+      }
+    });
+  }
+  async function context(more: DesignContext = {}): Promise<DesignContext> {
+    const page = activeFrame()?.contentDocument;
+    return {
+      live: page,
+      paint,
+      ...more,
+      ...(page?.body && (capture || more.critique)
+        ? { screenshot: await draftScreenshot(page) }
+        : {}),
+    };
+  }
+  function present(result: Change[]) {
+    review(result);
+    ignore([]);
+    split(0);
+    toggleRight(true);
+    simplify(false);
+  }
+  function propose(text: string, more: DesignContext = {}, targets = scope ? selection : []) {
+    if (disabled || (!text && !more.critique)) return;
+    if (targets.length && !el) {
       warn("Select an existing layer");
       return;
     }
-    void run(critique ? "Reviewing live screenshot…" : "Designing…", async () => {
-      const result = await suggest(session, b.html, scope ? selection : [], text, critique);
-      review(result);
-      ignore([]);
-      split(0);
-      toggleRight(true);
-      simplify(false);
+    void think(
+      more.critique ? "Reviewing this board…" : "Designing…",
+      text || "Critique this design and fix the problems you find.",
+      async () => present(await suggest(session, b.html, targets, text, await context(more))),
+    );
+  }
+  function fixResponsive() {
+    if (disabled) return;
+    const text = "Fix overflow, wrapping and small tap targets at 390px, 768px and 1440px.";
+    void think("Checking three sizes…", text, async () => {
+      const audits = await Promise.all(
+        sizes.map(async (width) => ({
+          width,
+          issues: (await auditDraft(b.html, width, paint)).filter((issue) =>
+            ["overflow", "target"].includes(issue.kind),
+          ),
+        })),
+      );
+      const found = describeIssues(b.html, audits);
+      const more = await context({ breakpointsOnly: true });
+      present(
+        await suggest(
+          session,
+          b.html,
+          scope ? selection : [],
+          text + (found ? "\nMeasured problems:\n" + found : ""),
+          more,
+        ),
+      );
     });
+  }
+  function blocked() {
+    if (busy) return "Wait for the agent to finish";
+    if (base !== source) return "The canvas changed. Reopen Studio first.";
+    if (lockNotice.length) return "Check the locked layers first";
+    return "";
+  }
+  /** Write the active board to the canvas, then close. */
+  function applyBoard(then?: () => Promise<void> | void) {
+    const reason = blocked();
+    if (reason) {
+      warn(reason);
+      return;
+    }
+    void run("Applying…", async () => {
+      if (!failure) await persist(base);
+      if (b.html !== source) await save(b.html);
+      if (!failure) await persist(b.html);
+      await then?.();
+      close();
+    });
+  }
+  function askAgent(text: string) {
+    applyBoard(() => compose(text));
+  }
+  function focusOn(selector: string) {
+    const target = layerFor(doc, selector);
+    if (target) locate(target);
+    else warn("That element is not on this board");
   }
   function finish(accept: boolean) {
     if (accept) commit(after);
@@ -363,7 +548,9 @@ function StudioEditor({
     split(0);
   }
   function directions() {
-    void run("Exploring three directions…", async () => {
+    const text = "Restyle this design. " + prompt;
+    void think("Exploring three directions…", text, async () => {
+      const shared = await context();
       const results = await Promise.all(
         ["Minimal", "Editorial", "Playful"].map(async (name) => {
           const edits = await suggest(
@@ -371,6 +558,7 @@ function StudioEditor({
             b.html,
             scope ? selection : [],
             "Restyle in a " + name + " direction. " + prompt,
+            shared,
           );
           return { name, html: apply(read(b.html), edits, override) };
         }),
@@ -434,33 +622,71 @@ function StudioEditor({
       } else for (const item of nodes) setStyle(item, "align-self", "center", override);
     });
   }
-  function textEdit(k: string) {
+  function nudge(x: number, y: number) {
+    const page = activeFrame()?.contentDocument;
+    if (disabled || !page?.body || !el) return;
+    const same = nudged.current.keys.join() === selection.join();
+    if (nudged.current.keys.length && !same) {
+      clearTimeout(nudged.current.timer);
+      landed.current();
+    }
+    const total = nudged.current;
+    total.keys = selection;
+    total.x += x;
+    total.y += y;
+    for (const k of selection) {
+      const node = find(page, k);
+      if (node) node.style.translate = total.x + "px " + total.y + "px";
+    }
+    // Keep a run of key presses fluid, then write it once.
+    clearTimeout(total.timer);
+    total.timer = window.setTimeout(() => landed.current(), 220);
+  }
+  const landed = useRef(() => {});
+  useEffect(() => {
+    landed.current = () => {
+      // The layers that were moved, even if another one has been selected since.
+      const { x, y, keys } = nudged.current;
+      nudged.current = { x: 0, y: 0, timer: 0, keys: [] };
+      const page = activeFrame()?.contentDocument;
+      if (!page?.defaultView || (!x && !y)) return;
+      const view = page.defaultView;
+      edit((_, d) => {
+        for (const k of keys) {
+          const node = find(page, k),
+            item = find(d, k);
+          if (!node || !item) continue;
+          const css = view.getComputedStyle(node);
+          for (const [prop, by] of [
+            ["margin-left", x],
+            ["margin-top", y],
+          ] as const)
+            if (by)
+              setStyle(
+                item,
+                prop,
+                (parseFloat(css.getPropertyValue(prop)) || 0) + by + "px",
+                override,
+              );
+        }
+      }, keys[0]);
+    };
+  });
+  function textEdit(k: string, frame = primary) {
     const node = find(doc, k);
     if (!node || node.childElementCount || disabled) return;
+    if (stress !== "Normal") {
+      warn("Switch test content back to Normal to edit text");
+      return;
+    }
     pick(k);
-    toggleRight(true);
-    simplify(false);
-    requestAnimationFrame(() =>
-      modal.current?.querySelector<HTMLTextAreaElement>("textarea")?.focus(),
-    );
+    type(({ n }) => ({ frame, n: n + 1 }));
   }
   function focusAsk() {
     toggleRight(true);
     simplify(false);
+    open("Design");
     requestAnimationFrame(() => ask.current?.focus());
-  }
-  function syncScroll(frame: HTMLIFrameElement) {
-    if (!sync || (!responsive && !reviewing)) return;
-    const root = frame.contentDocument?.scrollingElement;
-    if (!root || root.scrollHeight <= root.clientHeight) return;
-    const ratio = root.scrollTop / (root.scrollHeight - root.clientHeight);
-    stage.current?.querySelectorAll("iframe").forEach((other) => {
-      const item = other.contentDocument?.scrollingElement;
-      if (other !== frame && item) {
-        const top = ratio * (item.scrollHeight - item.clientHeight);
-        if (Math.abs(item.scrollTop - top) > 1) item.scrollTop = top;
-      }
-    });
   }
   function keyboard(e: KeyboardEvent) {
     if (e.type === "keyup") {
@@ -473,29 +699,79 @@ function StudioEditor({
       search(query === null ? "" : null);
       return;
     }
+    const target = e.target as HTMLElement | null;
+    const command = e.metaKey || e.ctrlKey;
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopImmediatePropagation();
-      search(null);
+      if (query !== null) {
+        search(null);
+        return;
+      }
+      if (/INPUT|TEXTAREA|SELECT/.test(target?.tagName ?? "")) {
+        target?.blur();
+        return;
+      }
       showLive(false);
       prototype(false);
       simplify(false);
       select([]);
       return;
     }
-    if (/INPUT|TEXTAREA|SELECT/.test((e.target as Element)?.tagName)) return;
+    if (query !== null || /INPUT|TEXTAREA|SELECT/.test(target?.tagName ?? "")) return;
+    const control = target?.closest?.(".design-studio :is(button, summary)");
     if (e.code === "Space") {
+      // Space presses the button a keyboard user is on. After a mouse click it still pans.
+      if (control?.matches(":focus-visible")) return;
       e.preventDefault();
       pan(true);
+      return;
     }
-    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
+    const done = () => {
       e.preventDefault();
       e.stopImmediatePropagation();
-      undo(e.shiftKey);
+    };
+    const letter = e.key.toLowerCase();
+    if (command) {
+      if (letter === "z") {
+        done();
+        undo(e.shiftKey);
+      } else if (letter === "y") {
+        done();
+        undo(true);
+      } else if (letter === "d" && el) {
+        done();
+        insert(el.outerHTML);
+      } else if (letter === "c" && el) {
+        done();
+        copySelection();
+      } else if (letter === "v" && copied) {
+        done();
+        if (el) insert(copied);
+        else warn("Select the layer to paste after");
+      }
+      return;
     }
     if (e.key === "f") fit();
-
     if (e.key === "\\") simplify(!simple);
+    if (!el || disabled) return;
+    if (e.key === "Delete" || e.key === "Backspace") {
+      done();
+      removeSelection();
+    } else if (e.key === "Enter" && e.shiftKey) {
+      done();
+      selectParent();
+    } else if (e.key === "Enter" && !control) {
+      done();
+      textEdit(id);
+    } else if (/^Arrow/.test(e.key)) {
+      done();
+      const by = e.shiftKey ? 10 : 1;
+      nudge(
+        e.key === "ArrowLeft" ? -by : e.key === "ArrowRight" ? by : 0,
+        e.key === "ArrowUp" ? -by : e.key === "ArrowDown" ? by : 0,
+      );
+    }
   }
   useEffect(() => {
     const dlg = modal.current!;
@@ -511,18 +787,22 @@ function StudioEditor({
     };
   });
   const commands: Record<string, () => void> = {
-    "Fit boards (F)": fit,
+    "Fit boards (F)": () => fit(),
+    "Fit board width": () => fit(false),
     "Focus mode (\\)": () => simplify(!simple),
     "Toggle layers": () => toggleLeft(!left),
     "Toggle properties": () => toggleRight(!right),
     "Responsive previews": () => devices(!responsive),
     "Ask AI": focusAsk,
     "Duplicate artboard": () => add([{ html: b.html, name: b.name + " copy" }]),
-    "Named checkpoint": () => saveLocal(false),
+    "Named checkpoint": checkpoint,
+    "Select parent (Shift+Enter)": selectParent,
+    ...Object.fromEntries(tabs.slice(1).map((v) => ["Show " + v.toLowerCase(), () => open(v)])),
     Undo: () => undo(),
     Redo: () => undo(true),
     "Export board": () => download(b.html, b.name),
   };
+  const values = inspected?.id === id ? inspected.values : {};
   const toolbar =
     el && !disabled ? (
       <>
@@ -530,16 +810,23 @@ function StudioEditor({
         {!el.childElementCount && <button onClick={() => textEdit(id)}>Edit</button>}
         <button
           aria-label="Bold text"
-          onClick={() => style("font-weight", el.style.fontWeight === "700" ? "400" : "700")}
+          onClick={() =>
+            style("font-weight", +(values["font-weight"] ?? 400) >= 600 ? "400" : "700")
+          }
         >
           <b>B</b>
         </button>
-        <input
-          type="color"
-          title="Text colour"
-          aria-label="Text colour"
-          onChange={(e) => style("color", e.target.value)}
+        <ColorInput
+          label="Text colour"
+          value={values.color ?? ""}
+          live={(value) => showLiveStyle("color", value)}
+          change={(value, merge) => style("color", value, merge)}
         />
+        {parentLayer(doc, id) && (
+          <button title="Select parent (Shift+Enter)" onClick={selectParent}>
+            Parent
+          </button>
+        )}
         <button
           onClick={() =>
             edit((n) => {
@@ -552,7 +839,7 @@ function StudioEditor({
         </button>
         <button onClick={() => insert(el.outerHTML)}>Duplicate</button>
         <button onClick={() => edit((n) => n.toggleAttribute("hidden"))}>Hide</button>
-        <button onClick={() => edit((n) => n.remove())}>Delete</button>
+        <button onClick={removeSelection}>Delete</button>
       </>
     ) : null;
   return createPortal(
@@ -606,15 +893,9 @@ function StudioEditor({
         </button>
         <button
           className="primary"
-          disabled={busy || disabled || base !== source || lockNotice.length > 0}
-          onClick={() =>
-            void run("Saving…", async () => {
-              if (!failure) await persist(base);
-              await save(b.html);
-              if (!failure) await persist(b.html);
-              close();
-            })
-          }
+          disabled={disabled || !!blocked()}
+          title={blocked()}
+          onClick={() => applyBoard()}
         >
           Apply board
         </button>
@@ -624,11 +905,10 @@ function StudioEditor({
             if (reviewing && !window.confirm("Close without applying the pending suggestions?"))
               return;
             if (failure || status === "Unsaved") {
-              if (window.confirm("Local storage is unavailable. Close without saving the draft?"))
-                close();
+              if (window.confirm("This draft is not saved. Close without saving it?")) close();
               return;
             }
-            void run("Saving locally…", async () => {
+            void run("Saving…", async () => {
               await persist(base);
               close();
             });
@@ -648,7 +928,12 @@ function StudioEditor({
         <output role="status">
           {pending ||
             error ||
-            "Live canvas changed. Export this draft or save a checkpoint before reopening Studio."}
+            "Live canvas changed. Export this draft or save a checkpoint before reopening Studio."}{" "}
+          {stuck && !pending && !!error && (
+            <button disabled={!!blocked() || disabled} onClick={() => askAgent(stuck)}>
+              Apply board & ask the agent instead
+            </button>
+          )}
         </output>
       )}
       <main>
@@ -759,6 +1044,7 @@ function StudioEditor({
           <nav>
             <button
               onClick={() => {
+                inspect(undefined);
                 devices(!responsive);
                 stage.current?.scrollTo(0, 0);
               }}
@@ -767,13 +1053,13 @@ function StudioEditor({
             >
               Devices
             </button>
-            <button disabled={live} aria-pressed={sync} onClick={() => synchronize(!sync)}>
-              Sync scroll
-            </button>
             <button onClick={() => zoom(Math.max(0.05, scale - 0.1))}>−</button>
             {Math.round(scale * 100)}%
             <button onClick={() => zoom(Math.min(3, scale + 0.1))}>+</button>
-            <button onClick={fit}>Fit</button>
+            <button onClick={() => fit()}>Fit</button>
+            <button title="Fit the board width" onClick={() => fit(false)}>
+              Width
+            </button>
             {!live && (
               <>
                 {" "}
@@ -819,6 +1105,9 @@ function StudioEditor({
                 {frames.map((v, i) => {
                   const current = responsive || i === index;
                   const frameProps = {
+                    render,
+                    files,
+                    height: tall(i),
                     width: v.width,
                     scale,
                     theme,
@@ -827,8 +1116,14 @@ function StudioEditor({
                     selected: current && !play ? selection : [],
                     focus,
                     action: keyboard,
-                    sync: syncScroll,
-                    edit: current ? textEdit : () => {},
+                    editing: current && editing.frame === i ? editing.n : 0,
+                    edit: (k: string) => {
+                      if (current) textEdit(k, i);
+                    },
+                    text: (k: string, value: string) =>
+                      edit((n) => {
+                        n.textContent = value;
+                      }, k),
                     move,
                     drop: current
                       ? replace
@@ -842,7 +1137,12 @@ function StudioEditor({
                     },
                   };
                   return (
-                    <article key={i} data-current={current} style={{ left: v.x, top: v.y }}>
+                    <article
+                      key={i}
+                      data-current={current}
+                      data-primary={i === primary}
+                      style={{ left: v.x, top: v.y }}
+                    >
                       <button
                         className="studio-title"
                         onPointerDown={(e) => {
@@ -870,36 +1170,46 @@ function StudioEditor({
                       >
                         {v.name} · {v.width}px
                       </button>
-                      {live && current ? (
-                        <StudioLive paint={paint} html={v.html} width={v.width} />
-                      ) : (
-                        <StudioFrame
-                          {...frameProps}
-                          html={current ? after : v.html}
-                          toolbar={current ? toolbar : null}
-                          resize={
-                            !responsive && current && !disabled
-                              ? (w) => update({ width: w })
-                              : undefined
-                          }
-                          linked={
-                            play
-                              ? (k) => {
-                                  const target = v.links[k];
-                                  if (target !== undefined) go(target);
-                                }
-                              : undefined
-                          }
-                        />
-                      )}
-                      {current && reviewing && (
-                        <div
-                          className="studio-before"
-                          style={{ clipPath: "inset(0 " + (100 - divider) + "% 0 0)" }}
-                        >
-                          <StudioFrame {...frameProps} html={b.html} />
-                        </div>
-                      )}
+                      <div className="studio-board">
+                        {live && current ? (
+                          <StudioLive paint={paint} html={v.html} width={v.width} />
+                        ) : (
+                          <StudioFrame
+                            {...frameProps}
+                            html={current ? after : v.html}
+                            sized={(h) =>
+                              measure((all) =>
+                                all[slot(i)] === h ? all : { ...all, [slot(i)]: h },
+                              )
+                            }
+                            inspected={
+                              i === primary ? (id, values) => inspect({ id, values }) : undefined
+                            }
+                            toolbar={current ? toolbar : null}
+                            resize={
+                              !responsive && current && !disabled
+                                ? (w) => update({ width: w })
+                                : undefined
+                            }
+                            linked={
+                              play
+                                ? (k) => {
+                                    const target = v.links[k];
+                                    if (target !== undefined) go(target);
+                                  }
+                                : undefined
+                            }
+                          />
+                        )}
+                        {current && reviewing && (
+                          <div
+                            className="studio-before"
+                            style={{ clipPath: "inset(0 " + (100 - divider) + "% 0 0)" }}
+                          >
+                            <StudioFrame {...frameProps} html={b.html} />
+                          </div>
+                        )}
+                      </div>
                     </article>
                   );
                 })}
@@ -924,7 +1234,8 @@ function StudioEditor({
             )}
           </div>
           <footer>
-            Shift-click to select · Alt to measure · Space to pan · Red outlines flag overflow
+            Double-click text to edit · Shift-click to add · Arrows to nudge · Alt to measure ·
+            Space to pan · Red outlines flag overflow
             <div className="studio-map">
               {frames.map((v, i) => (
                 <button
@@ -934,7 +1245,7 @@ function StudioEditor({
                     left: (v.x / width) * 100 + "%",
                     top: (v.y / height) * 100 + "%",
                     width: (v.width / width) * 100 + "%",
-                    height: (860 / height) * 100 + "%",
+                    height: (tall(i) / height) * 100 + "%",
                   }}
                   onClick={() => stage.current?.scrollTo(v.x * scale, v.y * scale)}
                 />
@@ -961,12 +1272,24 @@ function StudioEditor({
                   Apply selected
                 </button>
                 <button onClick={() => finish(false)}>Reject all</button>
+                <StudioReviewChecks
+                  before={b.html}
+                  after={after}
+                  width={responsive ? sizes[primary] : b.width}
+                  paint={paint}
+                />
                 {changes.map((c, i) => (
                   <div key={i} className="studio-change">
                     <button onClick={() => locate(c.id)}>{c.reason}</button>
                     <small>
                       {c.blocked ||
-                        [c.text, ...Object.entries(c.styles ?? {}).map(([p, v]) => p + " " + v)]
+                        [
+                          c.text,
+                          ...Object.entries(c.styles ?? {}).map(([p, v]) => p + " " + v),
+                          ...Object.entries(c.responsive ?? {}).flatMap(([size, styles]) =>
+                            Object.entries(styles).map(([p, v]) => size + ": " + p + " " + v),
+                          ),
+                        ]
                           .filter(Boolean)
                           .join(" · ")}
                     </small>
@@ -985,6 +1308,79 @@ function StudioEditor({
                 ))}
               </>
             ) : (
+              <>
+                <div className="studio-tabs" role="tablist" aria-label="Studio panels">
+                  {tabs.map((v) => (
+                    <button key={v} role="tab" aria-selected={tab === v} onClick={() => open(v)}>
+                      {v}
+                    </button>
+                  ))}
+                </div>
+                {tab === "Checks" && (
+                  <StudioChecks
+                    html={b.html}
+                    width={responsive ? sizes[primary] : b.width}
+                    paint={paint}
+                    disabled={disabled}
+                    focus={focusOn}
+                    suggest={(issues) =>
+                      propose(
+                        "Fix these design check problems:\n" +
+                          describeIssues(b.html, [{ width: b.width, issues }]),
+                        {},
+                        [],
+                      )
+                    }
+                    ask={(issues) =>
+                      askAgent(
+                        "Fix these design check problems in index.html:\n" +
+                          describeIssues(b.html, [{ width: b.width, issues }]),
+                      )
+                    }
+                  />
+                )}
+                {tab === "Tokens" && (
+                  <StudioTokens
+                    html={b.html}
+                    painted={!(paint.paletteOff ?? paint.session.paletteOff)}
+                    disabled={disabled}
+                    preview={(token, value) => {
+                      const root = activeFrame()?.contentDocument?.documentElement;
+                      if (value) root?.style.setProperty(token, value);
+                      else root?.style.removeProperty(token);
+                    }}
+                    commit={(html) => commit(html)}
+                  />
+                )}
+                {tab === "Comments" && (
+                  <StudioComments
+                    pins={pins}
+                    selected={selection.length}
+                    disabled={disabled || busy}
+                    focus={focusOn}
+                    comment={(note) =>
+                      applyBoard(async () => {
+                        const nodes = selection.flatMap((k) => find(doc, k) ?? []).slice(0, 12);
+                        await comment(
+                          nodes.map((n) => "[" + key + '="' + n.getAttribute(key) + '"]'),
+                          nodes.map((n) => n.textContent?.trim().slice(0, 80) ?? ""),
+                          b.width,
+                        );
+                        compose(agentPrompt(doc, selection, note));
+                      })
+                    }
+                    reply={(pin) =>
+                      askAgent("On " + pin.selector + (pin.text ? ` (${pin.text})` : "") + ": ")
+                    }
+                    status={(pin, status) =>
+                      void run("Updating comment…", () => setPin(pin, status))
+                    }
+                    remove={(pin) => void run("Deleting comment…", () => deletePin(pin))}
+                  />
+                )}
+              </>
+            )}
+            {!reviewing && tab === "Design" && (
               <fieldset disabled={disabled}>
                 <h3>✦ Ask AI</h3>
                 <form
@@ -1001,6 +1397,22 @@ function StudioEditor({
                   />
                   <button className="primary">Preview</button>
                 </form>
+                <button
+                  type="button"
+                  disabled={!prompt.trim() || !!blocked()}
+                  title="Apply this board to the canvas and put the instruction in chat"
+                  onClick={() => askAgent(agentPrompt(doc, scope ? selection : [], prompt))}
+                >
+                  Send to agent
+                </button>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={capture}
+                    onChange={(e) => attach(e.target.checked)}
+                  />
+                  Include a screenshot (needs a vision model)
+                </label>
                 <label>
                   <input
                     type="checkbox"
@@ -1022,12 +1434,12 @@ function StudioEditor({
                     <button
                       disabled={!!override}
                       onClick={() =>
-                        void run("Rebuilding section…", async () => {
-                          const change = await regenerate(session, doc, id, prompt);
-                          review([change]);
-                          ignore([]);
-                          split(0);
-                        })
+                        void think(
+                          "Rebuilding section…",
+                          "Rebuild this section. " + prompt,
+                          async () =>
+                            present([await regenerate(session, doc, id, prompt, await context())]),
+                        )
                       }
                     >
                       Regenerate section
@@ -1036,21 +1448,12 @@ function StudioEditor({
                 <button title="Send three parallel model requests" onClick={directions}>
                   Explore 3 directions
                 </button>
+                <button onClick={fixResponsive}>Fix responsive layout</button>
                 <button
-                  onClick={() =>
-                    propose(
-                      "Fix overflow and wrapping at 390px, 768px and 1440px. Use fluid sizing.",
-                    )
-                  }
+                  title="Send a screenshot of this board to your vision model"
+                  onClick={() => propose("", { critique: true })}
                 >
-                  Fix responsive layout
-                </button>
-                <button
-                  disabled={busy || base !== source || b.html !== original}
-                  title="Send a screenshot of the saved design to your vision model"
-                  onClick={() => propose("", true)}
-                >
-                  Critique live screenshot
+                  Critique this board
                 </button>
                 <details>
                   <summary>Import reference</summary>Send a screenshot to your vision model to
@@ -1136,7 +1539,7 @@ function StudioEditor({
                         ))}
                       </select>
                     </label>
-                    <button onClick={() => copy(el.outerHTML)}>Copy section</button>
+                    <button onClick={copySelection}>Copy section</button>
                     <button onClick={() => download(el.outerHTML, label(el))}>Export HTML</button>
                     <button
                       onClick={() =>
@@ -1166,42 +1569,30 @@ function StudioEditor({
                         Sample text colour
                       </button>
                     )}
-                    <details open>
-                      <summary>Properties</summary>
-                      {properties.map((p) => {
-                        const rule = doc.head.querySelector(
-                          'style[data-locus-rule="' + id + "-" + override + "-" + p + '"]',
-                        );
-                        const value = override
-                          ? (rule?.textContent
-                              ?.split(p + ":")
+                    <h3>Properties</h3>
+                    <StudioProperties
+                      key={id + override}
+                      computed={values}
+                      explicit={(p) =>
+                        override
+                          ? (doc.head
+                              .querySelector(
+                                'style[data-locus-rule="' + id + "-" + override + "-" + p + '"]',
+                              )
+                              ?.textContent?.split(p + ":")
                               .at(-1)
                               ?.split(" !important")[0] ?? "")
-                          : el.style.getPropertyValue(p);
-                        return (
-                          <label key={id + p + value + override}>
-                            {p}
-                            <input
-                              defaultValue={value}
-                              placeholder={override ? "Override" : "Inherited"}
-                              onBlur={(e) => {
-                                if (e.target.value !== e.target.defaultValue)
-                                  style(p, e.target.value);
-                              }}
-                              onKeyDown={(e) => {
-                                if (e.key === "Enter") e.currentTarget.blur();
-                              }}
-                            />
-                          </label>
-                        );
-                      })}
-                    </details>
+                          : el.style.getPropertyValue(p)
+                      }
+                      live={showLiveStyle}
+                      commit={style}
+                    />
                   </>
                 )}
                 <h3>Library & checkpoints</h3>
                 <input placeholder="Name…" value={name} onChange={(e) => rename(e.target.value)} />
-                <button onClick={() => saveLocal(false)}>Save checkpoint</button>
-                <button disabled={!el} onClick={() => saveLocal(true)}>
+                <button onClick={checkpoint}>Save checkpoint</button>
+                <button disabled={!el} onClick={saveComponent}>
                   Save component
                 </button>
                 {copied && (
@@ -1209,10 +1600,23 @@ function StudioEditor({
                     Paste after selection
                   </button>
                 )}
-                {library.map((item, i) => (
-                  <button key={i} disabled={!el} onClick={() => insert(item.html)}>
-                    Insert {item.name}
-                  </button>
+                {library.map((item) => (
+                  <div key={item.id} className="studio-component">
+                    <button disabled={!el} onClick={() => insert(item.html)}>
+                      Insert {item.name}
+                    </button>
+                    <button
+                      aria-label={"Delete component " + item.name}
+                      title="Delete from the library"
+                      onClick={() =>
+                        void run("Deleting component…", async () =>
+                          store((await api.deleteStudioComponent(item.id)).components),
+                        )
+                      }
+                    >
+                      ×
+                    </button>
+                  </div>
                 ))}
                 {history.map((item, i) => (
                   <button key={i} onClick={() => add([item])}>

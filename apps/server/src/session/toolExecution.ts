@@ -433,8 +433,10 @@ export async function executeBrainTool(
   if (!sessionOffersBrain(session)) {
     return { ok: false, output: "Brain tools are not available in this session." };
   }
+  const scope = await svc.brainScope(session);
   if (req.name === "orient") {
-    return { ok: true, output: await svc.brain.orient(session.repo?.url) };
+    const asked = typeof req.args.repo === "string" ? req.args.repo.trim() : "";
+    return { ok: true, output: await svc.brain.orient(asked || scope) };
   }
   if (req.name === "find_entity") {
     return { ok: true, output: await svc.brain.find(req.args) };
@@ -451,7 +453,7 @@ export async function executeBrainTool(
         : typeof req.args.query === "string"
           ? req.args.query
           : "";
-    return { ok: true, output: await svc.brain.search(q) };
+    return { ok: true, output: await svc.brain.search(q, scope) };
   }
   if (req.name === "correct_graph") {
     const reason = typeof req.args.reason === "string" ? req.args.reason : "";
@@ -521,6 +523,7 @@ export async function executeCodeIntelTool(
     type: "workspace.changed",
     sessionId,
     paths: edited.map((file) => file.path),
+    agent: true,
   });
   return svc.settleExecutedTool(
     session,
@@ -898,6 +901,62 @@ export async function executeCliGitTool(
 }
 
 /**
+ * Ask the operator to approve one Blender script for a CLI agent. The card shows the text that
+ * will run; `finish` records how the run went on that same card.
+ */
+export async function approveBlenderScript(
+  svc: SessionInternals,
+  sessionId: string,
+  input: { file: string; script: string; source: string },
+  requestSignal?: AbortSignal,
+): Promise<{ approved: boolean; reason: string; finish: (result: ToolResult) => Promise<void> }> {
+  const signal = svc.cliGitTurns.get(sessionId);
+  if (!signal || signal.aborted) {
+    return {
+      approved: false,
+      reason: "A Blender script needs an active agent turn so the operator can approve it.",
+      finish: async () => undefined,
+    };
+  }
+  const call: ToolCall = {
+    id: randomUUID(),
+    name: "blender_editor",
+    arguments: { action: "script", file: input.file, script: input.script },
+    approval: "needed",
+    result: input.source,
+    startedAt: now(),
+  };
+  const finish = async (result: ToolResult) => {
+    const updated = await svc.store.mutateSession(sessionId, (current) => {
+      const saved = current.messages
+        .flatMap((m) => m.toolCalls ?? [])
+        .find((t) => t.id === call.id);
+      if (!saved) return;
+      saved.finishedAt = now();
+      saved.result = result.output;
+      if (!result.ok) saved.error = result.output;
+      if (saved.approval === "needed") saved.approval = "denied";
+    });
+    if (updated) svc.hub.broadcast({ type: "session.updated", session: updated });
+  };
+  const pending = svc.awaitApproval(
+    sessionId,
+    call.id,
+    requestSignal ? AbortSignal.any([signal, requestSignal]) : signal,
+  );
+  await svc.appendMessage(sessionId, {
+    id: randomUUID(),
+    role: "assistant",
+    content: "",
+    toolCalls: [call],
+    createdAt: now(),
+  });
+  const { decision, answer } = await pending;
+  const reason = answer?.trim() ? `Script ${decision}: ${answer.trim()}` : `Script ${decision}.`;
+  return { approved: decision === "approved", reason, finish };
+}
+
+/**
  * When a peer turn ends (or needs_you mid-turn), notify the requester without
  * holding their tool/HTTP call open. Clears the handoff so we notify once.
  */
@@ -1000,6 +1059,7 @@ export async function executeTool(
      * publish, so the gate does not ask again; unset when no card was shown.
      */
     testGate?: TestGateChoice;
+    approvedScript?: string;
   },
 ): Promise<ToolResult> {
   const canonical = canonicalToolCall(req.name, req.args ?? {});
@@ -1105,6 +1165,7 @@ export async function executeToolRaw(
     onOutput?: (chunk: string) => void;
     toolCallId?: string;
     testGate?: TestGateChoice;
+    approvedScript?: string;
   },
 ): Promise<ToolResult> {
   const mapped = canonicalToolCall(req.name, req.args ?? {});
@@ -1178,7 +1239,10 @@ export async function executeToolRaw(
   );
   if (accessGate) return accessGate;
   if (req.name === "blender_editor" || req.name === "blender_result") {
-    const result = await executeBlenderMcp(asService(svc), sessionId, req.name, req.args);
+    const result = await executeBlenderMcp(asService(svc), sessionId, req.name, req.args, {
+      approvedScript: opts?.approvedScript,
+      signal: svc.aborts.get(sessionId)?.signal,
+    });
     return {
       ok: result.ok,
       output: result.output,

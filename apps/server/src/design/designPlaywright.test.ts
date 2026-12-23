@@ -1,12 +1,16 @@
 import { describe, expect, it } from "vitest";
 import {
+  ASSET_STATS_EVAL,
+  ASSET_BUILD_DEFAULTS,
+  ASSET_GLB_EVAL,
   PLAYWRIGHT_CHROME_MISSING,
   PLAYWRIGHT_EMPTY_CANVAS,
   PLAYWRIGHT_MISSING_URL,
   PLAYWRIGHT_BAD_URL,
   PLAYWRIGHT_TAINTED_CANVAS,
 } from "@locus/shared";
-import { runDesignPlaywright, type CanvasBrowser } from "./designPlaywright.js";
+import { canvasPlaytestUrl, runDesignPlaywright, type CanvasBrowser } from "./designPlaywright.js";
+import { tetrahedronGlb } from "./testGlb.js";
 
 const HTML = `<!DOCTYPE html><html><head><title>Dock</title></head><body>
 <button id="btn-deploy">Deploy</button>
@@ -216,6 +220,28 @@ describe("runDesignPlaywright", () => {
     expect(result.output).toMatch(/stats error/);
   });
 
+  it("waits for a module studio to load before it reads stats", async () => {
+    const browser = mockBrowser({ stats: { mode: "3d", verts: 4, faces: 4, tris: 4 } });
+    const ready = browser.evaluate.bind(browser);
+    let early = 0;
+    browser.evaluate = async <T>(expression: string): Promise<T> => {
+      if (expression === ASSET_STATS_EVAL && early < 2) {
+        early += 1;
+        return (early === 1 ? null : { faces: 0 }) as T;
+      }
+      return ready<T>(expression);
+    };
+    const result = await runDesignPlaywright({
+      html: `${HTML}<script type="module">createAssetStudio()</script>`,
+      url: "http://127.0.0.1:9/api/sessions/s1/canvas-files/",
+      args: { click: "#btnWire" },
+      assetStats: true,
+      browser,
+    });
+    expect(early).toBe(2);
+    expect(result.output).toMatch(/stats mode=3d verts=4/);
+  });
+
   it("fails Image-to-3D when asset stats are css-3d or verts is 0, and still returns the PNG", async () => {
     const empty = await runDesignPlaywright({
       html: HTML,
@@ -258,6 +284,38 @@ describe("runDesignPlaywright", () => {
       browser: mockBrowser({ stats: { mode: "2d", verts: 0 } }),
     });
     expect(sprite.ok).toBe(true);
+  });
+
+  it("measures the exported GLB and fails what the build settings do not allow", async () => {
+    const check = async (value: unknown, build = {}) => {
+      const base = mockBrowser({ stats: { mode: "3d", verts: 4 } });
+      return runDesignPlaywright({
+        html: HTML,
+        url: "http://127.0.0.1:9/api/sessions/s1/canvas-files/",
+        args: { click: "#btnWire" },
+        assetStats: true,
+        assetBuild: { ...ASSET_BUILD_DEFAULTS, ...build },
+        browser: {
+          ...base,
+          evaluate: async <T>(expression: string) =>
+            expression === ASSET_GLB_EVAL ? (value as T) : base.evaluate<T>(expression),
+        },
+      });
+    };
+    const closed = { glb: tetrahedronGlb().toString("base64") };
+    const open = { glb: tetrahedronGlb({ open: true }).toString("base64") };
+    const good = await check(closed, { printable: true });
+    expect(good.ok).toBe(true);
+    expect(good.output).toMatch(/measured GLB faces=4 .*watertight=yes/);
+    expect((await check(open)).ok).toBe(true);
+    const leaky = await check(open, { printable: true });
+    expect(leaky.ok).toBe(false);
+    expect(leaky.output).toMatch(/not watertight: 1 hole/);
+    const broken = await check({ glb: Buffer.from("console.log").toString("base64") });
+    expect(broken.ok).toBe(false);
+    expect(broken.output).toMatch(/GLB export is broken: This is not a GLB file/);
+    expect((await check({ glbError: "boom" })).output).toMatch(/GLB export failed: boom/);
+    expect((await check(null)).ok).toBe(true);
   });
 
   it("fails a Games drive playtest when stats.time never moves, and still returns the PNG", async () => {
@@ -410,5 +468,15 @@ describe("design checks in the playwright report", () => {
     });
     expect(result.output).not.toContain("Design checks:");
     expect(seen).toHaveLength(0);
+  });
+});
+
+describe("canvasPlaytestUrl", () => {
+  it("moves canvas pages to the host the server allows them on", () => {
+    expect(canvasPlaytestUrl("http://127.0.0.1:7420/api/sessions/s1/canvas-files/?a=1")).toBe(
+      "http://locus-canvas.localhost:7420/api/sessions/s1/canvas-files/?a=1",
+    );
+    expect(canvasPlaytestUrl("http://127.0.0.1:5173/app")).toBe("http://127.0.0.1:5173/app");
+    expect(canvasPlaytestUrl("")).toBe("");
   });
 });

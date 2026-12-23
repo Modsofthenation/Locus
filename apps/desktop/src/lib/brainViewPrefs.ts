@@ -1,40 +1,36 @@
-import { isBrainGraphLayoutId, type BrainGraphLayoutId } from "./brainGraph";
-
 /** Host-global: Brain is one shared document, not per Host checkout. */
 export const BRAIN_VIEW_PREFS_KEY = "locus.brainView";
 
-export type BrainSegment = "graph" | "memories" | "inbox" | "activity";
+export type BrainView = "knowledge" | "review" | "map";
 
 export interface BrainViewPrefs {
-  segment: BrainSegment;
-  /** Indexed checkout key, or null for All. */
+  view: BrainView;
+  /** Indexed checkout key, or null for all repos. */
   repoKey: string | null;
-  layout: BrainGraphLayoutId;
 }
 
-const SEGMENTS: readonly BrainSegment[] = ["graph", "memories", "inbox", "activity"];
-
-export function isBrainSegment(value: unknown): value is BrainSegment {
-  return typeof value === "string" && (SEGMENTS as readonly string[]).includes(value);
-}
+const VIEWS: readonly BrainView[] = ["knowledge", "review", "map"];
+const FALLBACK: BrainViewPrefs = { view: "knowledge", repoKey: null };
 
 export function loadBrainViewPrefs(
   storage: Pick<Storage, "getItem"> | undefined = globalThis.localStorage,
 ): BrainViewPrefs {
-  const fallback: BrainViewPrefs = { segment: "graph", repoKey: null, layout: "layers" };
-  if (!storage) return fallback;
+  if (!storage) return FALLBACK;
   try {
-    const raw = storage.getItem(BRAIN_VIEW_PREFS_KEY);
-    if (!raw) return fallback;
-    const parsed = JSON.parse(raw) as Partial<BrainViewPrefs>;
+    const parsed = JSON.parse(storage.getItem(BRAIN_VIEW_PREFS_KEY) ?? "{}") as {
+      view?: unknown;
+      segment?: unknown;
+      repoKey?: unknown;
+    };
+    // Earlier builds saved a `segment`. Only its inbox still has a view of its own.
+    const view = VIEWS.find((row) => row === parsed.view);
     return {
-      segment: isBrainSegment(parsed.segment) ? parsed.segment : "graph",
+      view: view ?? (parsed.segment === "inbox" ? "review" : "knowledge"),
       repoKey:
         typeof parsed.repoKey === "string" && parsed.repoKey.trim() ? parsed.repoKey.trim() : null,
-      layout: isBrainGraphLayoutId(parsed.layout) ? parsed.layout : "layers",
     };
   } catch {
-    return fallback;
+    return FALLBACK;
   }
 }
 
@@ -45,9 +41,9 @@ export function saveBrainViewPrefs(
   storage?.setItem(BRAIN_VIEW_PREFS_KEY, JSON.stringify(prefs));
 }
 
-/** Open Brain on the correction inbox the next time the pane mounts. */
+/** Open Brain on Review the next time the pane mounts. */
 export function rememberBrainInbox(
   storage: Pick<Storage, "getItem" | "setItem"> | undefined = globalThis.localStorage,
 ): void {
-  saveBrainViewPrefs({ ...loadBrainViewPrefs(storage), segment: "inbox" }, storage);
+  saveBrainViewPrefs({ ...loadBrainViewPrefs(storage), view: "review" }, storage);
 }

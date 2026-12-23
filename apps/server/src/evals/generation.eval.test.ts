@@ -53,7 +53,10 @@ const DESIGN_FALLBACK_TWO_TOKEN = DESIGN_FALLBACK_UNSTAMPED.replace("14%", "15%"
   /First draft/g,
   "Draft",
 );
-const ASSET_FALLBACK_MUTATED = ASSET_FALLBACK_UNSTAMPED.replace("72, 118", "70, 110");
+const ASSET_FALLBACK_MUTATED = ASSET_FALLBACK_UNSTAMPED.replace(
+  "0.72, 1.18, 0.72",
+  "0.7, 1.1, 0.7",
+);
 const GAME_FALLBACK_UNSTAMPED = fallbackGameCanvasHtml(
   "Dodge rocks with arrows.",
   DEFAULT_DESIGN_PALETTE,
@@ -1684,7 +1687,7 @@ describe("generation harness smoke", () => {
 
   it("asset-host-fallback-mutated-stuck: one-token stub edit, look, talk through quality cap, needs a human", async () => {
     expect(ASSET_FALLBACK_MUTATED).not.toMatch(/data-locus-host-fallback/);
-    expect(ASSET_FALLBACK_MUTATED).toMatch(/70, 110/);
+    expect(ASSET_FALLBACK_MUTATED).toMatch(/0\.7, 1\.1, 0\.7/);
     const { html, messages, needsHuman } = await runCanvasEval({
       kind: "assets",
       slop: ASSET_FALLBACK_MUTATED,

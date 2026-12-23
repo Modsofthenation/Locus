@@ -29,6 +29,22 @@ describe("phone remote gate", () => {
     ).toBe(false);
   });
 
+  it("lets a funnelled play link through, and nothing else from that address", () => {
+    const visit = (path: string, method = "POST") =>
+      allowPhoneAccess({
+        peer: "127.0.0.1",
+        origin: "https://box.tailnet.ts.net",
+        remote: { enabled: false, token: "" },
+        method,
+        path,
+      });
+    expect(visit("/play/pl_abc/booth")).toBe(true);
+    expect(visit("/play/pl_abc/", "GET")).toBe(true);
+    for (const path of ["/api/sessions", "/play/pl_abc/../../api/config", "/player/x", "/play"]) {
+      expect(visit(path), path).toBe(false);
+    }
+  });
+
   it("rejects LAN peers until pairing is enabled with a matching token", () => {
     const remote = { enabled: true, token: "ph_secret" };
     expect(

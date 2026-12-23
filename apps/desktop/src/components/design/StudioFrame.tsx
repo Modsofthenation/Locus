@@ -1,8 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { find, key, preview } from "./studioModel";
+import { computed, find, key, MAX_BOARD_HEIGHT, preview, VIEW_HEIGHT } from "./studioModel";
 
 export interface FrameProps {
   html: string;
+  /** Session palette and design system, as the canvas paints them. */
+  render: (html: string) => string;
+  files: string;
+  height: number;
   width: number;
   theme: string;
   stress: string;
@@ -14,7 +18,11 @@ export interface FrameProps {
   edit: (id: string) => void;
   move: (id: string, mode: string, dx: number, dy: number, live: Document) => void;
   drop: (id: string, file: File) => void;
-  sync: (frame: HTMLIFrameElement) => void;
+  /** Changes when text editing should start on the selected layer of this frame. */
+  editing?: number;
+  text: (id: string, value: string) => void;
+  sized?: (height: number) => void;
+  inspected?: (id: string, values: Record<string, string>) => void;
   action: (e: KeyboardEvent) => void;
   toolbar?: ReactNode;
   resize?: (width: number) => void;
@@ -26,20 +34,21 @@ export function StudioFrame(props: FrameProps) {
   const [measurement, setMeasurement] = useState("");
   const [drag, setDrag] = useState<{ x: number; y: number; mode: string }>();
   const [epoch, loaded] = useState(0);
-  const scroll = useRef(0);
   const current = useRef(props);
   useEffect(() => {
     current.current = props;
   });
   const active = props.selected.at(-1);
-  const { html, theme, stress } = props;
-  const src = useMemo(() => preview(html, theme, stress), [html, theme, stress]);
+  const { html, theme, stress, render, files } = props;
+  const src = useMemo(
+    () => preview(render(html), theme, stress, files),
+    [html, theme, stress, render, files],
+  );
   useEffect(() => {
     const frame = ref.current;
     const doc = frame?.contentDocument;
     const win = frame?.contentWindow;
     if (!frame || !doc || !win || !epoch) return;
-    win.scrollTo(0, scroll.current);
     function target(e: Event) {
       return (e.target as Element)?.closest?.("[" + key + "]")?.getAttribute(key);
     }
@@ -72,11 +81,12 @@ export function StudioFrame(props: FrameProps) {
           "px ↕",
       );
     };
-    const scrolled = () => {
-      scroll.current = win.scrollY;
-      current.current.sync(frame);
+    const keys = (e: KeyboardEvent) => {
+      if ((e.target as HTMLElement | null)?.isContentEditable) return;
+      current.current.action(e);
+      // An edit reloads this frame, which would swallow the next shortcut. Studio listens outside it.
+      if (e.type === "keydown" && e.defaultPrevented) ref.current?.blur();
     };
-    const keys = (e: KeyboardEvent) => current.current.action(e);
     const prevent = (e: Event) => e.preventDefault();
     doc.addEventListener("click", click);
     doc.addEventListener("contextmenu", click);
@@ -91,9 +101,50 @@ export function StudioFrame(props: FrameProps) {
         id = target(e);
       if (file && id) current.current.drop(id, file);
     });
-    win.addEventListener("scroll", scrolled);
-    return () => win.removeEventListener("scroll", scrolled);
   }, [epoch]);
+  useEffect(() => {
+    const frame = ref.current;
+    const root = frame?.contentDocument?.documentElement;
+    if (!frame || !root || !epoch) return;
+    // Measure at the window height, not the grown height, so a page can shrink again.
+    frame.style.height = VIEW_HEIGHT + "px";
+    const height = Math.min(MAX_BOARD_HEIGHT, Math.max(VIEW_HEIGHT, root.scrollHeight));
+    frame.style.height = "";
+    current.current.sized?.(height);
+  }, [epoch, props.width]);
+  useEffect(() => {
+    const doc = ref.current?.contentDocument;
+    const id = current.current.selected.at(-1);
+    const node = props.editing && doc?.body && id ? find(doc, id) : null;
+    if (!node || !id || node.childElementCount) return;
+    const before = node.textContent ?? "";
+    node.setAttribute("contenteditable", "plaintext-only");
+    node.focus();
+    doc!.getSelection()?.selectAllChildren(node);
+    let done = false;
+    const finish = (keep: boolean) => {
+      if (done) return;
+      done = true;
+      node.removeAttribute("contenteditable");
+      const value = node.textContent ?? "";
+      if (!keep) node.textContent = before;
+      else if (value !== before) current.current.text(id, value);
+    };
+    const blur = () => finish(true);
+    const keydown = (e: KeyboardEvent) => {
+      if (e.key !== "Enter" && e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      finish(e.key === "Enter");
+      node.blur();
+    };
+    node.addEventListener("blur", blur);
+    node.addEventListener("keydown", keydown);
+    return () => {
+      node.removeEventListener("blur", blur);
+      node.removeEventListener("keydown", keydown);
+    };
+  }, [props.editing]);
   useEffect(() => {
     const doc = ref.current?.contentDocument;
     const win = ref.current?.contentWindow;
@@ -105,6 +156,7 @@ export function StudioFrame(props: FrameProps) {
       cancelAnimationFrame(raf);
       raf = requestAnimationFrame(measure);
     });
+    if (el && active) current.current.inspected?.(active, computed(el));
     if (el) observer.observe(el);
     observer.observe(doc.documentElement);
     win.addEventListener("scroll", measure);
@@ -209,7 +261,7 @@ export function StudioFrame(props: FrameProps) {
     );
   }
   return (
-    <div className="studio-frame" style={{ width: props.width, height: 860 }}>
+    <div className="studio-frame" style={{ width: props.width, height: props.height }}>
       <iframe
         title={"Studio preview " + props.width}
         sandbox="allow-same-origin"
@@ -239,8 +291,8 @@ export function StudioFrame(props: FrameProps) {
         <div
           className="studio-float"
           style={{
-            left: Math.max(0, Math.min(box.x, props.width - 425)),
-            top: Math.max(0, Math.min(805, box.y < 52 ? box.bottom + 6 : box.y - 50)),
+            left: Math.max(0, Math.min(box.x, props.width - 500)),
+            top: Math.max(0, Math.min(props.height - 55, box.y < 52 ? box.bottom + 6 : box.y - 50)),
           }}
         >
           {props.toolbar}

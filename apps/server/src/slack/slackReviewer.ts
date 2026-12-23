@@ -13,6 +13,7 @@ import {
   type SlackRepoNote,
   parsePullUrl,
   renderSlackReviewerStatus,
+  slackLongTextBlocks,
   resolveForgeAccount,
   reviewPlural,
   slackReviewerWatchesThreads,
@@ -2081,7 +2082,7 @@ export class SlackReviewerService {
   ): Promise<string | undefined> {
     if (!job.messageTs || job.dryRun) return undefined;
     const message = reviewerMessage(job.reviewer, text);
-    const blocks = blocksFor?.(message);
+    const blocks = blocksFor?.(message) ?? slackLongTextBlocks(message);
     const send = (withBlocks?: unknown[]) =>
       this.deps.slack.post(
         job.channelId,
@@ -2094,7 +2095,7 @@ export class SlackReviewerService {
         LOCUS_REVIEWER_METADATA,
       );
     try {
-      // Slack refusing the buttons (invalid_blocks, a missing scope) must not lose the reply.
+      // Slack refusing the blocks (invalid_blocks, a missing scope) must not lose the reply.
       const posted = blocks?.length ? await send(blocks).catch(() => send()) : await send();
       if (posted?.ts) {
         this.ownPosts.add(posted.ts);

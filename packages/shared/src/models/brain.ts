@@ -1,6 +1,6 @@
 import { looksLikeRememberedSecret } from "./memory.js";
 import type { ExtraToolDef } from "./mcp.js";
-import { normalizeRepoUrl, shortRepoName } from "./git.js";
+import { normalizeRepoUrl, parseRepoUrl, shortRepoName } from "./git.js";
 
 export const BRAIN_NODE_TYPES = [
   "Repository",
@@ -50,6 +50,8 @@ export interface BrainSettings {
   slackCorpus?: boolean;
   /** Mirror recent Jira issue summaries into corpus FTS. Default off. */
   jiraCorpus?: boolean;
+  /** Hold what the distiller learns from sessions until someone keeps it. Default on. */
+  reviewLearned?: boolean;
   /** Provider id for the LLM distiller (falls back to first usable non-CLI provider). */
   distillerProviderId?: string;
   /** Model id for the LLM distiller. */
@@ -63,6 +65,7 @@ export function parseBrainSettings(raw: unknown): BrainSettings | undefined {
   if (value.autoIndex === false) out.autoIndex = false;
   if (value.autoIndex === true) out.autoIndex = true;
   if (value.ingestPaused === true) out.ingestPaused = true;
+  if (typeof value.reviewLearned === "boolean") out.reviewLearned = value.reviewLearned;
   if (value.slackCorpus === true) out.slackCorpus = true;
   if (value.jiraCorpus === true) out.jiraCorpus = true;
   if (typeof value.distillerProviderId === "string" && value.distillerProviderId.trim()) {
@@ -80,6 +83,10 @@ export function brainAutoIndexEnabled(settings?: BrainSettings | null): boolean 
 
 export function brainIngestPaused(settings?: BrainSettings | null): boolean {
   return settings?.ingestPaused === true;
+}
+
+export function brainReviewLearned(settings?: BrainSettings | null): boolean {
+  return settings?.reviewLearned !== false;
 }
 
 export function brainSlackCorpusEnabled(settings?: BrainSettings | null): boolean {
@@ -154,6 +161,8 @@ export interface BrainNode {
   evidence?: string;
   confidence?: BrainConfidence;
   repo?: string;
+  /** Someone marked this as wrong. Hidden from agents, and survives re-indexing. */
+  wrong?: boolean;
   createdBy: string;
   updatedBy: string;
   createdAt: string;
@@ -178,10 +187,41 @@ export interface BrainMemory {
   source: "user_stated" | "agent" | "indexer" | "session";
   ambient: boolean;
   evidenceCount: number;
+  /** Above zero means it was marked as wrong. */
   contradictionCount: number;
   repo?: string;
   sessionId?: string;
   createdAt: string;
+  updatedAt?: string;
+  /** Learned from a session and not reviewed yet. Never reaches agents. */
+  status?: "pending";
+  /** Always sent to agents, ahead of everything else. */
+  pinned?: boolean;
+  /** Learned from the attempt someone picked in Compare. */
+  origin?: "compare";
+  /** Memory id this one disagrees with, until someone decides. */
+  conflictsWith?: string;
+  /** Repo files this memory is about, hashed when it was saved or last confirmed. */
+  files?: BrainMemoryFile[];
+  /** Files from `files` that changed or went away since. */
+  staleFiles?: string[];
+  /** Last time it went into an agent's prompt. Kept outside the snapshot. */
+  lastSentAt?: string;
+  /** Last time an agent found it with search. Kept outside the snapshot. */
+  lastFoundAt?: string;
+  foundCount?: number;
+}
+
+export interface BrainMemoryFile {
+  path: string;
+  hash?: string;
+}
+
+/** Something a person deleted, so the distiller does not learn it again. */
+export interface BrainForgotten {
+  claim: string;
+  repo?: string;
+  at: string;
 }
 
 export interface BrainCorpusRow {
@@ -218,6 +258,16 @@ export interface BrainIndexedRepo {
   head?: string;
   indexedAt: string;
   fileCount?: number;
+  /** Extractor version that built these claims. Older ones need a re-index. */
+  version?: number;
+  /** The repo has more files than one index reads. */
+  truncated?: boolean;
+}
+
+/** An indexed checkout compared with what is on disk now. */
+export interface BrainRepoFreshness extends BrainIndexedRepo {
+  key: string;
+  state: "current" | "changed" | "outdated" | "missing" | "unknown";
 }
 
 export interface BrainJournalRow {
@@ -238,6 +288,7 @@ export interface BrainDocument {
   activity: BrainActivity[];
   repos: BrainIndexedRepo[];
   corrections?: BrainCorrection[];
+  forgotten?: BrainForgotten[];
   updatedAt: string;
 }
 
@@ -249,7 +300,10 @@ export interface BrainSummary {
   memoryCount: number;
   updatedAt: string;
   empty: boolean;
+  /** Flagged claims and disagreements between memories agents already get. */
   inboxCount?: number;
+  /** Learned from sessions and waiting for review. */
+  pendingCount?: number;
   /** Per-remote claim counts derived from node/memory `repo` tags. */
   repos?: BrainRepoClaimStats[];
 }
@@ -285,7 +339,7 @@ export function brainRepoClaims(doc: BrainDocument): BrainRepoClaimStats[] {
   const touch = (url: string | undefined, which: "node" | "memory") => {
     const raw = url?.trim();
     if (!raw) return;
-    const key = normalizeRepoUrl(raw);
+    const key = normalizeBrainScopeKey(raw);
     const cur = map.get(key) ?? { url: raw, nodeCount: 0, memoryCount: 0 };
     if (which === "node") cur.nodeCount += 1;
     else cur.memoryCount += 1;
@@ -304,8 +358,8 @@ export function brainClaimsForRepo(
   repoUrl: string | undefined,
 ): { nodeCount: number; memoryCount: number } {
   if (!summary?.repos?.length || !repoUrl?.trim()) return { nodeCount: 0, memoryCount: 0 };
-  const key = normalizeRepoUrl(repoUrl);
-  const hit = summary.repos.find((row) => normalizeRepoUrl(row.url) === key);
+  const key = normalizeBrainScopeKey(repoUrl);
+  const hit = summary.repos.find((row) => normalizeBrainScopeKey(row.url) === key);
   return hit
     ? { nodeCount: hit.nodeCount, memoryCount: hit.memoryCount }
     : { nodeCount: 0, memoryCount: 0 };
@@ -326,12 +380,65 @@ export function brainIndexedRepoLabel(row: BrainIndexedRepo): string {
   return "repo";
 }
 
+/** Compare key for a repo tag. The SSH and HTTPS remotes of one repo share a key. */
 export function normalizeBrainScopeKey(value: string): string {
-  return value
+  const remote = /^(?:https?:|ssh:|[^/\\]+@)/i.test(value.trim());
+  return (remote ? normalizeRepoUrl(parseRepoUrl(value)?.url ?? value) : value.trim())
     .replace(/\\/g, "/")
     .toLowerCase()
     .replace(/\.git$/i, "")
     .replace(/\/+$/, "");
+}
+
+export function sameBrainScope(a: string, b: string): boolean {
+  return normalizeBrainScopeKey(a) === normalizeBrainScopeKey(b);
+}
+
+/** A repo tag is one line with no credentials: a remote URL or a folder path. */
+export function cleanBrainScope(value: string): string {
+  const line = value
+    .trim()
+    .split(/[\r\n]/, 1)[0]!
+    .trim();
+  return line.replace(/^(https?:\/\/)[^@/]+@/i, "$1");
+}
+
+/**
+ * Earlier builds tagged claims with the rest of `.git/config` after the remote URL.
+ * Rewrites those tags, and the evidence built from them, to the URL alone.
+ */
+export function repairBrainScopes(doc: BrainDocument): { doc: BrainDocument; changed: boolean } {
+  let changed = false;
+  const scope = (value: string | undefined): string | undefined => {
+    if (!value) return value;
+    const next = cleanBrainScope(value);
+    if (next !== value) changed = true;
+    return next;
+  };
+  const evidence = (value: string | undefined, repo?: string): string | undefined => {
+    if (!value) return value;
+    let next = value;
+    if (/[\r\n]/.test(value)) {
+      next = [cleanBrainScope(value), ...value.split(":").slice(-2)].join(":");
+    } else if (repo && value.startsWith(`${repo}:`)) {
+      next = `${cleanBrainScope(repo)}${value.slice(repo.length)}`;
+    }
+    if (next !== value) changed = true;
+    return next;
+  };
+  const next: BrainDocument = {
+    ...doc,
+    nodes: doc.nodes.map((row) => ({
+      ...row,
+      evidence: evidence(row.evidence, row.repo),
+      repo: scope(row.repo),
+    })),
+    edges: doc.edges.map((row) => ({ ...row, evidence: evidence(row.evidence) })),
+    memories: doc.memories.map((row) => ({ ...row, repo: scope(row.repo) })),
+    activity: doc.activity.map((row) => ({ ...row, repo: scope(row.repo) })),
+    repos: doc.repos.map((row) => ({ ...row, url: scope(row.url) })),
+  };
+  return changed ? { doc: next, changed } : { doc, changed };
 }
 
 /** Whether a claim belongs to an indexed checkout (by remote or folder scope tag). */
@@ -386,10 +493,11 @@ export function brainSummary(doc: BrainDocument): BrainSummary {
     title: doc.title,
     nodeCount: doc.nodes.length,
     edgeCount: doc.edges.length,
-    memoryCount: doc.memories.length,
+    memoryCount: doc.memories.filter((row) => row.status !== "pending").length,
     updatedAt: doc.updatedAt,
     empty: doc.nodes.length === 0 && doc.memories.length === 0,
-    inboxCount: (doc.corrections ?? []).filter((row) => row.status === "open").length,
+    inboxCount: openBrainCorrections(doc).length + openBrainConflicts(doc).length,
+    pendingCount: doc.memories.filter((row) => row.status === "pending").length,
     repos: brainRepoClaims(doc),
   };
 }
@@ -401,6 +509,26 @@ export function brainId(type: BrainNodeType, name: string): string {
     .replace(/^-+|-+$/g, "")
     .slice(0, 80);
   return `${type.toLowerCase()}:${slug || "unnamed"}`;
+}
+
+/**
+ * Node id for a claim. The same service or route name in another repo, or a second
+ * route whose slug collides, gets its own id instead of overwriting the first.
+ */
+export function brainNodeId(
+  lookup: (id: string) => BrainNode | undefined,
+  type: BrainNodeType,
+  name: string,
+  repo?: string,
+): string {
+  const base = brainId(type, name);
+  const taken = lookup(base);
+  if (!taken) return base;
+  const otherRepo = Boolean(taken.repo && repo && !sameBrainScope(taken.repo, repo));
+  const otherRoute = type === "APIEndpoint" && taken.name.toLowerCase() !== name.toLowerCase();
+  if (!otherRepo && !otherRoute) return base;
+  const scope = repo ? normalizeBrainScopeKey(repo) : "";
+  return `${base}~${Math.abs(hash32(`${name.toLowerCase()}|${scope}`)).toString(36)}`;
 }
 
 export function upsertNode(
@@ -421,7 +549,12 @@ export function upsertNode(
     return { doc, output: `Unknown node type: ${input.type}`, ok: false };
   const name = input.name.trim();
   if (!name) return { doc, output: "name is required", ok: false };
-  const id = brainId(input.type, name);
+  const id = brainNodeId(
+    (key) => doc.nodes.find((row) => row.id === key),
+    input.type,
+    name,
+    input.repo,
+  );
   const existing = doc.nodes.find((row) => row.id === id);
   const confidence = isBrainConfidence(input.provenance?.confidence)
     ? input.provenance!.confidence
@@ -436,6 +569,7 @@ export function upsertNode(
     evidence: input.provenance?.evidence?.trim() || existing?.evidence,
     confidence,
     repo: input.repo?.trim() || existing?.repo,
+    ...(existing?.wrong ? { wrong: true } : {}),
     createdBy: existing?.createdBy ?? actor,
     updatedBy: actor,
     createdAt: existing?.createdAt ?? at,
@@ -444,7 +578,14 @@ export function upsertNode(
   const nodes = existing
     ? doc.nodes.map((row) => (row.id === id ? node : row))
     : [...doc.nodes, node];
-  const next = stamp(doc, { nodes }, actor, existing ? "merge_entity" : "upsert_entity", id, at);
+  const next = stampBrain(
+    doc,
+    { nodes },
+    actor,
+    existing ? "merge_entity" : "upsert_entity",
+    id,
+    at,
+  );
   return { doc: next, output: existing ? `Updated ${id}` : `Created ${id}`, ok: true };
 }
 
@@ -482,7 +623,7 @@ export function upsertEdge(
     createdBy: actor,
     createdAt: at,
   };
-  const next = stamp(
+  const next = stampBrain(
     doc,
     { edges: [...doc.edges, edge] },
     actor,
@@ -517,7 +658,7 @@ export function findEntities(
     }
     for (const row of doc.nodes) {
       if (matches.length >= limit) break;
-      if (seen.has(row.id) || !typeOk(row, input.type)) continue;
+      if (row.wrong || seen.has(row.id) || !typeOk(row, input.type)) continue;
       if (entityMatches(row, q)) {
         seen.add(row.id);
         matches.push(row);
@@ -537,6 +678,7 @@ export function getEntity(doc: BrainDocument, id: string): string {
   const lines = [
     `${node.type} ${node.id}`,
     `name: ${node.name}`,
+    node.wrong ? "status: marked as wrong by a person" : "",
     node.description ? `description: ${node.description}` : "",
     node.evidence ? `evidence: ${node.evidence}` : "",
     node.confidence ? `confidence: ${node.confidence}` : "",
@@ -552,40 +694,171 @@ export function getEntity(doc: BrainDocument, id: string): string {
   return lines.filter(Boolean).join("\n");
 }
 
-export function searchKnowledge(doc: BrainDocument, q: string, limit = 8): string {
-  const query = q.trim();
-  if (!query) return "q is required";
-  const tokens = tokenize(query);
-  if (!tokens.length) return "No matches.";
-  const hits: Array<{ score: number; line: string }> = [];
-  for (const node of doc.nodes) {
-    const hay = `${node.id} ${node.name} ${node.aliases?.join(" ") ?? ""} ${node.description ?? ""} ${node.evidence ?? ""}`;
-    const score = scoreHay(hay, tokens);
-    if (score > 0) {
-      hits.push({
-        score: score + (node.repo ? 0.04 : 0),
-        line: `${node.type} ${node.id} — ${node.description || node.name}${node.evidence ? ` [${node.evidence}]` : ""}`,
-      });
-    }
-  }
+export interface BrainSearchHit {
+  id: string;
+  kind: "memory" | "node" | "corpus";
+  title: string;
+  detail?: string;
+  repo?: string;
+}
+
+const SEARCH_STOP_WORDS = new Set(
+  "a an and are as at be by can do does for from how i in is it of on or that the this to we what when where which who why with you".split(
+    " ",
+  ),
+);
+
+/** Words worth matching: query tokens without filler, or every token when it is all filler. */
+export function brainSearchTokens(q: string): string[] {
+  const tokens = tokenize(q);
+  const useful = tokens.filter((token) => !SEARCH_STOP_WORDS.has(token));
+  return [...new Set(useful.length ? useful : tokens)].slice(0, 12);
+}
+
+/**
+ * Ranked search over what agents may see: no unreviewed memories, nothing marked wrong.
+ * Rows from `repo` rank above other repos.
+ */
+export function searchBrain(
+  doc: BrainDocument,
+  q: string,
+  opts: { repo?: string; limit?: number } = {},
+): BrainSearchHit[] {
+  const tokens = brainSearchTokens(q);
+  if (!tokens.length) return [];
+  const here = opts.repo ? normalizeBrainScopeKey(opts.repo) : undefined;
+  const near = (repo?: string) =>
+    here && repo ? (normalizeBrainScopeKey(repo) === here ? 0.3 : -0.3) : 0;
+  const hits: Array<BrainSearchHit & { score: number }> = [];
   for (const mem of doc.memories) {
-    const score = scoreHay(`${mem.claim} ${mem.kind} ${mem.repo ?? ""}`, tokens);
-    if (score > 0) {
-      hits.push({
-        score: score + (mem.source === "user_stated" ? 0.2 : 0) + (mem.ambient ? 0.05 : 0),
-        line: `memory ${mem.id} (${mem.kind}): ${mem.claim}`,
-      });
-    }
+    if (!isLiveBrainMemory(mem)) continue;
+    const score = scoreHay(`${mem.claim} ${mem.kind}`, tokens);
+    if (score <= 0) continue;
+    hits.push({
+      id: mem.id,
+      kind: "memory",
+      title: mem.claim,
+      detail: mem.kind,
+      repo: mem.repo,
+      score: score + 0.1 + (mem.pinned ? 0.1 : 0) + near(mem.repo),
+    });
+  }
+  for (const node of doc.nodes) {
+    if (node.wrong) continue;
+    const where = brainEvidencePath(node);
+    const score = scoreHay(
+      `${node.name} ${node.aliases?.join(" ") ?? ""} ${node.description ?? ""} ${where ?? ""}`,
+      tokens,
+    );
+    if (score <= 0) continue;
+    hits.push({
+      id: node.id,
+      kind: "node",
+      title: `${node.type} ${node.name}${node.description ? ` — ${node.description}` : ""}`,
+      detail: where,
+      repo: node.repo,
+      score: score + near(node.repo),
+    });
   }
   for (const row of doc.corpus) {
     const score = scoreHay(row.text, tokens);
-    if (score > 0) hits.push({ score, line: `corpus ${row.id}: ${clip(row.text, 160)}` });
+    if (score <= 0) continue;
+    hits.push({
+      id: row.id,
+      kind: "corpus",
+      title: clip(row.text, 240),
+      detail: row.source,
+      score: score - 0.05,
+    });
   }
-  hits.sort((a, b) => b.score - a.score);
-  const top = hits.slice(0, Math.max(1, Math.min(20, limit)));
-  if (!top.length)
+  const limit = Math.max(1, Math.min(50, opts.limit ?? 12));
+  return hits
+    .sort((a, b) => b.score - a.score || a.title.localeCompare(b.title))
+    .slice(0, limit)
+    .map(({ score: _score, ...hit }) => hit);
+}
+
+export function formatBrainHits(hits: BrainSearchHit[], repo?: string): string {
+  if (!hits.length)
     return "No matches. The graph stores architecture; grep the tree for current code.";
-  return top.map((row) => `- ${row.line}`).join("\n");
+  return hits
+    .map((hit) => {
+      const other =
+        hit.repo && (!repo || !sameBrainScope(hit.repo, repo))
+          ? ` · ${brainScopeLabel(hit.repo)}`
+          : "";
+      return `- ${hit.title} (${[hit.kind, hit.detail].filter(Boolean).join(" · ")} · ${hit.id}${other})`;
+    })
+    .join("\n");
+}
+
+export function searchKnowledge(doc: BrainDocument, q: string, limit = 8, repo?: string): string {
+  if (!q.trim()) return "q is required";
+  return formatBrainHits(searchBrain(doc, q, { limit, repo }), repo);
+}
+
+/** Evidence as `path:line`, without the repo it is already filed under. */
+export function brainEvidencePath(node: Pick<BrainNode, "evidence" | "repo">): string | undefined {
+  const raw = node.evidence?.trim();
+  if (!raw) return undefined;
+  return node.repo && raw.startsWith(`${node.repo}:`) ? raw.slice(node.repo.length + 1) : raw;
+}
+
+/** Repo tag as people read it. */
+export function brainScopeLabel(repo: string): string {
+  return brainIndexedRepoLabel(
+    /^(?:https?:|ssh:|[^/\\]+@)/i.test(repo)
+      ? { url: repo, indexedAt: "" }
+      : { path: repo, indexedAt: "" },
+  );
+}
+
+/** Reviewed and not marked as wrong. Only these reach agents. */
+export function isLiveBrainMemory(
+  row: Pick<BrainMemory, "status" | "contradictionCount">,
+): boolean {
+  return row.status !== "pending" && row.contradictionCount === 0;
+}
+
+/** Memories that disagree with another one and are both in use. */
+export function openBrainConflicts(doc: Pick<BrainDocument, "memories">): BrainMemory[] {
+  return doc.memories.filter(
+    (row) =>
+      row.conflictsWith &&
+      isLiveBrainMemory(row) &&
+      doc.memories.some((other) => other.id === row.conflictsWith && isLiveBrainMemory(other)),
+  );
+}
+
+/** Same repo tag, counting two untagged rows as the same place. */
+function sameMemoryScope(a?: string, b?: string): boolean {
+  if (!a || !b) return !a && !b;
+  return sameBrainScope(a, b);
+}
+
+const MEMORY_CAP = 400;
+
+/** Drop the least valuable rows first: unreviewed, then learned, then saved by a person. */
+function capMemories(memories: BrainMemory[]): BrainMemory[] {
+  let extra = memories.length - MEMORY_CAP;
+  if (extra <= 0) return memories;
+  const drop = new Set<string>();
+  const tiers: Array<(row: BrainMemory) => boolean> = [
+    (row) => row.status === "pending" || row.contradictionCount > 0,
+    (row) => !row.pinned && row.source !== "user_stated",
+    (row) => !row.pinned,
+  ];
+  // The newest row is the one being saved.
+  const older = memories.slice(0, -1);
+  for (const tier of tiers) {
+    for (const row of older) {
+      if (extra <= 0) break;
+      if (drop.has(row.id) || !tier(row)) continue;
+      drop.add(row.id);
+      extra -= 1;
+    }
+  }
+  return memories.filter((row) => !drop.has(row.id));
 }
 
 export function rememberObservation(
@@ -598,40 +871,79 @@ export function rememberObservation(
     repo?: string;
     sessionId?: string;
     actor?: string;
+    /** Hold it for review instead of sending it to agents. */
+    pending?: boolean;
+    origin?: BrainMemory["origin"];
+    files?: string[];
   },
   at = new Date().toISOString(),
-): { doc: BrainDocument; output: string; ok: boolean } {
+): { doc: BrainDocument; output: string; ok: boolean; id?: string } {
   const text = input.text.trim();
   if (!text) return { doc, output: "text is required", ok: false };
   if (looksLikeRememberedSecret(text)) {
     return { doc, output: "Refusing to store a secret. Keep tokens in Settings.", ok: false };
   }
   const claim = text.slice(0, 800);
-  const existing = doc.memories.find((row) => {
-    if ((row.repo ?? "") !== (input.repo ?? "")) return false;
-    return claimsNearDuplicate(row.claim, claim);
-  });
+  const repo = input.repo ? cleanBrainScope(input.repo) : undefined;
+  const same = (row: { claim: string; repo?: string }) =>
+    sameMemoryScope(row.repo, repo) && claimsNearDuplicate(row.claim, claim);
+  if (input.pending && (doc.forgotten ?? []).some(same)) {
+    return { doc, output: "Someone deleted this before; not learning it again.", ok: false };
+  }
+  // Saying something again on purpose overrides an earlier delete.
+  const forgotten = input.pending ? doc.forgotten : doc.forgotten?.filter((row) => !same(row));
+  const existing = doc.memories.find(same);
   if (existing) {
-    const memories = doc.memories.map((row) =>
-      row.id === existing.id
-        ? {
-            ...row,
-            // Prefer the longer / more specific claim when merging near-duplicates.
-            claim: claim.length > row.claim.length ? claim : row.claim,
-            kind:
-              input.kind && isBrainMemoryKind(input.kind) && row.kind === "note"
-                ? input.kind
-                : row.kind,
-            evidenceCount: row.evidenceCount + 1,
-            ambient: row.ambient || Boolean(input.ambient) || row.evidenceCount + 1 >= 2,
-            source: row.source === "user_stated" ? row.source : (input.source ?? row.source),
-          }
-        : row,
+    if (input.pending && existing.contradictionCount > 0) {
+      return { doc, output: "Marked as wrong before; not learning it again.", ok: false };
+    }
+    // One session re-reads its own tail after every turn. That is not new evidence.
+    const sameSession = Boolean(input.sessionId) && input.sessionId === existing.sessionId;
+    const nowSuggested = input.origin && existing.status === "pending" && !existing.origin;
+    if (sameSession && input.pending && !nowSuggested) {
+      return { doc, output: `Already known (${existing.id}).`, ok: true, id: existing.id };
+    }
+    const evidenceCount = existing.evidenceCount + (sameSession ? 0 : 1);
+    // Something unreviewed never rewords a memory agents already rely on.
+    const reword =
+      claim.length > existing.claim.length && (!input.pending || existing.status === "pending");
+    const memories = doc.memories.map((row) => {
+      if (row.id !== existing.id) return row;
+      const { status, ...kept } = row;
+      return {
+        ...kept,
+        ...(status && input.pending ? { status } : {}),
+        claim: reword ? claim : row.claim,
+        kind:
+          input.kind && isBrainMemoryKind(input.kind) && row.kind === "note"
+            ? input.kind
+            : row.kind,
+        evidenceCount,
+        ...(input.pending ? {} : { contradictionCount: 0 }),
+        ambient: row.ambient || Boolean(input.ambient) || evidenceCount >= 2,
+        source: row.source === "user_stated" ? row.source : (input.source ?? row.source),
+        ...(input.origin ? { origin: input.origin } : {}),
+        ...(reword ? { updatedAt: at } : {}),
+      };
+    });
+    const next = stampBrain(
+      { ...doc, forgotten },
+      { memories },
+      input.actor ?? "session",
+      "remember",
+      existing.id,
+      at,
     );
-    const next = stamp(doc, { memories }, input.actor ?? "session", "remember", existing.id, at);
-    return { doc: next, output: `Queued (consolidated ${existing.id}).`, ok: true };
+    return {
+      doc: next,
+      output: `Queued (consolidated ${existing.id}).`,
+      ok: true,
+      id: existing.id,
+    };
   }
   const id = `mem:${Math.abs(hash32(`${claim}:${at}`)).toString(36)}`;
+  const files = [...new Set([...memoryFilePaths(claim), ...(input.files ?? [])])].slice(0, 8);
+  const conflict = findContradictedMemoryId(doc, claim, repo);
   const memory: BrainMemory = {
     id,
     claim,
@@ -640,13 +952,17 @@ export function rememberObservation(
     ambient: input.ambient ?? input.source === "user_stated",
     evidenceCount: 1,
     contradictionCount: 0,
-    repo: input.repo,
+    repo,
     sessionId: input.sessionId,
     createdAt: at,
+    ...(input.pending ? { status: "pending" as const } : {}),
+    ...(input.origin ? { origin: input.origin } : {}),
+    ...(conflict ? { conflictsWith: conflict } : {}),
+    ...(files.length ? { files: files.map((path) => ({ path })) } : {}),
   };
-  const next = stamp(
-    doc,
-    { memories: [...doc.memories, memory].slice(-400) },
+  const next = stampBrain(
+    { ...doc, forgotten },
+    { memories: capMemories([...doc.memories, memory]) },
     input.actor ?? "session",
     "remember",
     id,
@@ -654,9 +970,24 @@ export function rememberObservation(
   );
   return {
     doc: next,
-    output: `Queued (${id}). Distiller will file this; you never classify.`,
+    output: input.pending
+      ? `Queued (${id}) for review.`
+      : `Queued (${id}). Distiller will file this; you never classify.`,
     ok: true,
+    id,
   };
+}
+
+const FILE_MENTION =
+  /(?:[\w@.-]+\/)*[\w@.-]+\.(?:tsx?|jsx?|mjs|cjs|py|go|rb|rs|java|kt|swift|cs|php|sql|sh|css|html|json|ya?ml|toml|md)\b/gi;
+
+/** Relative repo files a claim names, such as `apps/api/src/app.ts` or `package.json`. */
+export function memoryFilePaths(claim: string): string[] {
+  const withoutUrls = claim.replace(/\bhttps?:\/\/\S+/gi, " ");
+  const found = (withoutUrls.match(FILE_MENTION) ?? []).filter(
+    (path) => !path.split("/").includes("..") && !/^(?:node|next|vue|three)\.js$/i.test(path),
+  );
+  return [...new Set(found)].slice(0, 8);
 }
 
 export function contradictMemory(
@@ -717,7 +1048,7 @@ export function queueBrainCorrection(
     actor: input.actor?.trim() || "session",
     createdAt: at,
   };
-  const next = stamp(
+  const next = stampBrain(
     { ...doc, corrections: [...(doc.corrections ?? []), correction].slice(-200) },
     {},
     correction.actor,
@@ -732,6 +1063,8 @@ export function resolveBrainCorrection(
   doc: BrainDocument,
   id: string,
   action: "accepted" | "dismissed",
+  /** Corrected wording. The memory is fixed instead of marked as wrong. */
+  replacement?: string,
   at = new Date().toISOString(),
 ): { doc: BrainDocument; output: string; ok: boolean } {
   const current = (doc.corrections ?? []).find((row) => row.id === id);
@@ -741,7 +1074,20 @@ export function resolveBrainCorrection(
   }
   let next = doc;
   if (action === "accepted") {
-    if (current.memoryId) next = contradictMemory(next, current.memoryId, at);
+    const wording = replacement?.trim().slice(0, 800);
+    if (wording && looksLikeRememberedSecret(wording)) {
+      return { doc, output: "Refusing to store a secret. Keep tokens in Settings.", ok: false };
+    }
+    if (current.memoryId && wording) {
+      next = {
+        ...next,
+        memories: next.memories.map((row) =>
+          row.id === current.memoryId
+            ? { ...row, claim: wording, contradictionCount: 0, updatedAt: at }
+            : row,
+        ),
+      };
+    } else if (current.memoryId) next = contradictMemory(next, current.memoryId, at);
     if (current.nodeId) {
       next = {
         ...next,
@@ -750,6 +1096,7 @@ export function resolveBrainCorrection(
             ? {
                 ...row,
                 confidence: "low" as const,
+                wrong: true,
                 description: [row.description, `Flagged: ${current.reason}`]
                   .filter(Boolean)
                   .join(" "),
@@ -764,7 +1111,15 @@ export function resolveBrainCorrection(
   const corrections = (next.corrections ?? []).map((row) =>
     row.id === id ? { ...row, status: action, resolvedAt: at } : row,
   );
-  next = stamp({ ...next, corrections }, {}, "operator", "correct", `${action}:${id}`, at);
+  const target = [current.memoryId, current.nodeId].filter(Boolean).join(" ");
+  next = stampBrain(
+    { ...next, corrections },
+    {},
+    "operator",
+    "correct",
+    `${action}:${id} ${target}`,
+    at,
+  );
   return {
     doc: next,
     output: action === "accepted" ? `Accepted ${id}.` : `Dismissed ${id}.`,
@@ -781,18 +1136,60 @@ export function normalizeBrainClaim(text: string): string {
     .trim();
 }
 
+const NEGATIONS = new Set(["never", "not", "no", "cannot", "without", "avoid", "stop"]);
+const EMPHASIS = new Set(["always", "must", "should", "do", "does", "only"]);
+
+/** "don't" normalizes to "don t"; read the pair as one negation. */
+function claimWords(text: string): string[] {
+  return normalizeBrainClaim(text.replace(/n['’]t\b/gi, " not"))
+    .split(" ")
+    .filter(Boolean);
+}
+
+function claimNegated(words: string[]): boolean {
+  return words.filter((word) => NEGATIONS.has(word)).length % 2 === 1;
+}
+
+function claimOverlap(a: string[], b: string[]): number {
+  const left = new Set(a.filter((word) => word.length > 2));
+  const right = new Set(b.filter((word) => word.length > 2));
+  if (!left.size || !right.size) return 0;
+  let shared = 0;
+  for (const word of left) if (right.has(word)) shared += 1;
+  return shared / (left.size + right.size - shared);
+}
+
+function wordsInclude(a: string[], b: string[]): boolean {
+  return ` ${a.join(" ")} `.includes(` ${b.join(" ")} `);
+}
+
+/** Same statement in other words. Opposite statements and different numbers never match. */
 export function claimsNearDuplicate(a: string, b: string): boolean {
-  const na = normalizeBrainClaim(a);
-  const nb = normalizeBrainClaim(b);
-  if (!na || !nb) return false;
-  if (na === nb || na.includes(nb) || nb.includes(na)) return true;
-  const ta = na.split(" ").filter((token) => token.length > 2);
-  const tb = new Set(nb.split(" ").filter((token) => token.length > 2));
-  if (!ta.length || !tb.size) return false;
-  let inter = 0;
-  for (const token of ta) if (tb.has(token)) inter += 1;
-  const union = ta.length + tb.size - inter;
-  return union > 0 && inter / union >= 0.7;
+  const wa = claimWords(a);
+  const wb = claimWords(b);
+  if (!wa.length || !wb.length) return false;
+  if (claimNegated(wa) !== claimNegated(wb)) return false;
+  if (wordsInclude(wa, wb) || wordsInclude(wb, wa)) return true;
+  const numbers = (words: string[]) =>
+    words
+      .filter((word) => /\d/.test(word))
+      .sort()
+      .join(" ");
+  if (numbers(wa) !== numbers(wb)) return false;
+  return claimOverlap(wa, wb) >= 0.7;
+}
+
+/** One says to do it, the other says not to. */
+export function claimsConflict(a: string, b: string): boolean {
+  const wa = claimWords(a);
+  const wb = claimWords(b);
+  if (claimNegated(wa) === claimNegated(wb)) return false;
+  const core = (words: string[]) =>
+    words.filter((word) => !NEGATIONS.has(word) && !EMPHASIS.has(word));
+  const ca = core(wa);
+  const cb = core(wb);
+  if (ca.length < 2 || cb.length < 2) return false;
+  return wordsInclude(ca, cb) || wordsInclude(cb, ca) || claimOverlap(ca, cb) >= 0.7;
 }
 
 /**
@@ -807,8 +1204,16 @@ export function consolidateObservations(
     source?: BrainMemory["source"];
     ambient?: boolean;
     contradictId?: string;
+    files?: string[];
   }>,
-  opts: { repo?: string; sessionId?: string; actor?: string } = {},
+  opts: {
+    repo?: string;
+    sessionId?: string;
+    actor?: string;
+    /** Hold learned rows for review. What the user asked to remember is kept right away. */
+    review?: boolean;
+    origin?: BrainMemory["origin"];
+  } = {},
   at = new Date().toISOString(),
 ): { doc: BrainDocument; count: number; contradicted: number } {
   let next = doc;
@@ -817,8 +1222,12 @@ export function consolidateObservations(
   for (const row of rows) {
     const claim = row.text.trim();
     if (!claim) continue;
-    let contradictId = row.contradictId?.trim();
-    if (!contradictId) contradictId = findContradictedMemoryId(next, claim);
+    const pending =
+      Boolean(opts.review) && (row.source !== "user_stated" || opts.origin === "compare");
+    // A held row waits next to the memory it disagrees with; a person picks one.
+    const contradictId = opts.review
+      ? undefined
+      : row.contradictId?.trim() || findContradictedMemoryId(next, claim, opts.repo);
     if (contradictId) {
       next = contradictMemory(next, contradictId, at);
       contradicted += 1;
@@ -833,50 +1242,38 @@ export function consolidateObservations(
         repo: opts.repo,
         sessionId: opts.sessionId,
         actor: opts.actor ?? "distiller",
+        pending,
+        origin: opts.origin,
+        files: row.files,
       },
       at,
     );
     if (!saved.ok) continue;
+    if (saved.doc !== next) count += 1;
     next = saved.doc;
-    count += 1;
   }
   next = promoteAmbientMemories(next, at);
   return { doc: next, count, contradicted };
 }
 
-export function findContradictedMemoryId(doc: BrainDocument, claim: string): string | undefined {
-  const normalized = normalizeBrainClaim(claim);
-  const neverHit = normalized.match(/\bnever\b(.+)$/);
-  const alwaysHit = normalized.match(/\b(?:always|we do|we should)\b(.+)$/);
-  if (neverHit?.[1]) {
-    const tail = neverHit[1].trim();
-    if (tail.length < 6) return undefined;
-    return doc.memories.find((row) => {
-      if (row.contradictionCount > 0) return false;
-      const other = normalizeBrainClaim(row.claim);
-      return (
-        other.includes(tail) &&
-        (/\balways\b/.test(other) || /\bwe (?:do|should)\b/.test(other)) &&
-        !/\bnever\b/.test(other)
-      );
-    })?.id;
-  }
-  if (alwaysHit?.[1]) {
-    const tail = alwaysHit[1].trim();
-    if (tail.length < 6) return undefined;
-    return doc.memories.find((row) => {
-      if (row.contradictionCount > 0) return false;
-      const other = normalizeBrainClaim(row.claim);
-      return other.includes(tail) && /\bnever\b/.test(other);
-    })?.id;
-  }
-  return undefined;
+/** A memory in the same repo, or one for every repo, that says the opposite. */
+export function findContradictedMemoryId(
+  doc: BrainDocument,
+  claim: string,
+  repo?: string,
+): string | undefined {
+  return doc.memories.find(
+    (row) =>
+      isLiveBrainMemory(row) &&
+      (!row.repo || !repo || sameBrainScope(row.repo, repo)) &&
+      claimsConflict(row.claim, claim),
+  )?.id;
 }
 
 function promoteAmbientMemories(doc: BrainDocument, at: string): BrainDocument {
   let changed = false;
   const memories = doc.memories.map((row) => {
-    if (row.ambient || row.contradictionCount > 0) return row;
+    if (row.ambient || row.status === "pending" || row.contradictionCount > 0) return row;
     if (row.source === "user_stated" || row.evidenceCount >= 2) {
       changed = true;
       return { ...row, ambient: true };
@@ -884,71 +1281,6 @@ function promoteAmbientMemories(doc: BrainDocument, at: string): BrainDocument {
     return row;
   });
   return changed ? { ...doc, memories, updatedAt: at } : doc;
-}
-
-export function renderOrientDoc(doc: BrainDocument, repo?: string): string {
-  if (!doc.nodes.length && !doc.memories.length) {
-    return [
-      "# Brain",
-      "Empty brain — Build from Codebase (or `locus brain build`) to index services and APIs.",
-      "Call search_knowledge for distilled memory. Grep remains the source of truth for the tree.",
-    ].join("\n");
-  }
-  const services = doc.nodes.filter((row) => row.type === "Service");
-  const endpoints = doc.nodes.filter((row) => row.type === "APIEndpoint");
-  const ranked = [...doc.nodes].sort((a, b) => {
-    const ra = a.repo && repo && sameRepo(a.repo, repo) ? 0 : 1;
-    const rb = b.repo && repo && sameRepo(b.repo, repo) ? 0 : 1;
-    return ra - rb;
-  });
-  const ambient = doc.memories.filter((row) => memoryEntersOrient(row));
-  const lines = [
-    "# Brain",
-    `${doc.nodes.length} claims · ${doc.edges.length} edges · ${doc.memories.length} memories`,
-    "",
-  ];
-  if (services.length) {
-    lines.push("## Services");
-    for (const row of services.slice(0, 24)) {
-      lines.push(
-        `- ${row.name}${row.description ? ` — ${row.description}` : ""}${row.evidence ? ` (${row.evidence})` : ""}`,
-      );
-    }
-    lines.push("");
-  }
-  if (endpoints.length) {
-    lines.push("## APIs");
-    for (const row of (repo ? ranked : endpoints)
-      .filter((row) => row.type === "APIEndpoint")
-      .slice(0, 32)) {
-      lines.push(`- ${row.name}${row.evidence ? ` (${row.evidence})` : ""}`);
-    }
-    lines.push("");
-  }
-  if (ambient.length) {
-    lines.push("## Memory");
-    for (const row of ambient.slice(0, 40)) {
-      lines.push(`- ${row.claim} [${row.id}]`);
-    }
-    lines.push("");
-  }
-  lines.push("Call find_entity / search_knowledge to pull more. Grep the tree to verify.");
-  return lines.join("\n");
-}
-
-export function memoryEntersOrient(row: BrainMemory): boolean {
-  if (row.contradictionCount > 0) return false;
-  if (
-    row.kind === "note" &&
-    row.source !== "user_stated" &&
-    row.evidenceCount < 2 &&
-    !row.ambient
-  ) {
-    return false;
-  }
-  if (row.source === "user_stated") return true;
-  if (row.ambient && row.evidenceCount >= 1) return true;
-  return row.evidenceCount >= 2;
 }
 
 /** Max chars of session transcript fed to the distiller (matches LLM distill prompt budget). */
@@ -1005,13 +1337,14 @@ export function distillSessionText(
       source,
     });
   };
-  const remember = text.match(/remember(?:\s+this)?[:\s]+(.{12,400})/gi) ?? [];
-  for (const row of remember) {
-    const claim = row.replace(/^remember(?:\s+this)?[:\s]+/i, "").trim();
-    push(claim, "decision", "user_stated");
+  for (const line of text.split("\n")) {
+    // Only the person's own words count as asking; the agent says "remember" too.
+    if (/^assistant:/i.test(line)) continue;
+    const claim = line.match(/\bremember(?:\s+(?:this|that))?[:\s]+(.{12,400})/i)?.[1];
+    if (claim) push(claim, "decision", "user_stated");
   }
   for (const line of text.split("\n")) {
-    const one = line.trim();
+    const one = line.replace(/^\s*(?:user|assistant):\s*/i, "").trim();
     if (one.length < 12 || one.length > 400) continue;
     if (/\bwe never\b|\balways\b|\bdo not\b|\bdon't\b|\bnever do\b/i.test(one)) {
       push(one, /\bnever\b/i.test(one) ? "gotcha" : "convention", "session");
@@ -1023,167 +1356,19 @@ export function distillSessionText(
   return out.slice(0, 8).map((row) => ({ ...row }));
 }
 
-export interface ExtractedClaim {
-  type: BrainNodeType;
-  name: string;
-  aliases?: string[];
-  description?: string;
-  evidence?: string;
-  confidence?: BrainConfidence;
-  owns?: string;
-}
-
-export function extractBrainClaims(
-  files: Array<{ path: string; text: string }>,
-  opts: { repo?: string } = {},
-): ExtractedClaim[] {
-  const claims: ExtractedClaim[] = [];
-  const pkg = files.find((row) => /(^|\/)package\.json$/i.test(row.path));
-  if (pkg) {
-    try {
-      const json = JSON.parse(pkg.text) as { name?: unknown; description?: unknown };
-      const name = typeof json.name === "string" ? json.name.trim() : "";
-      if (name) {
-        claims.push({
-          type: "Service",
-          name,
-          description: typeof json.description === "string" ? json.description.trim() : undefined,
-          evidence: `${opts.repo ? `${opts.repo}:` : ""}${pkg.path}:1`,
-          confidence: "high",
-        });
-      }
-    } catch {
-      /* ignore */
-    }
-  }
-  for (const file of files) {
-    for (const route of extractHttpRoutes(file.path, file.text)) {
-      claims.push({
-        type: "APIEndpoint",
-        name: `${route.method} ${route.path}`,
-        evidence: `${opts.repo ? `${opts.repo}:` : ""}${file.path}:${route.line}`,
-        confidence: "high",
-        owns: pkgNameFromClaims(claims),
-      });
-    }
-    for (const service of extractComposeServices(file.path, file.text)) {
-      claims.push({
-        type: "Service",
-        name: service.name,
-        evidence: `${opts.repo ? `${opts.repo}:` : ""}${file.path}:${service.line}`,
-        confidence: "medium",
-      });
-    }
-  }
-  return claims;
-}
-
-export function extractHttpRoutes(
-  path: string,
-  text: string,
-): Array<{ method: string; path: string; line: number }> {
-  if (!/\.(ts|tsx|js|jsx|mjs|cjs|py|go|rb)$/i.test(path)) return [];
-  const out: Array<{ method: string; path: string; line: number }> = [];
-  const patterns: Array<{
-    re: RegExp;
-    methodFrom?: (m: RegExpExecArray) => string;
-    pathGroup?: number;
-  }> = [
-    {
-      // Express / Fastify / Hono / chi-style JS
-      re: /(?:app|router|r)\.(get|post|put|patch|delete|options|head|all)\(\s*["'`]([^"'`]+)["'`]/gi,
-      methodFrom: (m) => String(m[1] ?? "GET").toUpperCase(),
-    },
-    {
-      // Flask / FastAPI decorators
-      re: /@(?:app|bp|router)\.(get|post|put|patch|delete|options|head|route)\(\s*["'`]([^"'`]+)["'`]/gi,
-      methodFrom: (m) => {
-        const verb = String(m[1] ?? "GET").toUpperCase();
-        return verb === "ROUTE" ? "GET" : verb;
-      },
-    },
-    {
-      re: /@(?:app|bp|router)\.route\(\s*["'`]([^"'`]+)["'`]/gi,
-      methodFrom: () => "GET",
-      pathGroup: 1,
-    },
-    {
-      // Django path()/re_path()
-      re: /\b(?:path|re_path|url)\(\s*["'`]([^"'`]+)["'`]/g,
-      methodFrom: () => "GET",
-      pathGroup: 1,
-    },
-    {
-      // Rails match/get/post
-      re: /\b(?:get|post|put|patch|delete)\s+["']([^"']+)["']/gi,
-      methodFrom: (m) => String(m[0]?.split(/\s+/)[0] ?? "GET").toUpperCase(),
-      pathGroup: 1,
-    },
-    {
-      // Go chi / net/http HandleFunc-ish and typed methods
-      re: /\.(Get|Post|Put|Patch|Delete|HandleFunc|Handle)\(\s*"([^"]+)"/g,
-      methodFrom: (m) => {
-        const verb = String(m[1] ?? "GET");
-        if (verb === "HandleFunc" || verb === "Handle") return "GET";
-        return verb.toUpperCase();
-      },
-    },
-    {
-      // Go chi r.Method(...)
-      re: /\.Method\(\s*"([A-Z]+)"\s*,\s*"([^"]+)"/g,
-      methodFrom: (m) => String(m[1] ?? "GET").toUpperCase(),
-    },
-  ];
-  for (const { re, methodFrom, pathGroup } of patterns) {
-    re.lastIndex = 0;
-    let match: RegExpExecArray | null;
-    while ((match = re.exec(text))) {
-      const raw = pathGroup != null ? match[pathGroup] : (match[2] ?? match[1] ?? "");
-      const route = String(raw ?? "").trim();
-      const normalized = route.startsWith("/") ? route : route ? `/${route}` : "";
-      if (!normalized.startsWith("/")) continue;
-      if (normalized.includes("${") || normalized.includes("*") || normalized.includes("("))
-        continue;
-      out.push({
-        method: methodFrom?.(match) ?? "GET",
-        path: normalized,
-        line: lineAt(text, match.index),
-      });
-    }
-  }
-  return out.slice(0, 80);
-}
-
-export function extractComposeServices(
-  path: string,
-  text: string,
-): Array<{ name: string; line: number }> {
-  if (!/(^|\/)docker-compose\.ya?ml$/i.test(path) && !/(^|\/)compose\.ya?ml$/i.test(path)) {
-    return [];
-  }
-  const out: Array<{ name: string; line: number }> = [];
-  const lines = text.split("\n");
-  let inServices = false;
-  for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i] ?? "";
-    if (/^services:\s*$/.test(line)) {
-      inServices = true;
-      continue;
-    }
-    if (inServices && /^\S/.test(line) && !/^\s/.test(line)) break;
-    if (inServices) {
-      const hit = line.match(/^ {2}([A-Za-z0-9._-]+):\s*$/);
-      if (hit?.[1]) out.push({ name: hit[1], line: i + 1 });
-    }
-  }
-  return out.slice(0, 40);
-}
-
 export const ORIENT_TOOL: ExtraToolDef = {
   name: "orient",
   description:
     "Return the ambient brain docs: services, APIs, and distilled memory for this repo. Call first, and again after compact.",
-  parameters: { type: "object", properties: {} },
+  parameters: {
+    type: "object",
+    properties: {
+      repo: {
+        type: "string",
+        description: "Optional repo URL or folder path. Agents on a linked repo can leave it out.",
+      },
+    },
+  },
 };
 
 export const FIND_ENTITY_TOOL: ExtraToolDef = {
@@ -1224,6 +1409,7 @@ export const SEARCH_KNOWLEDGE_TOOL: ExtraToolDef = {
     type: "object",
     properties: {
       q: { type: "string", description: "Search text." },
+      repo: { type: "string", description: "Optional repo URL or folder path to rank first." },
     },
     required: ["q"],
   },
@@ -1389,7 +1575,7 @@ function nodeHay(node: BrainNode): string {
 }
 
 function owningService(doc: BrainDocument, tokens: string[]): BrainNode | undefined {
-  const services = doc.nodes.filter((row) => row.type === "Service");
+  const services = doc.nodes.filter((row) => row.type === "Service" && !row.wrong);
   const ranked = services
     .map((node) => ({ node, score: tokenScore(nodeHay(node), tokens) }))
     .filter((row) => row.score > 0)
@@ -1431,7 +1617,7 @@ function briefEvidence(doc: BrainDocument, tokens: string[], service?: BrainNode
 
 function briefDecisions(doc: BrainDocument, tokens: string[]): string[] {
   return doc.memories
-    .filter((row) => row.kind === "decision" && row.contradictionCount === 0)
+    .filter((row) => row.kind === "decision" && isLiveBrainMemory(row))
     .map((row) => ({ claim: row.claim.trim(), score: tokenScore(row.claim, tokens) }))
     .filter((row) => row.claim && row.score > 0)
     .sort((a, b) => b.score - a.score || a.claim.localeCompare(b.claim))
@@ -1463,6 +1649,11 @@ export function brainMcpTools(): Array<{
         type: "object",
         properties: {
           text: { type: "string", description: "The thing to remember." },
+          repo: {
+            type: "string",
+            description:
+              "Repo URL or folder path it applies to. Leave out when it applies everywhere.",
+          },
           action: {
             type: "string",
             description: "Optional. add is the default for this MCP tool.",
@@ -1529,7 +1720,7 @@ function uniqueStrings(values: string[]): string[] {
   return out.slice(0, 12);
 }
 
-function stamp(
+export function stampBrain(
   doc: BrainDocument,
   patch: Partial<
     Pick<BrainDocument, "nodes" | "edges" | "memories" | "corpus" | "repos" | "activity">
@@ -1545,22 +1736,6 @@ function stamp(
     journal: [...doc.journal, { at, verb, actor, detail }].slice(-2000),
     updatedAt: at,
   };
-}
-
-function sameRepo(a: string, b: string): boolean {
-  return normalizeRepoUrl(a) === normalizeRepoUrl(b);
-}
-
-function pkgNameFromClaims(claims: ExtractedClaim[]): string | undefined {
-  return claims.find((row) => row.type === "Service")?.name;
-}
-
-function lineAt(text: string, index: number): number {
-  let line = 1;
-  for (let i = 0; i < index && i < text.length; i += 1) {
-    if (text[i] === "\n") line += 1;
-  }
-  return line;
 }
 
 function clip(text: string, max: number): string {

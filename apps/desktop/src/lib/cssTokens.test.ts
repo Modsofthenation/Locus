@@ -7,6 +7,7 @@ const src = join(dirname(fileURLToPath(import.meta.url)), "..");
 const css = [
   readFileSync(join(src, "index.css"), "utf8"),
   readFileSync(join(src, "styles/phone.css"), "utf8"),
+  readFileSync(join(src, "styles/board.css"), "utf8"),
   readFileSync(join(src, "styles/swarm.css"), "utf8"),
 ].join("\n");
 

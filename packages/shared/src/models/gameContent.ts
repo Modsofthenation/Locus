@@ -134,8 +134,8 @@ export function parseGameRoomsFile(raw: unknown): GameRoomsFile | undefined {
           : undefined;
       const tiles = Array.isArray(room.tiles)
         ? room.tiles
-            .filter((line): line is string[] => Array.isArray(line))
-            .map((line) => line.filter((cell): cell is string => typeof cell === "string"))
+            .filter((line) => Array.isArray(line) || typeof line === "string")
+            .map((line: string | unknown[]) => [...line].map((cell) => String(cell ?? ".")))
         : undefined;
       const spawn = Array.isArray(room.spawn)
         ? ([Number(room.spawn[0]), Number(room.spawn[1])] as [number, number])
@@ -202,8 +202,8 @@ export function parseGameDeckFile(raw: unknown): GameDeckFile | undefined {
       const title = typeof card.title === "string" ? card.title.trim() : "";
       if (!id || !title) return undefined;
       const parsed: GameCard = { id, title: title.slice(0, 48) };
-      const cost = positiveInt(card.cost);
-      if (cost) parsed.cost = cost;
+      const cost = Number(card.cost);
+      if (card.cost != null && Number.isFinite(cost) && cost >= 0) parsed.cost = Math.round(cost);
       if (typeof card.type === "string" && card.type.trim()) parsed.type = card.type.trim();
       if (typeof card.text === "string" && card.text.trim()) parsed.text = card.text.trim();
       return parsed;
@@ -240,4 +240,136 @@ export function upsertGameContentSection(brief: string): string {
   }
   const trimmed = source.trimEnd();
   return trimmed ? `${trimmed}\n\n${block}` : block;
+}
+
+/** An enemy group as edited. `from` is its place in the list before the edit. */
+export type GameEnemyEdit = GameWaveEnemy & { from?: number };
+
+/** One change the operator made in the content desk. Edits apply in order. */
+export type GameContentEdit = { kind: GameContentKind; id: string } & (
+  | { op: "set"; field: string; value: unknown }
+  | { op: "add"; row: Record<string, unknown> }
+  | { op: "remove" }
+  | { op: "move"; by: -1 | 1 }
+);
+
+const CONTENT_ROWS: Record<GameContentKind, string> = {
+  rooms: "rooms",
+  waves: "waves",
+  deck: "cards",
+};
+
+type ContentRow = Record<string, unknown>;
+
+/** The enemy groups of a wave that can be edited, each with its place in the file. */
+export function editableEnemies(before: unknown): GameEnemyEdit[] {
+  return (Array.isArray(before) ? before : []).flatMap((raw: ContentRow | null, from) => {
+    const kind = slug(raw?.kind);
+    if (!kind) return [];
+    const hp = positiveInt(raw?.hp);
+    return [{ kind, count: positiveInt(raw?.count) ?? 1, ...(hp ? { hp } : {}), from }];
+  });
+}
+
+function enemyRows(before: unknown, value: unknown): ContentRow[] {
+  const old = Array.isArray(before) ? (before as ContentRow[]) : [];
+  // Entries the desk cannot show stay in the file.
+  const shown = new Set(editableEnemies(old).map((enemy) => enemy.from));
+  const hidden = old.filter((_, at) => !shown.has(at));
+  const edited = (value as GameEnemyEdit[]).map(({ from, ...enemy }) => {
+    const row: ContentRow = { ...(from == null ? {} : old[from]), ...enemy };
+    if (enemy.hp == null) delete row.hp;
+    return row;
+  });
+  return [...edited, ...hidden];
+}
+
+function setContentField(row: ContentRow, field: string, value: unknown) {
+  if (value == null || value === "") delete row[field];
+  else if (field === "enemies") row.enemies = enemyRows(row.enemies, value);
+  else if (field === "tiles") {
+    // Some games write each row as one string, or tiles as numbers. Keep the form the game reads.
+    const tiles = value as string[][];
+    const before = Array.isArray(row.tiles) ? row.tiles.flat() : [];
+    if (before.length && before.every((cell) => typeof cell === "number")) {
+      if (tiles.flat().some((cell) => !Number.isFinite(Number(cell)))) {
+        throw new Error("This room stores its tiles as numbers");
+      }
+      row.tiles = tiles.map((line) => line.map(Number));
+      return;
+    }
+    const asText = Array.isArray(row.tiles) && typeof row.tiles[0] === "string";
+    const short = tiles.every((line) => line.every((cell) => [...cell].length === 1));
+    if (asText && !short) {
+      throw new Error("This room stores its rows as text, so each tile has to be one character");
+    }
+    row.tiles = asText ? tiles.map((line) => line.join("")) : tiles;
+  } else row[field] = value;
+}
+
+/**
+ * Put the operator's edits on top of the file as it is now. Everything else, including fields
+ * Locus does not know, stays as the agent wrote it. Throws when an edited row is gone.
+ */
+export function applyGameContentEdits(
+  content: string,
+  kind: GameContentKind,
+  edits: GameContentEdit[],
+): string {
+  let doc: ContentRow;
+  try {
+    doc = JSON.parse(content) as ContentRow;
+  } catch {
+    throw new Error(`${GAME_CONTENT_FILES[kind]} is not valid JSON`);
+  }
+  const rows = doc?.[CONTENT_ROWS[kind]] as ContentRow[] | undefined;
+  if (!Array.isArray(rows)) throw new Error(`${GAME_CONTENT_FILES[kind]} has no rows to edit`);
+  for (const edit of edits) {
+    if (edit.kind !== kind) continue;
+    const at = rows.findIndex(
+      (item) => Boolean(item) && typeof item === "object" && slug(item.id) === edit.id,
+    );
+    if (edit.op === "add") {
+      if (at >= 0) throw new Error(`"${edit.id}" is already in ${GAME_CONTENT_FILES[kind]}`);
+      rows.push({ id: edit.id, ...edit.row });
+      continue;
+    }
+    if (at < 0) throw new Error(`"${edit.id}" is no longer in ${GAME_CONTENT_FILES[kind]}`);
+    if (edit.op === "set") setContentField(rows[at]!, edit.field, edit.value);
+    else if (edit.op === "move") {
+      const to = Math.min(rows.length - 1, Math.max(0, at + edit.by));
+      rows.splice(to, 0, ...rows.splice(at, 1));
+    } else {
+      rows.splice(at, 1);
+      if (kind === "rooms") dropExitsTo(rows, edit.id);
+    }
+  }
+  return `${JSON.stringify(doc, null, 2)}\n`;
+}
+
+/** A removed room must not stay behind a door in another room. */
+function dropExitsTo(rows: ContentRow[], id: string) {
+  for (const row of rows) {
+    const exits = row?.exits;
+    if (!exits || typeof exits !== "object") continue;
+    row.exits = Object.fromEntries(Object.entries(exits).filter(([, dest]) => slug(dest) !== id));
+  }
+}
+
+/** An id no row uses yet: room-3, wave-4, card-2. */
+export function nextContentId(kind: GameContentKind, ids: string[]): string {
+  const stem = { rooms: "room", waves: "wave", deck: "card" }[kind];
+  let n = ids.length + 1;
+  while (ids.includes(`${stem}-${n}`)) n += 1;
+  return `${stem}-${n}`;
+}
+
+export const MAX_ROOM_SIZE = 40;
+
+/** Grow or shrink a room. New cells are floor, and rows come out the same length. */
+export function resizeRoomTiles(tiles: string[][], width: number, height: number): string[][] {
+  const clamp = (n: number) => Math.min(MAX_ROOM_SIZE, Math.max(1, Math.round(n) || 1));
+  return Array.from({ length: clamp(height) }, (_, y) =>
+    Array.from({ length: clamp(width) }, (_, x) => tiles[y]?.[x] ?? "."),
+  );
 }

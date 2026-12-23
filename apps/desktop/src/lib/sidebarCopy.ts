@@ -67,7 +67,7 @@ export function sidebarBrandSubtitle(opts: {
   }
   if (opts.section === "brain") {
     if (opts.brainNodes == null) return "Empty brain";
-    return `${opts.brainNodes} nodes · ${opts.brainMemories ?? 0} memories`;
+    return countPhrase(opts.brainMemories ?? 0, "memory", "memories");
   }
   return "";
 }

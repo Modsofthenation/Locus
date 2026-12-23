@@ -7,6 +7,7 @@ import {
   resolveDesignSystem,
   withAssetChromeHook,
   withAssetPoseCss,
+  withCanvasToolsHook,
   withGameChromeHook,
   withGameFeelCss,
   type AgentSession,
@@ -74,5 +75,6 @@ export function finishCanvasSrcDoc(
   );
   if (game) return withGameChromeHook(prepared);
   if (assets) return withAssetChromeHook(prepared);
-  return prepared;
+  /* Checks, focus, style and token previews. HTTP canvases get the same hook from the server. */
+  return withCanvasToolsHook(prepared);
 }

@@ -309,4 +309,79 @@ describe("Board assets and inbox", () => {
     const copied = await readFile(join(dir, "boards", copy.id, "assets", asset.assetId));
     expect(copied.byteLength).toBe(png.byteLength);
   });
+
+  it("merges a canvas save with an agent write that landed first", async () => {
+    const { boards } = await setup();
+    const board = await boards.create({ starter: "blank" });
+    const note = { id: "n", type: "sticky" as const, x: 40, y: 80, w: 160, h: 140, text: "Mine" };
+    await boards.patch(board.id, {
+      changes: { add: [note], patch: [], remove: [], comments: [] },
+    });
+    await Promise.all([
+      boards.executeTool(board.id, "board_upsert", { objects: [{ id: "n", text: "Agent" }] }),
+      boards.patch(board.id, {
+        changes: { add: [], patch: [{ id: "n", set: { x: 100 } }], remove: [], comments: [] },
+      }),
+    ]);
+    const saved = await boards.get(board.id);
+    expect(saved?.objects.find((row) => row.id === "n")).toMatchObject({
+      x: 100,
+      y: 80,
+      text: "Agent",
+    });
+  });
+
+  it("finds room for objects an agent adds without a position", async () => {
+    const { boards } = await setup();
+    const board = await boards.create({ starter: "blank" });
+    await boards.executeTool(board.id, "board_upsert", {
+      objects: ["One", "Two", "Three"].map((text) => ({ type: "sticky", text })),
+    });
+    const notes = (await boards.get(board.id))!.objects.filter((row) => row.type === "sticky");
+    expect(notes).toHaveLength(3);
+    expect(new Set(notes.map((row) => `${row.x},${row.y}`)).size).toBe(3);
+  });
+
+  it("keeps agent tools off locked objects", async () => {
+    const { boards } = await setup();
+    const board = await boards.create({ starter: "blank" });
+    await boards.upsertObjects(board.id, [
+      { id: "keep", type: "sticky", x: 40, y: 80, text: "Decided", locked: true },
+    ]);
+    await boards.executeTool(board.id, "board_upsert", { objects: [{ id: "keep", text: "No" }] });
+    await boards.executeTool(board.id, "board_delete", { ids: ["keep"] });
+    const saved = await boards.get(board.id);
+    expect(saved?.objects.find((row) => row.id === "keep")?.text).toBe("Decided");
+  });
+
+  it("imports an export as a new board with new ids", async () => {
+    const { boards } = await setup();
+    const board = await boards.create({
+      title: "Copy",
+      objects: [
+        { id: "a", type: "sticky", x: 0, y: 0, w: 160, h: 140, text: "A" },
+        { id: "b", type: "sticky", x: 300, y: 0, w: 160, h: 140, text: "B" },
+        { id: "c", type: "connector", x: 0, y: 0, w: 0, h: 0, fromId: "a", toId: "b" },
+      ],
+    });
+    const ids = new Map(board.objects.map((row) => [row.text, row.id]));
+    expect(ids.get("A")).not.toBe("a");
+    expect(board.objects.find((row) => row.type === "connector")).toMatchObject({
+      fromId: ids.get("A"),
+      toId: ids.get("B"),
+    });
+    await expect(boards.create({ objects: [] })).rejects.toThrow("no board objects");
+  });
+
+  it("reopens a resolved comment", async () => {
+    const { boards } = await setup();
+    const board = await boards.create({ starter: "blank" });
+    const withComment = await boards.addComment(board.id, {
+      objectId: board.objects[0]!.id,
+      body: "Why?",
+    });
+    const id = withComment.comments[0]!.id;
+    expect((await boards.resolveComment(board.id, id)).comments[0]?.resolved).toBe(true);
+    expect((await boards.resolveComment(board.id, id, false)).comments[0]?.resolved).toBeFalsy();
+  });
 });

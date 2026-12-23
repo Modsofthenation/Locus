@@ -135,7 +135,7 @@ export const SECTION_FEATURE_HINTS: Partial<Record<UiSection, FeatureHint>> = {
   },
   grafana: {
     id: "grafana-explore",
-    text: "Dashboards, firing alerts, Lucene logs, stack traces into linked repos, then Investigate.",
+    text: "Dashboards, firing alerts, and logs. Hand any of them to an agent.",
     actionLabel: "Add Grafana",
     action: { kind: "settings", tab: "integrations" },
   },

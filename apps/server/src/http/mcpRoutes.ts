@@ -66,16 +66,20 @@ async function callBrainMcp(
   brain: BrainService | undefined,
   name: string,
   args: Record<string, unknown>,
+  /** The CLI session asking, when there is one. */
+  scope?: { repo?: string; sessionId: string },
 ): Promise<{ ok: boolean; output: string }> {
   if (!brain) return { ok: false, output: "Brain is not available." };
-  if (name === "orient") return { ok: true, output: await brain.orient() };
+  const asked = typeof args.repo === "string" && args.repo.trim() ? args.repo.trim() : undefined;
+  const repo = asked ?? scope?.repo;
+  if (name === "orient") return { ok: true, output: await brain.orient(repo) };
   if (name === "search_knowledge") {
     const q =
       typeof args.q === "string" ? args.q : typeof args.query === "string" ? args.query : "";
-    return { ok: true, output: await brain.search(q) };
+    return { ok: true, output: await brain.search(q, repo) };
   }
   const text = typeof args.text === "string" ? args.text : "";
-  return brain.remember({ text });
+  return brain.remember({ text, repo, sessionId: scope?.sessionId, source: "agent" });
 }
 
 /**
@@ -255,7 +259,7 @@ export async function dispatchControlPlaneMcp(opts: {
       if (isBlenderMcpTool(name)) {
         if (!blenderTools.length)
           return { ok: false, output: "Blender tools require a local Host Blender session" };
-        return executeBlenderMcp(opts.sessions, sessionId, name, args);
+        return executeBlenderMcp(opts.sessions, sessionId, name, args, { signal: opts.signal });
       }
       if (isGodotMcpTool(name)) {
         if (!godotTools.length)
@@ -277,7 +281,10 @@ export async function dispatchControlPlaneMcp(opts: {
       }
       if (isBrainMcpToolName(name)) {
         if (assets) return { ok: false, output: "Brain tools are not available in this session." };
-        return callBrainMcp(opts.brain, name, args);
+        return callBrainMcp(opts.brain, name, args, {
+          sessionId,
+          repo: await opts.sessions.brainScope(sessionId),
+        });
       }
       if (isManageSkillName(name)) {
         if (!cliSkillTools.length) {

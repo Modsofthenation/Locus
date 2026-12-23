@@ -11,6 +11,7 @@ import {
   slackFixFindings,
   slackForgeCommentFindingId,
   slackForgeReactionVotes,
+  slackLongTextBlocks,
   slackReviewerActionCurrent,
   slackReviewerActionId,
   slackSectionTexts,
@@ -202,6 +203,17 @@ describe("buildSlackReviewBlocks", () => {
 
   it("gives up (text only) when the ids would not fit a block id", () => {
     expect(buildSlackReviewBlocks({ ...base, reviewerId: "r".repeat(300) })).toBeUndefined();
+  });
+
+  it("cuts between paragraphs, and turns only long texts into sections", () => {
+    const para = (n: number) => `*#${n}*\n${"x".repeat(900)}`;
+    const text = [1, 2, 3, 4, 5].map(para).join("\n\n");
+    const parts = slackSectionTexts(text);
+    expect(parts).toEqual([[1, 2, 3].map(para).join("\n\n"), [4, 5].map(para).join("\n\n")]);
+    expect(slackLongTextBlocks("short")).toBeUndefined();
+    expect(slackLongTextBlocks(text)).toEqual(
+      parts.map((row) => ({ type: "section", text: { type: "mrkdwn", text: row }, expand: true })),
+    );
   });
 
   it("cuts a single over-long line", () => {

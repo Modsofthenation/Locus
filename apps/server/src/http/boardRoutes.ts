@@ -24,6 +24,7 @@ export function registerBoardRoutes(app: Hono, boards: BoardService | undefined)
           title: typeof body.title === "string" ? body.title : undefined,
           starter,
           prompt: typeof body.prompt === "string" ? body.prompt : undefined,
+          objects: Array.isArray(body.objects) ? body.objects : undefined,
         }),
         201,
       );
@@ -102,7 +103,14 @@ export function registerBoardRoutes(app: Hono, boards: BoardService | undefined)
   app.post("/api/boards/:id/comments/:commentId/resolve", async (c) => {
     if (!boards) return c.json({ error: "Boards unavailable" }, 503);
     try {
-      return c.json(await boards.resolveComment(c.req.param("id"), c.req.param("commentId")));
+      const body = (await c.req.json().catch(() => ({}))) as { resolved?: boolean };
+      return c.json(
+        await boards.resolveComment(
+          c.req.param("id"),
+          c.req.param("commentId"),
+          body.resolved !== false,
+        ),
+      );
     } catch (err) {
       return c.json({ error: errorMessage(err) }, 400);
     }
@@ -125,12 +133,29 @@ export function registerBoardRoutes(app: Hono, boards: BoardService | undefined)
   app.post("/api/boards/:id/run-frame", async (c) => {
     if (!boards) return c.json({ error: "Boards unavailable" }, 503);
     try {
-      const body = (await c.req.json()) as { frameId?: string; target?: string };
+      const body = (await c.req.json()) as {
+        frameId?: string;
+        objectIds?: unknown;
+        target?: string;
+        repoId?: string;
+        note?: string;
+      };
       const target = isBoardRunTarget(body.target) ? body.target : undefined;
-      if (!body.frameId?.trim() || !target) {
-        return c.json({ error: "frameId and target are required" }, 400);
+      const objectIds = Array.isArray(body.objectIds)
+        ? body.objectIds.filter((row): row is string => typeof row === "string")
+        : [];
+      if ((!body.frameId?.trim() && !objectIds.length) || !target) {
+        return c.json({ error: "target and a frameId or objectIds are required" }, 400);
       }
-      return c.json(await boards.runFrame(c.req.param("id"), { frameId: body.frameId, target }));
+      return c.json(
+        await boards.runFrame(c.req.param("id"), {
+          frameId: body.frameId?.trim() || undefined,
+          objectIds,
+          target,
+          repoId: typeof body.repoId === "string" ? body.repoId : undefined,
+          note: typeof body.note === "string" ? body.note : undefined,
+        }),
+      );
     } catch (err) {
       return c.json({ error: errorMessage(err) }, 400);
     }

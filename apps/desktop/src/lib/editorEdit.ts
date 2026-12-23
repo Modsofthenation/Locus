@@ -57,122 +57,6 @@ export function blockComment(lang: string): [string, string] | undefined {
   return undefined;
 }
 
-function lineStart(text: string, index: number): number {
-  return text.lastIndexOf("\n", index - 1) + 1;
-}
-
-function lineRange(text: string, start: number, end: number): { from: number; to: number } {
-  const from = lineStart(text, start);
-  let to = text.indexOf(
-    "\n",
-    Math.max(end - (end > start && text[end - 1] === "\n" ? 1 : 0), from),
-  );
-  if (end > start && text[end - 1] === "\n") to = end - 1;
-  else if (to < 0) to = text.length;
-  return { from, to };
-}
-
-export function applyTab(
-  text: string,
-  start: number,
-  end: number,
-  indent: string,
-  shift: boolean,
-): EditResult {
-  if (start === end && !shift) {
-    const next = text.slice(0, start) + indent + text.slice(end);
-    const at = start + indent.length;
-    return { text: next, start: at, end: at };
-  }
-  const { from, to } = lineRange(text, start, end);
-  const block = text.slice(from, to);
-  const lines = block.split("\n");
-  const nextLines = lines.map((line) => {
-    if (!shift) return indent + line;
-    if (line.startsWith(indent)) return line.slice(indent.length);
-    if (line.startsWith("\t")) return line.slice(1);
-    if (line.startsWith("    ")) return line.slice(4);
-    if (line.startsWith("  ")) return line.slice(2);
-    return line.replace(/^ +/, "");
-  });
-  const nextBlock = nextLines.join("\n");
-  const next = text.slice(0, from) + nextBlock + text.slice(to);
-  const deltaStart = (nextLines[0]?.length ?? 0) - (lines[0]?.length ?? 0);
-  const delta = nextBlock.length - block.length;
-  return {
-    text: next,
-    start: Math.max(from, start + deltaStart),
-    end: Math.max(from, end + delta),
-  };
-}
-
-export function applyEnter(text: string, start: number, indent: string): EditResult {
-  const from = lineStart(text, start);
-  const line = text.slice(from, start);
-  const lead = line.match(/^[ \t]*/)?.[0] ?? "";
-  const extra = /[:{([]$/.test(line.trimEnd()) ? indent : "";
-  const insert = `\n${lead}${extra}`;
-  const next = text.slice(0, start) + insert + text.slice(start);
-  const at = start + insert.length;
-  return { text: next, start: at, end: at };
-}
-
-export function toggleComment(text: string, start: number, end: number, lang: string): EditResult {
-  const linePrefix = lineCommentPrefix(lang);
-  if (linePrefix) return toggleLineComment(text, start, end, linePrefix);
-  const block = blockComment(lang);
-  if (!block) return { text, start, end };
-  return toggleBlockComment(text, start, end, block[0], block[1]);
-}
-
-function toggleLineComment(text: string, start: number, end: number, prefix: string): EditResult {
-  const { from, to } = lineRange(text, start, end);
-  const block = text.slice(from, to);
-  const lines = block.split("\n");
-  const bare = prefix.trimEnd();
-  const commented = lines.every((line) => !line.trim() || line.trimStart().startsWith(bare));
-  const nextLines = lines.map((line) => {
-    if (!line.trim()) return line;
-    if (commented) {
-      const lead = line.match(/^[ \t]*/)?.[0] ?? "";
-      const rest = line.slice(lead.length);
-      if (rest.startsWith(prefix)) return lead + rest.slice(prefix.length);
-      if (rest.startsWith(bare)) {
-        const cut = rest[bare.length] === " " ? bare.length + 1 : bare.length;
-        return lead + rest.slice(cut);
-      }
-      return line;
-    }
-    return line.match(/^[ \t]*/)?.[0] + prefix + line.trimStart();
-  });
-  const nextBlock = nextLines.join("\n");
-  const next = text.slice(0, from) + nextBlock + text.slice(to);
-  return {
-    text: next,
-    start: from,
-    end: from + nextBlock.length,
-  };
-}
-
-function toggleBlockComment(
-  text: string,
-  start: number,
-  end: number,
-  open: string,
-  close: string,
-): EditResult {
-  const from = start === end ? lineStart(text, start) : start;
-  const to =
-    start === end ? (text.indexOf("\n", start) < 0 ? text.length : text.indexOf("\n", start)) : end;
-  const slice = text.slice(from, to);
-  const wrapped = slice.startsWith(open) && slice.endsWith(close);
-  const inner = wrapped
-    ? slice.slice(open.length, slice.length - close.length)
-    : `${open}${slice}${close}`;
-  const next = text.slice(0, from) + inner + text.slice(to);
-  return { text: next, start: from, end: from + inner.length };
-}
-
 export function offsetToLineCol(text: string, offset: number): { line: number; col: number } {
   const clamped = Math.max(0, Math.min(offset, text.length));
   let line = 1;
@@ -198,54 +82,84 @@ export function offsetAtLine(text: string, line: number): number {
   return text.length;
 }
 
-export function findMatches(text: string, query: string, caseSensitive = false): number[] {
-  const needle = query.trim();
-  if (!needle) return [];
-  const hay = caseSensitive ? text : text.toLowerCase();
-  const find = caseSensitive ? needle : needle.toLowerCase();
-  const hits: number[] = [];
-  let from = 0;
-  while (from <= hay.length - find.length) {
-    const at = hay.indexOf(find, from);
-    if (at < 0) break;
-    hits.push(at);
-    from = at + Math.max(1, find.length);
+export type FindOptions = { caseSensitive?: boolean; wholeWord?: boolean; regex?: boolean };
+export type FindMatch = { from: number; to: number; groups: string[] };
+
+export const FIND_MAX_MATCHES = 5_000;
+
+/** Matches in order. A regex the user is still typing comes back as `error`, not a throw. */
+export function findMatches(
+  text: string,
+  query: string,
+  opts: FindOptions = {},
+  limit = FIND_MAX_MATCHES,
+): { matches: FindMatch[]; error?: string } {
+  if (!query) return { matches: [] };
+  const body = opts.regex ? query : query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  let pattern: RegExp;
+  try {
+    pattern = new RegExp(
+      opts.wholeWord ? `(?<!\\w)(?:${body})(?!\\w)` : body,
+      opts.caseSensitive ? "gm" : "gim",
+    );
+  } catch {
+    return { matches: [], error: "Invalid regex" };
   }
-  return hits;
+  const matches: FindMatch[] = [];
+  for (const hit of text.matchAll(pattern)) {
+    if (!hit[0]) continue;
+    matches.push({
+      from: hit.index,
+      to: hit.index + hit[0].length,
+      groups: hit.map((group) => group ?? ""),
+    });
+    if (matches.length >= limit) break;
+  }
+  return { matches };
 }
 
-export function replaceMatch(
+/** Text that replaces one match. A regex search can use `$1` and `$&`; plain text is literal. */
+export function replacementFor(match: FindMatch, replacement: string, regex = false): string {
+  if (!regex) return replacement;
+  return replacement.replace(/\$(\$|&|\d)/g, (raw, key: string) => {
+    if (key === "$") return "$";
+    if (key === "&") return match.groups[0] ?? "";
+    return match.groups[Number(key)] ?? raw;
+  });
+}
+
+/** Text with every match replaced. Unlike the on-screen matches, this has no cap. */
+export function replaceEvery(
   text: string,
-  start: number,
   query: string,
   replacement: string,
-): EditResult {
-  if (!query) return { text, start, end: start };
-  const end = start + query.length;
-  if (
-    text.slice(start, end) !== query &&
-    text.slice(start, end).toLowerCase() !== query.toLowerCase()
-  ) {
-    return { text, start, end: start };
+  opts: FindOptions = {},
+): string {
+  let out = "";
+  let from = 0;
+  for (const match of findMatches(text, query, opts, Infinity).matches) {
+    out += text.slice(from, match.from) + replacementFor(match, replacement, opts.regex);
+    from = match.to;
   }
-  const actual = text.slice(start, end);
-  const next = text.slice(0, start) + replacement + text.slice(start + actual.length);
-  const at = start + replacement.length;
-  return { text: next, start: at, end: at };
+  return out + text.slice(from);
 }
 
-export function replaceAllMatches(text: string, query: string, replacement: string): EditResult {
-  const hits = findMatches(text, query);
-  if (!hits.length) return { text, start: 0, end: 0 };
-  let next = text;
-  let shift = 0;
-  for (const at of hits) {
-    const start = at + shift;
-    const actualLen = query.length;
-    next = next.slice(0, start) + replacement + next.slice(start + actualLen);
-    shift += replacement.length - actualLen;
+/** Smallest single replacement that turns `before` into `after`. */
+export function minimalChange(
+  before: string,
+  after: string,
+): { from: number; to: number; insert: string } {
+  const shared = Math.min(before.length, after.length);
+  let from = 0;
+  while (from < shared && before[from] === after[from]) from += 1;
+  let tail = 0;
+  while (
+    tail < shared - from &&
+    before[before.length - 1 - tail] === after[after.length - 1 - tail]
+  ) {
+    tail += 1;
   }
-  return { text: next, start: next.length, end: next.length };
+  return { from, to: before.length - tail, insert: after.slice(from, after.length - tail) };
 }
 
 export function offsetAtLineCol(text: string, line: number, character: number): number {

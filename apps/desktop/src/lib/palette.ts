@@ -408,9 +408,10 @@ export function paletteItems(input: {
   items.push({
     id: "section:codebase",
     title: "Codebase",
-    hint: "PR inbox and linked repos",
+    hint: "Pull requests, issues and code in your linked repos",
     group: "Codebase",
-    keywords: "codebase pull request pr inbox stack walkthrough linked repos architecture analyse",
+    keywords:
+      "codebase pull request pr inbox issue code files branch commit merge review stack walkthrough linked repos architecture analyse",
   });
   items.push({
     id: "section:slack",

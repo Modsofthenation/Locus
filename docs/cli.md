@@ -83,13 +83,15 @@ Exit codes: `0` ok, `1` usage or API error, `2` a tool call is waiting for Appro
 | Open product | `locus repo agent <id> --reuse` (starts from the repo named environment when none is live) |
 | Setup environment | `locus repo setup <id>` |
 | Save as environment | `locus agent save-environment <id> --name NAME` |
-| Fix with agent | `locus repo fix-session <id> <number>` |
+| Fix with agent | `locus repo fix-session <id> <number>`, `locus repo fix-issue <id> <number>` |
+| Code tab | `locus repo ls\|cat\|log <id> [path] --ref <branch>` |
+| Issues tab | `locus repo issues <id>`, `locus repo issue <id> <number>` |
 | Slack section | `locus slack …` |
 | Grafana dashboards / logs | `locus grafana status\|dashboards\|get\|query` |
 | Docker sidebar | `locus docker …` (`swarm` for this engine's Swarm) |
 | Duplicate a board or project | `locus board duplicate <id>` / `locus project duplicate <id>` |
 | Projects | `locus project …` |
-| Brain | `locus brain status\|build|search|remember|inbox|correct` |
+| Brain | `locus brain status\|build|search|memories|keep|forget|remember|inbox|correct` |
 | Automations | `locus automation …` |
 | Workflows | `locus workflow templates\|add\|import\|run\|resume` |
 | Open folder in IDE | `locus ide new [--dir PATH]` |
@@ -180,7 +182,7 @@ npx locus game styles save <id> --name "Neon tile"
 npx locus game promote <id> --scaffold canvas-vite
 ```
 
-Game sessions use the same canvas as Design (`/workspace/index.html`) with a playable-game playbook. `--recipe` is `arcade`, `platformer`, `puzzle`, `card-table`, `arena`, `match-3`, `trivia`, `tower-defense`, `racing`, `maze`, `juice`, `hold-move`, `mobile-touch`, `speedrun`, `roguelike`, or `endless-drive`. `--style` binds a saved game style. Promote scaffolds are `canvas-vite`, `three-vite`, `phaser`, or `static`. Saved looks: `locus game styles list|create|save|delete|default`. `locus game generate` starts an Assets turn (or an SFX bank on the game) and links the pack. `locus game play-link` mints a static/LAN share URL.
+Game sessions use the same canvas as Design (`/workspace/index.html`) with a playable-game playbook. `--recipe` is `arcade`, `platformer`, `puzzle`, `card-table`, `arena`, `match-3`, `trivia`, `tower-defense`, `racing`, `maze`, `juice`, `hold-move`, `mobile-touch`, `speedrun`, `roguelike`, or `endless-drive`. `--style` binds a saved game style. Promote scaffolds are `canvas-vite`, `three-vite`, `phaser`, or `static`. Saved looks: `locus game styles list|create|save|delete|default`. `locus game generate` starts an Assets turn (or an SFX bank on the game) and links the pack. `locus game play-link` shares the current version at a static/LAN URL. Later changes stay private until `--update`; `--off` turns the link off. `--public` opens play links for all games to the internet through Tailscale Funnel, and `--private` closes them again. See [Public play links](labs.md#public-play-links).
 
 ## Assets
 
@@ -206,7 +208,16 @@ npx locus repo pulls <id> --state open
 npx locus repo pull <id> 12
 npx locus repo comment <id> 12 --body "nit: name this" --path src/a.ts --line 40
 npx locus repo review <id> 12 --body "lgtm" --event APPROVE
-npx locus repo merge <id> 12
+npx locus repo review <id> 12 --event APPROVE      # an approval needs no text
+npx locus repo merge <id> 12 --method squash       # merge, squash, or rebase
+npx locus repo issues <id> --state open --label bug
+npx locus repo issue <id> 51
+npx locus repo issue new <id> --title "Receipt shows NaN" --body "Steps…" --label bug
+npx locus repo issue close <id> 51                 # or reopen
+npx locus repo fix-issue <id> 51                   # start an agent on the issue
+npx locus repo ls <id> src --ref main              # --all lists every file below
+npx locus repo cat <id> src/index.ts --ref main
+npx locus repo log <id> src/index.ts --limit 10
 npx locus repo agent <id> --prompt "fix CI"
 npx locus repo agent <id> --reuse
 npx locus repo setup <id>
@@ -316,6 +327,7 @@ npx locus project delete <id>
 npx locus board list
 npx locus board new "Sprint" --starter kanban
 npx locus board chat <id> "add a sticky"
+npx locus board run <id> <frame-id> --target plan
 npx locus board export <id>
 
 npx locus brain status
@@ -323,6 +335,9 @@ npx locus brain setup .
 npx locus brain build ~/src/app
 npx locus brain search "charge API"
 npx locus brain remember "we never bill from the worker"
+npx locus brain memories --review
+npx locus brain keep <id>
+npx locus brain forget <id>
 npx locus brain inbox
 npx locus brain correct --accept <id>
 

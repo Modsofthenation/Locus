@@ -1,170 +1,108 @@
-import type { BoardDocument, BoardObject } from "@locus/shared";
+import { formatFrameBrief, objectsInFrame, type BoardDocument } from "@locus/shared";
 import { downloadTextFile, printHtmlDocument } from "@/lib/chatExport";
+import { showNotice } from "@/lib/notice";
+import { boardSvg } from "./boardSvg";
 
-const STICKY: Record<string, string> = {
-  amber: "#f5d48a",
-  mint: "#b7e0c3",
-  sky: "#b7d4ea",
-  rose: "#f0c1c8",
-  violet: "#d4c2ea",
-  paper: "#f4efe6",
-};
+/** Browsers refuse canvases past roughly this many pixels a side. */
+const MAX_SIDE = 12_000;
 
-function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+function asDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error ?? new Error("Could not read image"));
+    reader.readAsDataURL(blob);
+  });
 }
 
-function bounds(objects: BoardObject[]): { x: number; y: number; w: number; h: number } {
-  const boxes = objects.filter((row) => row.type !== "connector");
-  if (!boxes.length) return { x: 0, y: 0, w: 800, h: 600 };
-  let minX = Infinity;
-  let minY = Infinity;
-  let maxX = -Infinity;
-  let maxY = -Infinity;
-  for (const row of boxes) {
-    minX = Math.min(minX, row.x);
-    minY = Math.min(minY, row.y);
-    maxX = Math.max(maxX, row.x + row.w);
-    maxY = Math.max(maxY, row.y + row.h);
-  }
-  const pad = 40;
-  return { x: minX - pad, y: minY - pad, w: maxX - minX + pad * 2, h: maxY - minY + pad * 2 };
+/** Pictures have to travel inside the file; a link to this machine would not open elsewhere. */
+async function embedImages(board: BoardDocument, frameId?: string): Promise<Map<string, string>> {
+  const rows = frameId ? objectsInFrame(board, frameId) : board.objects;
+  const ids = new Set(rows.flatMap((row) => (row.assetId ? [row.assetId] : [])));
+  const out = new Map<string, string>();
+  await Promise.all(
+    [...ids].map(async (assetId) => {
+      try {
+        const res = await fetch(`/api/boards/${board.id}/assets/${encodeURIComponent(assetId)}`);
+        if (res.ok) out.set(assetId, await asDataUrl(await res.blob()));
+      } catch {
+        /* the drawing shows the image's name in its place */
+      }
+    }),
+  );
+  return out;
 }
 
-function objectCenter(objects: BoardObject[], id?: string): { x: number; y: number } | undefined {
-  const row = objects.find((item) => item.id === id);
-  if (!row) return undefined;
-  return { x: row.x + row.w / 2, y: row.y + row.h / 2 };
+function fileName(board: BoardDocument, frameId?: string): string {
+  const frame = frameId ? board.objects.find((row) => row.id === frameId) : undefined;
+  return slug(frame?.text ? `${board.title} ${frame.text}` : board.title);
+}
+
+function report(err: unknown) {
+  showNotice(err instanceof Error ? err.message : "Could not export this board");
 }
 
 export function exportBoardJson(board: BoardDocument): void {
   downloadTextFile(JSON.stringify(board, null, 2), `${slug(board.title)}.json`, "application/json");
 }
 
-export function exportBoardPng(board: BoardDocument, frameId?: string): void {
-  const objects = frameId
-    ? board.objects.filter(
-        (row) => row.id === frameId || row.frameId === frameId || row.type === "connector",
-      )
-    : board.objects;
-  const box = bounds(objects);
-  const canvas = document.createElement("canvas");
-  const scale = 2;
-  canvas.width = Math.max(1, Math.round(box.w * scale));
-  canvas.height = Math.max(1, Math.round(box.h * scale));
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return;
-  ctx.scale(scale, scale);
-  ctx.fillStyle = "#f6f4ef";
-  ctx.fillRect(0, 0, box.w, box.h);
-  ctx.translate(-box.x, -box.y);
-  for (const obj of objects.filter((row) => row.type === "frame")) drawObject(ctx, obj);
-  for (const obj of objects.filter((row) => row.type === "connector")) {
-    const from = objectCenter(board.objects, obj.fromId);
-    const to = objectCenter(board.objects, obj.toId);
-    if (!from || !to) continue;
-    ctx.strokeStyle = "#5c6570";
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.moveTo(from.x, from.y);
-    ctx.lineTo(to.x, to.y);
-    ctx.stroke();
+export function exportBoardMarkdown(board: BoardDocument): void {
+  downloadTextFile(formatFrameBrief(board), `${slug(board.title)}.md`, "text/markdown");
+}
+
+export async function exportBoardSvg(board: BoardDocument, frameId?: string): Promise<void> {
+  const { svg } = boardSvg(board, { frameId, images: await embedImages(board, frameId) });
+  downloadTextFile(svg, `${fileName(board, frameId)}.svg`, "image/svg+xml");
+}
+
+async function pngBlob(board: BoardDocument, frameId?: string): Promise<Blob> {
+  const drawn = boardSvg(board, { frameId, images: await embedImages(board, frameId) });
+  const url = URL.createObjectURL(new Blob([drawn.svg], { type: "image/svg+xml" }));
+  try {
+    const image = new Image();
+    await new Promise<void>((resolve, reject) => {
+      image.onload = () => resolve();
+      image.onerror = () => reject(new Error("Could not draw this board"));
+      image.src = url;
+    });
+    const scale = Math.min(2, MAX_SIDE / Math.max(drawn.width, drawn.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(drawn.width * scale));
+    canvas.height = Math.max(1, Math.round(drawn.height * scale));
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("Could not draw this board");
+    ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve));
+    if (!blob) throw new Error("This board is too large for one PNG. Export SVG or one frame.");
+    return blob;
+  } finally {
+    URL.revokeObjectURL(url);
   }
-  for (const obj of objects.filter((row) => row.type !== "frame" && row.type !== "connector")) {
-    drawObject(ctx, obj);
-  }
-  canvas.toBlob((blob) => {
-    if (!blob) return;
-    const url = URL.createObjectURL(blob);
+}
+
+export async function exportBoardPng(board: BoardDocument, frameId?: string): Promise<void> {
+  try {
+    const url = URL.createObjectURL(await pngBlob(board, frameId));
     const link = document.createElement("a");
     link.href = url;
-    link.download = `${slug(board.title)}.png`;
+    link.download = `${fileName(board, frameId)}.png`;
     link.click();
     URL.revokeObjectURL(url);
-  });
+  } catch (err) {
+    report(err);
+  }
 }
 
-function drawObject(ctx: CanvasRenderingContext2D, obj: BoardObject): void {
-  if (obj.type === "frame") {
-    ctx.strokeStyle = "#c4b8a5";
-    ctx.lineWidth = 2;
-    ctx.strokeRect(obj.x, obj.y, obj.w, obj.h);
-    ctx.fillStyle = "#5c6570";
-    ctx.font = "13px ui-sans-serif, system-ui, sans-serif";
-    ctx.fillText(obj.text ?? "Frame", obj.x + 10, obj.y + 18);
-    return;
+export async function exportBoardPdf(board: BoardDocument): Promise<void> {
+  try {
+    const { svg, width, height } = boardSvg(board, { images: await embedImages(board) });
+    const title = board.title.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+    printHtmlDocument(
+      `<!DOCTYPE html><html><head><title>${title}</title><style>@page{size:${width > height ? "landscape" : "portrait"};margin:10mm}body{margin:0}svg{display:block;width:100%;height:auto;max-height:100vh}</style></head><body>${svg}</body></html>`,
+    );
+  } catch (err) {
+    report(err);
   }
-  if (obj.type === "sticky") {
-    ctx.fillStyle = STICKY[obj.color ?? "amber"] ?? STICKY.amber!;
-    ctx.fillRect(obj.x, obj.y, obj.w, obj.h);
-    ctx.fillStyle = "#1a1d21";
-    ctx.font = "13px ui-sans-serif, system-ui, sans-serif";
-    wrapText(ctx, obj.text ?? "", obj.x + 10, obj.y + 24, obj.w - 20);
-    return;
-  }
-  if (obj.type === "card") {
-    ctx.fillStyle = "#fff";
-    ctx.strokeStyle = "#c47b2b";
-    ctx.lineWidth = 1.5;
-    ctx.fillRect(obj.x, obj.y, obj.w, obj.h);
-    ctx.strokeRect(obj.x, obj.y, obj.w, obj.h);
-    ctx.fillStyle = "#1a1d21";
-    ctx.font = "12px ui-sans-serif, system-ui, sans-serif";
-    ctx.fillText(obj.cite?.label || obj.text || obj.cite?.kind || "Card", obj.x + 10, obj.y + 28);
-    return;
-  }
-  ctx.fillStyle = obj.type === "text" ? "transparent" : "#e8eef4";
-  if (obj.type !== "text") ctx.fillRect(obj.x, obj.y, obj.w, obj.h);
-  ctx.fillStyle = "#1a1d21";
-  ctx.font =
-    obj.type === "text"
-      ? "18px ui-sans-serif, system-ui, sans-serif"
-      : "13px ui-sans-serif, system-ui, sans-serif";
-  ctx.fillText(obj.text ?? "", obj.x + 10, obj.y + (obj.type === "text" ? 22 : 28));
-}
-
-function wrapText(
-  ctx: CanvasRenderingContext2D,
-  text: string,
-  x: number,
-  y: number,
-  maxWidth: number,
-): void {
-  const words = text.split(/\s+/);
-  let line = "";
-  let cy = y;
-  for (const word of words) {
-    const next = line ? `${line} ${word}` : word;
-    if (ctx.measureText(next).width > maxWidth && line) {
-      ctx.fillText(line, x, cy);
-      line = word;
-      cy += 16;
-    } else line = next;
-  }
-  if (line) ctx.fillText(line, x, cy);
-}
-
-export function exportBoardPdf(board: BoardDocument): void {
-  const objects = board.objects.filter((row) => row.type !== "connector");
-  const body = objects
-    .map((obj) => {
-      const label = escapeHtml(obj.text || obj.cite?.label || obj.type);
-      return `<div class="obj ${obj.type}" style="left:${obj.x}px;top:${obj.y}px;width:${obj.w}px;height:${obj.h}px">${label}</div>`;
-    })
-    .join("");
-  printHtmlDocument(`<!DOCTYPE html><html><head><title>${escapeHtml(board.title)}</title>
-<style>
-body{margin:24px;font:14px ui-sans-serif,system-ui,sans-serif;color:#1a1d21;background:#f6f4ef}
-h1{margin:0 0 16px}
-.stage{position:relative;min-height:80vh}
-.obj{position:absolute;padding:8px;border:1px solid #c4b8a5;background:#fff;overflow:hidden}
-.obj.sticky{background:#f5d48a}
-.obj.frame{background:transparent;border:2px solid #c4b8a5}
-</style></head><body><h1>${escapeHtml(board.title)}</h1><div class="stage">${body}</div></body></html>`);
 }
 
 function slug(title: string): string {

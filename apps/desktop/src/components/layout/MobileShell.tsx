@@ -26,6 +26,7 @@ import {
   clusterChatThread,
   formatAskUserReply,
   isAskUserToolName,
+  isBlenderScriptCall,
   isHiddenChatMessage,
   isTaskListToolName,
   resolveThemeRef,
@@ -1448,7 +1449,7 @@ function MobileMore(props: {
         <h2>Grafana</h2>
         <button type="button" className="mobile-setting-row" onClick={() => setGrafanaOpen(true)}>
           <span>Open explorer</span>
-          <span className="mobile-setting-value">Logs · traces · investigate</span>
+          <span className="mobile-setting-value">Dashboards · logs · alerts</span>
         </button>
       </section>
 
@@ -2364,22 +2365,30 @@ function ApprovalCard(props: {
           </>
         ) : (
           <>
-            <button
-              type="button"
-              className="btn primary"
-              disabled={busy}
-              onClick={() => void decide("approved")}
-            >
-              Approve
-            </button>
-            <button
-              type="button"
-              className="btn"
-              disabled={busy}
-              onClick={() => void decide("approved", undefined, true)}
-            >
-              Always allow
-            </button>
+            {isBlenderScriptCall(props.call.name, props.call.arguments) ? (
+              <p className="mobile-row-sub">
+                Read and approve this Blender script in Locus on the computer that runs it.
+              </p>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className="btn primary"
+                  disabled={busy}
+                  onClick={() => void decide("approved")}
+                >
+                  Approve
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={busy}
+                  onClick={() => void decide("approved", undefined, true)}
+                >
+                  Always allow
+                </button>
+              </>
+            )}
             <button
               type="button"
               className="btn"

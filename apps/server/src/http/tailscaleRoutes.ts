@@ -1,6 +1,6 @@
 import type { Hono } from "hono";
 import type { CommandRunner } from "@locus/hypervisor";
-import { readTailscaleStatus, setTailscaleFunnel } from "../runtime/tailscale.js";
+import { readTailscaleStatus, setPlayFunnel, setTailscaleFunnel } from "../runtime/tailscale.js";
 import type { JsonStore } from "../core/store.js";
 
 export function registerTailscaleRoutes(
@@ -10,6 +10,14 @@ export function registerTailscaleRoutes(
   app.get("/api/tailscale", async (c) => {
     const config = await opts.store.loadConfig();
     return c.json(await readTailscaleStatus(opts.runner, config.advanced.bindPort));
+  });
+
+  app.post("/api/tailscale/play", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { enabled?: boolean };
+    const config = await opts.store.loadConfig();
+    return c.json(
+      await setPlayFunnel(opts.runner, config.advanced.bindPort, body.enabled === true),
+    );
   });
 
   app.post("/api/tailscale/funnel", async (c) => {

@@ -1324,6 +1324,34 @@ describe("Sidebar", () => {
     expect(labels.indexOf("Games")).toBeLessThan(labels.indexOf("Reviews"));
   });
 
+  it("folds the workspace list in the IDE until the user opens it", () => {
+    window.localStorage.removeItem("locus.ideListOpen");
+    const ide = { ...session, kind: "ide" as const };
+    const state = {
+      ...initialState,
+      section: "ide" as const,
+      selectedId: ide.id,
+      sessions: [ide],
+    };
+    const collapsed = () => Boolean(host.querySelector(".app.collapsed"));
+    renderLive(state);
+    expect(collapsed()).toBe(true);
+    act(() => {
+      (host.querySelector('[aria-label="Expand sidebar"]') as HTMLButtonElement).click();
+    });
+    expect(collapsed()).toBe(false);
+    act(() => root.unmount());
+    host.remove();
+    renderLive(state);
+    expect(collapsed()).toBe(false);
+    window.localStorage.removeItem("locus.ideListOpen");
+  });
+
+  it("leaves the list open in the IDE while no workspace is selected", () => {
+    renderLive({ ...initialState, section: "ide", sessions: [] });
+    expect(host.querySelector(".app.collapsed")).toBeNull();
+  });
+
   it("peeks the agent list when the rail is collapsed", () => {
     render({ ...initialState, collapsed: true, sessions: [session] });
     const agents = host.querySelector(".side-rail-nav button[aria-label='Agents']") as HTMLElement;
@@ -2381,7 +2409,7 @@ describe("Sidebar", () => {
     expect(css).toMatch(/grid-template-columns: var\(--rail-w, 64px\) 1fr/);
     expect(css).toMatch(/\.topbar \{[\s\S]*?border-bottom: 1px solid var\(--line\)/);
     expect(css).toMatch(/\.sidebar \{[\s\S]*?border-right: 1px solid var\(--line\)/);
-    expect(css).not.toMatch(/\.collapsed \.sidebar \{[\s\S]*?border-right-color:\s*transparent/);
+    expect(css).not.toMatch(/\.collapsed \.sidebar \{[^}]*?border-right-color:\s*transparent/);
   });
 
   it("animates the workspace when swapping Agents, Design, and Automations", () => {
@@ -2466,6 +2494,30 @@ describe("Sidebar", () => {
     expect(host.querySelector(".empty-list")?.textContent).toBe("No repos yet");
     // One muted line: the main pane owns the mascot and the empty state.
     expect(host.querySelector(".empty-list [data-testid='locus-mascot']")).toBeNull();
+  });
+
+  it("filters Slack conversations without duplicating starred and unread rows", () => {
+    render({
+      ...initialState,
+      section: "slack",
+      slackStatus: { connected: true, socket: "down" },
+      slackConversations: [
+        { id: "C1", name: "design", kind: "channel", starred: true },
+        { id: "D2", name: "sam", kind: "im", unread: true },
+      ],
+    });
+    const select = (label: string) =>
+      act(() =>
+        host.querySelectorAll<HTMLButtonElement>(".slack-filters button").forEach((button) => {
+          if (button.textContent === label) button.click();
+        }),
+      );
+    select("Unread");
+    expect(host.querySelectorAll(".slack-item")).toHaveLength(1);
+    expect(host.querySelector(".slack-item")?.textContent).toContain("sam");
+    select("Starred");
+    expect(host.querySelectorAll(".slack-item")).toHaveLength(1);
+    expect(host.querySelector(".slack-item")?.textContent).toContain("design");
   });
 
   it("lists Slack channels and DMs with hash prefixes", () => {
@@ -2995,7 +3047,7 @@ describe("Sidebar", () => {
     ).toBe("Refresh");
   });
 
-  it("makes Add Grafana the primary until Grafana is connected, then Investigate", () => {
+  it("makes Add Grafana the primary until Grafana is connected, then Search logs", () => {
     render({ ...initialState, section: "grafana" });
     expect(host.querySelector(".side-actions .btn.primary")?.textContent).toContain("Add Grafana");
     expect(host.textContent).not.toContain("New agent");
@@ -3018,7 +3070,7 @@ describe("Sidebar", () => {
         ],
       } as NonNullable<typeof initialState.config>,
     });
-    expect(host.querySelector(".side-actions .btn.primary")?.textContent).toContain("Investigate");
+    expect(host.querySelector(".side-actions .btn.primary")?.textContent).toContain("Search logs");
   });
 
   it("hides Slack Refresh until Slack is connected and points the list at sign-in", () => {

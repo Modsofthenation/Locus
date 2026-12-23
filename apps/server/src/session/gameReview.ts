@@ -11,7 +11,10 @@ import {
   briefGameGenre,
   formatGameReviewNudge,
   gameReviewHasFindings,
+  gameRuntimeBroken,
+  genreAwarePlaytestSteps,
   genreGamePlaytestSteps,
+  parseGameRuntimeReport,
   readGameSource,
   type GameReadPort,
   looksJuicyGame,
@@ -146,34 +149,53 @@ export async function studioGameReview(
   return { review, detail: formatGameReviewNudge(review), source };
 }
 
+/** Play a direction in a browser and return its report, or undefined without a browser. */
+export type GameVariantPlayer = (
+  id: string,
+  html: string,
+  steps: string[],
+) => Promise<string | undefined>;
+
 /** Rank explored directions once all three exist; the agent copies the strongest. */
 export async function gameVariantRankNote(
   read: GameReadPort,
   session: AgentSession,
+  play?: GameVariantPlayer,
 ): Promise<string | undefined> {
   const gdd = await read(GAME_GDD_PATH).catch(() => undefined);
   const genre = sessionGameGenre(session, gdd);
-  const rows: Array<{ id: string; score: number; notes: string[] }> = [];
+  const pages: Array<{ id: string; html: string }> = [];
   for (const id of EXPLORE_DIRECTION_IDS) {
     const html = await read(`.locus-variants/${id}.html`).catch(() => undefined);
     if (!html?.trim()) return undefined;
+    pages.push({ id, html });
+  }
+  const rows: Array<{ id: string; score: number; notes: string[]; played: boolean }> = [];
+  for (const { id, html } of pages) {
     const source = await readGameSource(read, html);
     const playable = looksPlayableGame(source);
     const juicy = looksJuicyGame(source);
-    const score = scoreGameVariant({ html: source, genre, playable, juicy });
-    const review = reviewGame({ source, genre });
+    const playtest = await play?.(id, html, genreAwarePlaytestSteps(source, genre)).catch(
+      () => undefined,
+    );
+    const played = Boolean(parseGameRuntimeReport(playtest)?.live);
+    const score = scoreGameVariant({ html: source, genre, playable, juicy, playtest });
+    const review = reviewGame({ source, genre, playtest });
     const notes = [
       playable ? "playable" : "not playable",
       juicy ? "juicy" : "dry",
+      ...(played ? [gameRuntimeBroken(playtest) ? "breaks when played" : "runs when played"] : []),
       ...review.issues.slice(0, 2),
     ];
-    rows.push({ id, score, notes });
+    rows.push({ id, score, notes, played });
   }
   const ranked = [...rows].sort((a, b) => b.score - a.score);
   const best = ranked[0];
   if (!best) return undefined;
   return [
-    "Direction ranking (static review: playable, juice, genre checks, art):",
+    rows.every((row) => row.played)
+      ? "Direction ranking (each one played in a browser, plus a review of its code):"
+      : "Direction ranking (static review: playable, juice, genre checks, art):",
     ...ranked.map((row) => `- ${row.id}: ${row.score}/100 — ${row.notes.join("; ")}`),
     best.score > 0
       ? `Copy ${best.id} to /workspace/index.html unless the playtest shows another plays better; say which you picked and why.`

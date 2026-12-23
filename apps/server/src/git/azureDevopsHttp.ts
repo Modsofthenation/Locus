@@ -21,6 +21,7 @@ export function azJson<T>(
   account: GitForgeAccount,
   path: string,
   init?: RequestInit,
+  maxBody?: number,
 ) {
   const suffix = path.includes("?") ? `&${API}` : `?${API}`;
   return forgeJson<T>(
@@ -29,6 +30,7 @@ export function azJson<T>(
     `${path}${suffix}`,
     init,
     azureDevOpsAuthHeaders,
+    maxBody,
   );
 }
 

@@ -18,36 +18,33 @@ import {
   parseGameControls,
   feelFromTune,
   withGameChromeHook,
-  briefGameGenre,
-  genreAwarePlaytestSteps,
   GAME_FEEL_PRESETS,
   GAME_ITERATE_CHIPS,
   GAME_GENERATE_CHIPS,
   GAME_KITS,
   defaultGameScaffold,
-  GAME_RECORD_MS,
-  GAME_BALANCE_RUNS,
   GAME_GDD_PATH,
   GAME_LANDSCAPE,
   GAME_BRIEF_PATH,
   GAME_LAST_RUN_PATH,
   applyGameBriefPrompt,
-  emptyGameStudio,
   feelKeysForRecipe,
   fixFromPlaytestPrompt,
   formatGameLastRun,
-  formatGameStudio,
-  formatMomentFix,
-  GAME_STUDIO_PATH,
+  fixFromRunPrompt,
+  lastRunFromPlay,
+  parseGameErrors,
+  parseGameRun,
+  parseGameStats,
+  wireFeelPrompt,
+  type GameRun,
   gameReleaseChecklist,
+  fixReleasePrompt,
+  type GameReleaseCheck,
   iterateGamePrompt,
   keepFeelPrompt,
   livingGameBrief,
-  parseGameStudio,
-  type GameStudioState,
   parseGameLastRun,
-  parsePlaytestStats,
-  playtestLooksPlayable,
   tapeEventCode,
   tuneFromFeel,
   isGameSession,
@@ -90,7 +87,8 @@ import {
   formatAssetClipSpeedHint,
   formatAssetIsolateLabel,
   formatAssetIsolateHint,
-  formatAssetMeshHealth,
+  formatMeshHealth,
+  meshIsWatertight,
   assetCanvasFileUrl,
   assetShowsPose,
   assetShowsStage3d,
@@ -100,6 +98,7 @@ import {
   assetWorkingChip,
   dropAssetPhotoPrompt,
   generateAssetPrompt,
+  loadGeneratedModelPrompt,
   resolveAssetStyle,
   inferAssetPipeline,
   inferAssetSubject,
@@ -192,7 +191,22 @@ import {
 } from "./DesignStageViews";
 
 export { CANVAS_READY_FALLBACK_MS, isCanvasHostHidden } from "./CanvasPreview";
+import { actionError } from "@/lib/actionError";
 import { GameStudioPanel } from "../game/GameStudioPanel";
+import { GameCompareView } from "../game/GameCompareView";
+import { GameFeedbackPanel, useGameFeedback } from "../game/GameFeedbackPanel";
+import { GameFixForm } from "../game/GameFixForm";
+import { GamePlaytestSummary } from "../game/GamePlaytestSummary";
+import { GameChangeBar, GameErrorBar, GameStudioErrorBar, GameUpdateBar } from "../game/GameBars";
+import { GameFeelSliders } from "../game/GameFeelSliders";
+import { GameReleaseList } from "../game/GameReleaseList";
+import { GameToolbar } from "../game/GameToolbar";
+import { useGameKeys } from "../game/useGameKeys";
+import { useGamePlayLink } from "../game/useGamePlayLink";
+import { useGamePlaytest, type GameLastRunState } from "../game/useGamePlaytest";
+import { useGameSource } from "../game/useGameSource";
+import { useGameStudio } from "../game/useGameStudio";
+import { useGameVersions } from "../game/useGameVersions";
 import { AssetStylePicker } from "@/components/assets/AssetStylePicker";
 import { GameStylePicker } from "@/components/game/GameStylePicker";
 import { AssetBuildPicker } from "@/components/assets/AssetBuildPicker";
@@ -303,10 +317,6 @@ function lastOperatorPrompt(messages: Array<{ role: string; content: string }> |
   return undefined;
 }
 
-function actionError(err: unknown, fallback: string): string {
-  return err instanceof Error && err.message.trim() ? err.message : fallback;
-}
-
 function isFromCanvasFrame(event: MessageEvent, frameEl: HTMLIFrameElement | null): boolean {
   if (!frameEl?.contentWindow) return true;
   if (event.source === frameEl.contentWindow) return true;
@@ -343,18 +353,15 @@ export function DesignCanvas() {
   const [tuneOpen, setTuneOpen] = useState(false);
   const [buildOpen, setBuildOpen] = useState(false);
   const [studioStats, setStudioStats] = useState<AssetStudioStats | undefined>();
+  const [meshError, setMeshError] = useState("");
+  const [imageTo3d, setImageTo3d] = useState(false);
   const [scaffold, setScaffold] = useState<CanvasScaffold>("vite-react");
   const [variantName, setVariantName] = useState("");
-  const [playtesting, setPlaytesting] = useState(false);
-  const [recordingPlay, setRecordingPlay] = useState(false);
-  const [playLinkCopied, setPlayLinkCopied] = useState(false);
-  const [playLink, setPlayLink] = useState<{ url: string; lanUrls: string[] } | null>(null);
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [studioOpen, setStudioOpen] = useState(false);
-  const [studio, setStudio] = useState<GameStudioState | null>(null);
-  const [releaseLines, setReleaseLines] = useState<string[] | null>(null);
+  const [release, setRelease] = useState<{ gdd: string } | null>(null);
   const [generatingKind, setGeneratingKind] = useState<string | null>(null);
   const [gamepadOn, setGamepadOn] = useState(false);
-  const [playtestReport, setPlaytestReport] = useState<string | null>(null);
   const [debugOn, setDebugOn] = useState(false);
   const [paused, setPaused] = useState(false);
   const [controlsOpen, setControlsOpen] = useState(false);
@@ -366,8 +373,6 @@ export function DesignCanvas() {
   const [aspectLock, setAspectLock] = useState(true);
   const [lastKeys, setLastKeys] = useState<string[]>([]);
   const [lastTape, setLastTape] = useState<string[]>([]);
-  const [lastShot, setLastShot] = useState<string | null>(null);
-  const [lastRun, setLastRun] = useState<ReturnType<typeof parseGameLastRun>>();
   const [liveStats, setLiveStats] = useState<{
     score?: number;
     deaths?: number;
@@ -375,6 +380,25 @@ export function DesignCanvas() {
     fps?: number;
   }>();
   const [chromeReady, setChromeReady] = useState(0);
+  /* The version on screen while playing. A finished turn waits until the player loads it. */
+  const [held, setHeld] = useState<{ id: string; html: string; stale?: boolean } | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
+  const [gameErrors, setGameErrors] = useState<string[]>([]);
+  const [hiddenErrors, setHiddenErrors] = useState("");
+  /* The operator's own latest run, kept through reloads so it can be replayed. */
+  const [playerRun, setPlayerRun] = useState<GameRun | null>(null);
+  const [fixRun, setFixRun] = useState<{
+    run: GameRun;
+    note?: string;
+    resume: boolean;
+    /** The tester's note this fix answers. */
+    feedbackId?: string;
+  } | null>(null);
+  const [compareGame, setCompareGame] = useState(false);
+  const [reverting, setReverting] = useState(false);
+  const gameStart = useRef<{ kind: string; id: string } | null>(null);
+  const resumeStart = useRef(false);
+  const loadedFiles = useRef<{ id: string; key: string } | null>(null);
   const [iterating, setIterating] = useState<string | null>(null);
   const [exportingZip, setExportingZip] = useState(false);
   const [assetExport, setAssetExport] = useState<AssetExportJob | null>(null);
@@ -423,7 +447,6 @@ export function DesignCanvas() {
   const pendingIterate = useRef<string | null>(null);
   const frame = useRef<HTMLIFrameElement>(null);
   const selectedIdRef = useRef(session?.id);
-  const recordWait = useRef<number | null>(null);
   const sessionId = session?.id;
   selectedIdRef.current = sessionId;
   const liveHtml = sessionId ? state.canvasHtml[sessionId] : undefined;
@@ -488,26 +511,18 @@ export function DesignCanvas() {
     setPromoting(false);
     setMatching(false);
     setExploring(false);
-    setPlaytesting(false);
-    setRecordingPlay(false);
-    setPlayLinkCopied(false);
     setStudioOpen(false);
-    setStudio(null);
     setEditorId(undefined);
-    setReleaseLines(null);
+    setRelease(null);
     setGeneratingKind(null);
     setGamepadOn(false);
     setExportingZip(false);
     setExportingPng(false);
     setAssetExport(null);
-    if (recordWait.current != null) {
-      window.clearTimeout(recordWait.current);
-      recordWait.current = null;
-    }
     setTuneOpen(false);
     setBuildOpen(false);
     setStudioStats(undefined);
-    setPlaytestReport(null);
+    setMeshError("");
     setDebugOn(false);
     setPaused(false);
     setTouchStick(false);
@@ -517,10 +532,18 @@ export function DesignCanvas() {
     setAspectLock(true);
     setLastKeys([]);
     setLastTape([]);
-    setLastShot(null);
-    setLastRun(undefined);
     setLiveStats(undefined);
     setChromeReady(0);
+    setHeld(null);
+    setGameErrors([]);
+    setHiddenErrors("");
+    setPlayerRun(null);
+    setFixRun(null);
+    setCompareGame(false);
+    setReverting(false);
+    gameStart.current = null;
+    setFeedbackOpen(false);
+    resumeStart.current = false;
     setIterating(null);
     setOrbitOn(true);
     setWireframeOn(false);
@@ -552,7 +575,6 @@ export function DesignCanvas() {
     setViewSlots({});
     setSourcePreviews({});
     pendingIterate.current = null;
-    setPlayLink(null);
     setScaffold(
       isAssetSession(session ?? {})
         ? "three-vite"
@@ -577,9 +599,13 @@ export function DesignCanvas() {
           try {
             const run = parseGameLastRun(JSON.parse(file.content));
             if (run) {
-              setLastRun(run);
-              setLastTape(run.tape);
-              setLastKeys(run.keys);
+              rememberRun(run);
+              // A bot's inputs are not something the operator can replay as their own run.
+              if (run.source !== "bot") {
+                setLastTape(run.tape);
+                setLastKeys(run.keys);
+                setPlayerRun({ seed: run.seed, tape: run.tape, stats: run, errors: [] });
+              }
               if (run.score != null || run.deaths != null || run.time != null) {
                 setLiveStats({
                   score: run.score,
@@ -594,19 +620,6 @@ export function DesignCanvas() {
           }
         })
         .catch(() => undefined);
-      void Promise.resolve()
-        .then(() => api.workspaceFile(sessionId, GAME_STUDIO_PATH))
-        .then((file) => {
-          if (selectedIdRef.current !== sessionId) return;
-          try {
-            setStudio(parseGameStudio(file?.content ? JSON.parse(file.content) : undefined));
-          } catch {
-            setStudio(emptyGameStudio());
-          }
-        })
-        .catch(() => {
-          if (selectedIdRef.current === sessionId) setStudio(emptyGameStudio());
-        });
     }
     const from = prevSessionId.current;
     prevSessionId.current = sessionId;
@@ -836,8 +849,11 @@ export function DesignCanvas() {
   });
   const showAssetPose = assets && assetShowsPose(assetSubject, previewHtml);
   const showStage3d = assets && assetShowsStage3d(assetSubject);
-  const faceCount = assetFaceCount(studioStats);
-  const facesOverBudget = assetFacesOverBudget(studioStats, assetBuild.polyBudget);
+  // Measured from the last exported GLB; the studio's own count fills in until there is one.
+  const mesh = session?.assetPack?.mesh;
+  const watertight = mesh ? meshIsWatertight(mesh) : undefined;
+  const faceCount = assetFaceCount(mesh ?? studioStats);
+  const facesOverBudget = assetFacesOverBudget(mesh ?? studioStats, assetBuild.polyBudget);
   const visibleIterate = assets ? assetVisibleIterateChips(assetSubject) : [];
   const canUndo = Boolean(
     assets && (session?.designVariants ?? []).some((row) => row.id === ASSET_UNDO_VARIANT_ID),
@@ -849,23 +865,44 @@ export function DesignCanvas() {
     ? assetVisiblePosePresets({ html: previewHtml, title: session?.title })
     : [];
   const controlsLegend = parseGameControls(previewHtml ?? "");
+  const source = useGameSource({ sessionId, enabled: game, working, html: previewHtml });
+  const feedback = useGameFeedback(sessionId, game);
+  const studioFile = useGameStudio(sessionId, game);
+  const studio = studioFile.studio;
+  const playLink = useGamePlayLink(sessionId, setCanvasError);
+  const playtest = useGamePlaytest({
+    session,
+    html: previewHtml,
+    files: source.files,
+    viewport: viewport === "landscape" || viewport === "phone" ? viewport : "desktop",
+    onShot: (id, image) => dispatch({ type: "gameShot", sessionId: id, image }),
+    onError: setCanvasError,
+  });
+  const { lastRun, remember: rememberRun } = playtest;
+  const holding = game && playMode && held?.id === sessionId ? held : null;
+  const stageHtml = holding ? holding.html : previewHtml;
+  const updateReady = Boolean(
+    holding && !working && previewHtml?.trim() && (holding.stale || previewHtml !== holding.html),
+  );
+  // Games get feel changes as messages. Painting them in would reload the page on every step.
+  const paintTune = game ? undefined : session?.designTune;
   const paintedHtml = useMemo(() => {
-    if (!previewHtml?.trim()) return null;
+    if (!stageHtml?.trim()) return null;
     return paintCanvasHtml({
-      html: previewHtml,
+      html: stageHtml,
       session: {
         id: session?.id ?? canvasId ?? "",
         kind: session?.kind,
         palette: session?.palette,
         designSystemId: session?.designSystemId,
-        designTune: session?.designTune,
+        designTune: game ? tuneRef.current : paintTune,
       },
       systems: state.designSystems,
       palette,
       paletteOff,
     });
   }, [
-    previewHtml,
+    stageHtml,
     palette,
     paletteOff,
     game,
@@ -875,23 +912,42 @@ export function DesignCanvas() {
     session?.kind,
     session?.palette,
     session?.designSystemId,
-    session?.designTune,
-    session?.designTune?.radiusPx,
-    session?.designTune?.spacePx,
-    session?.designTune?.fontPx,
-    session?.designTune?.gravity,
-    session?.designTune?.jump,
-    session?.designTune?.fireRate,
-    session?.designTune?.shake,
-    session?.designTune?.hitStop,
-    session?.designTune?.volume,
-    session?.designTune?.seed,
-    session?.designTune?.head,
-    session?.designTune?.arms,
-    session?.designTune?.legs,
-    session?.designTune?.twist,
+    paintTune,
+    paintTune?.radiusPx,
+    paintTune?.spacePx,
+    paintTune?.fontPx,
+    paintTune?.gravity,
+    paintTune?.jump,
+    paintTune?.fireRate,
+    paintTune?.shake,
+    paintTune?.hitStop,
+    paintTune?.volume,
+    paintTune?.seed,
+    paintTune?.head,
+    paintTune?.arms,
+    paintTune?.legs,
+    paintTune?.twist,
     state.designSystems,
   ]);
+  const comparing = game && compareGame && !playMode && !working ? source.change : null;
+  const versions = useGameVersions({
+    sessionId,
+    comparing: session ? comparing : null,
+    paint: (page) =>
+      session &&
+      finishCanvasSrcDoc(
+        paintCanvasHtml({ html: page, session, systems: state.designSystems, palette }),
+        {
+          session: { id: session.id, kind: session.kind },
+          interaction: false,
+          filesBase: `/api/sessions/${encodeURIComponent(session.id)}/canvas-files/`,
+        },
+      ),
+    onError: (message) => {
+      setCompareGame(false);
+      setCanvasError(message);
+    },
+  });
   const serveHttp = canvasShouldServeHttp(paintedHtml);
   const srcDoc = useMemo(() => {
     if (!paintedHtml) return null;
@@ -1317,6 +1373,8 @@ export function DesignCanvas() {
       htmlSessionId.current = sid;
       setHtmlOwnerId(sid);
       setHtml(canvas.html);
+      const swapped = canvas.html;
+      setHeld((current) => (current ? { id: sid, html: swapped } : current));
       const same = canvas.html === previous;
       variantSwapAwaitingHtml.current = false;
       if (same) setSwapLoading(false);
@@ -1447,96 +1505,14 @@ export function DesignCanvas() {
     postGame({ type: "locus-asset-zoom", scale });
   }
 
-  async function runPlaytest() {
-    if (!sessionId || playtesting) return;
-    const id = sessionId;
-    setPlaytesting(true);
-    setPlaytestReport(null);
-    try {
-      await api.execTool(id, "preview", {}).catch(() => undefined);
-      if (selectedIdRef.current !== id) return;
-      const result = await api.execTool(id, "playwright", {
-        steps: genreAwarePlaytestSteps(previewHtml ?? "", briefGameGenre(session)),
-        screenshot: true,
-        viewport:
-          viewport === "landscape" ? "landscape" : viewport === "phone" ? "phone" : "desktop",
-      });
-      const report = result.output ?? "Playtest finished";
-      if (selectedIdRef.current !== id) return;
-      setPlaytestReport(report);
-      if (result.screenshotBase64) {
-        setLastShot(result.screenshotBase64);
-        dispatch({ type: "gameShot", sessionId: id, image: result.screenshotBase64 });
-      }
-      const stats = parsePlaytestStats(report);
-      const run = {
-        at: new Date().toISOString(),
-        seed: session?.designTune?.seed ?? 0,
-        ...stats,
-        keys: lastKeys.map(tapeEventCode),
-        tape: lastTape.length ? lastTape : lastKeys,
-        playtest: report,
-        playable: playtestLooksPlayable(report),
-      };
-      setLastRun(run);
-      if (stats.score != null || stats.deaths != null || stats.time != null) setLiveStats(stats);
-      await api
-        .saveWorkspaceFile(id, GAME_LAST_RUN_PATH, formatGameLastRun(run))
-        .catch(() => undefined);
-    } catch (err) {
-      if (selectedIdRef.current !== id) return;
-      setPlaytestReport(err instanceof Error ? err.message : "Playtest failed");
-    } finally {
-      if (selectedIdRef.current === id) setPlaytesting(false);
-    }
-  }
-
-  async function recordPlay() {
-    if (!sessionId || recordingPlay) return;
-    const id = sessionId;
-    setRecordingPlay(true);
-    try {
-      await api.execTool(id, "preview", {}).catch(() => undefined);
-      if (selectedIdRef.current !== id) return;
-      await api.execTool(id, "record_screen", { mode: "START_RECORDING" }).catch(() => undefined);
-      if (selectedIdRef.current !== id) return;
-      const started = Date.now();
-      await api.execTool(id, "playwright", {
-        steps: [
-          ...genreAwarePlaytestSteps(previewHtml ?? "", briefGameGenre(session)),
-          "wait body",
-        ],
-        screenshot: true,
-        viewport: viewport === "landscape" ? "landscape" : "desktop",
-      });
-      if (selectedIdRef.current !== id) return;
-      const remaining = Math.max(0, GAME_RECORD_MS - (Date.now() - started));
-      await new Promise<void>((resolve) => {
-        recordWait.current = window.setTimeout(() => {
-          recordWait.current = null;
-          resolve();
-        }, remaining);
-      });
-      if (selectedIdRef.current !== id) return;
-      await api
-        .execTool(id, "record_screen", {
-          mode: "SAVE_RECORDING",
-          save_as_filename: "playtest",
-        })
-        .catch(() => undefined);
-    } catch (err) {
-      if (selectedIdRef.current !== id) return;
-      setCanvasError(actionError(err, "Could not record play"));
-    } finally {
-      if (selectedIdRef.current === id) setRecordingPlay(false);
-    }
-  }
-
   function enterPlay(on = true) {
     setPlayMode(on);
     if (on) {
       setCommenting(false);
       setEditing(false);
+      setInspecting(false);
+      setCompareGame(false);
+      if (sessionId && previewHtml) setHeld({ id: sessionId, html: previewHtml });
       setControlsOpen(true);
       postGame({ type: "locus-game-unlock" });
       postGame({ type: "locus-game-play", on: true });
@@ -1607,13 +1583,7 @@ export function DesignCanvas() {
       } catch {
         /* GDD is optional */
       }
-      if (selectedIdRef.current === id) {
-        setReleaseLines(
-          gameReleaseChecklist({ html: previewHtml ?? "", gdd }).map(
-            (row) => `${row.ok ? "ok" : "miss"} ${row.label}`,
-          ),
-        );
-      }
+      if (selectedIdRef.current === id) setRelease({ gdd });
       const pack = await api.exportGameZip(id);
       if (selectedIdRef.current !== id) return;
       const bytes = Uint8Array.from(atob(pack.zipBase64), (ch) => ch.charCodeAt(0));
@@ -1656,7 +1626,7 @@ export function DesignCanvas() {
     }
   }
 
-  function iterateCtx(balanceRuns?: NonNullable<ReturnType<typeof parseGameLastRun>>[]) {
+  function iterateCtx(balanceRuns?: GameLastRunState[]) {
     return {
       feel,
       seed: session?.designTune?.seed ?? 0,
@@ -1686,7 +1656,7 @@ export function DesignCanvas() {
       } else {
         const balanceRuns =
           id === "balance" && html?.trim() && !isSessionWorking(session?.status)
-            ? await collectBalanceRuns()
+            ? await playtest.balance(postGame)
             : undefined;
         await api.chat(
           sessionId,
@@ -1696,8 +1666,9 @@ export function DesignCanvas() {
           ),
         );
       }
-    } catch {
-      /* stay on the canvas */
+    } catch (err) {
+      if (selectedIdRef.current === sessionId)
+        setCanvasError(actionError(err, "Could not send that change"));
     } finally {
       setIterating(null);
     }
@@ -1707,26 +1678,176 @@ export function DesignCanvas() {
     if (!sessionId || iterating) return;
     setIterating("fix");
     try {
-      const pin = studio?.moments[studio.moments.length - 1];
       await api.chat(
         sessionId,
-        `${fixFromPlaytestPrompt({
-          report: playtestReport ?? "",
+        fixFromPlaytestPrompt({
+          report: playtest.report ?? playtest.release?.report ?? "",
           feel,
-          seed: session?.designTune?.seed ?? 0,
-          tape: lastTape.length ? lastTape : lastKeys,
+          seed: lastRun?.seed ?? session?.designTune?.seed ?? 0,
+          tape: lastRun?.source === "bot" ? lastRun.tape : [],
           lastRun,
-        })}${pin ? `\n\n${formatMomentFix(pin)}` : ""}`,
-        lastShot
+        }),
+        playtest.shot
           ? {
-              attachments: [{ name: "playtest.png", mime: "image/png", contentBase64: lastShot }],
+              attachments: [
+                { name: "playtest.png", mime: "image/png", contentBase64: playtest.shot },
+              ],
             }
           : undefined,
       );
-    } catch {
-      /* stay on the canvas */
+    } catch (err) {
+      if (selectedIdRef.current === sessionId)
+        setCanvasError(actionError(err, "Could not send the fix"));
     } finally {
       setIterating(null);
+    }
+  }
+
+  /** Ask the running game for the run as it stands: inputs, stats, errors and a screenshot. */
+  function captureRun(): Promise<GameRun> {
+    const id = `c${Date.now().toString(36)}`;
+    const fallback: GameRun = {
+      ...(playerRun ?? { seed: session?.designTune?.seed ?? 0, tape: lastTape }),
+      stats: liveStats,
+      errors: gameErrors,
+    };
+    return new Promise((resolve) => {
+      const timer = window.setTimeout(() => done(fallback), 1200);
+      function done(run: GameRun) {
+        window.clearTimeout(timer);
+        window.removeEventListener("message", onMessage);
+        resolve(run);
+      }
+      function onMessage(event: MessageEvent) {
+        if (!isFromCanvasFrame(event, frame.current)) return;
+        const data = event.data as { type?: string; id?: string } | null;
+        if (data?.type === "locus-game-captured" && data.id === id) {
+          done(parseGameRun(data) ?? fallback);
+        }
+      }
+      window.addEventListener("message", onMessage);
+      postGame({ type: "locus-game-capture", id });
+    });
+  }
+
+  function pauseGame(on: boolean) {
+    setPaused(on);
+    postGame({ type: on ? "locus-game-pause" : "locus-game-resume" });
+  }
+
+  async function openFix() {
+    if (!sessionId || fixRun) return;
+    const id = sessionId;
+    const run = await captureRun();
+    if (selectedIdRef.current !== id) return;
+    // After a reload the page has no inputs yet; the last run is the one they mean.
+    const same = run.tape.length || !playerRun ? run : { ...playerRun, errors: run.errors };
+    setFixRun({ run: same, resume: !paused });
+    if (!paused) pauseGame(true);
+  }
+
+  function closeFix() {
+    if (fixRun?.resume) pauseGame(false);
+    setFixRun(null);
+  }
+
+  async function sendFix(note: string) {
+    if (!sessionId || !fixRun || iterating) return;
+    const id = sessionId;
+    const { run } = fixRun;
+    setIterating("run");
+    try {
+      const saved = lastRunFromPlay(run, note);
+      await api
+        .saveWorkspaceFile(id, GAME_LAST_RUN_PATH, formatGameLastRun(saved))
+        .catch(() => undefined);
+      await api.chat(
+        id,
+        fixFromRunPrompt({ run, note, feel }),
+        run.shot
+          ? { attachments: [{ name: "my-run.png", mime: "image/png", contentBase64: run.shot }] }
+          : undefined,
+      );
+      if (selectedIdRef.current !== id) return;
+      rememberRun(saved);
+      if (fixRun.feedbackId) void feedback.mark(fixRun.feedbackId, true);
+      else if (run.tape.length) setPlayerRun(run);
+      setHiddenErrors(gameErrors.join("\n"));
+      setCanvasError(null);
+      closeFix();
+    } catch (err) {
+      if (selectedIdRef.current === id) setCanvasError(actionError(err, "Could not send the fix"));
+    } finally {
+      if (selectedIdRef.current === id) setIterating(null);
+    }
+  }
+
+  async function fixRelease(row: GameReleaseCheck) {
+    if (row.id === "playtest") {
+      await fixFromPlaytest();
+      return;
+    }
+    if (!sessionId || iterating) return;
+    const id = sessionId;
+    setIterating("release");
+    try {
+      await api.chat(id, fixReleasePrompt(row));
+    } catch (err) {
+      if (selectedIdRef.current === id) setCanvasError(actionError(err, "Could not send the fix"));
+    } finally {
+      if (selectedIdRef.current === id) setIterating(null);
+    }
+  }
+
+  async function wireFeel(keys: string[]) {
+    if (!sessionId || iterating) return;
+    const id = sessionId;
+    setIterating("wire");
+    try {
+      await api.chat(id, wireFeelPrompt(keys));
+    } catch (err) {
+      if (selectedIdRef.current === id) setCanvasError(actionError(err, "Could not send that"));
+    } finally {
+      if (selectedIdRef.current === id) setIterating(null);
+    }
+  }
+
+  function replayRun(tape: string[], seed: number) {
+    if (paused) pauseGame(false);
+    postGame({ type: "locus-game-replay", tape, seed, reset: true });
+  }
+
+  function startAt(kind: string, id: string) {
+    gameStart.current = { kind, id };
+    postGame({ type: "locus-game-start", kind, id, seed: session?.designTune?.seed ?? 0 });
+  }
+
+  /** Swap in the finished turn, starting where the operator last chose to start. */
+  function loadUpdate() {
+    if (!sessionId || !previewHtml) return;
+    resumeStart.current = Boolean(gameStart.current);
+    if (holding?.stale) setReloadKey((n) => n + 1);
+    setHeld({ id: sessionId, html: previewHtml });
+    if (paused) pauseGame(false);
+  }
+
+  async function revertGame() {
+    if (!sessionId || reverting) return;
+    const id = sessionId;
+    setReverting(true);
+    try {
+      const page = await source.revert();
+      if (selectedIdRef.current !== id || !page) return;
+      dispatch({ type: "canvas", sessionId: id, html: page });
+      setHtml(page);
+      setCompareGame(false);
+      setCanvasError(null);
+    } catch (err) {
+      if (selectedIdRef.current === id) {
+        setCanvasError(actionError(err, "Could not switch versions"));
+      }
+    } finally {
+      if (selectedIdRef.current === id) setReverting(false);
     }
   }
 
@@ -1745,8 +1866,24 @@ export function DesignCanvas() {
         ),
       );
       await markApplied(snapshot);
-    } catch {
-      /* stay on the canvas */
+    } catch (err) {
+      if (selectedIdRef.current === sessionId)
+        setCanvasError(actionError(err, "Could not start the build"));
+    } finally {
+      setIterating(null);
+    }
+  }
+
+  async function generateModel() {
+    if (!sessionId || iterating) return;
+    setIterating("model");
+    try {
+      if (html?.trim()) await snapshotUndo();
+      const { measured } = await api.generateModelFromPhoto(sessionId);
+      await api.chat(sessionId, loadGeneratedModelPrompt(Boolean(html?.trim()), measured));
+    } catch (err) {
+      if (selectedIdRef.current === sessionId)
+        setCanvasError(actionError(err, "Could not generate a model"));
     } finally {
       setIterating(null);
     }
@@ -1780,14 +1917,6 @@ export function DesignCanvas() {
     dispatch({ type: "gameStyles", open: true });
   }
 
-  function persistStudio(next: GameStudioState) {
-    setStudio(next);
-    if (!sessionId) return;
-    void api
-      .saveWorkspaceFile(sessionId, GAME_STUDIO_PATH, formatGameStudio(next))
-      .catch(() => undefined);
-  }
-
   async function pinBuild(name: string) {
     if (!sessionId || !html?.trim()) return;
     const id = `b${Date.now().toString(36)}`;
@@ -1803,6 +1932,18 @@ export function DesignCanvas() {
     }
   }
 
+  async function changeBuild(action: () => Promise<AgentSession>, fallback: string) {
+    const id = sessionId;
+    try {
+      const updated = await action();
+      dispatch({ type: "session", session: updated });
+      return true;
+    } catch (err) {
+      if (selectedIdRef.current === id) setCanvasError(actionError(err, fallback));
+      return false;
+    }
+  }
+
   async function splitLive() {
     if (!sessionId) return;
     try {
@@ -1813,20 +1954,6 @@ export function DesignCanvas() {
       if (selectedIdRef.current === sessionId) {
         setCanvasError(actionError(err, "Could not split the live game"));
       }
-    }
-  }
-
-  async function copyPlayLink() {
-    if (!sessionId) return;
-    try {
-      const link = await api.playLink(sessionId);
-      const text = [link.url, ...link.lanUrls].filter(Boolean).join("\n");
-      await navigator.clipboard.writeText(text);
-      setPlayLink({ url: link.url, lanUrls: link.lanUrls });
-      setPlayLinkCopied(true);
-      window.setTimeout(() => setPlayLinkCopied(false), 2000);
-    } catch (err) {
-      setCanvasError(actionError(err, "Could not mint a play link"));
     }
   }
 
@@ -1846,52 +1973,6 @@ export function DesignCanvas() {
     } finally {
       if (selectedIdRef.current === id) setGeneratingKind(null);
     }
-  }
-
-  async function collectBalanceRuns() {
-    if (!sessionId) return [];
-    const id = sessionId;
-    const base = session?.designTune?.seed ?? 0;
-    const runs: NonNullable<ReturnType<typeof parseGameLastRun>>[] = [];
-    for (let i = 0; i < GAME_BALANCE_RUNS; i++) {
-      const seed = base + i;
-      postGame({ type: "locus-game-seed", seed });
-      const result = await api
-        .execTool(id, "playwright", {
-          steps: [
-            `seed ${seed}`,
-            ...genreAwarePlaytestSteps(previewHtml ?? "", briefGameGenre(session)),
-          ],
-          screenshot: i === 0,
-          viewport:
-            viewport === "landscape" ? "landscape" : viewport === "phone" ? "phone" : "desktop",
-        })
-        .catch(() => undefined);
-      if (selectedIdRef.current !== id) return runs;
-      const report = result?.output ?? "";
-      const stats = parsePlaytestStats(report);
-      if (result?.screenshotBase64) {
-        setLastShot(result.screenshotBase64);
-        dispatch({ type: "gameShot", sessionId: id, image: result.screenshotBase64 });
-      }
-      runs.push({
-        at: new Date().toISOString(),
-        seed,
-        ...stats,
-        keys: lastKeys.map(tapeEventCode),
-        tape: lastTape.length ? lastTape : lastKeys,
-        playtest: report,
-        playable: playtestLooksPlayable(report),
-      });
-    }
-    const last = runs[runs.length - 1];
-    if (last) {
-      setLastRun(last);
-      await api
-        .saveWorkspaceFile(id, GAME_LAST_RUN_PATH, formatGameLastRun(last))
-        .catch(() => undefined);
-    }
-    return runs;
   }
 
   async function dropAssetPhotos(incoming: File[], slot?: AssetViewSlot) {
@@ -1914,8 +1995,10 @@ export function DesignCanvas() {
       await api.chat(sessionId, dropAssetPhotoPrompt(target, Boolean(html?.trim())), {
         attachments,
       });
-    } catch {
-      /* stay on the canvas */
+    } catch (err) {
+      if (selectedIdRef.current === sessionId) {
+        setCanvasError(actionError(err, "Could not send that photo"));
+      }
     }
   }
 
@@ -1955,8 +2038,9 @@ export function DesignCanvas() {
           ),
         );
       }
-    } catch {
-      /* stay on the canvas */
+    } catch (err) {
+      if (selectedIdRef.current === sessionId)
+        setCanvasError(actionError(err, "Could not apply the brief"));
     } finally {
       setIterating(null);
     }
@@ -1985,49 +2069,99 @@ export function DesignCanvas() {
         await api.saveWorkspaceFile(sessionId, GAME_BRIEF_PATH, brief).catch(() => undefined);
         await api.chat(sessionId, keepFeelPrompt(feel, session?.designTune?.seed ?? 0));
       }
-    } catch {
-      /* stay on the canvas */
+    } catch (err) {
+      if (selectedIdRef.current === sessionId)
+        setCanvasError(actionError(err, "Could not save those settings"));
     } finally {
       setIterating(null);
     }
   }
 
+  /* One effect per setting: moving a feel slider must not also resume, reseed or remap. */
+  const seed = session?.designTune?.seed ?? 0;
+  const tuneFeel = feelFromTune(session?.designTune);
+  const feelKey = JSON.stringify(tuneFeel);
   useEffect(() => {
     if (!game || !srcDoc) return;
-    postGame({
-      type: "locus-game-feel",
-      feel: { ...feelFromTune(session?.designTune), seed: session?.designTune?.seed ?? 0 },
-    });
-    postGame({ type: "locus-game-debug", on: debugOn });
-    postGame({ type: "locus-game-touch", on: touchStick });
+    postGame({ type: "locus-game-feel", feel: JSON.parse(feelKey) });
+  }, [game, srcDoc, chromeReady, feelKey]);
+
+  useEffect(() => {
+    if (game && srcDoc) postGame({ type: "locus-game-seed", seed });
+  }, [game, srcDoc, chromeReady, seed]);
+
+  useEffect(() => {
+    if (game && srcDoc) postGame({ type: "locus-game-debug", on: debugOn });
+  }, [game, srcDoc, chromeReady, debugOn]);
+
+  useEffect(() => {
+    if (game && srcDoc) postGame({ type: "locus-game-touch", on: touchStick });
+  }, [game, srcDoc, chromeReady, touchStick]);
+
+  useEffect(() => {
+    if (!game || !srcDoc) return;
     postGame({ type: paused ? "locus-game-pause" : "locus-game-resume" });
-    postGame({ type: "locus-game-mute", on: muted });
-    postGame({ type: "locus-game-play", on: playMode });
-    postGame({ type: "locus-game-seed", seed: session?.designTune?.seed ?? 0 });
-    postGame({ type: "locus-game-stats-request" });
-    if (studio) {
-      postGame({ type: "locus-game-remap", map: studio.inputMap });
-      postGame({ type: "locus-game-hud", large: studio.hudLarge });
-      postGame({ type: "locus-game-recipe-feel", feel: studio.extraFeel });
-    }
-  }, [
-    game,
-    srcDoc,
-    chromeReady,
-    debugOn,
-    paused,
-    touchStick,
-    muted,
-    playMode,
-    session?.designTune?.gravity,
-    session?.designTune?.jump,
-    session?.designTune?.fireRate,
-    session?.designTune?.shake,
-    session?.designTune?.hitStop,
-    session?.designTune?.volume,
-    session?.designTune?.seed,
-    studio,
-  ]);
+  }, [game, srcDoc, chromeReady, paused]);
+
+  useEffect(() => {
+    if (game && srcDoc) postGame({ type: "locus-game-mute", on: muted });
+  }, [game, srcDoc, chromeReady, muted]);
+
+  useEffect(() => {
+    if (game && srcDoc) postGame({ type: "locus-game-play", on: playMode });
+  }, [game, srcDoc, chromeReady, playMode]);
+
+  useEffect(() => {
+    if (!game || !srcDoc || !studio) return;
+    postGame({ type: "locus-game-remap", map: studio.inputMap });
+    postGame({ type: "locus-game-hud", large: studio.hudLarge });
+    postGame({ type: "locus-game-recipe-feel", feel: studio.extraFeel });
+  }, [game, srcDoc, chromeReady, studio]);
+
+  useEffect(() => {
+    if (game && srcDoc) postGame({ type: "locus-game-stats-request" });
+  }, [game, srcDoc, chromeReady]);
+
+  // chromeReady only: a new srcDoc is announced before its page can take messages.
+  useEffect(() => {
+    if (!chromeReady || !resumeStart.current || !gameStart.current) return;
+    resumeStart.current = false;
+    startAt(gameStart.current.kind, gameStart.current.id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chromeReady]);
+
+  // A turn can change game.js or the content files and leave index.html alone.
+  const sourceFiles = source.files;
+  useEffect(() => {
+    if (!sessionId || !sourceFiles) return;
+    const key = JSON.stringify([source.artVersion, { ...sourceFiles, "index.html": "" }]);
+    const seen = loadedFiles.current;
+    loadedFiles.current = { id: sessionId, key };
+    if (seen?.id !== sessionId || seen.key === key) return;
+    if (playMode) setHeld((current) => (current ? { ...current, stale: true } : current));
+    else setReloadKey((n) => n + 1);
+    // Only new files matter here, not entering or leaving Play.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionId, sourceFiles, source.artVersion]);
+
+  // Leaving Play shows the current version again.
+  useEffect(() => {
+    if (playMode || !held) return;
+    if (held.stale) setReloadKey((n) => n + 1);
+    setHeld(null);
+  }, [playMode, held]);
+
+  useEffect(() => {
+    if (!assets) return;
+    let live = true;
+    api.imageTo3dStatus().then(
+      (status) => live && setImageTo3d(status.configured),
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, [assets]);
 
   useEffect(() => {
     if (!assets || !srcDoc) return;
@@ -2127,13 +2261,16 @@ export function DesignCanvas() {
             contentBase64: bytes.contentBase64,
           })
           .then((pack) => {
+            if (bytes.format === "glb") setMeshError("");
             if (pack && typeof pack === "object" && "slug" in pack) {
               void api.session(sessionId).then((updated) => {
                 dispatch({ type: "session", session: updated });
               });
             }
           })
-          .catch(() => undefined);
+          .catch((err) => {
+            if (bytes.format === "glb") setMeshError(actionError(err, "The GLB export failed"));
+          });
         return;
       }
       const progress = parseAssetExportProgress(data);
@@ -2240,114 +2377,51 @@ export function DesignCanvas() {
         setLastKeys(data.keys.map((row: unknown) => String(row)));
       }
       if (data.type === "locus-game-tape") {
+        const run = parseGameRun(data);
         if (Array.isArray(data.keys)) setLastKeys(data.keys.map((row: unknown) => String(row)));
-        if (Array.isArray(data.tape)) {
-          setLastTape(
-            data.tape.map((row: unknown) =>
-              typeof row === "string"
-                ? row
-                : row && typeof row === "object" && "code" in row
-                  ? String((row as { code: unknown }).code)
-                  : String(row),
-            ),
+        if (run) {
+          setLastTape(run.tape);
+          // The first taps after a restart are not worth replacing a whole run for.
+          setPlayerRun((current) =>
+            run.tape.length >= 3 || !current ? { ...run, errors: [] } : current,
           );
         }
       }
+      if (data.type === "locus-game-errors") setGameErrors(parseGameErrors(data.errors));
+      if (data.type === "locus-game-exit") setPlayMode(false);
       if (data.type === "locus-game-gamepad") {
         setGamepadOn(!!data.on);
       }
-      if (data.type === "locus-game-stats" && data.stats && typeof data.stats === "object") {
-        const stats = data.stats as Record<string, unknown>;
-        const num = (value: unknown) =>
-          value == null || value === "" || !Number.isFinite(Number(value))
-            ? undefined
-            : Number(value);
-        setLiveStats({
-          score: num(stats.score),
-          deaths: num(stats.deaths),
-          time: num(stats.time),
-          fps: num(stats.fps),
-        });
+      if (data.type === "locus-game-stats") {
+        const stats = parseGameStats(data.stats);
+        if (stats) setLiveStats(stats);
       }
     }
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
   }, [game]);
 
-  useEffect(() => {
-    if (!game) return;
-    function typing(target: EventTarget | null) {
-      return (
-        target instanceof HTMLElement &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.tagName === "SELECT" ||
-          target.isContentEditable)
-      );
-    }
-    function onKey(event: KeyboardEvent) {
-      if (event.metaKey || event.ctrlKey || event.altKey) return;
-      if (playMode) {
-        if (event.key === "Escape") {
-          event.preventDefault();
-          setPlayMode(false);
-          return;
-        }
-        if (typing(event.target)) return;
-        if (
-          paused &&
-          event.type === "keydown" &&
-          (event.code === "Comma" || event.code === "Period")
-        ) {
-          event.preventDefault();
-          postGame({ type: "locus-game-step", dir: event.code === "Period" ? 1 : -1 });
-          return;
-        }
-        event.preventDefault();
-        postGame({
-          type: "locus-game-input",
-          code: event.code,
-          key: event.key,
-          down: event.type === "keydown",
-        });
-        return;
-      }
-      if (typing(event.target)) return;
-      const key = event.key.toLowerCase();
-      if (event.type !== "keydown") return;
-      if (key === "r") {
-        event.preventDefault();
-        postGame({ type: "locus-game-reset" });
-      } else if (key === "p") {
-        event.preventDefault();
-        setPaused((v) => {
-          const next = !v;
-          postGame({ type: next ? "locus-game-pause" : "locus-game-resume" });
-          return next;
-        });
-      } else if (key === "d") {
-        event.preventDefault();
-        setDebugOn((v) => {
-          const next = !v;
-          postGame({ type: "locus-game-debug", on: next });
-          return next;
-        });
-      } else if (key === "m") {
-        event.preventDefault();
-        setMuted((v) => {
-          const next = !v;
-          postGame({ type: "locus-game-mute", on: next });
-          return next;
-        });
-      }
-    }
-    window.addEventListener("keydown", onKey);
-    window.addEventListener("keyup", onKey);
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      window.removeEventListener("keyup", onKey);
-    };
-  }, [game, playMode, paused]);
+  function toggleDebug() {
+    setDebugOn(!debugOn);
+    postGame({ type: "locus-game-debug", on: !debugOn });
+  }
+
+  function toggleMute() {
+    setMuted(!muted);
+    postGame({ type: "locus-game-mute", on: !muted });
+  }
+
+  useGameKeys({
+    enabled: game,
+    playing: playMode,
+    paused,
+    canStepBack: Boolean(source.support?.stepBack),
+    post: postGame,
+    onExit: () => setPlayMode(false),
+    onPause: () => pauseGame(!paused),
+    onDebug: toggleDebug,
+    onMute: toggleMute,
+  });
 
   useEffect(() => {
     if (!presenting) return;
@@ -2480,10 +2554,11 @@ export function DesignCanvas() {
   const zoomedHeight = Math.max(200, (zoomHost.height || 900) / zoomScale);
   const canvasPreview = srcDoc ? (
     <CanvasPreview
+      key={`canvas-${reloadKey}`}
       srcDoc={srcDoc}
       httpSrc={httpSrc}
       httpIsolated={httpIsolated}
-      paintReady={isCanvasPaintReady(previewHtml ?? "")}
+      paintReady={isCanvasPaintReady(stageHtml ?? "")}
       pageKey={canvasId ?? ""}
       viewport={viewport}
       width={frameWidth}
@@ -2519,7 +2594,16 @@ export function DesignCanvas() {
   const radiusPx = session.designTune?.radiusPx ?? system?.radiusPx ?? 12;
   const fontPx = session.designTune?.fontPx ?? system?.typography.basePx ?? 16;
   const feelRanges = parseCanvasFeelAttrs(previewHtml ?? "");
+  const recipeFeel = feelRanges.filter((row) =>
+    feelKeysForRecipe(studio?.recipeId).includes(row.key),
+  );
+  const shownFeel = recipeFeel.filter(
+    (row) => !source.support || source.support.feel.includes(row.key),
+  );
+  const hiddenFeel = recipeFeel.filter((row) => !shownFeel.includes(row)).map((row) => row.key);
   const poseRanges = parseCanvasPoseAttrs(previewHtml ?? "");
+  const errorKey = gameErrors.join("\n");
+  const change = game && !working && !playMode ? source.change : null;
   const guestComingUp =
     starting || waitingStart || (session.status === "provisioning" && !guestReady);
   // Sentence case here: the pane keeps the file name lowercase (no CSS capitalize).
@@ -2560,6 +2644,23 @@ export function DesignCanvas() {
             canvasHistory.mark("style", "Apply studio board");
             dispatch({ type: "canvas", sessionId: id, html: next });
             setHtml(next);
+          }}
+          compose={(text) => dispatch({ type: "compose", text })}
+          pins={session.designPins ?? []}
+          comment={async (selectors, texts, width) => {
+            const updated = await api.designCommentGroup(session.id, {
+              selectors,
+              texts,
+              viewport: width < 600 ? "phone" : width < 1024 ? "tablet" : "desktop",
+            });
+            dispatch({ type: "session", session: updated });
+          }}
+          setPin={async (pin, status) => {
+            const updated = await api.setDesignPinStatus(session.id, pin.id!, status);
+            dispatch({ type: "session", session: updated });
+          }}
+          deletePin={async (id) => {
+            dispatch({ type: "session", session: await api.deleteDesignPin(session.id, id) });
           }}
         />
       )}
@@ -2890,6 +2991,17 @@ export function DesignCanvas() {
                         <MenuItem disabled={iterating !== null} onClick={() => void applyBuild()}>
                           {iterating === "build" ? "Generating…" : "Generate"}
                         </MenuItem>
+                        {imageTo3d ? (
+                          <MenuItem
+                            disabled={!sourcePreviews.front || iterating !== null}
+                            title="Send the front photo to your image-to-3D server"
+                            onClick={() => void generateModel()}
+                          >
+                            {iterating === "model"
+                              ? "Generating model…"
+                              : "Generate model from photo"}
+                          </MenuItem>
+                        ) : null}
                         {showAssetPose ? (
                           <MenuItem
                             disabled={!html?.trim() || iterating !== null}
@@ -2946,181 +3058,61 @@ export function DesignCanvas() {
                     </AssetToolbarCluster>
                   </>
                 ) : (
-                  <>
-                    {session?.assetRefs?.length ? (
-                      <div className="linked-assets" data-testid="linked-assets-canvas">
-                        {session.assetRefs.map((row) => (
-                          <span key={row.sessionId} className="linked-asset-chip" title={row.title}>
-                            @{row.slug}
-                          </span>
-                        ))}
-                      </div>
-                    ) : null}
-                    <div className="control-cluster" role="group" aria-label="Play">
-                      <button
-                        type="button"
-                        className={`btn small ${playMode ? "on" : ""}`}
-                        disabled={!html?.trim()}
-                        title="Focus the canvas and send keys to the game (Esc exits)"
-                        onClick={() => enterPlay(!playMode)}
-                      >
-                        {playMode ? "Exit play" : "Play"}
-                      </button>
-                      <button
-                        type="button"
-                        className="btn small"
-                        disabled={!html?.trim() || playtesting}
-                        title="Run keyboard playtest"
-                        onClick={() => void runPlaytest()}
-                      >
-                        {playtesting ? "Playtesting…" : "Playtest"}
-                      </button>
-                    </div>
-                    <OverflowMenu title="Iterate" label="Iterate" toggleClassName="btn small ghost">
-                      {GAME_ITERATE_CHIPS.map((chip) => (
-                        <MenuItem
-                          key={chip.id}
-                          disabled={!html?.trim() || iterating !== null}
-                          onClick={() => void sendIterate(chip.id)}
-                        >
-                          {iterating === chip.id ? `${chip.title}…` : chip.title}
-                        </MenuItem>
-                      ))}
-                      <MenuSep />
-                      <MenuItem
-                        disabled={!html?.trim() || iterating !== null || !playtestReport}
-                        onClick={() => void fixFromPlaytest()}
-                      >
-                        {iterating === "fix" ? "Fixing…" : "Fix from playtest"}
-                      </MenuItem>
-                      <MenuItem
-                        disabled={!html?.trim() || iterating !== null}
-                        onClick={() => void applyBrief()}
-                      >
-                        {iterating === "brief" ? "Applying…" : "Apply brief"}
-                      </MenuItem>
-                      <MenuItem
-                        disabled={!html?.trim() || iterating !== null}
-                        onClick={() => void keepFeel()}
-                      >
-                        {iterating === "feel" ? "Saving…" : "Keep feel"}
-                      </MenuItem>
-                    </OverflowMenu>
-                    <button
-                      type="button"
-                      className={`btn small ghost ${tuneOpen ? "on" : ""}`}
-                      aria-pressed={tuneOpen}
-                      disabled={!html?.trim()}
-                      title="Feel sliders"
-                      onClick={() => setTuneOpen((v) => !v)}
-                    >
-                      Feel
-                    </button>
-                    <button
-                      type="button"
-                      className={`btn small ghost ${controlsOpen ? "on" : ""}`}
-                      aria-pressed={controlsOpen}
-                      title="Show control legend"
-                      onClick={() => setControlsOpen((v) => !v)}
-                    >
-                      Controls
-                    </button>
-                    <button
-                      type="button"
-                      className={`btn small ghost ${studioOpen ? "on" : ""}`}
-                      aria-pressed={studioOpen}
-                      title="Pins, builds, content, remap, and the release check"
-                      onClick={() => setStudioOpen((v) => !v)}
-                    >
-                      Studio
-                    </button>
-                    <OverflowMenu title="Game" label="Game" toggleClassName="btn small ghost">
-                      <MenuItem
-                        disabled={!html?.trim()}
-                        onClick={() => postGame({ type: "locus-game-reset" })}
-                      >
-                        Reset
-                      </MenuItem>
-                      <MenuItem
-                        pressed={paused}
-                        disabled={!html?.trim()}
-                        onClick={() => {
-                          const next = !paused;
-                          setPaused(next);
-                          postGame({ type: next ? "locus-game-pause" : "locus-game-resume" });
-                        }}
-                      >
-                        {paused ? "Resume" : "Pause"}
-                      </MenuItem>
-                      <MenuItem
-                        disabled={!html?.trim() || !(lastTape.length || lastKeys.length)}
-                        onClick={() =>
-                          postGame({
-                            type: "locus-game-replay",
-                            tape: lastTape.length ? lastTape : lastKeys,
-                          })
-                        }
-                      >
-                        Replay
-                      </MenuItem>
-                      <MenuSep />
-                      <MenuItem
-                        checked={debugOn}
-                        disabled={!html?.trim()}
-                        onClick={() => {
-                          const next = !debugOn;
-                          setDebugOn(next);
-                          postGame({ type: "locus-game-debug", on: next });
-                        }}
-                      >
-                        Debug
-                      </MenuItem>
-                      <MenuItem
-                        checked={touchStick}
-                        disabled={!html?.trim()}
-                        onClick={() => {
-                          const next = !touchStick;
-                          setTouchStick(next);
-                          postGame({ type: "locus-game-touch", on: next });
-                        }}
-                      >
-                        Touch
-                      </MenuItem>
-                      <MenuItem
-                        checked={gamepadOn}
-                        disabled={!html?.trim()}
-                        onClick={() => {
-                          const next = !gamepadOn;
-                          setGamepadOn(next);
-                          postGame({ type: "locus-game-gamepad", on: next });
-                        }}
-                      >
-                        Gamepad
-                      </MenuItem>
-                      <MenuItem
-                        disabled={!html?.trim() || recordingPlay}
-                        onClick={() => void recordPlay()}
-                      >
-                        {recordingPlay ? "Recording…" : "Record 15s"}
-                      </MenuItem>
-                      <MenuItem
-                        checked={muted}
-                        disabled={!html?.trim()}
-                        onClick={() => {
-                          const next = !muted;
-                          setMuted(next);
-                          postGame({ type: "locus-game-mute", on: next });
-                        }}
-                      >
-                        {muted ? "Unmute" : "Mute"}
-                      </MenuItem>
-                    </OverflowMenu>
-                  </>
+                  <GameToolbar
+                    session={session}
+                    ready={Boolean(html?.trim())}
+                    play={{ on: playMode, flip: () => enterPlay(!playMode) }}
+                    tune={{ on: tuneOpen, flip: () => setTuneOpen((v) => !v) }}
+                    feedback={{
+                      on: feedbackOpen,
+                      flip: () => setFeedbackOpen((v) => !v),
+                      count: feedback.open,
+                    }}
+                    studio={{ on: studioOpen, flip: () => setStudioOpen((v) => !v) }}
+                    controls={{ on: controlsOpen, flip: () => setControlsOpen((v) => !v) }}
+                    pause={{ on: paused, flip: () => pauseGame(!paused) }}
+                    debug={{ on: debugOn, flip: toggleDebug }}
+                    touch={{
+                      on: touchStick,
+                      flip: () => {
+                        setTouchStick(!touchStick);
+                        postGame({ type: "locus-game-touch", on: !touchStick });
+                      },
+                    }}
+                    gamepad={{
+                      on: gamepadOn,
+                      flip: () => {
+                        setGamepadOn(!gamepadOn);
+                        postGame({ type: "locus-game-gamepad", on: !gamepadOn });
+                      },
+                    }}
+                    mute={{ on: muted, flip: toggleMute }}
+                    fixing={Boolean(fixRun)}
+                    onFix={() => void openFix()}
+                    linkCopied={playLink.copied}
+                    onPlayLink={() => void playLink.open()}
+                    onPopOut={popOutPlay}
+                    exporting={exportingZip}
+                    onExport={() => void exportZip()}
+                    playtesting={playtest.running}
+                    playtested={Boolean(playtest.report)}
+                    onPlaytest={() => void playtest.run()}
+                    onFixPlaytest={() => void fixFromPlaytest()}
+                    sending={iterating}
+                    onIterate={(id) => void sendIterate(id)}
+                    onApplyBrief={() => void applyBrief()}
+                    onKeepFeel={() => void keepFeel()}
+                    onReset={() => postGame({ type: "locus-game-reset" })}
+                    canReplay={Boolean(playerRun?.tape.length || lastTape.length)}
+                    onReplay={() => replayRun(playerRun?.tape ?? lastTape, playerRun?.seed ?? seed)}
+                    recording={playtest.recording}
+                    onRecord={() => void playtest.record()}
+                  />
                 )}
               </div>
             </>
           ) : null}
-          {assets ? null : (
+          {game || assets ? null : (
             <>
               <span className="design-toolbar-sep" aria-hidden="true" />
               <button
@@ -3221,6 +3213,18 @@ export function DesignCanvas() {
               ))}
             </div>
           ) : null}
+          {webDesign && (
+            <button
+              type="button"
+              className="btn small"
+              disabled={!html?.trim() || working || htmlOwnerId !== session.id}
+              title="Edit layers, compare boards and review AI changes before applying them"
+              data-testid="canvas-studio"
+              onClick={() => setEditorId(session.id)}
+            >
+              Studio
+            </button>
+          )}
           {game || assets ? null : (
             <button
               type="button"
@@ -3247,7 +3251,7 @@ export function DesignCanvas() {
                 Open design studio
               </MenuItem>
             )}
-            <div className="design-toolbar-overflow-modes">
+            <div className={`design-toolbar-overflow-modes${game ? " is-shown" : ""}`}>
               {assets ? null : (
                 <>
                   <MenuItem
@@ -3312,7 +3316,7 @@ export function DesignCanvas() {
                   Build
                 </MenuItem>
               ) : null}
-              {assets && !showAssetPose ? null : (
+              {game || (assets && !showAssetPose) ? null : (
                 <MenuItem
                   pressed={tuneOpen}
                   disabled={!html?.trim()}
@@ -3321,7 +3325,7 @@ export function DesignCanvas() {
                     setTuneOpen((v) => !v);
                   }}
                 >
-                  {assets ? "Pose" : game ? "Feel" : "Tune"}
+                  {assets ? "Pose" : "Tune"}
                 </MenuItem>
               )}
               <MenuSep />
@@ -3438,16 +3442,18 @@ export function DesignCanvas() {
             )}
             {game || assets ? (
               <>
-                <MenuItem disabled={!html?.trim() || exportingZip} onClick={() => void exportZip()}>
-                  {exportingZip ? "Exporting…" : assets ? "Export pack" : "Export zip"}
-                </MenuItem>
-                <MenuItem disabled={!html?.trim()} onClick={() => popOutPlay()}>
-                  {assets ? "Pop-out studio" : "Pop-out play"}
-                </MenuItem>
-                {game ? (
-                  <MenuItem disabled={!html?.trim()} onClick={() => void copyPlayLink()}>
-                    {playLinkCopied ? "Play link copied" : "Copy play link"}
-                  </MenuItem>
+                {assets ? (
+                  <>
+                    <MenuItem
+                      disabled={!html?.trim() || exportingZip}
+                      onClick={() => void exportZip()}
+                    >
+                      {exportingZip ? "Exporting…" : "Export pack"}
+                    </MenuItem>
+                    <MenuItem disabled={!html?.trim()} onClick={() => popOutPlay()}>
+                      Pop-out studio
+                    </MenuItem>
+                  </>
                 ) : null}
                 {game ? (
                   <>
@@ -3961,7 +3967,7 @@ export function DesignCanvas() {
                 </button>
               ))}
             </div>
-          ) : game ? (
+          ) : game && shownFeel.length ? (
             <div className="control-cluster" role="group" aria-label="Feel presets">
               {(Object.keys(GAME_FEEL_PRESETS) as Array<keyof typeof GAME_FEEL_PRESETS>).map(
                 (id) => (
@@ -4018,62 +4024,17 @@ export function DesignCanvas() {
               );
             })
           ) : game ? (
-            feelRanges
-              .filter((row) => feelKeysForRecipe(studio?.recipeId).includes(row.key))
-              .map((row) => {
-                const value = feel[row.key];
-                const label =
-                  row.key === "hit-stop" ? "Hit-stop" : row.key === "fire" ? "Fire" : row.key;
-                return (
-                  <label key={row.key}>
-                    {label} {value}
-                    <input
-                      type="range"
-                      min={row.min}
-                      max={row.max}
-                      value={value}
-                      aria-label={label}
-                      onChange={(event) => {
-                        const n = Number(event.target.value);
-                        const nextFeel = { ...feel, [row.key]: n };
-                        patchTune({
-                          ...session.designTune,
-                          radiusPx,
-                          spacePx,
-                          fontPx,
-                          gravity: nextFeel.gravity,
-                          jump: nextFeel.jump,
-                          fireRate: nextFeel.fire,
-                          shake: nextFeel.shake,
-                          hitStop: nextFeel["hit-stop"],
-                          volume: nextFeel.volume,
-                        });
-                      }}
-                    />
-                  </label>
-                );
-              })
-              .concat(
-                <label key="seed">
-                  Seed {session.designTune?.seed ?? 0}
-                  <input
-                    type="range"
-                    min={0}
-                    max={9999}
-                    value={session.designTune?.seed ?? 0}
-                    aria-label="Seed"
-                    onChange={(event) =>
-                      patchTune({
-                        ...session.designTune,
-                        radiusPx,
-                        spacePx,
-                        fontPx,
-                        seed: Number(event.target.value),
-                      })
-                    }
-                  />
-                </label>,
-              )
+            <GameFeelSliders
+              feel={feel}
+              seed={seed}
+              shown={shownFeel}
+              hidden={hiddenFeel}
+              sending={iterating}
+              onTune={(patch) =>
+                patchTune({ ...session.designTune, radiusPx, spacePx, fontPx, ...patch })
+              }
+              onWire={(keys) => void wireFeel(keys)}
+            />
           ) : (
             <>
               <label>
@@ -4138,7 +4099,6 @@ export function DesignCanvas() {
         <div className="game-controls" role="note">
           {controlsLegend}
           {lastKeys.length ? ` · keys ${lastKeys.map(tapeEventCode).join(" ")}` : ""}
-          {lastTape.length ? ` · tape ${lastTape.slice(-6).map(tapeEventCode).join(" ")}` : ""}
           {liveStats?.score != null || lastRun?.score != null
             ? ` · sc ${liveStats?.score ?? lastRun?.score}`
             : ""}
@@ -4147,49 +4107,154 @@ export function DesignCanvas() {
             : ""}
           {playMode
             ? paused
-              ? " · Play mode · comma and period step one frame"
+              ? source.support?.stepBack
+                ? " · Play mode · comma and period step one frame"
+                : " · Play mode · period steps one frame"
               : " · Play mode (Esc exits)"
             : " · R reset · P pause · D debug · M mute"}
         </div>
       ) : null}
-      {game && playLink ? (
+      {game && playLink.link ? (
         <GamePlayLinkPanel
-          url={playLink.url}
-          lanUrls={playLink.lanUrls}
-          copied={playLinkCopied}
-          onClose={() => setPlayLink(null)}
+          link={playLink.link}
+          publicUrl={playLink.publicUrl}
+          publicError={playLink.publicError}
+          copied={playLink.copied}
+          busy={playLink.busy}
+          working={working}
+          onCopy={() => void playLink.copy()}
+          onUpdate={() => void playLink.update()}
+          onTurnOff={() => void playLink.turnOff()}
+          onPublic={(on) => void playLink.setPublic(on)}
+          onClose={playLink.close}
         />
       ) : null}
-      {game && studioOpen && studio ? (
+      {game && studioFile.error ? (
+        <GameStudioErrorBar error={studioFile.error} onRetry={studioFile.retry} />
+      ) : null}
+      {game && !working && errorKey && errorKey !== hiddenErrors && !fixRun ? (
+        <GameErrorBar
+          errors={gameErrors}
+          onFix={() => void openFix()}
+          onDismiss={() => setHiddenErrors(errorKey)}
+        />
+      ) : null}
+      {game && fixRun ? (
+        <GameFixForm
+          key={fixRun.feedbackId}
+          run={fixRun.run}
+          note={fixRun.note}
+          sending={iterating === "run"}
+          onSend={(note) => void sendFix(note)}
+          onCancel={closeFix}
+        />
+      ) : null}
+      {updateReady ? <GameUpdateBar onLoad={loadUpdate} /> : null}
+      {change ? (
+        <GameChangeBar
+          change={change}
+          comparing={compareGame}
+          reverting={reverting}
+          onCompare={() => {
+            if (playMode) enterPlay(false);
+            setCompareGame((v) => !v || playMode);
+          }}
+          onRevert={() => void revertGame()}
+          onKeep={() => {
+            setCompareGame(false);
+            source.dismiss();
+          }}
+        />
+      ) : null}
+      {game && feedbackOpen ? (
+        <GameFeedbackPanel
+          notes={feedback.notes}
+          build={feedback.build}
+          error={feedback.error}
+          onReplay={(note) => replayRun(note.tape ?? [], note.seed ?? 0)}
+          onFix={(note) =>
+            setFixRun({
+              run: {
+                seed: note.seed ?? 0,
+                tape: note.tape ?? [],
+                stats: { score: note.score, deaths: note.deaths, time: note.time },
+                errors: note.errors ?? [],
+              },
+              note: note.note,
+              resume: false,
+              feedbackId: note.id,
+            })
+          }
+          onDone={(note, done) => void feedback.mark(note.id, done)}
+          onClose={() => setFeedbackOpen(false)}
+        />
+      ) : null}
+      {game && studioOpen && studio && !comparing ? (
         <GameStudioPanel
           session={session}
           html={previewHtml}
-          seed={session.designTune?.seed ?? 0}
-          tape={lastTape.length ? lastTape : lastKeys}
+          files={source.files}
+          support={source.support}
+          seed={seed}
+          tape={lastTape}
           stats={liveStats}
           studio={studio}
-          onStudio={persistStudio}
+          onStudio={studioFile.save}
           postGame={postGame}
+          onReplay={replayRun}
+          onFixMoment={(pin) =>
+            setFixRun({
+              run: { seed: pin.seed, tape: pin.tape, stats: pin, errors: [] },
+              note: pin.note,
+              resume: false,
+            })
+          }
+          onStart={startAt}
+          onContentSaved={source.refresh}
           onPinBuild={pinBuild}
           onPlayBuild={activateVariant}
-          onPlaySeed={(seed) => {
-            patchTune({ ...session.designTune, seed });
-            postGame({ type: "locus-game-seed", seed });
+          onPlaySeed={(next) => {
+            patchTune({ ...session.designTune, seed: next });
+            postGame({ type: "locus-game-seed", seed: next });
           }}
           onSplit={splitLive}
+          onRenameBuild={(id, name) =>
+            changeBuild(
+              () => api.renameDesignVariant(session.id, id, name),
+              "Could not rename the build",
+            )
+          }
+          onDeleteBuild={(id) =>
+            changeBuild(() => api.deleteDesignVariant(session.id, id), "Could not delete the build")
+          }
+          playtest={playtest.release}
+          playtesting={playtest.running}
+          onPlaytest={() => void playtest.run()}
+          sending={iterating !== null}
+          onFixRelease={(row) => void fixRelease(row)}
         />
       ) : null}
-      {game && playtestReport ? (
-        <div className="game-playtest" role="status">
-          {playtestReport}
-        </div>
+      {game && playtest.report ? (
+        <GamePlaytestSummary
+          report={playtest.report}
+          fixing={iterating !== null}
+          onFix={() => void fixFromPlaytest()}
+          onDismiss={playtest.dismiss}
+        />
       ) : null}
-      {game && releaseLines?.length ? (
-        <ul className="game-release" aria-label="Release check">
-          {releaseLines.map((line) => (
-            <li key={line}>{line}</li>
-          ))}
-        </ul>
+      {game && release && !studioOpen ? (
+        <GameReleaseList
+          checks={gameReleaseChecklist({
+            html: source.files ? Object.values(source.files).join("\n") : previewHtml,
+            gdd: release.gdd,
+            playtest: playtest.release,
+          })}
+          sending={iterating !== null}
+          playtesting={playtest.running}
+          onPlaytest={() => void playtest.run()}
+          onFix={(row) => void fixRelease(row)}
+          onDismiss={() => setRelease(null)}
+        />
       ) : null}
       {canvasError ? (
         <div className="design-canvas-error" role="alert">
@@ -4317,31 +4382,39 @@ export function DesignCanvas() {
                       </span>
                     </div>
                     <div>
-                      Health <strong>{formatAssetMeshHealth(studioStats)}</strong>
+                      Health{" "}
+                      <strong
+                        className={meshError || watertight === false ? "is-bad" : ""}
+                        title={meshError || mesh?.note || "Measured from the last exported GLB"}
+                      >
+                        {meshError ? "Export broken" : formatMeshHealth(mesh)}
+                      </strong>
                     </div>
                     <div>
                       Vertices{" "}
                       <strong>
-                        {studioStats?.verts != null ? studioStats.verts.toLocaleString() : "—"}
+                        {(mesh?.verts ?? studioStats?.verts)?.toLocaleString() ?? "—"}
                       </strong>
                     </div>
                     <div>
                       Printability{" "}
                       <strong
                         className={
-                          studioStats?.printable === true
+                          watertight === true
                             ? "is-ok"
-                            : studioStats?.printable === false
-                              ? "is-bad"
+                            : watertight === false
+                              ? assetBuild.printable
+                                ? "is-bad"
+                                : ""
                               : assetBuild.printable
                                 ? "is-target"
                                 : ""
                         }
                       >
-                        {studioStats?.printable === true
-                          ? "Ready"
-                          : studioStats?.printable === false
-                            ? "Open"
+                        {watertight === true
+                          ? "Watertight"
+                          : watertight === false
+                            ? "Not watertight"
                             : assetBuild.printable
                               ? "Target"
                               : "Off"}
@@ -4468,6 +4541,18 @@ export function DesignCanvas() {
                 >
                   {mainPreview}
                 </DesignCompareView>
+              ) : versions ? (
+                <GameCompareView
+                  before={versions.before}
+                  after={versions.after}
+                  labels={
+                    change?.reverted
+                      ? { before: "Agent's version", after: "Earlier (now)" }
+                      : { before: "Before", after: "After" }
+                  }
+                  run={playerRun ?? undefined}
+                  onClose={() => setCompareGame(false)}
+                />
               ) : (
                 mainPreview
               )}

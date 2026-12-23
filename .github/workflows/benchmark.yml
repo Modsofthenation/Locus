@@ -4,10 +4,12 @@ name: benchmark
 # fixtures) as real Host agent turns against one model. Fails when the pass rate drops more
 # than the allowed amount below apps/server/bench/benchmark-baseline.json. Then the Slack reviewer
 # eval reviews the fixture PRs in apps/server/src/evals/reviewerEvalCases.ts on the same model and
-# fails when recall or precision drops below apps/server/bench/reviewer-eval-baseline.json.
+# fails when recall or precision drops below apps/server/bench/reviewer-eval-baseline.json. Last, the
+# game eval builds three games, plays them in Chrome, and fails when the mean score drops below
+# apps/server/bench/game-eval-baseline.json.
 #
 # Configure in Settings → Secrets and variables → Actions:
-#   secret   LOCUS_BENCH_API_KEY    provider API key (the job skips with a notice when unset)
+#   secret   LOCUS_BENCH_API_KEY    provider API key (the job skips with a warning when unset)
 #   variable LOCUS_BENCH_PROVIDER   built-in provider kind or name, e.g. anthropic, openai, OpenRouter
 #   variable LOCUS_BENCH_MODEL      model id
 #   variable LOCUS_BENCH_BASE_URL   optional base URL override
@@ -38,7 +40,7 @@ concurrency:
 jobs:
   benchmark:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 240
     env:
       LOCUS_BENCH_API_KEY: ${{ secrets.LOCUS_BENCH_API_KEY }}
       LOCUS_BENCH_PROVIDER: ${{ vars.LOCUS_BENCH_PROVIDER }}
@@ -51,7 +53,7 @@ jobs:
         id: creds
         run: |
           if [ -z "$LOCUS_BENCH_API_KEY" ] || [ -z "$LOCUS_BENCH_PROVIDER" ] || [ -z "$LOCUS_BENCH_MODEL" ]; then
-            echo "::notice title=Benchmark skipped::Set the LOCUS_BENCH_API_KEY secret and the LOCUS_BENCH_PROVIDER / LOCUS_BENCH_MODEL variables to run the model benchmark."
+            echo "::warning title=Benchmark skipped::Nothing was measured. Set the LOCUS_BENCH_API_KEY secret and the LOCUS_BENCH_PROVIDER / LOCUS_BENCH_MODEL variables to run the model benchmark."
             echo "enabled=false" >> "$GITHUB_OUTPUT"
           else
             echo "enabled=true" >> "$GITHUB_OUTPUT"
@@ -95,11 +97,22 @@ jobs:
           --out reviewer-eval-run.json
           --baseline apps/server/bench/reviewer-eval-baseline.json
       - if: always() && steps.creds.outputs.enabled == 'true'
+        name: Run the game eval
+        run: >-
+          npx tsx apps/server/bench/gameEvalCi.ts
+          --provider "$LOCUS_BENCH_PROVIDER"
+          --model "$LOCUS_BENCH_MODEL"
+          --out game-eval-run.json
+          --baseline apps/server/bench/game-eval-baseline.json
+          --write-baseline game-eval-baseline-next.json
+      - if: always() && steps.creds.outputs.enabled == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: benchmark-run
           path: |
             benchmark-run.json
             reviewer-eval-run.json
+            game-eval-run.json
+            game-eval-baseline-next.json
           if-no-files-found: warn
           retention-days: 90

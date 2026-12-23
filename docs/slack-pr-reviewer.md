@@ -11,9 +11,18 @@ alice   can someone look at https://github.com/acme/api/pull/482
   └ Locus  📝 Left 3 comments on acme/api#482. Token refresh can race with logout.
            🟡 Risk: medium: touches token refresh and HTTP retries.
            👥 Suggested reviewers: bob (owns `src/auth/**`), carol (last changed `retry.ts`)
-           1. major _bug_ `src/auth/refresh.ts:42` Refresh runs after logout clears the session…
-           2. minor _performance_ `src/http/retry.ts:18-20` Retries 401s with no backoff.
-           3. nit _style_ `src/http/retry.ts:31` Name the retry limit.
+
+           Findings (1 major, 1 minor, 1 nit)
+
+           🟠 #1 major · bug · `src/auth/refresh.ts:42`
+           Refresh runs after logout clears the session…
+
+           🟡 #2 minor · performance · `src/http/retry.ts:18-20`
+           Retries 401s with no backoff.
+
+           ⚪ #3 nit · style · `src/http/retry.ts:31`
+           Name the retry limit.
+
            claude-opus-5-5 · 10.2k in (3.1k cached) / 640 out · ~$0.05 · 21s
 bob     won't fix #3
   └ Locus  👌 Dismissed #3 (`src/http/retry.ts:31`) on acme/api#482. Later reviews won't raise it again.
@@ -34,7 +43,7 @@ The reference is split into topic pages:
 | Choose when it reviews | **[When it reviews](slack-pr-reviewer/when-it-reviews.md)**: [Reviews without a Slack post](slack-pr-reviewer/when-it-reviews.md#reviews-without-a-slack-post) · [Review before the PR](slack-pr-reviewer/when-it-reviews.md#review-before-the-pr) · [Review on request from the PR](slack-pr-reviewer/when-it-reviews.md#review-on-request-from-the-pr) · [Review when tagged in a thread](slack-pr-reviewer/when-it-reviews.md#review-when-tagged-in-a-thread) · [Options in the request](slack-pr-reviewer/when-it-reviews.md#options-in-the-request) · [Re-review after feedback](slack-pr-reviewer/when-it-reviews.md#re-review-after-feedback) · [Opting out and scoping](slack-pr-reviewer/when-it-reviews.md#opting-out-and-scoping) · [Polling intervals](slack-pr-reviewer/when-it-reviews.md#polling-intervals) · [Stacked PRs](slack-pr-reviewer/when-it-reviews.md#stacked-prs) |
 | Choose what it checks | **[What it checks](slack-pr-reviewer/what-it-checks.md)**: [Checking beyond the diff](slack-pr-reviewer/what-it-checks.md#checking-beyond-the-diff) · [Cross-repo impact](slack-pr-reviewer/what-it-checks.md#cross-repo-impact) · [Open-PR overlap](slack-pr-reviewer/what-it-checks.md#open-pr-overlap) · [Docs drift](slack-pr-reviewer/what-it-checks.md#docs-drift) · [Review context](slack-pr-reviewer/what-it-checks.md#review-context) · [Why CI failed](slack-pr-reviewer/what-it-checks.md#why-ci-failed) · [Production context](slack-pr-reviewer/what-it-checks.md#production-context) · [Feature flags](slack-pr-reviewer/what-it-checks.md#feature-flags) · [Coverage of changed lines](slack-pr-reviewer/what-it-checks.md#coverage-of-changed-lines) · [Secret scan](slack-pr-reviewer/what-it-checks.md#secret-scan) · [Dependency check](slack-pr-reviewer/what-it-checks.md#dependency-check) · [Risk, walkthrough and test plan](slack-pr-reviewer/what-it-checks.md#risk-walkthrough-and-test-plan) · [Release notes](slack-pr-reviewer/what-it-checks.md#release-notes) · [Suggested reviewers](slack-pr-reviewer/what-it-checks.md#suggested-reviewers) · [Specialist passes](slack-pr-reviewer/what-it-checks.md#specialist-passes) · [Visual check](slack-pr-reviewer/what-it-checks.md#visual-check) |
 | Make findings trustworthy | **[Trusting findings](slack-pr-reviewer/trusting-findings.md)**: [What a finding carries](slack-pr-reviewer/trusting-findings.md#what-a-finding-carries) · [Double-checking serious findings](slack-pr-reviewer/trusting-findings.md#double-checking-serious-findings) · [Proving findings](slack-pr-reviewer/trusting-findings.md#proving-findings) · [Accuracy](slack-pr-reviewer/trusting-findings.md#accuracy) · [Rule suggestions](slack-pr-reviewer/trusting-findings.md#rule-suggestions) · [Benchmark](slack-pr-reviewer/trusting-findings.md#benchmark) · [Outcome watch](slack-pr-reviewer/trusting-findings.md#outcome-watch) · [Shadow mode](slack-pr-reviewer/trusting-findings.md#shadow-mode) |
-| Tune it to your code | **[Tuning it to your code](slack-pr-reviewer/tuning.md)**: [Instructions per path](slack-pr-reviewer/tuning.md#instructions-per-path) · [Settings per repo](slack-pr-reviewer/tuning.md#settings-per-repo) · [Token budget](slack-pr-reviewer/tuning.md#token-budget) · [Skills](slack-pr-reviewer/tuning.md#skills) · [CLI agents](slack-pr-reviewer/tuning.md#cli-agents) |
+| Tune it to your code | **[Tuning it to your code](slack-pr-reviewer/tuning.md)**: [Instructions per path](slack-pr-reviewer/tuning.md#instructions-per-path) · [Settings per repo](slack-pr-reviewer/tuning.md#settings-per-repo) · [Token budget](slack-pr-reviewer/tuning.md#token-budget) · [Skills](slack-pr-reviewer/tuning.md#skills) · [Personas](slack-pr-reviewer/tuning.md#personas) · [CLI agents](slack-pr-reviewer/tuning.md#cli-agents) |
 | Work with it in Slack | **[Working with it in Slack](slack-pr-reviewer/in-slack.md)**: [In the thread](slack-pr-reviewer/in-slack.md#in-the-thread) · [Change settings from Slack](slack-pr-reviewer/in-slack.md#change-settings-from-slack) · [Digest and nudges](slack-pr-reviewer/in-slack.md#digest-and-nudges) · [Reaction legend](slack-pr-reviewer/in-slack.md#reaction-legend) |
 | Run and audit it | **[Running and auditing it](slack-pr-reviewer/operations.md)**: [Live logs](slack-pr-reviewer/operations.md#live-logs) · [HTTP](slack-pr-reviewer/operations.md#http) · [State](slack-pr-reviewer/operations.md#state) · [Security](slack-pr-reviewer/operations.md#security) · [How it differs from Ask Locus and subscriptions](slack-pr-reviewer/operations.md#how-it-differs-from-ask-locus-and-subscriptions) |
 

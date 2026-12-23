@@ -24,9 +24,12 @@ export function AssetBuildPicker(props: {
   compact?: boolean;
   /** Rest pose, poly budget, and printability are 3D-only. Hidden on sprite studios. */
   mesh?: boolean;
+  /** Quality, Multi-view and Enhance only affect the web studio's photo reconstruction. */
+  photo?: boolean;
 }) {
   const build = resolveAssetBuild(props.value);
   const mesh = props.mesh !== false;
+  const photo = props.photo !== false;
 
   function patch(partial: Partial<AssetBuild>) {
     props.onChange({ ...build, ...partial });
@@ -43,12 +46,14 @@ export function AssetBuildPicker(props: {
         options={ASSET_TOPOLOGY_MODES.map((id) => ({ id, title: formatAssetTopologyLabel(id) }))}
         onChange={(topology: AssetTopologyMode) => patch({ topology })}
       />
-      <Cluster
-        label="Quality"
-        value={build.quality}
-        options={ASSET_QUALITY_TIERS.map((id) => ({ id, title: formatAssetQualityLabel(id) }))}
-        onChange={(quality: AssetQualityTier) => patch({ quality })}
-      />
+      {photo ? (
+        <Cluster
+          label="Quality"
+          value={build.quality}
+          options={ASSET_QUALITY_TIERS.map((id) => ({ id, title: formatAssetQualityLabel(id) }))}
+          onChange={(quality: AssetQualityTier) => patch({ quality })}
+        />
+      ) : null}
       <Cluster
         label="Resolution"
         value={build.resolution}
@@ -85,16 +90,20 @@ export function AssetBuildPicker(props: {
           pressed={build.split}
           onClick={() => patch({ split: !build.split })}
         />
-        <Toggle
-          label="Multi-view"
-          pressed={build.multiView}
-          onClick={() => patch({ multiView: !build.multiView })}
-        />
-        <Toggle
-          label="Enhance"
-          pressed={build.enhance}
-          onClick={() => patch({ enhance: !build.enhance })}
-        />
+        {photo ? (
+          <>
+            <Toggle
+              label="Multi-view"
+              pressed={build.multiView}
+              onClick={() => patch({ multiView: !build.multiView })}
+            />
+            <Toggle
+              label="Enhance"
+              pressed={build.enhance}
+              onClick={() => patch({ enhance: !build.enhance })}
+            />
+          </>
+        ) : null}
         {mesh ? (
           <Toggle
             label="Printability"

@@ -133,32 +133,21 @@ describe("fallbackAssetCanvasHtml", () => {
   it("builds a posed studio fallback from the brief", async () => {
     const { DEFAULT_DESIGN_PALETTE } = await import("./designPalette.js");
     const html = fallbackAssetCanvasHtml("Hero from a photo.", DEFAULT_DESIGN_PALETTE);
-    expect(html).toContain("Studio");
-    expect(html).toContain("__locusAsset");
-    expect(html).toContain("--head");
     expect(html).toContain("Hero from a photo.");
-    expect(html).toContain("--zoom");
-    expect(html).toMatch(/zoom\(z\)/);
-    expect(html).toContain("data-locus-asset-model");
-    expect(html).toMatch(/pickup/);
-    expect(html).toMatch(/attack-heavy/);
-    expect(html).toMatch(/PRESETS/);
     expect(html).toContain("<canvas");
-    expect(html).toContain("./source.png");
+    expect(html).toContain("./vendor/studio3d.js");
     expect(html).toContain("./vendor/reconstruct.js");
-    expect(html).toMatch(/mode: "3d"/);
     expect(html).not.toMatch(/transform-style: preserve-3d/);
-    expect(html).not.toMatch(/document\.documentElement\.style\.zoom/);
     expect(looksWiredAsset(html)).toBe(true);
     expect(html).toContain('data-locus-host-fallback="asset"');
     expect(looksHostFallbackCanvas(html)).toBe(true);
     const unstamped = html.replace(/\s*data-locus-host-fallback="asset"/, "");
     expect(looksHostFallbackCanvas(unstamped)).toBe(true);
-    expect(looksHostFallbackCanvas(unstamped.replace("drawPlaceholder", "drawMesh"))).toBe(true);
-    expect(looksHostFallbackCanvas(unstamped.replace("72, 118", "70, 110"))).toBe(true);
     expect(
       looksHostFallbackCanvas(
-        unstamped.replace("drawPlaceholder", "drawMesh").replace("72, 118", "70, 110"),
+        unstamped
+          .replaceAll("placeholderModel", "makeModel")
+          .replace("0.72, 1.18, 0.72", "1, 1, 1"),
       ),
     ).toBe(true);
     expect(
@@ -371,6 +360,10 @@ import * as THREE from './vendor/three.module.js';
   it("detects vendored ES modules and relative scripts", () => {
     expect(canvasNeedsHttp(modulePage)).toBe(true);
     expect(canvasShouldServeHttp(modulePage)).toBe(true);
+    const split = (src: string) =>
+      `<!DOCTYPE html><html><body><canvas></canvas><script type="module" src="${src}"></script></body></html>`;
+    expect(canvasShouldServeHttp(split("./src/main.js"))).toBe(true);
+    expect(canvasShouldServeHttp(split("./vendor/sfx.js"))).toBe(false);
     expect(
       canvasNeedsHttp(
         `<!DOCTYPE html><html><body><script src="./vendor/three.module.js"></script></body></html>`,
@@ -389,6 +382,12 @@ import * as THREE from './vendor/three.module.js';
     expect(
       canvasNeedsHttp(`<!DOCTYPE html><html><body><script>var x=1;</script></body></html>`),
     ).toBe(false);
+    const script = (body: string) =>
+      `<!DOCTYPE html><html><body><script>${body}</script></body></html>`;
+    expect(canvasNeedsHttp(script('fetch("./waves.json").then(start)'))).toBe(true);
+    expect(canvasNeedsHttp(script('const ROOMS = "rooms.json"; fetch(ROOMS)'))).toBe(true);
+    expect(canvasNeedsHttp(script('fetch("https://example.com/a.json")'))).toBe(false);
+    expect(canvasNeedsHttp(script('const name = "save.json";'))).toBe(false);
     expect(canvasShouldServeHttp("")).toBe(false);
     expect(canvasShouldServeHttp(null)).toBe(false);
   });

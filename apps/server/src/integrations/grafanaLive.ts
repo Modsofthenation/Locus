@@ -8,7 +8,16 @@ import {
 } from "@locus/shared";
 import { grafanaJson, listDatasources, type GrafanaDatasource } from "./grafanaQuery.js";
 
+/** Firing alerts, or none when Grafana will not say. For background watchers. */
 export async function listGrafanaAlerts(
+  account: IntegrationAccount,
+  fetchFn: typeof fetch,
+): Promise<GrafanaAlert[]> {
+  return loadGrafanaAlerts(account, fetchFn).catch(() => []);
+}
+
+/** Firing alerts. Throws when neither endpoint answers, so "none firing" can be trusted. */
+export async function loadGrafanaAlerts(
   account: IntegrationAccount,
   fetchFn: typeof fetch,
 ): Promise<GrafanaAlert[]> {
@@ -22,12 +31,8 @@ export async function listGrafanaAlerts(
   } catch {
     /* Unified alerting is optional. Try the Prometheus-compatible endpoint. */
   }
-  try {
-    const body = await grafanaJson(account, fetchFn, "/api/prometheus/grafana/api/v1/alerts");
-    return parseGrafanaAlerts(body).filter((row) => row.state === "firing");
-  } catch {
-    return [];
-  }
+  const body = await grafanaJson(account, fetchFn, "/api/prometheus/grafana/api/v1/alerts");
+  return parseGrafanaAlerts(body).filter((row) => row.state === "firing");
 }
 
 export async function queryGrafanaTrace(

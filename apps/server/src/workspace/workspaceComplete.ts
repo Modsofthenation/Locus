@@ -80,6 +80,8 @@ export type WorkspaceInspectResult = {
   implementation: WorkspaceLocation | null;
   highlights: WorkspaceHighlight[];
   pylsp?: boolean;
+  /** Set when this language needs a server that is not running. */
+  missingServer?: { name: string; install: string };
 };
 
 const TS_EXT = new Set([".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"]);
@@ -1044,6 +1046,14 @@ export async function inspectWorkspaceFile(input: {
       definition: py.definition,
       signature: py.signature,
       pylsp: py.pylsp,
+      ...(py.pylsp
+        ? {}
+        : {
+            missingServer: {
+              name: "python-lsp-server",
+              install: `${process.platform === "win32" ? "python" : "python3"} -m pip install python-lsp-server`,
+            },
+          }),
     };
   }
   if (isExtraLspPath(rel)) {
@@ -1106,7 +1116,7 @@ export async function inspectWorkspaceFile(input: {
     if (diagnostics.length >= 80) break;
   }
   let hover: WorkspaceHover | null = null;
-  const info = project.languageService.getQuickInfoAtPosition(fileName, offset);
+  const info = attempt(() => project.languageService.getQuickInfoAtPosition(fileName, offset));
   if (info) {
     const start = tsPosition(content, info.textSpan.start);
     const end = tsPosition(content, info.textSpan.start + info.textSpan.length);
@@ -1126,7 +1136,7 @@ export async function inspectWorkspaceFile(input: {
     fileName,
     content,
     project.overlay,
-    project.languageService.getDefinitionAtPosition(fileName, offset)?.[0],
+    attempt(() => project.languageService.getDefinitionAtPosition(fileName, offset)?.[0]),
   );
   const typeDefinition = locationFromSpan(
     input.root,
@@ -1134,7 +1144,7 @@ export async function inspectWorkspaceFile(input: {
     fileName,
     content,
     project.overlay,
-    project.languageService.getTypeDefinitionAtPosition(fileName, offset)?.[0],
+    attempt(() => project.languageService.getTypeDefinitionAtPosition(fileName, offset)?.[0]),
   );
   const implementation = locationFromSpan(
     input.root,
@@ -1142,10 +1152,12 @@ export async function inspectWorkspaceFile(input: {
     fileName,
     content,
     project.overlay,
-    project.languageService.getImplementationAtPosition(fileName, offset)?.[0],
+    attempt(() => project.languageService.getImplementationAtPosition(fileName, offset)?.[0]),
   );
   let signature: WorkspaceSignatureHelp | null = null;
-  const sigItems = project.languageService.getSignatureHelpItems(fileName, offset, {});
+  const sigItems = attempt(() =>
+    project.languageService.getSignatureHelpItems(fileName, offset, {}),
+  );
   const sigItem = sigItems?.items[sigItems.selectedItemIndex] ?? sigItems?.items[0];
   if (sigItems && sigItem) {
     const parts = [
@@ -1167,7 +1179,7 @@ export async function inspectWorkspaceFile(input: {
     };
   }
   const highlights = documentHighlights(
-    project.languageService.getDocumentHighlights(fileName, offset, [fileName]),
+    attempt(() => project.languageService.getDocumentHighlights(fileName, offset, [fileName])),
     fileName,
     content,
   );
@@ -1180,6 +1192,18 @@ export async function inspectWorkspaceFile(input: {
     implementation,
     highlights,
   };
+}
+
+/**
+ * TypeScript can throw for some carets, such as one in a comment at the end of the file. One
+ * failed lookup must not cost the file its errors.
+ */
+function attempt<T>(lookup: () => T): T | undefined {
+  try {
+    return lookup();
+  } catch {
+    return undefined;
+  }
 }
 
 function locationFromSpan(

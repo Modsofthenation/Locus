@@ -1,0 +1,7 @@
+{
+  "meanScore": 50,
+  "maxDrop": 20,
+  "placeholder": true,
+  "note": "A guess, not a measured score. Replace this file with game-eval-baseline-next.json from the benchmark-run artifact of the first real run, or run gameEvalCi.ts with --write-baseline.",
+  "updatedAt": "2026-12-22"
+}

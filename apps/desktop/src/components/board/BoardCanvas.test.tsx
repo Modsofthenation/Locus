@@ -64,7 +64,17 @@ const board: BoardDocument = {
   starter: "architecture",
   objects: [
     { id: "f1", type: "frame", x: 40, y: 40, w: 400, h: 240, text: "Context" },
-    { id: "s1", type: "sticky", x: 60, y: 80, w: 160, h: 140, text: "API gateway", color: "amber" },
+    {
+      id: "s1",
+      type: "sticky",
+      x: 60,
+      y: 80,
+      w: 160,
+      h: 140,
+      text: "API gateway",
+      color: "amber",
+      frameId: "f1",
+    },
   ],
   comments: [
     {
@@ -80,6 +90,7 @@ const board: BoardDocument = {
 describe("BoardCanvas", () => {
   let host: HTMLDivElement;
   let root: Root;
+  let rerender: (next: BoardDocument) => void;
 
   afterEach(() => {
     act(() => root.unmount());
@@ -91,7 +102,8 @@ describe("BoardCanvas", () => {
     document.body.appendChild(host);
     const onChange = vi.fn();
     const onOpenCite = vi.fn();
-    const onRunFrame = vi.fn();
+    const onRun = vi.fn().mockResolvedValue(true);
+    const onServerBoard = vi.fn();
     const onAskLocus = vi.fn();
     act(() => {
       root = createRoot(host);
@@ -101,13 +113,73 @@ describe("BoardCanvas", () => {
             board={doc}
             onChange={onChange}
             onOpenCite={onOpenCite}
-            onRunFrame={onRunFrame}
+            onRun={onRun}
+            onServerBoard={onServerBoard}
             onAskLocus={onAskLocus}
           />
         </Store.Provider>,
       );
     });
-    return { onChange, onOpenCite, onRunFrame, onAskLocus };
+    rerender = (next) =>
+      act(() => {
+        root.render(
+          <Store.Provider value={{ state: ui, dispatch: vi.fn() }}>
+            <BoardCanvas
+              board={next}
+              onChange={onChange}
+              onOpenCite={onOpenCite}
+              onRun={onRun}
+              onAskLocus={onAskLocus}
+            />
+          </Store.Provider>,
+        );
+      });
+    return { onChange, onOpenCite, onRun, onServerBoard, onAskLocus };
+  }
+
+  function button(label: string, from: ParentNode = document): HTMLButtonElement | null {
+    return from.querySelector(`button[aria-label="${label}"]`);
+  }
+
+  function pressedTool() {
+    return host
+      .querySelector('.board-toolbar button[aria-pressed="true"]')
+      ?.getAttribute("aria-label");
+  }
+
+  function key(name: string, init: KeyboardEventInit = {}) {
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true, ...init }));
+      window.dispatchEvent(new KeyboardEvent("keyup", { key: name, bubbles: true, ...init }));
+    });
+  }
+
+  function pointer(
+    target: EventTarget,
+    type: string,
+    x: number,
+    y: number,
+    init: PointerEventInit = {},
+  ) {
+    act(() => {
+      target.dispatchEvent(
+        new PointerEvent(type, {
+          bubbles: true,
+          clientX: x,
+          clientY: y,
+          pointerId: 1,
+          button: 0,
+          ...init,
+        }),
+      );
+    });
+  }
+
+  function openMenu(label: string) {
+    const summary = host.querySelector(
+      `.board-overlay-bar summary[aria-label^="${label}"], .board-overlay-bar summary[title^="${label}"]`,
+    ) as HTMLElement;
+    act(() => summary.click());
   }
 
   function stageRect(stage: HTMLDivElement) {
@@ -143,56 +215,182 @@ describe("BoardCanvas", () => {
     });
   }
 
-  it("renders frames, stickies, and the run control", () => {
-    const { onRunFrame } = render();
-    expect(host.querySelector(".board-workspace")).toBeTruthy();
+  it("runs a frame from the run dialog", async () => {
+    const { onRun } = render();
     expect(host.textContent).toContain("Context");
-    expect(host.textContent).toContain("API gateway");
-    expect(host.querySelector(".board-obj.sticky")).toBeTruthy();
+    expect(host.querySelector(".board-obj.sticky")?.textContent).toContain("API gateway");
     const run = [...host.querySelectorAll("button")].find((btn) => btn.textContent === "Run");
-    expect(run).toBeTruthy();
-    act(() => {
-      run!.click();
+    act(() => run!.click());
+    const plan = [...document.querySelectorAll('[role="radio"]')].find((btn) =>
+      btn.textContent?.startsWith("Plan"),
+    ) as HTMLButtonElement;
+    act(() => plan.click());
+    await act(async () => {
+      (document.querySelector("[data-testid='board-run-start']") as HTMLButtonElement).click();
     });
-    const agent = [...host.querySelectorAll("button")].find((btn) => btn.textContent === "agent");
-    expect(agent).toBeTruthy();
-    act(() => {
-      agent!.click();
-    });
-    expect(onRunFrame).toHaveBeenCalledWith("f1", "agent");
+    expect(onRun).toHaveBeenCalledWith(expect.objectContaining({ frameId: "f1", target: "plan" }));
+    expect(document.querySelector("[data-testid='board-run-start']")).toBeNull();
   });
 
-  it("exposes zoom-to-fit, undo, and frame navigation", () => {
+  it("runs a selection that is not a frame", async () => {
+    const { onRun } = render();
+    selectSticky(host.querySelector(".board-stage") as HTMLDivElement);
+    act(() => button("Run", host.querySelector(".board-overlay-bar")!)!.click());
+    await act(async () => {
+      (document.querySelector("[data-testid='board-run-start']") as HTMLButtonElement).click();
+    });
+    expect(onRun).toHaveBeenCalledWith(
+      expect.objectContaining({ objectIds: ["s1"], target: "agent" }),
+    );
+  });
+
+  it("finds an object from the outline", () => {
     render();
-    expect([...host.querySelectorAll("button")].some((btn) => btn.textContent === "Fit")).toBe(
-      true,
+    key("f", { ctrlKey: true });
+    const panel = host.querySelector(".board-panel")!;
+    expect(panel.textContent).toContain("Context");
+    const row = [...panel.querySelectorAll("button")].find((btn) =>
+      btn.textContent?.includes("API gateway"),
     );
-    expect([...host.querySelectorAll("button")].some((btn) => btn.textContent === "Undo")).toBe(
-      true,
-    );
-    const frameNav = host.querySelector(".board-frames");
-    expect(frameNav?.textContent).toContain("Context");
-    expect(host.querySelector('button[aria-label="Zoom to fit"]')).toBeTruthy();
+    act(() => row!.click());
+    expect(host.querySelector(".board-obj.sticky.selected")).toBeTruthy();
   });
 
   it("switches tools from keyboard and Escape returns to select", () => {
     render();
+    key("r");
+    expect(pressedTool()).toBe("Shape");
+    key("l");
+    expect(pressedTool()).toBe("Connector");
+    key("Escape");
+    expect(pressedTool()).toBe("Select");
+    key("m");
+    expect(pressedTool()).toBe("Diagram");
+  });
+
+  it("leaves shortcuts alone while chat has focus", () => {
+    render();
+    const chat = document.createElement("div");
+    chat.className = "ide-chat";
+    chat.innerHTML = "<button>Send</button>";
+    host.appendChild(chat);
     act(() => {
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "r", bubbles: true }));
+      chat
+        .querySelector("button")!
+        .dispatchEvent(new KeyboardEvent("keydown", { key: "n", bubbles: true }));
     });
-    expect(host.querySelector('button[aria-pressed="true"]')?.textContent).toBe("Shape");
+    expect(pressedTool()).toBe("Select");
+  });
+
+  it("moves with the arrow keys as one undo step, and undo keeps newer edits by others", () => {
+    const { onChange } = render();
+    selectSticky(host.querySelector(".board-stage") as HTMLDivElement);
     act(() => {
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "l", bubbles: true }));
+      for (let i = 0; i < 3; i++) {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+      }
+      window.dispatchEvent(new KeyboardEvent("keyup", { key: "ArrowRight", bubbles: true }));
     });
-    expect(host.querySelector('button[aria-pressed="true"]')?.textContent).toBe("Connector");
+    const moved = onChange.mock.calls.at(-1)?.[0] as BoardDocument;
+    expect(moved.objects.find((row) => row.id === "s1")?.x).toBe(120);
+    const agent: BoardDocument = {
+      ...moved,
+      objects: [
+        ...moved.objects.map((row) => (row.id === "s1" ? { ...row, text: "Renamed" } : row)),
+        { id: "new", type: "sticky", x: 600, y: 80, w: 160, h: 140, text: "From agent" },
+      ],
+    };
+    rerender(agent);
+    expect(host.querySelector(".board-fresh")?.textContent).toContain("1 new object");
+    key("z", { ctrlKey: true });
+    const undone = onChange.mock.calls.at(-1)?.[0] as BoardDocument;
+    expect(undone.objects.find((row) => row.id === "s1")).toMatchObject({ x: 60, text: "Renamed" });
+    expect(undone.objects.some((row) => row.id === "new")).toBe(true);
+    expect(onChange.mock.calls.at(-1)?.[1].patch).toEqual([{ id: "s1", set: { x: 60 } }]);
+  });
+
+  it("does not move or delete a locked object", () => {
+    const { onChange } = render({
+      ...board,
+      objects: board.objects.map((row) => (row.id === "s1" ? { ...row, locked: true } : row)),
+    });
+    const stage = host.querySelector(".board-stage") as HTMLDivElement;
+    selectSticky(stage);
+    expect(host.querySelector(".board-obj.sticky.selected.locked")).toBeTruthy();
+    key("Delete");
+    key("ArrowRight");
+    pointer(stage, "pointerdown", 120, 160);
+    pointer(window, "pointermove", 220, 260);
+    pointer(window, "pointerup", 220, 260);
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("ends a drag back where it started without a leftover offset", () => {
+    const { onChange } = render();
+    const stage = host.querySelector(".board-stage") as HTMLDivElement;
+    stageRect(stage);
+    pointer(stage, "pointerdown", 120, 160);
+    pointer(window, "pointermove", 200, 160);
+    pointer(window, "pointermove", 120, 160);
+    pointer(window, "pointerup", 120, 160);
+    const next = onChange.mock.calls.at(-1)?.[0] as BoardDocument;
+    expect(next.objects.find((row) => row.id === "s1")?.x).toBe(60);
+    expect(button("Undo")?.disabled).toBe(true);
+  });
+
+  it("puts a new object above objects that were brought to the front", () => {
+    const { onChange } = render({
+      ...board,
+      objects: board.objects.map((row) => (row.id === "s1" ? { ...row, z: 4 } : row)),
+    });
+    const stage = host.querySelector(".board-stage") as HTMLDivElement;
+    stageRect(stage);
+    key("n");
+    pointer(stage, "pointerdown", 600, 400);
+    pointer(window, "pointerup", 600, 400);
+    const next = onChange.mock.calls.at(-1)?.[0] as BoardDocument;
+    expect(next.objects.at(-1)).toMatchObject({ type: "sticky", z: 5 });
+  });
+
+  it("keeps the text when a click on the canvas ends the edit", () => {
+    const { onChange } = render();
+    const stage = host.querySelector(".board-stage") as HTMLDivElement;
+    selectSticky(stage);
+    key("Tab");
+    rerender(onChange.mock.calls.at(-1)?.[0] as BoardDocument);
+    const field = host.querySelector(".board-obj textarea") as HTMLTextAreaElement;
+    expect(document.activeElement).toBe(field);
     act(() => {
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+        field,
+        "Child",
+      );
+      field.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    expect(host.querySelector('button[aria-pressed="true"]')?.textContent).toBe("Select");
+    pointer(stage, "pointerdown", 780, 580);
+    pointer(window, "pointerup", 780, 580);
+    const next = onChange.mock.calls.at(-1)?.[0] as BoardDocument;
+    expect(next.objects.some((row) => row.text === "Child")).toBe(true);
+    expect(next.objects.some((row) => row.type === "connector")).toBe(true);
+  });
+
+  it("pastes a list as one sticky per line", () => {
+    const { onChange } = render();
     act(() => {
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "m", bubbles: true }));
+      window.dispatchEvent(
+        new ClipboardEvent("paste", {
+          bubbles: true,
+          clipboardData: {
+            getData: () => "- [x] Ship it\n- Tell people",
+          } as unknown as DataTransfer,
+        }),
+      );
     });
-    expect(host.querySelector('button[aria-pressed="true"]')?.textContent).toBe("Mermaid");
+    const next = onChange.mock.calls.at(-1)?.[0] as BoardDocument;
+    expect(next.objects.slice(-2)).toMatchObject([
+      { type: "sticky", text: "Ship it", done: true },
+      { type: "sticky", text: "Tell people" },
+    ]);
   });
 
   it("presents the first frame on the first J press", () => {
@@ -244,13 +442,14 @@ describe("BoardCanvas", () => {
     expect(next.objects.some((row) => row.type === "connector")).toBe(true);
   });
 
-  it("resolves an open comment from the canvas list", async () => {
+  it("resolves an open comment from the comments panel", async () => {
     const resolved: BoardDocument = {
       ...board,
       comments: [{ ...board.comments[0]!, resolved: true }],
     };
     vi.mocked(api.resolveBoardComment).mockResolvedValue(resolved);
-    const { onChange } = render();
+    const { onServerBoard } = render();
+    act(() => button("Comments, 1 open")!.click());
     const resolve = [...host.querySelectorAll("button")].find(
       (btn) => btn.textContent === "Resolve",
     );
@@ -258,8 +457,8 @@ describe("BoardCanvas", () => {
     await act(async () => {
       resolve!.click();
     });
-    expect(api.resolveBoardComment).toHaveBeenCalledWith("b1", "c1");
-    expect(onChange).toHaveBeenCalledWith(resolved);
+    expect(api.resolveBoardComment).toHaveBeenCalledWith("b1", "c1", true);
+    expect(onServerBoard).toHaveBeenCalledWith(resolved);
   });
 
   it("pastes copied board objects onto the canvas", () => {
@@ -337,7 +536,6 @@ describe("BoardCanvas", () => {
     expect(onAskLocus).toHaveBeenCalled();
     expect(String(onAskLocus.mock.calls[0]?.[0])).toMatch(/API gateway/);
     expect(host.querySelector('.board-overlay-bar [aria-label="Duplicate"]')).toBeTruthy();
-    expect(host.querySelector(".board-overlay-bar")?.textContent).not.toMatch(/Duplicate|Cluster/);
     expect(host.querySelector(".board-overlay-bar.below")).toBeNull();
   });
 
@@ -448,7 +646,10 @@ describe("BoardCanvas", () => {
         }),
       );
     });
-    const mint = host.querySelector('.board-overlay-bar [aria-label="mint"]') as HTMLButtonElement;
+    openMenu("Color");
+    const mint = [...document.querySelectorAll("[role='menuitem']")].find((btn) =>
+      btn.textContent?.includes("Mint"),
+    ) as HTMLButtonElement;
     expect(mint).toBeTruthy();
     act(() => {
       mint.click();
@@ -467,7 +668,7 @@ describe("BoardCanvas", () => {
         new MouseEvent("contextmenu", { bubbles: true, clientX: 140, clientY: 180 }),
       );
     });
-    expect(document.querySelector(".board-ctx")).toBeTruthy();
+    expect(document.querySelector(".board-ctx.placed")).toBeTruthy();
     const dup = [...document.querySelectorAll("[role='menuitem']")].find(
       (btn) => btn.textContent === "Duplicate",
     );
@@ -770,7 +971,7 @@ describe("BoardCanvas", () => {
       ],
     });
     expect(host.querySelector(".board-obj.card.stale")).toBeTruthy();
-    expect(host.textContent).toContain("stale");
+    expect(host.textContent).toContain("Not found");
   });
 
   it("opens the shape picker and places a hexagon", () => {
@@ -788,9 +989,7 @@ describe("BoardCanvas", () => {
         height: 600,
         toJSON() {},
       }) as DOMRect;
-    const shapeBtn = [...host.querySelectorAll("button")].find(
-      (btn) => btn.textContent === "Shape",
-    );
+    const shapeBtn = button("Shape");
     act(() => {
       shapeBtn!.click();
     });
@@ -808,6 +1007,9 @@ describe("BoardCanvas", () => {
           pointerId: 9,
           button: 0,
         }),
+      );
+      window.dispatchEvent(
+        new PointerEvent("pointerup", { bubbles: true, clientX: 200, clientY: 200, pointerId: 9 }),
       );
     });
     const next = onChange.mock.calls.at(-1)?.[0] as BoardDocument;
@@ -917,7 +1119,7 @@ describe("BoardCanvas", () => {
       );
     });
     expect(host.querySelector(".board-overlay")).toBeTruthy();
-    expect(host.querySelector(".board-overlay-size")?.textContent).toMatch(/Connector/);
+    expect(host.querySelector(".board-overlay-bar")?.textContent).toContain("Add label");
     const del = [...host.querySelectorAll("button")].find(
       (btn) => btn.getAttribute("aria-label") === "Delete",
     );
@@ -963,7 +1165,7 @@ describe("BoardCanvas", () => {
 
   it("draws an ink stroke with the Draw tool", () => {
     const { onChange } = render();
-    const draw = [...host.querySelectorAll("button")].find((btn) => btn.textContent === "Draw");
+    const draw = button("Draw");
     expect(draw).toBeTruthy();
     act(() => {
       draw!.click();
@@ -1012,9 +1214,7 @@ describe("BoardCanvas", () => {
     expect(
       next.objects.some((row) => row.type === "ink" && (row.ink?.points.length ?? 0) >= 3),
     ).toBe(true);
-    expect(host.querySelector(".board-toolbar button[aria-pressed='true']")?.textContent).toBe(
-      "Draw",
-    );
+    expect(pressedTool()).toBe("Draw");
   });
 
   it("stacks stickies from the overlay", () => {
@@ -1098,7 +1298,7 @@ describe("BoardCanvas", () => {
     const stage = host.querySelector(".board-stage") as HTMLDivElement;
     selectSticky(stage);
     expect(host.querySelectorAll(".board-obj.sticky.stacked")).toHaveLength(2);
-    expect(host.querySelector(".board-overlay-size")?.textContent).toMatch(/Stack · 2/);
+    expect(host.querySelector(".board-overlay-size")?.textContent).toMatch(/Stack of 2/);
     expect(host.querySelector('.board-overlay-bar [aria-label="Stack stickies"]')).toBeNull();
     const unstack = host.querySelector(
       '.board-overlay-bar [aria-label="Unstack"]',

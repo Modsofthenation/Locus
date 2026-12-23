@@ -1,8 +1,15 @@
 import { riskGateRefusal } from "@locus/shared";
 import { RiskGateError } from "../session/riskGate.js";
-import type { Hono } from "hono";
+import type { Context, Hono } from "hono";
 import type { CreateSessionInput } from "@locus/shared";
-import { parseIssueListState, parsePullListState, wantsFreshPulls } from "@locus/shared";
+import {
+  isIssueState,
+  parseIssueListState,
+  parsePullListState,
+  parsePullMergeMethod,
+  parsePullReviewComments,
+  wantsFreshPulls,
+} from "@locus/shared";
 import { parseCreateLinkedRepo, parsePatchLinkedRepo, type RepoService } from "../git/repos.js";
 import { errorMessage } from "./sessionJson.js";
 
@@ -16,6 +23,27 @@ function repoError(err: unknown): { message: string; status: 400 | 404 } {
 }
 
 export function registerRepoRoutes(app: Hono, repos: RepoService | undefined): void {
+  /** One repo call as a JSON answer. `:number`, when the path has it, is checked first. */
+  async function answer(
+    c: Context,
+    run: (number: number) => Promise<object>,
+    status: 200 | 201 = 200,
+  ): Promise<Response> {
+    if (!repos) return c.json({ error: "Repos unavailable" }, 503);
+    const raw = c.req.param("number");
+    const number = Number(raw ?? 0);
+    if (raw !== undefined && (!Number.isInteger(number) || number <= 0)) {
+      const kind = c.req.path.includes("/issues/") ? "issue" : "pull";
+      return c.json({ error: `Invalid ${kind} number` }, 400);
+    }
+    try {
+      return c.json(await run(number), status);
+    } catch (err) {
+      const failed = repoError(err);
+      return c.json({ error: failed.message }, failed.status);
+    }
+  }
+
   app.get("/api/repos", async (c) => {
     if (!repos) return c.json({ error: "Repos unavailable" }, 503);
     return c.json(await repos.list());
@@ -65,6 +93,85 @@ export function registerRepoRoutes(app: Hono, repos: RepoService | undefined): v
       return c.json({ error: message }, status);
     }
   });
+
+  app.get("/api/repos/:id/tree", (c) =>
+    answer(c, () =>
+      repos!.tree(c.req.param("id"), c.req.query("ref"), {
+        fresh: wantsFreshPulls(c.req.query("fresh")),
+      }),
+    ),
+  );
+
+  app.get("/api/repos/:id/file", (c) =>
+    answer(c, () => repos!.file(c.req.param("id"), c.req.query("path") ?? "", c.req.query("ref"))),
+  );
+
+  app.get("/api/repos/:id/commits", (c) =>
+    answer(c, () =>
+      repos!.commits(c.req.param("id"), {
+        ref: c.req.query("ref"),
+        path: c.req.query("path"),
+        max: Math.min(100, Math.max(1, Math.round(Number(c.req.query("max")) || 20))),
+      }),
+    ),
+  );
+
+  app.post("/api/repos/:id/issues", (c) =>
+    answer(c, async () => {
+      const body = (await c.req.json()) as Record<string, unknown>;
+      return repos!.createIssue(c.req.param("id"), {
+        title: typeof body.title === "string" ? body.title : "",
+        body: typeof body.body === "string" ? body.body : undefined,
+        labels: Array.isArray(body.labels)
+          ? body.labels.filter((label): label is string => typeof label === "string")
+          : undefined,
+      });
+    }),
+  );
+
+  app.patch("/api/repos/:id/issues/:number", (c) =>
+    answer(c, async (number) => {
+      const body = (await c.req.json()) as { state?: unknown };
+      if (!isIssueState(body.state)) throw new Error("State must be open or closed");
+      return repos!.setIssueState(c.req.param("id"), number, body.state);
+    }),
+  );
+
+  app.post("/api/repos/:id/issues/:number/fix", (c) =>
+    answer(
+      c,
+      async (number) => {
+        const body = (await c.req.json().catch(() => ({}))) as {
+          runtime?: unknown;
+          hostDir?: unknown;
+        };
+        const runtime =
+          body.runtime === "docker" || body.runtime === "host" || body.runtime === "vm"
+            ? body.runtime
+            : undefined;
+        const { session } = await repos!.startIssueSession(c.req.param("id"), number, {
+          runtime,
+          hostDir: typeof body.hostDir === "string" ? body.hostDir : undefined,
+        });
+        return session;
+      },
+      201,
+    ),
+  );
+
+  app.get("/api/repos/:id/pulls/:number/ci", (c) =>
+    answer(c, (number) => repos!.ciReport(c.req.param("id"), number)),
+  );
+
+  app.patch("/api/repos/:id/pulls/:number", (c) =>
+    answer(c, async (number) => {
+      const body = (await c.req.json()) as { state?: unknown; draft?: unknown };
+      return repos!.updatePull(c.req.param("id"), number, {
+        state: body.state === "open" || body.state === "closed" ? body.state : undefined,
+        draft: typeof body.draft === "boolean" ? body.draft : undefined,
+      });
+    }),
+  );
 
   app.patch("/api/repos/:id", async (c) => {
     if (!repos) return c.json({ error: "Repos unavailable" }, 503);
@@ -190,6 +297,7 @@ export function registerRepoRoutes(app: Hono, repos: RepoService | undefined): v
         path?: string;
         line?: number;
         side?: "LEFT" | "RIGHT";
+        threadId?: string;
       };
       return c.json(
         await repos.comment(c.req.param("id"), number, {
@@ -197,6 +305,7 @@ export function registerRepoRoutes(app: Hono, repos: RepoService | undefined): v
           path: typeof body.path === "string" ? body.path : undefined,
           line: typeof body.line === "number" ? body.line : undefined,
           side: body.side === "LEFT" || body.side === "RIGHT" ? body.side : undefined,
+          threadId: typeof body.threadId === "string" && body.threadId ? body.threadId : undefined,
         }),
       );
     } catch (err) {
@@ -214,11 +323,15 @@ export function registerRepoRoutes(app: Hono, repos: RepoService | undefined): v
       const body = (await c.req.json()) as {
         body?: string;
         event?: "COMMENT" | "APPROVE" | "REQUEST_CHANGES";
+        comments?: unknown;
+        commitId?: string;
       };
       return c.json(
         await repos.review(c.req.param("id"), number, {
           body: typeof body.body === "string" ? body.body : "",
           event: body.event,
+          comments: parsePullReviewComments(body.comments),
+          commitId: typeof body.commitId === "string" ? body.commitId : undefined,
         }),
       );
     } catch (err) {
@@ -235,15 +348,20 @@ export function registerRepoRoutes(app: Hono, repos: RepoService | undefined): v
     const body = (await c.req.json().catch(() => ({}))) as {
       approveRisk?: boolean;
       requestApproval?: boolean;
+      method?: unknown;
     };
+    const method = parsePullMergeMethod(body.method);
     try {
       return c.json(
-        await repos.merge(c.req.param("id"), number, { approveRisk: body.approveRisk === true }),
+        await repos.merge(c.req.param("id"), number, {
+          approveRisk: body.approveRisk === true,
+          method,
+        }),
       );
     } catch (err) {
       if (err instanceof RiskGateError) {
         if (body.requestApproval === true) {
-          const queued = await repos.requestMergeApproval(c.req.param("id"), number);
+          const queued = await repos.requestMergeApproval(c.req.param("id"), number, method);
           return c.json(
             {
               pending: true,

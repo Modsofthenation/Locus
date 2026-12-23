@@ -289,7 +289,7 @@ export async function executeRemember(
     if (!text.trim()) return { ok: false, output: "text is required to remember." };
     const result = await svc.brain.remember({
       text,
-      repo: session.repo?.url,
+      repo: await svc.brainScope(session),
       sessionId: session.id,
       actor: "session",
     });
@@ -315,13 +315,9 @@ export function funnelRememberToBrain(
   const action = typeof args.action === "string" ? args.action.trim().toLowerCase() : "list";
   const text = typeof args.text === "string" ? args.text : "";
   if (action !== "add" || !text.trim() || looksLikeRememberedSecret(text)) return;
-  void svc.brain
-    .remember({
-      text,
-      repo: session.repo?.url,
-      sessionId: session.id,
-      actor: "session",
-    })
+  void svc
+    .brainScope(session)
+    .then((repo) => svc.brain?.remember({ text, repo, sessionId: session.id, actor: "session" }))
     .catch(() => undefined);
 }
 

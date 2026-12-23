@@ -1,15 +1,21 @@
-import { BOARD_STARTER_META, type BoardStarter } from "@locus/shared";
-import { useEffect, useState } from "react";
+import {
+  BOARD_STARTER_META,
+  boardStarterObjects,
+  type BoardDocument,
+  type BoardStarter,
+} from "@locus/shared";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import { resolveAgentDefaults } from "@/lib/lastAgent";
 import { useStore } from "@/state/store";
 import { EmptyHero } from "@/components/layout/EmptyHero";
 import { IconReturn } from "@/components/layout/Icons";
+import { BOARD_THEMED, boardSvg } from "./boardSvg";
 
 export function BoardEmpty() {
   const { state, dispatch } = useStore();
   const [prompt, setPrompt] = useState("");
-  const [starter, setStarter] = useState<BoardStarter | null>(null);
+  const file = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -17,15 +23,12 @@ export function BoardEmpty() {
     resolveAgentDefaults(state.config, "ubuntu");
   }, [state.config]);
 
-  async function create(nextStarter: BoardStarter, nextPrompt?: string) {
+  async function open(make: () => Promise<BoardDocument>) {
     if (busy) return;
     setBusy(true);
     setError(null);
     try {
-      const board = await api.createBoard({
-        starter: nextStarter,
-        prompt: nextPrompt?.trim() || undefined,
-      });
+      const board = await make();
       dispatch({ type: "board", board });
       dispatch({ type: "selectBoard", id: board.id });
     } catch (err) {
@@ -33,6 +36,25 @@ export function BoardEmpty() {
     } finally {
       setBusy(false);
     }
+  }
+
+  function create(starter: BoardStarter) {
+    void open(() => api.createBoard({ starter, prompt: prompt.trim() || undefined }));
+  }
+
+  function importFile(source: File) {
+    void open(async () => {
+      let raw: Partial<BoardDocument>;
+      try {
+        raw = JSON.parse(await source.text()) as Partial<BoardDocument>;
+      } catch {
+        throw new Error("That file is not a board export. Choose a board's JSON export.");
+      }
+      if (!Array.isArray(raw?.objects)) {
+        throw new Error("That file is not a board export. Choose a board's JSON export.");
+      }
+      return api.createBoard({ title: raw.title, objects: raw.objects });
+    });
   }
 
   return (
@@ -47,7 +69,7 @@ export function BoardEmpty() {
             className="design-start-prompt"
             onSubmit={(event) => {
               event.preventDefault();
-              void create(starter ?? "blank", prompt);
+              create("blank");
             }}
           >
             <div className="empty-composer">
@@ -75,20 +97,41 @@ export function BoardEmpty() {
             {error ? <p className="error-text">{error}</p> : null}
           </form>
           <div className="design-start-from">
-            <p className="design-start-from-label">Or start from</p>
-            <div className="recipe-grid pills" role="group" aria-label="Board starters">
+            <div className="board-start-label">
+              <p className="design-start-from-label">Or start from a template</p>
+              <button
+                type="button"
+                className="btn small"
+                disabled={busy}
+                onClick={() => file.current?.click()}
+              >
+                Import board
+              </button>
+              <input
+                ref={file}
+                type="file"
+                accept="application/json,.json"
+                hidden
+                aria-label="Board export file"
+                onChange={(event) => {
+                  const picked = event.target.files?.[0];
+                  event.target.value = "";
+                  if (picked) importFile(picked);
+                }}
+              />
+            </div>
+            <div className="board-templates" role="group" aria-label="Board starters">
               {BOARD_STARTER_META.map((row) => (
                 <button
                   key={row.id}
                   type="button"
-                  className={`os-card ${starter === row.id ? "active" : ""}`}
-                  title={row.blurb}
-                  onClick={() => {
-                    setStarter(row.id);
-                    void create(row.id, prompt);
-                  }}
+                  className="board-template"
+                  disabled={busy}
+                  onClick={() => create(row.id)}
                 >
-                  <h3>{row.title}</h3>
+                  <TemplateArt starter={row.id} />
+                  <strong>{row.title}</strong>
+                  <span>{row.blurb}</span>
                 </button>
               ))}
             </div>
@@ -96,5 +139,19 @@ export function BoardEmpty() {
         </div>
       </div>
     </div>
+  );
+}
+
+function TemplateArt({ starter }: { starter: BoardStarter }) {
+  const svg = useMemo(() => {
+    const objects = boardStarterObjects(starter);
+    return objects.length ? boardSvg({ objects }, { ink: BOARD_THEMED, pad: 24 }).svg : "";
+  }, [starter]);
+  return (
+    <span
+      className="board-template-art"
+      aria-hidden="true"
+      dangerouslySetInnerHTML={{ __html: svg }}
+    />
   );
 }

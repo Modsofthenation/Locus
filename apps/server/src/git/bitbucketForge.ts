@@ -11,6 +11,7 @@ import {
   type PullComment,
   type PullFile,
   type PullListState,
+  type PullMergeMethod,
   type PullRequestDetail,
   type PullRequestRef,
   type RepoBranchList,
@@ -32,6 +33,13 @@ import {
   type PostReviewInput,
 } from "./forgeAdapter.js";
 import { commitBitbucketFileToNewBranch } from "./forgeCommitFile.js";
+import { bitbucketRecentCommits, bitbucketTree } from "./forgeBrowse.js";
+import {
+  bitbucketReviews,
+  createBitbucketIssue,
+  setBitbucketIssueState,
+  updateBitbucketPull,
+} from "./forgeManage.js";
 import { setBitbucketCommitStatus } from "./forgeCommitStatus.js";
 import { bitbucketReviewHistory } from "./bitbucketReviewHistory.js";
 
@@ -64,6 +72,9 @@ type BitbucketPullRow = {
   links?: { html?: { href?: string } };
   participants?: Array<{
     role?: string;
+    approved?: boolean;
+    state?: string | null;
+    participated_on?: string | null;
     user?: { display_name?: string; nickname?: string };
   }>;
 };
@@ -154,7 +165,7 @@ export async function listBitbucketPulls(
     const { ok, json, text } = await bitbucketJson<{ values?: BitbucketPullRow[] }>(
       fetchFn,
       account,
-      `/repositories/${owner}/${repo}/pullrequests?pagelen=30${extra}`,
+      `/repositories/${owner}/${repo}/pullrequests?pagelen=50${extra}`,
     );
     if (!ok) throw fail({ status: 400 } as Response, text);
     ingest(json.values);
@@ -164,7 +175,7 @@ export async function listBitbucketPulls(
   const drafts = await bitbucketJson<{ values?: BitbucketPullRow[] }>(
     fetchFn,
     account,
-    `/repositories/${owner}/${repo}/pullrequests?pagelen=30&q=${BITBUCKET_OPEN_DRAFTS_Q}`,
+    `/repositories/${owner}/${repo}/pullrequests?pagelen=50&q=${BITBUCKET_OPEN_DRAFTS_Q}`,
   );
   if (drafts.ok) ingest(drafts.json.values);
   else if (state === "draft") throw fail({ status: 400 } as Response, drafts.text);
@@ -209,7 +220,7 @@ export async function getBitbucketPull(
         content?: { raw?: string };
         user?: { display_name?: string; nickname?: string };
         created_on?: string;
-        inline?: { path?: string; to?: number | null };
+        inline?: { path?: string; to?: number | null; from?: number | null };
         links?: { html?: { href?: string } };
       }>;
     }>(
@@ -262,7 +273,8 @@ export async function getBitbucketPull(
           body: row.content?.raw ?? "",
           author: row.user?.nickname || row.user?.display_name,
           path: row.inline?.path,
-          line: row.inline?.to ?? undefined,
+          line: row.inline?.to ?? row.inline?.from ?? undefined,
+          ...(row.inline?.from && !row.inline.to ? { side: "LEFT" as const } : {}),
           createdAt: row.created_on ?? "",
           url: row.links?.html?.href,
         } satisfies PullComment,
@@ -284,6 +296,7 @@ export async function getBitbucketPull(
       status: bitbucketStatus(row.state),
       url: row.url,
     })),
+    reviews: bitbucketReviews(pr.json.participants),
   };
 }
 
@@ -328,7 +341,11 @@ export async function commentBitbucket(
   input: PostCommentInput,
 ): Promise<{ ok: boolean; output: string }> {
   const body: Record<string, unknown> = { content: { raw: input.body } };
-  if (input.path && input.line) body.inline = { path: input.path, to: input.line };
+  if (input.path && input.line)
+    body.inline = {
+      path: input.path,
+      ...(input.side === "LEFT" ? { from: input.line } : { to: input.line }),
+    };
   const { ok, text } = await bitbucketJson(
     fetchFn,
     account,
@@ -346,7 +363,9 @@ export async function reviewBitbucket(
   number: number,
   input: PostReviewInput,
 ): Promise<{ ok: boolean; output: string }> {
-  const note = await commentBitbucket(fetchFn, account, owner, repo, number, { body: input.body });
+  const note = input.body.trim()
+    ? await commentBitbucket(fetchFn, account, owner, repo, number, { body: input.body })
+    : { ok: true, output: "" };
   if (input.event === "APPROVE") {
     const { ok, text } = await bitbucketJson(
       fetchFn,
@@ -374,14 +393,21 @@ export async function mergeBitbucket(
   owner: string,
   repo: string,
   number: number,
+  method?: PullMergeMethod,
 ): Promise<{ ok: boolean; output: string }> {
+  const strategy =
+    method === "squash" ? "squash" : method === "rebase" ? "rebase_merge" : "merge_commit";
   const { ok, text } = await bitbucketJson(
     fetchFn,
     account,
     `/repositories/${owner}/${repo}/pullrequests/${number}/merge`,
     {
       method: "POST",
-      body: JSON.stringify({ message: "Merged from Locus", close_source_branch: false }),
+      body: JSON.stringify({
+        message: "Merged from Locus",
+        close_source_branch: false,
+        ...(method ? { merge_strategy: strategy } : {}),
+      }),
     },
   );
   return { ok, output: text.slice(0, 4000) };
@@ -786,7 +812,17 @@ export function createBitbucketForgeAdapter(fetchFn: ForgeFetcher): ForgeAdapter
       commentBitbucketIssue(fetchFn, account, owner, repo, number, input),
     postReview: (account, owner, repo, number, input) =>
       reviewBitbucket(fetchFn, account, owner, repo, number, input),
-    merge: (account, owner, repo, number) => mergeBitbucket(fetchFn, account, owner, repo, number),
+    merge: (account, owner, repo, number, method) =>
+      mergeBitbucket(fetchFn, account, owner, repo, number, method),
+    updatePull: (account, owner, repo, number, input) =>
+      updateBitbucketPull(fetchFn, [account, owner, repo, number], input),
+    createIssue: (account, owner, repo, input) =>
+      createBitbucketIssue(fetchFn, [account, owner, repo], input),
+    setIssueState: (account, owner, repo, number, state) =>
+      setBitbucketIssueState(fetchFn, [account, owner, repo, number], state),
+    listTree: (account, owner, repo, ref) => bitbucketTree(fetchFn, [account, owner, repo], ref),
+    recentCommits: (account, owner, repo, input) =>
+      bitbucketRecentCommits(fetchFn, [account, owner, repo], input),
     latestCommitSha: (account, owner, repo, ref) =>
       bitbucketLatestCommitSha(fetchFn, account, owner, repo, ref),
     latestOpenPullCursor: (account, owner, repo) =>

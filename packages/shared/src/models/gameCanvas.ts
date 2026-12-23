@@ -81,17 +81,53 @@ export function livingGameGdd(input: { title?: string; loop?: string } = {}): st
   ].join("\n");
 }
 
-export const GAME_PWA_SW = `self.addEventListener("install", (event) => {
-  event.waitUntil(caches.open("locus-game").then((cache) => cache.addAll(["./", "./index.html"])));
+/**
+ * Offline copy of an exported game. The network wins whenever it answers, so players get an
+ * update on their next visit. Caches carry the build and the folder: a new build drops the old
+ * copy, and two games on one site leave each other alone.
+ */
+export function gamePwaWorker(build = "1"): string {
+  return `const scope = "locus-game:" + self.registration.scope + ":";
+const cacheName = scope + ${JSON.stringify(build)};
+self.addEventListener("install", (event) => {
+  self.skipWaiting();
+  event.waitUntil(
+    caches.open(cacheName).then((cache) => cache.addAll(["./", "./index.html"].map((url) => new Request(url, { cache: "reload" })))),
+  );
+});
+self.addEventListener("activate", (event) => {
+  event.waitUntil(
+    caches.keys().then((keys) =>
+      Promise.all(
+        keys
+          .filter((key) => key === "locus-game" || (key.startsWith(scope) && key !== cacheName))
+          .map((key) => caches.delete(key)),
+      ),
+    ).then(() => self.clients.claim()),
+  );
 });
 self.addEventListener("fetch", (event) => {
-  if (event.request.method !== "GET") return;
-  event.respondWith(caches.match(event.request).then((hit) => hit || fetch(event.request)));
+  const request = event.request;
+  if (request.method !== "GET" || !request.url.startsWith(self.registration.scope)) return;
+  event.respondWith(
+    fetch(request, { cache: "no-cache" })
+      .then((response) => {
+        if (response.status === 200) {
+          const copy = response.clone();
+          event.waitUntil(caches.open(cacheName).then((cache) => cache.put(request, copy)));
+        }
+        return response;
+      })
+      .catch(() =>
+        caches.open(cacheName).then((cache) => cache.match(request)).then((hit) => hit || Response.error()),
+      ),
+  );
 });
 `;
+}
 
 export function gamePwaFiles(
-  input: { title?: string; description?: string } = {},
+  input: { title?: string; description?: string; build?: string } = {},
 ): Record<string, string> {
   const name = (input.title?.trim() || "Locus game").slice(0, 48);
   const shortName = name.slice(0, 12);
@@ -112,7 +148,7 @@ export function gamePwaFiles(
       null,
       2,
     )}\n`,
-    "sw.js": GAME_PWA_SW,
+    "sw.js": gamePwaWorker(input.build),
     ".itch.toml": `${itch.join("\n")}\n`,
   };
 }
@@ -226,7 +262,7 @@ Persist high score in localStorage key locus-game.
     files: {
       "GAME.md": `# Three.js starter
 
-Import from \`./vendor/boot-three.js\` (it loads \`./vendor/three.module.js\`). Relative ES modules need HTTP preview — call preview with no port. No CDNs.
+Import from \`./vendor/boot-three.js\` (it loads \`./vendor/three.module.js\`). It returns a \`timer\`: call timer.update() each frame, then timer.getDelta(). Load linked GLB assets with GLTFLoader from \`./vendor/jsm/loaders/GLTFLoader.js\`. Relative ES modules need HTTP preview — call preview with no port. No CDNs.
 The live canvas is already the Three project Promote (three-vite) will copy.
 `,
       "vendor/boot-three.js": `import * as THREE from "./three.module.js";
@@ -242,8 +278,9 @@ export function createThreeGame(canvas, opts = {}) {
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
   renderer.setSize(width, height, false);
   renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
-  const clock = new THREE.Clock();
-  return { THREE, scene, camera, renderer, clock };
+  const timer = new THREE.Timer();
+  timer.connect(document);
+  return { THREE, scene, camera, renderer, timer };
 }
 `,
     },
@@ -384,7 +421,33 @@ export interface GameTapeEvent {
   hold?: number;
 }
 
+/** Inputs kept per run. Long enough for a few minutes of play. */
+export const MAX_GAME_TAPE = 512;
+/** Longest single input: a drag with every turn it took. */
+export const MAX_GAME_TAPE_ROW = 1200;
+/** Text kept per run, so a run full of drags stays small enough to store and send. */
+export const MAX_GAME_TAPE_CHARS = 48_000;
+
+/** Inputs from a page or a file. Untrusted: a row that is too long is dropped, not cut in half. */
+export function gameTapeRows(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const rows: string[] = [];
+  let chars = 0;
+  for (const item of value) {
+    const row = typeof item === "string" ? item.trim() : "";
+    if (!row || row.length > MAX_GAME_TAPE_ROW) continue;
+    chars += row.length;
+    if (rows.length >= MAX_GAME_TAPE || chars > MAX_GAME_TAPE_CHARS) break;
+    rows.push(row);
+  }
+  return rows;
+}
+
 export interface GameLastRun {
+  /** "player" is the operator's own run; "bot" is an automated playtest. */
+  source?: "player" | "bot";
+  note?: string;
+  errors?: string[];
   at: string;
   seed: number;
   score?: number;
@@ -395,6 +458,8 @@ export interface GameLastRun {
   tape: string[];
   playtest?: string;
   playable?: boolean;
+  /** Which version of the game was played (`gameFilesKey`). */
+  build?: string;
 }
 
 function optionalRunNumber(value: unknown): number | undefined {
@@ -406,6 +471,7 @@ function optionalRunNumber(value: unknown): number | undefined {
 const GAME_TAPE_TIMED_SOURCE = "^([^@]+)@([0-9]+)(?:[+]([0-9]+))?$";
 const GAME_KEY_LETTER_SOURCE = "^Key([A-Z])$";
 const GAME_KEY_DIGIT_SOURCE = "^Digit([0-9])$";
+const GAME_KEY_SIDE_SOURCE = "^(Shift|Control|Alt)(?:Left|Right)$";
 const GAME_NAMED_KEY_CODES = ["Escape", "Enter", "Tab", "Backspace"] as const;
 
 export function gameKeyFromCode(code: string): string {
@@ -417,6 +483,8 @@ export function gameKeyFromCode(code: string): string {
   }
   const letter = new RegExp(GAME_KEY_LETTER_SOURCE, "i").exec(raw);
   if (letter) return letter[1]!.toLowerCase();
+  const side = new RegExp(GAME_KEY_SIDE_SOURCE).exec(raw);
+  if (side) return side[1]!;
   const digit = new RegExp(GAME_KEY_DIGIT_SOURCE).exec(raw);
   if (digit) return digit[1]!;
   return raw;
@@ -431,7 +499,17 @@ export function formatGameTapeEvent(event: GameTapeEvent): string {
 }
 
 export function tapeEventCode(raw: string): string {
-  return raw.split("@")[0] || raw;
+  const code = raw.split("@")[0] || raw;
+  if (!code.startsWith("Pointer:") || !code.includes(">")) return code;
+  // A drag lists every turn it took. The ends are enough to read.
+  const last = code.split(">").at(-1)!;
+  return `Drag:${code.slice(8).split(">")[0]}>${last.split(":").at(-1)}`;
+}
+
+/** An input as a person or a model should read it: a drag keeps its ends, time and length. */
+export function readableTapeEvent(raw: string): string {
+  const at = raw.indexOf("@");
+  return at < 0 ? tapeEventCode(raw) : `${tapeEventCode(raw)}${raw.slice(at)}`;
 }
 
 export function parseGameTape(value: unknown): GameTapeEvent[] {
@@ -480,6 +558,13 @@ export function parseGameLastRun(value: unknown): GameLastRun | undefined {
     tape: events.length ? events.map(formatGameTapeEvent) : keys,
     playtest: typeof row.playtest === "string" ? row.playtest : undefined,
     playable: typeof row.playable === "boolean" ? row.playable : undefined,
+    build: typeof row.build === "string" ? row.build.slice(0, 40) : undefined,
+    source: row.source === "player" || row.source === "bot" ? row.source : undefined,
+    note: typeof row.note === "string" && row.note.trim() ? row.note.trim() : undefined,
+    errors:
+      Array.isArray(row.errors) && row.errors.length
+        ? row.errors.filter((item): item is string => typeof item === "string").slice(0, 10)
+        : undefined,
   };
 }
 
@@ -886,7 +971,7 @@ export type GameIterateChipId = (typeof GAME_ITERATE_CHIPS)[number]["id"];
 export function looksLikeGameIterateRequest(text?: string | null): boolean {
   const prompt = text?.trim() ?? "";
   if (!prompt) return false;
-  if (/^Fix from playtest\./m.test(prompt)) return true;
+  if (/^Fix from (?:playtest|my run)\./m.test(prompt)) return true;
   if (/^Apply this GAME\.md brief/m.test(prompt)) return true;
   return GAME_ITERATE_CHIPS.some((chip) => prompt.includes(`${chip.title} pass.`));
 }
@@ -920,6 +1005,8 @@ export function looksLikeStudioAck(text?: string | null): boolean {
 export function looksLikeStudioChangeRequest(text?: string | null): boolean {
   const prompt = text?.trim() ?? "";
   if (!prompt) return false;
+  // A run note such as "why did I die here?" sits inside a fix request.
+  if (looksLikeGameIterateRequest(prompt)) return true;
   if (looksLikeStudioQuestion(prompt) || looksLikeStudioAck(prompt)) return false;
   return true;
 }
@@ -995,9 +1082,9 @@ export function fixFromPlaytestPrompt(ctx: {
   lastRun?: GameLastRun;
 }): string {
   return [
-    "Fix from playtest. Diagnose the fail from the attached shot, the report, and the replay tape. Then patch /workspace/index.html.",
+    "Fix from playtest. Diagnose the fail from the attached shot, the report, and the bot's inputs. All three come from the same automated run. Then patch /workspace/index.html.",
     `Feel: gravity ${ctx.feel.gravity}, jump ${ctx.feel.jump}, fire ${ctx.feel.fire}, seed ${ctx.seed}.`,
-    `Replay tape: ${ctx.tape.map(tapeEventCode).join(" ") || "none"}. Replay it via window.__locusGame.replay or press the same keys.`,
+    `Bot inputs: ${ctx.tape.map(tapeEventCode).join(" ") || "none"}. Press the same keys to reproduce it.`,
     ctx.lastRun
       ? `Last run JSON: score ${ctx.lastRun.score ?? "—"} deaths ${ctx.lastRun.deaths ?? "—"} time ${ctx.lastRun.time ?? "—"}.`
       : "Read .locus-game/last-run.json if it exists.",
@@ -1084,6 +1171,8 @@ function gameChromeCodecSource(): string {
     for (var i = 0; i < named.length; i++) if (code === named[i]) return code;
     var letter = new RegExp(${JSON.stringify(GAME_KEY_LETTER_SOURCE)}, "i").exec(code);
     if (letter) return letter[1].toLowerCase();
+    var side = new RegExp(${JSON.stringify(GAME_KEY_SIDE_SOURCE)}).exec(code);
+    if (side) return side[1];
     var digit = new RegExp(${JSON.stringify(GAME_KEY_DIGIT_SOURCE)}).exec(code);
     if (digit) return digit[1];
     return code;
@@ -1115,8 +1204,44 @@ function gameChromeCodecSource(): string {
   }`;
 }
 
+/** Runs before any game script so boot errors are caught too. */
+const GAME_ERROR_HOOK = `<script data-locus-game-chrome="errors">
+(function(){
+  var list = window.__locusGameErrors = [];
+  function note(text){
+    text = String(text || "").slice(0, 300);
+    if (!text || /ResizeObserver loop/.test(text) || list.indexOf(text) >= 0 || list.length >= 10) return;
+    list.push(text);
+    try { parent.postMessage({ type: "locus-game-errors", errors: list.slice() }, "*"); } catch (e) {}
+  }
+  window.addEventListener("error", function(e){
+    if (!e.message) return;
+    var file = String(e.filename || "").split("/").pop().split("?")[0];
+    note(e.message + (e.lineno ? " (" + (file && file.indexOf("srcdoc") < 0 ? file : "index.html") + ":" + e.lineno + ")" : ""));
+  });
+  window.addEventListener("unhandledrejection", function(e){
+    var why = e.reason;
+    note("Unhandled rejection: " + (why && why.message ? why.message : why));
+  });
+  // What the game itself listens for decides whether a phone needs on-screen buttons.
+  var heard = window.__locusGameHears = { keys: false, pointer: false, touch: false };
+  var add = EventTarget.prototype.addEventListener;
+  EventTarget.prototype.addEventListener = function(type, fn, opts){
+    // A one-off listener is there to unlock audio or dismiss an overlay, not to play.
+    if (!window.__locusHookBusy && !(opts && opts.once)) {
+      if (type === "keydown" || type === "keyup") heard.keys = true;
+      else if (/^(?:pointerdown|pointermove|mousedown|mousemove)$/.test(type)) heard.pointer = true;
+      else if (/^touch(?:start|move)$/.test(type)) heard.touch = true;
+      else if (type === "click" && this && this.tagName === "CANVAS") heard.pointer = true;
+    }
+    return add.apply(this, arguments);
+  };
+})();
+</script>`;
+
 const GAME_CHROME_HOOK = `<script data-locus-game-chrome>
 (function(){
+  window.__locusHookBusy = true;
   function api(){ return window.__locusGame || {}; }
   function persist(patch){
     try {
@@ -1175,9 +1300,13 @@ const GAME_CHROME_HOOK = `<script data-locus-game-chrome>
     if (s.fps != null) bits.push(s.fps + "fps");
     return bits.join(" ");
   }
+  function publishErrors(){
+    try { parent.postMessage({ type: "locus-game-errors", errors: (window.__locusGameErrors || []).slice() }, "*"); } catch (e) {}
+  }
   function publishStats(){
     var s = readStats();
     if (!s) return;
+    watchRun(s);
     try { parent.postMessage({ type: "locus-game-stats", stats: s }, "*"); } catch (e) {}
   }
   function setDebug(on){
@@ -1201,12 +1330,43 @@ const GAME_CHROME_HOOK = `<script data-locus-game-chrome>
     if (on) publishStats();
   }
   var keyLog = [];
-  var tape = Array.isArray(readStore().tape) ? readStore().tape.slice(0, 32) : [];
-  var tapeStart = 0;
+  var tapeMax = ${MAX_GAME_TAPE};
+  var tape = [];
+  var prevTape = Array.isArray(readStore().tape) ? readStore().tape.slice(0, tapeMax) : [];
+  var tapeStart = performance.now();
+  var lastTime = null;
+  var lastPoll = tapeStart;
   var pending = Object.create(null);
   var pressing = false;
   var replaying = false;
+  var replayTimers = [];
+  var replayHeld = Object.create(null);
+  // Each run has its own tape and clock, so a replay can start from a reset.
+  function startRun(at){
+    if (tape.length) prevTape = tape;
+    var before = tapeStart;
+    tapeStart = at == null ? performance.now() : at;
+    tape = at == null ? [] : tape.filter(function(row){
+      return before + Number(row.split("@")[1].split("+")[0]) >= tapeStart;
+    }).map(function(row){
+      var bits = row.split("@");
+      var time = bits[1].split("+");
+      return bits[0] + "@" + Math.round(before + Number(time[0]) - tapeStart) + "+" + time[1];
+    });
+    lastTime = null;
+  }
+  // The game restarted itself (Restart button, R): its clock went backwards.
+  function watchRun(s){
+    var now = performance.now();
+    var time = s.time == null || s.time === "" ? NaN : Number(s.time);
+    if (isFinite(time)) {
+      if (lastTime != null && time < lastTime - 0.2) startRun(Math.max(lastPoll, now - time * 1000));
+      lastTime = time;
+    }
+    lastPoll = now;
+  }
   function showKeys(list){
+    if (document.querySelector("[data-locus-play-booth]")) return;
     var hud = document.querySelector("[data-locus-keys]");
     if (!hud) {
       hud = document.createElement("div");
@@ -1218,11 +1378,10 @@ const GAME_CHROME_HOOK = `<script data-locus-game-chrome>
   }
   function publishTape(){
     persist({ tape: tape.slice() });
-    try { parent.postMessage({ type: "locus-game-tape", keys: keyLog.slice(), tape: tape.slice() }, "*"); } catch (e) {}
+    try { parent.postMessage({ type: "locus-game-tape", keys: keyLog.slice(), tape: tape.slice(), seed: window.__locusGameSeed || 0, stats: readStats() }, "*"); } catch (e) {}
   }
   function noteKey(code, down){
     if (!code || replaying) return;
-    if (!tapeStart) tapeStart = performance.now();
     if (down) {
       if (pending[code] != null) return;
       pending[code] = performance.now();
@@ -1232,36 +1391,179 @@ const GAME_CHROME_HOOK = `<script data-locus-game-chrome>
       return;
     }
     var started = pending[code];
+    // A release with no press here: Esc, or a key already down when the page got focus.
+    if (started == null) return;
     delete pending[code];
-    var t = Math.max(0, Math.round((started != null ? started : performance.now()) - tapeStart));
-    var hold = started != null ? Math.max(16, Math.round(performance.now() - started)) : 40;
-    tape.push(code + "@" + t + "+" + hold);
-    if (tape.length > 32) tape.shift();
+    tapeEvent(code, started, Math.max(16, Math.round(performance.now() - started)));
+  }
+  function tapeEvent(code, at, hold){
+    var s = readStats();
+    if (s) watchRun(s);
+    // Pressed in the run before this one, or past the cap: keep the start of the run replayable.
+    if (at < tapeStart - 50 || tape.length >= tapeMax) return;
+    var row = code + "@" + Math.max(0, Math.round(at - tapeStart)) + "+" + hold;
+    if (tape.join("").length + row.length > ${MAX_GAME_TAPE_CHARS}) return;
+    tape.push(row);
     publishTape();
   }
   ${gameChromeCodecSource()}
-  function replay(list){
-    var events = parseTape(list && list.length ? list : tape);
-    if (!events.length || replaying) return;
-    if (typeof api().replay === "function") {
-      api().replay(events.map(function(row){ return row.code; }), events);
-      return;
+  // While a replay holds the pointer, a capture request must not reach the browser: no real
+  // pointer is down, so it would throw. Remember the element instead and send the moves there.
+  var fakeDown = false;
+  var fakeTarget = null;
+  var fakeCapture = null;
+  var elementProto = window.Element && Element.prototype;
+  ["setPointerCapture", "releasePointerCapture"].forEach(function(name){
+    var real = elementProto && elementProto[name];
+    if (typeof real !== "function") return;
+    elementProto[name] = function(id){
+      if (!fakeDown) return real.call(this, id);
+      fakeCapture = name === "setPointerCapture" ? this : null;
+    };
+  });
+  function pointerAt(kind, fx, fy){
+    var x = fx * window.innerWidth, y = fy * window.innerHeight;
+    var under = document.elementFromPoint(x, y) || document.body;
+    var target = kind === "down" ? under : fakeCapture || under;
+    var opts = { bubbles: true, cancelable: true, clientX: x, clientY: y, button: kind === "move" ? -1 : 0, buttons: kind === "up" ? 0 : 1, pointerId: 1, isPrimary: true, pointerType: "mouse" };
+    if (kind === "down") { fakeDown = true; fakeTarget = target; fakeCapture = null; }
+    target.dispatchEvent(new PointerEvent("pointer" + kind, opts));
+    target.dispatchEvent(new MouseEvent("mouse" + kind, Object.assign({}, opts, { button: 0 })));
+    var hears = window.__locusGameHears;
+    if (hears && hears.touch && !hears.pointer && typeof Touch === "function" && fakeTarget) {
+      var point = new Touch({ identifier: 1, target: fakeTarget, clientX: x, clientY: y });
+      fakeTarget.dispatchEvent(new TouchEvent(kind === "down" ? "touchstart" : kind === "move" ? "touchmove" : "touchend", { bubbles: true, cancelable: true, touches: kind === "up" ? [] : [point], targetTouches: kind === "up" ? [] : [point], changedTouches: [point] }));
     }
+    if (kind !== "up") return;
+    if (under === fakeTarget) under.dispatchEvent(new MouseEvent("click", opts));
+    fakeDown = false;
+    fakeTarget = null;
+    fakeCapture = null;
+  }
+  // "Pointer:x,y" is a tap. "Pointer:x,y>120:x,y>..." is a drag: each turn with its time.
+  function pointerPath(code){
+    return code.slice(8).split(">").map(function(bit){
+      var parts = bit.split(":");
+      var at = parts[parts.length - 1].split(",");
+      return { t: parts.length > 1 ? Number(parts[0]) || 0 : 0, x: Number(at[0]) || 0, y: Number(at[1]) || 0 };
+    });
+  }
+  function pointer(code, down){
+    var path = pointerPath(code);
+    var at = down ? path[0] : path[path.length - 1];
+    pointerAt(down ? "down" : "up", at.x, at.y);
+  }
+  // What a bot could tap right now, as fractions of the page.
+  function targets(){
+    function spot(el){
+      var box = el.getBoundingClientRect();
+      if (box.width < 4 || box.height < 4) return null;
+      var x = box.left + box.width / 2, y = box.top + box.height / 2;
+      var top = document.elementFromPoint(x, y);
+      if (!top || !(el === top || el.contains(top))) return null;
+      return { x: x / window.innerWidth, y: y / window.innerHeight, w: box.width / window.innerWidth, h: box.height / window.innerHeight };
+    }
+    var buttons = [];
+    var all = document.querySelectorAll("button, [role=button], [data-card], .card, .cell, .tile");
+    for (var i = 0; i < all.length && buttons.length < 80; i++) {
+      if (all[i].disabled || all[i].closest("[data-locus-touch-stick], [data-locus-touch-toggle], [data-locus-play-booth]")) continue;
+      var at = spot(all[i]);
+      if (at) buttons.push({ x: at.x, y: at.y, label: (all[i].innerText || all[i].getAttribute("aria-label") || "").trim().slice(0, 40) });
+    }
+    var board = null;
+    var canvases = document.querySelectorAll("canvas");
+    for (var j = 0; j < canvases.length; j++) {
+      var area = spot(canvases[j]);
+      if (area && (!board || area.w * area.h > board.w * board.h)) board = area;
+    }
+    return { buttons: buttons, canvas: board };
+  }
+  function play(code, down){
+    if (down) replayHeld[code] = true;
+    else delete replayHeld[code];
+    if (code.indexOf("Pointer:") === 0) pointer(code, down);
+    else press(code, down, true);
+  }
+  function stopReplay(){
+    for (var i = 0; i < replayTimers.length; i++) clearTimeout(replayTimers[i]);
+    replayTimers = [];
+    for (var code in replayHeld) play(code, false);
+    replaying = false;
+  }
+  function restart(){
+    if (typeof api().reset === "function") api().reset();
+    else {
+      var btn = document.querySelector("[data-restart], #restart, button.restart");
+      if (!btn) return false;
+      btn.click();
+    }
+    startRun();
+    return true;
+  }
+  // Presses and releases go on one timeline, so held keys overlap as they did live.
+  function replay(list, opts){
+    var events = parseTape(list && list.length ? list : tape.length ? tape : prevTape);
+    if (!events.length) return;
+    stopReplay();
+    if (opts && opts.seed != null) setSeed(opts.seed);
+    if (opts && opts.reset) restart();
     replaying = true;
-    var origin = performance.now();
-    function step(i){
-      if (i >= events.length) { replaying = false; return; }
-      var ev = events[i];
-      var wait = Math.max(0, ev.t - (performance.now() - origin));
-      setTimeout(function(){
-        press(ev.code, true, true);
-        setTimeout(function(){
-          press(ev.code, false, true);
-          step(i + 1);
-        }, ev.hold || 40);
-      }, wait);
+    var steps = [];
+    for (var i = 0; i < events.length; i++) {
+      steps.push({ at: events[i].t, code: events[i].code, down: true, order: i });
+      steps.push({ at: events[i].t + (events[i].hold || 40), code: events[i].code, down: false, order: i });
+      if (events[i].code.indexOf("Pointer:") !== 0) continue;
+      var path = pointerPath(events[i].code);
+      for (var p = 1; p < path.length; p++) {
+        var from = path[p - 1], to = path[p];
+        var count = Math.max(1, Math.min(200, Math.ceil((to.t - from.t) / 16)));
+        for (var m = 1; m <= count; m++) {
+          var part = m / count;
+          steps.push({ at: events[i].t + from.t + (to.t - from.t) * part, move: [from.x + (to.x - from.x) * part, from.y + (to.y - from.y) * part], down: true, order: i + 0.5 });
+        }
+      }
     }
-    step(0);
+    steps.sort(function(a, b){ return a.at - b.at || Number(!a.move) - Number(!b.move) || Number(a.down) - Number(b.down) || a.order - b.order; });
+    steps.forEach(function(step, i){
+      replayTimers.push(setTimeout(function(){
+        if (step.move) pointerAt("move", step.move[0], step.move[1]);
+        else play(step.code, step.down);
+        if (i < steps.length - 1) return;
+        replaying = false;
+        publishStats();
+        try { parent.postMessage({ type: "locus-game-replay-done", stats: readStats() }, "*"); } catch (e) {}
+      }, step.at));
+    });
+  }
+  function shot(){
+    var best = null;
+    var all = document.querySelectorAll("canvas");
+    for (var i = 0; i < all.length; i++) if (!best || all[i].width * all[i].height > best.width * best.height) best = all[i];
+    if (!best || !best.width || !best.height) return "";
+    try {
+      var scale = Math.min(1, 960 / best.width);
+      var out = document.createElement("canvas");
+      out.width = Math.max(1, Math.round(best.width * scale));
+      out.height = Math.max(1, Math.round(best.height * scale));
+      out.getContext("2d").drawImage(best, 0, 0, out.width, out.height);
+      return out.toDataURL("image/png").split(",")[1] || "";
+    } catch (e) { return ""; }
+  }
+  // Read in the frame the game just drew: a WebGL buffer is cleared afterwards.
+  function capture(id){
+    var sent = false;
+    function send(image){
+      if (sent) return;
+      sent = true;
+      var s = readStats();
+      if (s) watchRun(s);
+      var used = tape.length ? tape : prevTape;
+      try {
+        parent.postMessage({ type: "locus-game-captured", id: id, seed: window.__locusGameSeed || 0, stats: s, tape: used.slice(), errors: (window.__locusGameErrors || []).slice(), shot: image }, "*");
+      } catch (e) {}
+    }
+    if (nativeRaf) nativeRaf(function(){ send(shot()); });
+    setTimeout(function(){ send(""); }, 400);
   }
   function press(code, down, silent){
     if (!code || typeof code !== "string") return;
@@ -1291,9 +1593,17 @@ const GAME_CHROME_HOOK = `<script data-locus-game-chrome>
     var next = inputMap[code];
     return typeof next === "string" && next ? next : code;
   }
+  function inBooth(e){
+    return !!(e.target && e.target.closest && e.target.closest("[data-locus-play-booth]"));
+  }
   window.addEventListener("keydown", function(e){
-    if (pressing) return;
+    if (pressing || inBooth(e)) return;
+    if (replaying && e.isTrusted) stopReplay();
     var raw = e.code || e.key;
+    if (raw === "Escape" && document.documentElement.classList.contains("locus-play")) {
+      try { parent.postMessage({ type: "locus-game-exit" }, "*"); } catch (err) {}
+      return;
+    }
     var code = mappedCode(raw);
     if (code !== raw) {
       if (e.stopImmediatePropagation) e.stopImmediatePropagation();
@@ -1304,7 +1614,7 @@ const GAME_CHROME_HOOK = `<script data-locus-game-chrome>
     noteKey(raw, true);
   }, true);
   window.addEventListener("keyup", function(e){
-    if (pressing) return;
+    if (pressing || inBooth(e)) return;
     var raw = e.code || e.key;
     var code = mappedCode(raw);
     if (code !== raw) {
@@ -1316,6 +1626,62 @@ const GAME_CHROME_HOOK = `<script data-locus-game-chrome>
     noteKey(raw, false);
   }, true);
   window.addEventListener("pointerdown", unlock, { once: true });
+  // Keys released while another window has focus never send keyup.
+  window.addEventListener("blur", function(){ pending = Object.create(null); drags = Object.create(null); });
+  // Taps, clicks and drags are part of the run: menus, match-3 swaps, tower placement, cards.
+  var drags = Object.create(null);
+  function spotOf(e, from){
+    return { t: performance.now() - from, x: Math.min(1, Math.max(0, e.clientX / window.innerWidth)), y: Math.min(1, Math.max(0, e.clientY / window.innerHeight)) };
+  }
+  // Keep the points where the drag turned or changed speed. The replay fills in the rest.
+  function turns(path, slack){
+    var keep = [path[0]];
+    var from = 0;
+    for (var i = 2; i < path.length; i++) {
+      for (var j = from + 1; j < i; j++) {
+        var part = (path[j].t - path[from].t) / Math.max(1, path[i].t - path[from].t);
+        var dx = path[from].x + (path[i].x - path[from].x) * part - path[j].x;
+        var dy = path[from].y + (path[i].y - path[from].y) * part - path[j].y;
+        if (Math.abs(dx) > slack || Math.abs(dy) > slack) { from = i - 1; keep.push(path[from]); break; }
+      }
+    }
+    keep.push(path[path.length - 1]);
+    return keep;
+  }
+  function dragCode(path){
+    var first = path[0];
+    var moved = path.some(function(p){ return Math.abs(p.x - first.x) * window.innerWidth > 6 || Math.abs(p.y - first.y) * window.innerHeight > 6; });
+    var code = "Pointer:" + first.x.toFixed(3) + "," + first.y.toFixed(3);
+    if (!moved) return code;
+    for (var slack = 0.005; slack < 1; slack *= 2) {
+      var out = turns(path, slack).slice(1).reduce(function(text, p){
+        return text + ">" + Math.round(p.t) + ":" + p.x.toFixed(3) + "," + p.y.toFixed(3);
+      }, code);
+      if (out.length < ${MAX_GAME_TAPE_ROW - 40}) return out;
+    }
+    return code;
+  }
+  window.addEventListener("pointerdown", function(e){
+    if (!e.isTrusted || inBooth(e)) return;
+    if (replaying) stopReplay();
+    if (e.target && e.target.closest && e.target.closest("[data-locus-touch-stick], [data-locus-touch-toggle]")) return;
+    var at = performance.now();
+    drags[e.pointerId] = { at: at, path: [spotOf(e, at)] };
+  }, true);
+  window.addEventListener("pointermove", function(e){
+    var drag = e.isTrusted && drags[e.pointerId];
+    // About two minutes of dragging. Past that the ends are kept and the middle is not.
+    if (drag && drag.path.length < 7200) drag.path.push(spotOf(e, drag.at));
+  }, true);
+  function endDrag(e){
+    var drag = e.isTrusted && drags[e.pointerId];
+    if (!drag) return;
+    delete drags[e.pointerId];
+    if (e.type === "pointerup") drag.path.push(spotOf(e, drag.at));
+    tapeEvent(dragCode(drag.path), drag.at, Math.max(16, Math.round(performance.now() - drag.at)));
+  }
+  window.addEventListener("pointerup", endDrag, true);
+  window.addEventListener("pointercancel", endDrag, true);
   var onTouchRelease;
   function sticks(on){
     var existing = document.querySelector("[data-locus-touch-stick]");
@@ -1329,10 +1695,11 @@ const GAME_CHROME_HOOK = `<script data-locus-game-chrome>
       return;
     }
     if (existing) return;
+    window.__locusHookBusy = true;
     var wrap = document.createElement("div");
     wrap.setAttribute("data-locus-touch-stick", "");
     wrap.style.cssText = "position:fixed;inset:auto 12px 12px 12px;z-index:9997;display:flex;justify-content:space-between;align-items:flex-end;pointer-events:none";
-    wrap.innerHTML = '<div style="display:flex;flex-direction:column;align-items:center;gap:8px;pointer-events:auto"><button type="button" data-dir="up" style="width:56px;height:56px;border-radius:50%;opacity:.75;font-size:18px">▲</button><div style="display:flex;gap:8px;align-items:center"><button type="button" data-dir="left" style="width:64px;height:64px;border-radius:50%;opacity:.75;font-size:18px">◀</button><button type="button" data-dir="down" style="width:56px;height:56px;border-radius:50%;opacity:.75;font-size:18px">▼</button><button type="button" data-dir="right" style="width:64px;height:64px;border-radius:50%;opacity:.75;font-size:18px">▶</button></div></div><div style="display:flex;gap:10px;pointer-events:auto"><button type="button" data-act="Space" style="width:64px;height:64px;border-radius:50%;opacity:.75;font-size:16px;font-weight:700">A</button><button type="button" data-act="KeyR" style="width:64px;height:64px;border-radius:50%;opacity:.75;font-size:16px;font-weight:700">R</button></div>';
+    wrap.innerHTML = '<div style="display:flex;flex-direction:column;align-items:center;gap:8px;pointer-events:auto"><button type="button" data-dir="up" style="width:56px;height:56px;border-radius:50%;opacity:.75;font-size:18px">&#9650;</button><div style="display:flex;gap:8px;align-items:center"><button type="button" data-dir="left" style="width:64px;height:64px;border-radius:50%;opacity:.75;font-size:18px">&#9664;</button><button type="button" data-dir="down" style="width:56px;height:56px;border-radius:50%;opacity:.75;font-size:18px">&#9660;</button><button type="button" data-dir="right" style="width:64px;height:64px;border-radius:50%;opacity:.75;font-size:18px">&#9654;</button></div></div><div style="display:flex;gap:10px;pointer-events:auto"><button type="button" data-act="Space" style="width:64px;height:64px;border-radius:50%;opacity:.75;font-size:16px;font-weight:700">A</button><button type="button" data-act="KeyR" style="width:64px;height:64px;border-radius:50%;opacity:.75;font-size:16px;font-weight:700">R</button></div>';
     var held = Object.create(null);
     function codeFor(btn){
       var dir = btn.getAttribute("data-dir");
@@ -1379,6 +1746,51 @@ const GAME_CHROME_HOOK = `<script data-locus-game-chrome>
     window.addEventListener("pointerup", onTouchRelease);
     window.addEventListener("pointercancel", onTouchRelease);
     document.body.appendChild(wrap);
+    window.__locusHookBusy = false;
+  }
+  // Nobody switches the buttons on for a player on a phone, so work it out: show them when the
+  // game is played with keys and has no touch controls of its own. The player can overrule it.
+  var touchTimers = [];
+  function autoTouch(){
+    var coarse = typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
+    if (!coarse) return;
+    var button = document.querySelector("[data-locus-touch-toggle]");
+    if (!button) {
+      window.__locusHookBusy = true;
+      button = document.createElement("button");
+      button.type = "button";
+      button.setAttribute("data-locus-touch-toggle", "");
+      button.style.cssText = "position:fixed;right:8px;top:calc(8px + env(safe-area-inset-top, 0px));z-index:9999;min-height:32px;padding:4px 10px;border:1px solid #555;border-radius:16px;background:#111c;color:#eee;font:12px sans-serif;opacity:.8";
+      ["pointerdown", "pointerup", "mousedown", "mouseup", "touchstart", "touchend"].forEach(function(type){
+        button.addEventListener(type, function(ev){ ev.stopPropagation(); });
+      });
+      button.addEventListener("click", function(ev){
+        ev.stopPropagation();
+        var next = !document.querySelector("[data-locus-touch-stick]");
+        persist({ touch: next });
+        show(next);
+      });
+      document.body.appendChild(button);
+      window.__locusHookBusy = false;
+    }
+    function show(on){
+      sticks(on);
+      button.textContent = on ? "Hide buttons" : "Show buttons";
+      button.setAttribute("aria-pressed", String(on));
+    }
+    function decide(){
+      var chosen = readStore().touch;
+      if (typeof chosen === "boolean") return show(chosen);
+      var hears = window.__locusGameHears || {};
+      var keys = hears.keys || !!window.onkeydown || !!document.onkeydown;
+      // Phaser always listens to the pointer, whether or not the game uses it.
+      var own = (hears.pointer || hears.touch) && !window.Phaser;
+      show(keys && !own);
+    }
+    touchTimers.forEach(clearTimeout);
+    decide();
+    // Some games only start listening once they have loaded or the player has started them.
+    touchTimers = [400, 1500, 4000].map(function(ms){ return setTimeout(decide, ms); });
   }
   setInterval(function(){ publishStats(); }, 500);
   var padOn = false;
@@ -1394,11 +1806,15 @@ const GAME_CHROME_HOOK = `<script data-locus-game-chrome>
       if (down && !padHeld[code]) { padHeld[code] = true; press(code, true); }
       if (!down && padHeld[code]) { delete padHeld[code]; press(code, false); }
     }
-    for (var i in padMap) set(padMap[i], !!(pad.buttons[i] && pad.buttons[i].pressed));
-    set("ArrowLeft", pad.axes[0] < -0.45);
-    set("ArrowRight", pad.axes[0] > 0.45);
-    set("ArrowUp", pad.axes[1] < -0.45);
-    set("ArrowDown", pad.axes[1] > 0.45);
+    // The D-pad and the stick share keys, so add them up before deciding what is held.
+    var want = Object.create(null);
+    for (var i in padMap) if (pad.buttons[i] && pad.buttons[i].pressed) want[padMap[i]] = true;
+    if (pad.axes[0] < -0.45) want.ArrowLeft = true;
+    if (pad.axes[0] > 0.45) want.ArrowRight = true;
+    if (pad.axes[1] < -0.45) want.ArrowUp = true;
+    if (pad.axes[1] > 0.45) want.ArrowDown = true;
+    for (var held in padHeld) set(held, !!want[held]);
+    for (var code in want) set(code, true);
   }
   setInterval(pollPad, 50);
   var frameCredit = 0;
@@ -1434,12 +1850,8 @@ const GAME_CHROME_HOOK = `<script data-locus-game-chrome>
     var data = ev.data || {};
     if (!data || typeof data.type !== "string") return;
     if (data.type === "locus-game-reset") {
-      if (typeof api().reset === "function") api().reset();
-      else {
-        var btn = document.querySelector("[data-restart], #restart, button.restart");
-        if (btn) btn.click();
-        else location.reload();
-      }
+      stopReplay();
+      if (!restart()) location.reload();
     }
     if (data.type === "locus-game-pause") {
       holdFrames = true;
@@ -1464,9 +1876,18 @@ const GAME_CHROME_HOOK = `<script data-locus-game-chrome>
     if (data.type === "locus-game-unlock") unlock();
     if (data.type === "locus-game-seed") setSeed(data.seed);
     if (data.type === "locus-game-play") document.documentElement.classList.toggle("locus-play", !!data.on);
-    if (data.type === "locus-game-input") press(data.code || data.key, !!data.down);
-    if (data.type === "locus-game-replay") replay(data.tape || data.keys);
-    if (data.type === "locus-game-stats-request") publishStats();
+    if (data.type === "locus-game-input") {
+      if (replaying && !data.silent) stopReplay();
+      if (String(data.code).indexOf("Pointer:") === 0) pointer(data.code, !!data.down);
+      else press(data.code || data.key, !!data.down, !!data.silent);
+    }
+    if (data.type === "locus-game-replay") replay(data.tape || data.keys, data);
+    if (data.type === "locus-game-replay-stop") stopReplay();
+    if (data.type === "locus-game-capture") capture(data.id);
+    if (data.type === "locus-game-targets-request") {
+      try { parent.postMessage(Object.assign({ type: "locus-game-targets" }, targets()), "*"); } catch (e) {}
+    }
+    if (data.type === "locus-game-stats-request") { publishStats(); publishErrors(); }
     if (data.type === "locus-game-remap" && data.map && typeof data.map === "object") {
       inputMap = data.map;
       persist({ inputMap: inputMap });
@@ -1483,7 +1904,7 @@ const GAME_CHROME_HOOK = `<script data-locus-game-chrome>
       if (document.documentElement.classList && document.documentElement.classList.toggle) {
         document.documentElement.classList.toggle("locus-ghost", true);
       }
-      replay(data.tape || data.keys);
+      replay(data.tape || data.keys, data);
       var ghostEvents = parseTape(data.tape || data.keys);
       var ghostLast = ghostEvents.length ? ghostEvents[ghostEvents.length - 1] : null;
       var ghostMs = ghostLast ? ghostLast.t + (ghostLast.hold || 40) + 240 : 600;
@@ -1518,16 +1939,32 @@ const GAME_CHROME_HOOK = `<script data-locus-game-chrome>
         if (!Number.isFinite(liveVolume)) liveVolume = 80;
         applyVolume();
       }
-      if (data.feel.seed != null) setSeed(data.feel.seed);
+      if (data.feel.seed != null && Number(data.feel.seed) !== window.__locusGameSeed) setSeed(data.feel.seed);
     }
+    if (data.type === "locus-game-touch-auto") autoTouch();
   });
+  window.__locusTouchAuto = autoTouch;
+  // Sent once the game's own scripts have run, modules included.
+  function ready(){ try { parent.postMessage({ type: "locus-game-ready" }, "*"); } catch (e) {} }
+  if (document.readyState === "complete") setTimeout(ready, 0);
+  else window.addEventListener("load", ready);
+  window.__locusHookBusy = false;
 })();
 </script>`;
 
+function withGameErrorHook(html: string): string {
+  for (const tag of [/<head\b[^>]*>/i, /<html\b[^>]*>/i, /<!doctype[^>]*>/i]) {
+    if (tag.test(html)) return html.replace(tag, (open) => `${open}${GAME_ERROR_HOOK}`);
+  }
+  return `${GAME_ERROR_HOOK}${html}`;
+}
+
 export function withGameChromeHook(html: string): string {
   if (html.includes("data-locus-game-chrome")) return html;
-  if (/<\/body>/i.test(html)) return html.replace(/<\/body>/i, `${GAME_CHROME_HOOK}</body>`);
-  return `${html}${GAME_CHROME_HOOK}`;
+  const out = withGameErrorHook(html);
+  // Function replacer: the hook contains "$" sequences that a string would expand.
+  if (/<\/body>/i.test(out)) return out.replace(/<\/body>/i, () => `${GAME_CHROME_HOOK}</body>`);
+  return `${out}${GAME_CHROME_HOOK}`;
 }
 
 export function formatPromoteGameBrief(session: {

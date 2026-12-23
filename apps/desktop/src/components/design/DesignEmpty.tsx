@@ -288,8 +288,10 @@ export function DesignEmpty({ surface = "design" }: { surface?: CanvasLaunchSurf
     surface === "game" && !nativeProject && (assetIds.length > 0 || revealed.has("asset"));
   const showKit =
     !nativeProject && (!foldContext || Boolean(designSystemId) || revealed.has("kit"));
-  const showStyle = !nativeProject && (!foldContext || Boolean(styleId) || revealed.has("style"));
-  const showBuild = surface === "assets" && !nativeProject && (buildSet || revealed.has("build"));
+  // Blender takes the look and build settings through its prompt; game engines have neither.
+  const styled = !nativeProject || engine === "blender";
+  const showStyle = styled && (!foldContext || Boolean(styleId) || revealed.has("style"));
+  const showBuild = surface === "assets" && styled && (buildSet || revealed.has("build"));
   const addExtras = foldContext
     ? [
         showRepo ? null : { id: "repo", label: "Repo context", onSelect: () => reveal("repo") },
@@ -299,10 +301,10 @@ export function DesignEmpty({ surface = "design" }: { surface?: CanvasLaunchSurf
         showKit || nativeProject
           ? null
           : { id: "kit", label: "Kit", onSelect: () => reveal("kit") },
-        showStyle || nativeProject
+        showStyle || !styled
           ? null
           : { id: "style", label: "Style", onSelect: () => reveal("style") },
-        surface === "assets" && !nativeProject && !showBuild
+        surface === "assets" && styled && !showBuild
           ? { id: "build", label: "Build", onSelect: () => reveal("build") }
           : null,
       ].filter((row): row is NonNullable<typeof row> => Boolean(row))
@@ -587,6 +589,12 @@ export function DesignEmpty({ surface = "design" }: { surface?: CanvasLaunchSurf
       action: projectAction,
       request: prompt.trim(),
       projectPath: launchHostDir,
+      ...(engine === "blender"
+        ? {
+            style: resolveAssetStyle(assetStyleId || undefined, state.assetStyles),
+            build: showBuild ? resolveAssetBuild(assetBuild) : null,
+          }
+        : {}),
     });
   }
 
@@ -1095,7 +1103,8 @@ export function DesignEmpty({ surface = "design" }: { surface?: CanvasLaunchSurf
                             compact
                             value={assetBuild}
                             onChange={setAssetBuild}
-                            mesh={meshBuild}
+                            mesh={meshBuild || nativeProject}
+                            photo={!nativeProject}
                           />
                         </div>
                       </OverflowMenu>

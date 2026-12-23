@@ -2,6 +2,7 @@ import { withRiskConfirm } from "@/lib/riskGate";
 import type { AgentSession, FirstRunReport, WorkerBoardRow } from "@locus/shared";
 import { compareGroup, formatAttemptDuration, isSampleSession } from "@locus/shared";
 import { useCallback, useEffect, useState } from "react";
+import { BrainPickSuggestions } from "@/components/brain/BrainPickSuggestions";
 import { Modal } from "@/components/layout/Modal";
 import { api } from "@/lib/api";
 import { askConfirm } from "@/lib/dialog";
@@ -215,6 +216,7 @@ export function WorkersBoard({
           )}
         </div>
       ) : null}
+      {picked ? <BrainPickSuggestions sessionId={picked.row.id} /> : null}
       {rows === null ? <p className="hint">Loading…</p> : null}
       <WorkersCompare
         parentId={parentId}

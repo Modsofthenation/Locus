@@ -28,25 +28,29 @@ type ExtraLang = "go" | "rust" | "java";
 
 const LANGS: Record<
   ExtraLang,
-  { exts: Set<string>; languageId: string; binaries: string[]; envName: string }
+  { exts: Set<string>; languageId: string; binaries: string[]; envName: string; install: string }
 > = {
   go: {
     exts: new Set([".go"]),
     languageId: "go",
     binaries: ["gopls"],
     envName: "LOCUS_GOPLS",
+    install: "go install golang.org/x/tools/gopls@latest",
   },
   rust: {
     exts: new Set([".rs"]),
     languageId: "rust",
     binaries: ["rust-analyzer"],
     envName: "LOCUS_RUST_ANALYZER",
+    install: "rustup component add rust-analyzer",
   },
   java: {
     exts: new Set([".java"]),
     languageId: "java",
     binaries: ["jdtls", "java-language-server"],
     envName: "LOCUS_JDTLS",
+    // No one command covers every OS, so the editor names the tool and offers nothing to run.
+    install: "",
   },
 };
 
@@ -254,7 +258,10 @@ export async function inspectExtraLspFile(input: {
   const lang = rel ? extraLspLanguage(rel) : undefined;
   if (!rel || !lang) return empty;
   const client = await synced(input.root, rel, input.content, lang);
-  if (!client) return empty;
+  if (!client) {
+    const spec = LANGS[lang];
+    return { ...empty, missingServer: { name: spec.binaries[0]!, install: spec.install } };
+  }
   const uri = fileUri(input.root, rel);
   const pos = { line: input.line, character: input.character };
   const diagnostics = lspDiagnostics(rel, client.diagnosticsFor(uri));

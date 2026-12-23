@@ -89,6 +89,128 @@ export function formatSlackReviewBody(input: {
   return parts.join("\n\n");
 }
 
+/** Room kept in each piece for the "continued" heading and note. */
+const SPLIT_OVERHEAD = 160;
+
+/**
+ * Cut a review body into pieces of at most `max` characters, for forges that cap a comment.
+ * Pieces break between paragraphs and findings; only a paragraph or finding that is over the
+ * limit on its own is cut inside, and a code block cut that way is closed and opened again.
+ */
+export function splitSlackReviewBody(body: string, max: number): string[] {
+  if (body.length <= max) return [body];
+  const room = Math.max(1, max - SPLIT_OVERHEAD);
+  const pieces: string[] = [];
+  let piece = "";
+  for (const block of reviewBodyBlocks(body)) {
+    for (const part of block.length > room ? cutReviewBlock(block, room) : [block]) {
+      if (piece && piece.length + 1 + part.length > room) {
+        pieces.push(piece);
+        piece = "";
+      }
+      piece = piece ? `${piece}\n${part}` : part;
+    }
+  }
+  if (piece.trim()) pieces.push(piece);
+  const kept = pieces.map((text) => text.replace(/^\n+|\s+$/g, "")).filter(Boolean);
+  return kept.map((text, i) =>
+    [
+      i ? `**Locus review: continued (${i + 1} of ${kept.length})**` : "",
+      text,
+      i < kept.length - 1 ? "_Continued in the next comment._" : "",
+    ]
+      .filter(Boolean)
+      .join("\n\n"),
+  );
+}
+
+/** The fence state after `line`: the open fence's marker line, or "" outside a code block. */
+function fenceAfter(line: string, open: string): string {
+  const mark = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
+  if (!mark) return open;
+  if (!open) return line;
+  const opened = open.trim();
+  const closes =
+    mark[1]![0] === opened[0] &&
+    mark[1]!.length >= /^(`+|~+)/.exec(opened)![0].length &&
+    !mark[2]!.trim();
+  return closes ? "" : open;
+}
+
+/** Top-level paragraphs, list items and `<details>` sections, each with its indented lines. */
+function reviewBodyBlocks(body: string): string[] {
+  const blocks: string[][] = [];
+  let fence = "";
+  let details = 0;
+  for (const line of body.split("\n")) {
+    const inside = Boolean(fence) || details > 0;
+    // A blank line, a list item or a heading at the margin starts a new block.
+    if (!blocks.length || (!inside && (!line.trim() || /^(?:[-*] |#{1,6} )/.test(line)))) {
+      const last = blocks.at(-1);
+      const next = last && last.every((row) => !row.trim());
+      if (next) last.push(line);
+      else blocks.push([line]);
+    } else if (
+      !inside &&
+      /^\s/.test(line) &&
+      blocks.length > 1 &&
+      !blocks.at(-1)!.join("").trim()
+    ) {
+      // Indented text after a blank line still belongs to the list item above it.
+      const blank = blocks.pop()!;
+      blocks.at(-1)!.push(...blank, line);
+    } else {
+      blocks.at(-1)!.push(line);
+    }
+    fence = fenceAfter(line, fence);
+    if (!fence) {
+      details += (line.match(/<details\b/gi) ?? []).length;
+      details = Math.max(0, details - (line.match(/<\/details>/gi) ?? []).length);
+    }
+  }
+  return blocks.map((lines) => lines.join("\n"));
+}
+
+/** Cut one oversize block at line ends, closing and reopening a code block it cuts through. */
+function cutReviewBlock(block: string, room: number): string[] {
+  const out: string[] = [];
+  let lines: string[] = [];
+  let size = 0;
+  let fence = "";
+  const closing = () => (fence ? /^\s*(?:`+|~+)/.exec(fence)![0] : "");
+  const flush = () => {
+    if (!lines.length) return;
+    out.push([...lines, ...(fence ? [closing()] : [])].join("\n"));
+    // An absurdly long fence line isn't repeated, so every piece keeps room for text.
+    const reopen = fence.length < room / 4 ? fence : closing();
+    lines = fence ? [reopen] : [];
+    size = fence ? reopen.length + 1 : 0;
+  };
+  for (const whole of block.split("\n")) {
+    let line = whole;
+    for (;;) {
+      const free = room - size - closing().length - 1;
+      if (line.length <= free) break;
+      if (lines.length > (fence ? 1 : 0)) {
+        flush();
+        continue;
+      }
+      // One line over the limit: cut at a space when there is one, never inside a surrogate pair.
+      const space = line.lastIndexOf(" ", free);
+      let at = space > free / 2 ? space : Math.max(1, free);
+      if (/[\uD800-\uDBFF]/.test(line[at - 1]!) && at > 1) at -= 1;
+      lines.push(line.slice(0, at));
+      line = line.slice(at);
+      flush();
+    }
+    lines.push(line);
+    size += line.length + 1;
+    fence = fenceAfter(whole, fence);
+  }
+  if (lines.length) out.push(lines.join("\n"));
+  return out;
+}
+
 function slackReviewHeading(findings: SlackReviewComment[]): string {
   if (!findings.length) return "**Locus review: no issues found**";
   const order: SlackReviewSeverity[] = ["blocker", "major", "minor", "nit"];
@@ -197,15 +319,45 @@ export function formatSlackReviewComment(
 }
 
 const SLACK_FINDING_LINE_MAX = 160;
+/** The final reply gives each finding its own paragraph, so it can hold more of the text. */
+const SLACK_FINDING_BODY_MAX = 240;
+
+const SEVERITY_EMOJI: Record<SlackReviewSeverity, string> = {
+  blocker: ":red_circle:",
+  major: ":large_orange_circle:",
+  minor: ":large_yellow_circle:",
+  nit: ":white_circle:",
+};
 
 /**
- * `{findings}` for the Slack reply: a numbered list (with a leading newline) so people can answer
- * "won't fix #2", or "" when there are none.
+ * `{findings}` for the Slack reply: a heading with the counts, then a paragraph per finding (a line
+ * with its number, severity, tags and place, and its text under it), numbered so people can answer
+ * "won't fix #2". Blank lines set it off from the text around it. "" when there are none.
  */
 export function formatSlackReviewFindings(findings: SlackReviewComment[]): string {
   if (!findings.length) return "";
-  const rows = findings.map((row, i) => `${row.id ?? i + 1}. ${slackFindingRow(row)}`);
-  return `\n${rows.join("\n")}`;
+  const counts = (Object.keys(SEVERITY_EMOJI) as SlackReviewSeverity[])
+    .map((severity) => [findings.filter((row) => row.severity === severity).length, severity])
+    .filter(([n]) => n)
+    .map(([n, severity]) => `${n} ${severity}`)
+    .join(", ");
+  const rows = findings.map((row, i) => {
+    const label = [`*#${row.id ?? i + 1} ${row.severity}*`, ...slackFindingTags(row)].join(" · ");
+    const head = `${SEVERITY_EMOJI[row.severity]} ${label} · \`${slackFindingWhere(row)}\``;
+    const body = slackFindingText(row.body, SLACK_FINDING_BODY_MAX);
+    return body ? `${head}\n${body}` : head;
+  });
+  return `\n\n*Findings* (${counts})\n\n${rows.join("\n\n")}\n`;
+}
+
+/**
+ * The summary of a review in parts for the Slack reply: a bullet per part with its label in bold.
+ * Text before the first part ("Not approving while CI is failing…") keeps its own line.
+ */
+export function formatSlackPartSummaries(summary: string): string {
+  return summary
+    .replace(/^(.*?\S)[ \t]+(?=Part 1 of \d+: )/, "$1\n")
+    .replace(/^(Part \d+ of \d+): /gm, "• *$1:* ");
 }
 
 /**
@@ -220,13 +372,25 @@ export function formatSlackPartFindings(findings: SlackReviewComment[]): string 
 
 /** One finding on one line: severity, tags, where, and the body shortened and escaped. */
 function slackFindingRow(row: SlackReviewComment): string {
-  const body = row.body.replace(/\s+/g, " ").trim();
-  const short =
-    body.length > SLACK_FINDING_LINE_MAX ? `${body.slice(0, SLACK_FINDING_LINE_MAX - 1)}…` : body;
-  // Slack link syntax in the model's text would turn into links: `<` and `>` are escaped.
-  const safe = short.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const safe = slackFindingText(row.body, SLACK_FINDING_LINE_MAX);
   const tags = slackFindingTags(row);
   return `*${row.severity}*${tags.length ? ` _${tags.join(", ")}_` : ""} \`${slackFindingWhere(row)}\` ${safe}`;
+}
+
+/** A finding's text on one line, cut between words at `max` characters and escaped for Slack. */
+function slackFindingText(text: string, max: number): string {
+  const body = text.replace(/\s+/g, " ").trim();
+  let short = body;
+  if (body.length > max) {
+    const cut = body.slice(0, max - 1);
+    const space = cut.lastIndexOf(" ");
+    short = (space > max / 2 ? cut.slice(0, space) : cut).replace(/[\s,;:]+$/, "");
+    // Cut inside `code`: close it, or the rest of the message loses its formatting.
+    const open = (short.match(/`/g)?.length ?? 0) % 2 === 1;
+    short = open ? `${short}…\`` : `${short}…`;
+  }
+  // Slack link syntax in the model's text would turn into links: `<` and `>` are escaped.
+  return short.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
 /** `{dismissed}`: "#2 (`src/a.ts:12`)" or "#1 (`a.ts:3`) and #3 (`b.ts`)". */
@@ -238,7 +402,10 @@ export function formatSlackDismissed(rows: Array<SlackPriorFinding & { id: numbe
   return `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
 }
 
-/** `{name}` substitution; unknown names are left as written. */
+/**
+ * `{name}` substitution; unknown names are left as written. Values bring their own blank lines, so
+ * runs of them become one.
+ */
 export function renderSlackReviewerTemplate(
   template: string,
   vars: Record<string, string | number | undefined>,
@@ -249,6 +416,7 @@ export function renderSlackReviewerTemplate(
       return value === undefined ? whole : String(value);
     })
     .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
     .trim();
 }
 

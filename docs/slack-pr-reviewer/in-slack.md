@@ -56,7 +56,8 @@ With `interactiveButtons` (on by default), the final reply carries Block Kit but
 
 ```
   └ Locus  📝 Left 3 comments on acme/api#482. Token refresh can race with logout.
-           1. major _bug_ `src/auth/refresh.ts:42` Refresh runs after logout clears the session…
+           🟠 #1 major · bug · `src/auth/refresh.ts:42`
+           Refresh runs after logout clears the session…
            …
            #1 · major · src/auth/refresh.ts:42
            [👍] [👎] [Dismiss… ▾] [🔧 Fix] [Explain]
@@ -78,7 +79,7 @@ With `interactiveButtons` (on by default), the final reply carries Block Kit but
 - **Limits.** The first 10 findings get a row (fewer when a very long reply needs Slack's 50-block budget); a line under them says to reply `fix #11`, `won't fix #11` or `#11 👍` for the rest. Text over 3,000 characters is split over several sections.
 - **Stale buttons.** Each row's `block_id` and each button's value carry the reviewer id, the PR key, the head SHA of the review and the finding number (`rv1|<reviewer>|<pr key>|<sha>|<n>|<reason>`). A click on an older final reply, after a newer review in the thread, gets "This review was superseded by a newer one." A click in a thread no longer watched (merged, closed, a week quiet, stopped) gets "I'm no longer watching this thread."
 - **Replies only the clicker sees** go through the click's Slack `response_url` (only `https://hooks.slack.com/…` is used). Without one, refusals go to the thread and acknowledgements are skipped.
-- **Needs** Socket Mode with interactivity on (the [manifest](../slack-app-manifest.yaml) has it) and a reviewer that posts as `bot`. With `postAs: "user"` the reply is text only: Slack doesn't reliably send clicks on a user-token post to the app. If Slack refuses the blocks (`invalid_blocks`, a workspace policy), the reply is sent again as text only. Without interactivity, clicks show an error in Slack and do nothing; turn **Buttons on the final reply** off. The started, skipped, failed and other status lines never carry buttons. Text commands work the same with or without them.
+- **Needs** Socket Mode with interactivity on (the [manifest](../slack-app-manifest.yaml) has it) and a reviewer that posts as `bot`. With `postAs: "user"` the reply has no buttons (one over 3,800 characters is sent as plain section blocks, so Slack keeps it in one message): Slack doesn't reliably send clicks on a user-token post to the app. If Slack refuses the blocks (`invalid_blocks`, a workspace policy), the reply is sent again as text only. Without interactivity, clicks show an error in Slack and do nothing; turn **Buttons on the final reply** off. The started, skipped, failed and other status lines never carry buttons. Text commands work the same with or without them.
 
 ### Promote dismissals into REVIEW.md
 

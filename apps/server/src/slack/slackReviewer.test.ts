@@ -42,6 +42,7 @@ import type {
   ReviewProveSandboxFactory,
   ReviewProveSandboxInput,
 } from "./reviewProve.js";
+import { assertPrComment } from "../git/forgeHttp.js";
 import { MENTION_NO_PR_REPLY, mentionHelpReply } from "./reviewerMentions.js";
 import {
   isReviewablePost,
@@ -463,6 +464,9 @@ describe("SlackReviewerService", () => {
     expect(h.requests[0]?.messages[0]?.content).toContain("Critical risk");
     expect(h.reviews[0]?.event).toBe("COMMENT");
     expect(h.posts.at(-1)?.text).toContain("Human sign-off");
+    // The headline comes first; the score has a line of its own under it.
+    expect(h.posts.at(-1)?.text).toMatch(/^Review of /);
+    expect(h.posts.at(-1)?.text).toMatch(/\n:rotating_light: \*Critical risk\* \d+\/100 · /);
     expect(JSON.stringify(h.posts.at(-1)?.blocks)).toContain("QA plan");
     expect(JSON.stringify(h.posts.at(-1)?.blocks)).toContain("Deployment");
   });
@@ -1933,7 +1937,7 @@ describe("helpers", () => {
     it("answers a thread question with a few lookups in a fresh clone, then deletes it", async () => {
       const log = { calls: [] as string[], disposed: 0 };
       const h = await reviewedOnce(
-        { answerQuestions: true, answerToolRounds: 2 },
+        { answerQuestions: true, answerToolRounds: 2, persona: "pirate" },
         { integrations, checkout: noted(log) },
       );
       expect(log.disposed).toBe(1);
@@ -1956,6 +1960,7 @@ describe("helpers", () => {
       const ask = h.requests[1]!;
       expect(ask.system.startsWith(SLACK_REVIEW_ANSWER_SYSTEM)).toBe(true);
       expect(ask.system).toContain("read-only tools over a checkout of the PR head");
+      expect(ask.messages[0]!.content).toContain("a pirate captain");
       expect(ask.maxTokens).toBe(600);
       expect(ask.extraTools!.map((tool) => tool.name)).toContain("find_references");
       expect(log.calls).toEqual([
@@ -2280,7 +2285,7 @@ describe("helpers", () => {
 
     it('lists numbered findings in Slack and dismisses one on "won\'t fix #1"', async () => {
       const h = await reviewedOnce();
-      expect(h.posts.at(-1)!.text).toContain("1. *major* `src/a.ts:2` B is wrong");
+      expect(h.posts.at(-1)!.text).toContain("*#1 major* · `src/a.ts:2`\nB is wrong");
 
       h.replies.push(post("600.0", "won't fix #1, that's intended", { threadTs: "101.0" }));
       await h.service.tick();
@@ -3309,7 +3314,7 @@ describe("reliability and learning", () => {
     );
     expect(p1).toBeGreaterThan(-1);
     expect(p2).toBeGreaterThan(p1);
-    expect(texts.at(-1)).toContain("\nPart 1 of 2: A part.\nPart 2 of 2: B part.");
+    expect(texts.at(-1)).toContain("\n\n• *Part 1 of 2:* A part.\n• *Part 2 of 2:* B part.\n\n");
     expect(texts.at(-1)).toContain("Left 2 comments");
     // Off by default: the part lines carry counts, not the comments themselves.
     expect(texts[p1]).not.toContain("a3 is odd");
@@ -3507,7 +3512,7 @@ describe("reliability and learning", () => {
           text.includes("part 2 of 2 done") && text.includes("Couldn't read this part's reply"),
       ),
     ).toBe(true);
-    expect(texts.at(-1)).toContain("Part 2 of 2: not reviewed, its reply couldn't be read.");
+    expect(texts.at(-1)).toContain("• *Part 2 of 2:* not reviewed, its reply couldn't be read.");
     expect(texts.at(-1)).toContain("part 2 of 2 not reviewed: reply couldn't be read");
     expect(h.reviews).toHaveLength(1);
     expect(h.service.recentRuns()[0]!.outcome).not.toBe("failed");
@@ -3750,6 +3755,153 @@ describe("robust posting and failure handling", () => {
     expect(h.requests).toHaveLength(1);
     expect(h.service.recentRuns()[0]).toMatchObject({ outcome: "commented" });
   });
+
+  /** 40 findings away from the diff: about 32,000 characters of review body. */
+  function manyFindings(): NonNullable<Harness["rounds"]> {
+    const comments = Array.from({ length: 40 }, (_, i) => ({
+      path: `src/other${i}.ts`,
+      line: 5,
+      severity: "major",
+      body: `finding-${i}. ${"This caller breaks. ".repeat(40)}`,
+    }));
+    return [
+      [
+        {
+          type: "text",
+          text: JSON.stringify({ verdict: "comment", summary: "Many.", comments }),
+        },
+      ],
+    ];
+  }
+
+  it("splits a review body over the forge's limit into several comments", async () => {
+    const h = await harness({ maxComments: 50 });
+    h.rounds = manyFindings();
+    const bodies: PostReviewInput[] = [];
+    withForge(h, {
+      postReview: async (_a, _o, _r, _n, input) => {
+        assertPrComment(input.body);
+        bodies.push(input);
+        return { ok: true, output: "" };
+      },
+    });
+    await start(h);
+    expect(h.requests).toHaveLength(1);
+    expect(h.service.recentRuns()[0]).toMatchObject({ outcome: "commented" });
+    expect(bodies.length).toBeGreaterThan(1);
+    const all = bodies.map((row) => row.body).join("\n");
+    for (let i = 0; i < 40; i++) expect(all.split(`finding-${i}.`)).toHaveLength(2);
+    expect(bodies[1]!.body).toContain(`continued (2 of ${bodies.length})`);
+    expect(bodies.slice(1).every((row) => row.event === "COMMENT" && !row.comments)).toBe(true);
+  });
+
+  it("posts only the missing comments when a split review failed half way", async () => {
+    const h = await harness({ maxComments: 50 });
+    h.rounds = manyFindings();
+    const posted: string[] = [];
+    let attempts = 0;
+    withForge(h, {
+      postReview: async (_a, _o, _r, _n, input) => {
+        assertPrComment(input.body);
+        attempts += 1;
+        if (attempts === 2) return { ok: false, output: "Bad Gateway", httpStatus: 502 };
+        posted.push(input.body);
+        return { ok: true, output: "" };
+      },
+      reviewBodies: async () => posted,
+    });
+    await start(h);
+    expect(h.requests).toHaveLength(1);
+    expect(h.service.recentRuns()[0]).toMatchObject({ outcome: "commented" });
+    const all = posted.join("\n");
+    for (let i = 0; i < 40; i++) expect(all.split(`finding-${i}.`)).toHaveLength(2);
+  });
+
+  it("keeps folded findings when a folded, split review failed half way", async () => {
+    const h = await harness({ maxComments: 50 });
+    const rounds = manyFindings();
+    const reply = JSON.parse((rounds[0]![0] as { text: string }).text) as { comments: unknown[] };
+    reply.comments.push({ path: "src/a.ts", line: 2, severity: "major", body: "inline-one" });
+    (rounds[0]![0] as { text: string }).text = JSON.stringify(reply);
+    h.rounds = rounds;
+    const posted: string[] = [];
+    let plain = 0;
+    withForge(h, {
+      postReview: async (_a, _o, _r, _n, input) => {
+        assertPrComment(input.body);
+        if (input.comments?.length)
+          return { ok: false, output: "Unprocessable Entity", httpStatus: 422 };
+        plain += 1;
+        if (plain === 2) return { ok: false, output: "Bad Gateway", httpStatus: 502 };
+        posted.push(input.body);
+        return { ok: true, output: "" };
+      },
+      reviewBodies: async () => posted,
+    });
+    await start(h);
+    expect(h.service.recentRuns()[0]).toMatchObject({ outcome: "commented" });
+    expect(posted.length).toBeGreaterThan(1);
+    const all = posted.join("\n");
+    expect(all.split("inline-one")).toHaveLength(2);
+    for (let i = 0; i < 40; i++) expect(all.split(`finding-${i}.`)).toHaveLength(2);
+  });
+
+  it.each(["API", "CLI"])(
+    "reuses the saved replies on a retry though CI and the discussion moved on (%s)",
+    async (kind) => {
+      const big = (name: string) =>
+        ["@@ -1,1 +1,400 @@", ...Array.from({ length: 400 }, (_, i) => `+${name} ${i}`)].join("\n");
+      const cli = kind === "CLI";
+      const h = await harness(
+        {
+          splitLargePrs: true,
+          ciContext: true,
+          prDiscussion: true,
+          ...(cli
+            ? { providerId: "claude-code", maxDiffChars: 60_000, maxFileChars: 60_000 }
+            : { maxDiffChars: 4_000, maxFileChars: 3_900 }),
+        },
+        cli ? { providers: [provider, claudeCode], cliPromptLimit: 16_000 } : {},
+      );
+      h.pull.files = ["a", "b", "c", "d"].map((name) => ({
+        path: `src/${name}.ts`,
+        status: "added" as const,
+        patch: big(name),
+      }));
+      const pull = h.pull as unknown as { checks: unknown[]; comments: unknown[] };
+      pull.checks = [{ name: "test", status: "in_progress" }];
+      let attempts = 0;
+      let before = 0;
+      withForge(h, {
+        postReview: async () => {
+          attempts += 1;
+          if (attempts > 1) return { ok: true, output: "" };
+          before = h.requests.length;
+          pull.checks = [
+            { name: "test", status: "success" },
+            { name: "lint and typecheck", status: "success" },
+          ];
+          pull.comments = [
+            {
+              id: "1",
+              author: "bob",
+              body: "Looks close to me.",
+              createdAt: "2026-11-01T00:00:00Z",
+            },
+          ];
+          return { ok: false, output: "Bad Gateway", httpStatus: 502 };
+        },
+        reviewBodies: async () => [],
+      });
+      await start(h);
+      expect(attempts).toBe(2);
+      expect(before).toBeGreaterThan(1);
+      expect(h.requests).toHaveLength(before);
+      expect(h.posts.map((row) => row.text).join("\n")).toContain(
+        `reusing ${before} of ${before} parts`,
+      );
+    },
+  );
 
   it("says so when new commits land while the review runs", async () => {
     const h = await harness();
@@ -4511,6 +4663,27 @@ describe("opt-outs, scoping and path prompts", () => {
     );
     expect(user).not.toContain("Not sent.");
     expect(h.requests[0]!.system).toBe(plain.requests[0]!.system);
+  });
+
+  it("sends the PR author's persona in the user message, and nothing by default", async () => {
+    const ask = async (over: Record<string, unknown>) => {
+      const h = await harness(over);
+      await h.service.reviewNow("r1", "https://github.com/acme/api/pull/7");
+      return h.requests[0]!;
+    };
+    const plain = await ask({});
+    const grumpy = await ask({ persona: "grumpy-staff" });
+    const own = await ask({ persona: "grumpy-staff", authorPersonas: { alice: "pirate" } });
+    const optedOut = await ask({ persona: "grumpy-staff", authorPersonas: { alice: "none" } });
+    const user = (request: typeof plain) => request.messages[0]!.content as string;
+    expect(user(plain)).not.toContain("Persona from the operator");
+    expect(user(grumpy)).toContain("a grumpy staff engineer");
+    expect(user(own)).toContain("a pirate captain");
+    expect(user(own)).not.toContain("a grumpy staff engineer");
+    // Fences carry a random nonce per prompt.
+    const unfenced = (text: string) => text.replace(/<(\/?untrusted-data)[^>]*>/g, "<$1>");
+    expect(unfenced(user(optedOut))).toBe(unfenced(user(plain)));
+    expect(own.system).toBe(plain.system);
   });
 });
 
@@ -5457,7 +5630,7 @@ describe("buttons, fix requests and forge reactions", () => {
   it("posts the final reply with buttons, keeping the template text", async () => {
     const h = await reviewedWithButtons({ includeLocusVersion: true });
     const last = h.posts.at(-1)!;
-    expect(last.text).toContain("1. *major* _bug_ `src/a.ts:2` B is wrong");
+    expect(last.text).toContain("*#1 major* · bug · `src/a.ts:2`\nB is wrong");
     expect(last.text).toContain(`\n\n_Locus v${serverPackage.version}_`);
     const blocks = last.blocks as Block[];
     expect(blocks[0]).toMatchObject({ type: "section", text: { text: last.text } });
@@ -5487,6 +5660,29 @@ describe("buttons, fix requests and forge reactions", () => {
     await h.service.idle();
     expect(h.posts.at(-1)!.text).toContain("Left 2 comments");
     expect(h.posts.at(-1)!.blocks).toBeUndefined();
+  });
+
+  it("keeps a long reply in one message when it has no buttons", async () => {
+    const h = await harness({ postAs: "user", maxComments: 20 });
+    h.reply.text = JSON.stringify({
+      verdict: "comment",
+      summary: "Several problems.",
+      comments: Array.from({ length: 20 }, (_, i) => ({
+        path: `src/f${i}.ts`,
+        line: 2,
+        severity: "major",
+        body: `Problem ${i}: ${"word ".repeat(60)}`,
+      })),
+    });
+    await prime(h);
+    h.history.push(post("101.0", URL));
+    await h.service.tick();
+    await h.service.idle();
+    const last = h.posts.at(-1)!;
+    const blocks = last.blocks as Block[];
+    expect(blocks.length).toBeGreaterThan(1);
+    expect(blocks.every((row) => row.type === "section")).toBe(true);
+    expect(JSON.stringify(blocks)).toContain("Problem 19");
   });
 
   it("records 👍 / 👎 clicks as per-finding votes, one per person", async () => {

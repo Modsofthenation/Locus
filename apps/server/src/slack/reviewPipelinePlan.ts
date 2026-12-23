@@ -9,7 +9,9 @@ import {
   buildSlackReviewDiscussion,
   buildSlackReviewFollowUp,
   buildSlackReviewGuidelines,
+  SLACK_REVIEW_PERSONA_INFO,
   buildSlackReviewPathPrompts,
+  buildSlackReviewPersona,
   buildSlackReviewRepoFixes,
   buildSlackReviewRepoMisses,
   buildSlackReviewRepoNotes,
@@ -29,13 +31,16 @@ import {
   slackReviewDiffBudget,
   slackReviewPartNote,
   slackReviewPathPrompts,
+  slackReviewPersonaFor,
   summarizeSlackReviewChecks,
   SLACK_REVIEW_CI_LOGS_MAX,
   SLACK_REVIEW_DESCRIPTION_MAX,
   SLACK_REVIEW_GUIDELINE_FILES_MAX,
   SLACK_REVIEW_NESTED_GUIDELINES_MAX,
   type SlackFindingAnchor,
+  type SlackReviewExtraContext,
 } from "@locus/shared";
+import { cliBudgetSource, loadCheckpointCliBudget } from "./reviewCheckpoint.js";
 import { oneShotCliPrompt } from "@locus/providers";
 import {
   reactToReview,
@@ -223,6 +228,8 @@ export async function gatherReviewContext(
     adapt(withContext);
   }
   withContext.pathPrompts = buildPathPrompts(withContext);
+  const persona = slackReviewPersonaFor(run.reviewer, pull.author);
+  if (persona !== "none") run.trace?.note(`Persona: ${SLACK_REVIEW_PERSONA_INFO[persona].label}`);
   return withContext;
 }
 
@@ -255,7 +262,10 @@ async function gatherProduction(
   return { ...read, strict };
 }
 
-/** Operator path instructions, then the linked repo prompt, the repo file and the request focus. */
+/**
+ * Operator path instructions, the linked repo prompt, the repo file, the request focus, then the
+ * persona for the PR author (here, not in the system prompt, so its cached prefix stays the same).
+ */
 export function buildPathPrompts(run: ReviewConfigured): string {
   const { pull, config } = run;
   const reviewer = run.reviewer;
@@ -269,6 +279,7 @@ export function buildPathPrompts(run: ReviewConfigured): string {
     ),
     run.effective.instructions,
     reviewer.adaptiveReview ? run.intelligence?.context : "",
+    buildSlackReviewPersona(slackReviewPersonaFor(reviewer, pull.author)),
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -322,15 +333,39 @@ export function planDiff(
   return { diff: planned, parts: plannedParts };
 }
 
-/** The user message for the whole diff, or for part `partIndex` of a split PR. */
-export function buildReviewUser(run: ReviewPlanned, partIndex?: number): string {
+/** Context that changes on its own while a review runs, at the same head commit. */
+const LIVE_CONTEXT = [
+  "ci",
+  "ciLogs",
+  "ciFailures",
+  "coverage",
+  "discussion",
+  "overlap",
+  "production",
+  "flags",
+  "crossRepo",
+  "repoNotes",
+  "repoFixes",
+  "repoMisses",
+] as const;
+
+/**
+ * The user message for the whole diff, or for part `partIndex` of a split PR. `live: false`
+ * leaves out `LIVE_CONTEXT`, for telling whether a saved reply still answers it: a CI job that
+ * finished or a new PR comment is no reason to review the same diff again.
+ */
+export function buildReviewUser(
+  run: ReviewPlanned,
+  partIndex?: number,
+  opts: { live?: boolean } = {},
+): string {
   const { pull, incremental, ci, ciLogs, issues, tickets, guidelineOpts, repoNotes, repoFixes } =
     run;
   const { discussion, repoMisses } = run;
   const { pullInfo, priorFindings, dismissed, prior, diff, parts, guidelineFiles } = run;
   const { pathPrompts, analyzersSection, checks } = run;
   const shown = partIndex === undefined ? diff : parts[partIndex]!;
-  const userBase = buildSlackReviewUserMessage(pullInfo, shown, {
+  const extra: SlackReviewExtraContext = {
     ...(incremental ? { incrementalSince: incremental.since } : {}),
     ...(incremental?.missed?.length ? { incrementalMissed: incremental.missed } : {}),
     ...(ci?.line ? { ci: ci.line } : {}),
@@ -356,7 +391,9 @@ export function buildReviewUser(run: ReviewPlanned, partIndex?: number): string 
     ...(run.stack && run.reviewer.stackedPrs ? { stack: slackReviewStackNote(run.stack) } : {}),
     ...(run.docsDrift?.section && !run.pick.cli ? { docsDrift: run.docsDrift.section } : {}),
     ...(run.coverage?.section ? { coverage: run.coverage.section } : {}),
-  });
+  };
+  if (opts.live === false) for (const key of LIVE_CONTEXT) delete extra[key];
+  const userBase = buildSlackReviewUserMessage(pullInfo, shown, extra);
   const followUp =
     priorFindings.length || dismissed.length
       ? buildSlackReviewFollowUp(
@@ -424,6 +461,18 @@ export async function planReviewDiff(
         }
       : undefined,
   );
+  if (pick.cli && !job.dryRun) {
+    // Cut the diff as the run that didn't finish did, so its saved replies fit. The prompt is
+    // still measured below, and the diff shrunk when the context has outgrown it.
+    const saved = await loadCheckpointCliBudget(
+      ctx,
+      job.reviewer,
+      pr,
+      pull.headSha,
+      cliBudgetSource(reviewer, cliLimit),
+    );
+    if (saved) Object.assign(budget, saved);
+  }
 
   // Follow-up after new commits: send only what changed since the last finished review, when
   // the forge can say so and the head moved forward (no force-push).

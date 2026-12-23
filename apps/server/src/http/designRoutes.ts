@@ -1,7 +1,9 @@
+import { bodyLimit } from "hono/body-limit";
 import type { Hono } from "hono";
 import {
   MAX_DESIGN_IMPORT_BYTES,
   MAX_DESIGN_IMPORT_JSON_BYTES,
+  MAX_STUDIO_BYTES,
   CANVAS_FRAME_CSP,
   canvasFrameHtml,
   formatDesignImportBytes,
@@ -12,6 +14,7 @@ import {
   isAssetExportFormat,
   parseAssetRefIds,
 } from "@locus/shared";
+import { imageTo3dUrl } from "../design/imageTo3d.js";
 import {
   addDesignSystem,
   importDesignSystem,
@@ -41,9 +44,32 @@ import {
   loadDesignHistory,
   saveDesignHistory,
 } from "../design/designHistoryStore.js";
+import {
+  StudioConflictError,
+  addStudioComponent,
+  listStudioComponents,
+  loadDesignStudio,
+  removeStudioComponent,
+  saveDesignStudio,
+} from "../design/designStudioStore.js";
 
 function looksLikeZip(_filename: string, _type: string, buf: Buffer): boolean {
   return buf.length >= 4 && buf.readUInt32LE(0) === 0x04034b50;
+}
+
+/** A play link can be public, so notes from it are capped in size and number. */
+const MAX_BOOTH_BYTES = 128 * 1024;
+
+function perMinute(max: number): (key: string) => boolean {
+  const seen = new Map<string, number[]>();
+  return (key) => {
+    const since = Date.now() - 60_000;
+    for (const [other, times] of seen) if (times.at(-1)! <= since) seen.delete(other);
+    const recent = (seen.get(key) ?? []).filter((at) => at > since);
+    if (recent.length >= max) return false;
+    seen.set(key, [...recent, Date.now()]);
+    return true;
+  };
 }
 
 export function registerDesignRoutes(app: Hono, design: DesignCanvas, store: JsonStore): void {
@@ -371,11 +397,81 @@ export function registerDesignRoutes(app: Hono, design: DesignCanvas, store: Jso
     }
   });
 
-  app.post("/play/:token/booth", async (c) => {
+  app.post("/api/sessions/:id/play-link", async (c) => {
+    try {
+      return c.json(await design.updatePlayLink(c.req.param("id")));
+    } catch (err) {
+      return errorJson(c, err);
+    }
+  });
+
+  app.delete("/api/sessions/:id/play-link", async (c) => {
+    try {
+      await design.stopPlayLink(c.req.param("id"));
+      return c.json({ ok: true });
+    } catch (err) {
+      return errorJson(c, err);
+    }
+  });
+
+  app.get("/api/sessions/:id/game-feedback", async (c) => {
+    try {
+      return c.json(await design.gameFeedback(c.req.param("id")));
+    } catch (err) {
+      return errorJson(c, err);
+    }
+  });
+
+  app.patch("/api/sessions/:id/game-feedback/:note", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { done?: unknown };
+    try {
+      return c.json(
+        await design.markGameFeedback(c.req.param("id"), c.req.param("note"), body.done !== false),
+      );
+    } catch (err) {
+      return errorJson(c, err);
+    }
+  });
+
+  app.get("/api/sessions/:id/game-turn", async (c) => {
+    try {
+      return c.json(await design.gameTurnChange(c.req.param("id")));
+    } catch (err) {
+      return errorJson(c, err);
+    }
+  });
+
+  app.post("/api/sessions/:id/game-turn/revert", async (c) => {
+    try {
+      return c.json(await design.revertGameTurn(c.req.param("id")));
+    } catch (err) {
+      return errorJson(c, err);
+    }
+  });
+
+  app.put("/api/sessions/:id/game-compare", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { before?: unknown; after?: unknown };
+    try {
+      await design.setGameCompare(c.req.param("id"), body);
+      return c.json({ ok: true });
+    } catch (err) {
+      return errorJson(c, err);
+    }
+  });
+
+  const boothLimit = perMinute(30);
+  const boothSize = bodyLimit({
+    maxSize: MAX_BOOTH_BYTES,
+    onError: (c) => c.json({ error: "That run is too long to send" }, 413),
+  });
+  app.post("/play/:token/booth", boothSize, async (c) => {
     const token = c.req.param("token") ?? "";
     const sessionId = await design.sessionIdForPlayToken(token);
     if (!sessionId) return c.json({ error: "Play link not found" }, 404);
-    const body = await c.req.json().catch(() => ({}));
+    if (!boothLimit(token)) {
+      return c.json({ error: "Too many notes at once. Try again in a minute." }, 429);
+    }
+    const body: unknown = await c.req.json().catch(() => ({}));
     try {
       const note = await design.appendPlayBooth(sessionId, body);
       const scores = await design.playScores(token);
@@ -402,9 +498,7 @@ export function registerDesignRoutes(app: Hono, design: DesignCanvas, store: Jso
     const raw = c.req.path;
     const idx = raw.indexOf(prefix);
     const rest = idx >= 0 ? raw.slice(idx + prefix.length) : "";
-    return design.serveCanvasFile(sessionId, sanitizePreviewPath(rest || "/"), `${prefix}/`, {
-      playToken: token,
-    });
+    return design.servePlay(sessionId, token, rest || "/", `${prefix}/`);
   };
   app.all("/play/:token", servePlay);
   app.all("/play/:token/*", servePlay);
@@ -505,6 +599,66 @@ export function registerDesignRoutes(app: Hono, design: DesignCanvas, store: Jso
     }
   });
 
+  app.get("/api/sessions/:id/design/studio", async (c) => {
+    const id = c.req.param("id");
+    try {
+      await design.readCanvas(id);
+      return c.json({ workspace: await loadDesignStudio(store.dataDir, id) });
+    } catch (err) {
+      return errorJson(c, err);
+    }
+  });
+
+  app.put("/api/sessions/:id/design/studio", async (c) => {
+    const id = c.req.param("id");
+    const tooLarge = () =>
+      c.json({ error: "This Studio draft is too large to save. Export or delete a board." }, 413);
+    if (Number(c.req.header("content-length") ?? 0) > MAX_STUDIO_BYTES) return tooLarge();
+    try {
+      await design.readCanvas(id);
+      const text = await c.req.text();
+      if (text.length > MAX_STUDIO_BYTES) return tooLarge();
+      const body = JSON.parse(text || "{}") as unknown;
+      return c.json({ revision: await saveDesignStudio(store.dataDir, id, body) });
+    } catch (err) {
+      if (err instanceof SyntaxError) return c.json({ error: "Invalid JSON" }, 400);
+      if (err instanceof StudioConflictError) return c.json({ error: err.message }, 409);
+      return errorJson(c, err);
+    }
+  });
+
+  app.get("/api/design-components", async (c) => {
+    try {
+      return c.json({ components: await listStudioComponents(store.dataDir) });
+    } catch (err) {
+      return errorJson(c, err);
+    }
+  });
+
+  app.post("/api/design-components", async (c) => {
+    try {
+      const text = await c.req.text();
+      if (text.length > MAX_DESIGN_IMPORT_JSON_BYTES) {
+        return c.json({ error: "That component is too large to save" }, 413);
+      }
+      const body = JSON.parse(text || "{}") as unknown;
+      return c.json({ components: await addStudioComponent(store.dataDir, body) }, 201);
+    } catch (err) {
+      if (err instanceof SyntaxError) return c.json({ error: "Invalid JSON" }, 400);
+      return errorJson(c, err);
+    }
+  });
+
+  app.delete("/api/design-components/:id", async (c) => {
+    try {
+      return c.json({
+        components: await removeStudioComponent(store.dataDir, c.req.param("id")),
+      });
+    } catch (err) {
+      return errorJson(c, err);
+    }
+  });
+
   app.patch("/api/sessions/:id/design/pins/:pid", async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as { status?: unknown };
     if (body.status !== "open" && body.status !== "resolved") {
@@ -597,6 +751,16 @@ export function registerDesignRoutes(app: Hono, design: DesignCanvas, store: Jso
   app.delete("/api/sessions/:id/design/variants/:vid", async (c) => {
     try {
       return c.json(await design.deleteDesignVariant(c.req.param("id"), c.req.param("vid")));
+    } catch (err) {
+      return errorJson(c, err);
+    }
+  });
+
+  app.get("/api/image-to-3d", (c) => c.json({ configured: Boolean(imageTo3dUrl()) }));
+
+  app.post("/api/sessions/:id/image-to-3d", async (c) => {
+    try {
+      return c.json(await design.generateModelFromPhoto(c.req.param("id"), c.req.raw.signal));
     } catch (err) {
       return errorJson(c, err);
     }

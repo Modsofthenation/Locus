@@ -1,5 +1,11 @@
 import type { Hono } from "hono";
-import type { GrafanaLogHitLite, GrafanaRepoLink } from "@locus/shared";
+import {
+  parseGrafanaAlerts,
+  type GrafanaAlert,
+  type GrafanaLanguage,
+  type GrafanaLogHitLite,
+  type GrafanaRepoLink,
+} from "@locus/shared";
 import { errorMessage } from "./sessionJson.js";
 import type { GrafanaExplorer } from "../integrations/grafanaExplorer.js";
 
@@ -11,10 +17,40 @@ function asLinks(value: unknown): GrafanaRepoLink[] | undefined {
   return Array.isArray(value) ? (value as GrafanaRepoLink[]) : undefined;
 }
 
+function asLanguage(value: unknown): GrafanaLanguage | undefined {
+  return value === "lucene" || value === "logql" ? value : undefined;
+}
+
+function asAlert(value: unknown): GrafanaAlert | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const row = value as Partial<GrafanaAlert>;
+  // The parser keeps string labels only and never throws on odd input.
+  const [alert] = parseGrafanaAlerts([{ ...row, annotations: { summary: row.summary } }]);
+  if (!alert || typeof row.name !== "string" || !row.name.trim()) return undefined;
+  return { ...alert, name: row.name.trim() };
+}
+
 export function registerGrafanaRoutes(app: Hono, grafana: GrafanaExplorer): void {
   app.get("/api/grafana/status", async (c) => c.json(await grafana.status()));
 
   app.get("/api/grafana/recents", async (c) => c.json(await grafana.recents()));
+
+  app.post("/api/grafana/recents/:id", async (c) => {
+    try {
+      const body = (await c.req.json().catch(() => ({}))) as { saved?: boolean };
+      return c.json(await grafana.saveRecent(c.req.param("id"), body.saved === true));
+    } catch (err) {
+      return c.json({ error: errorMessage(err) }, 400);
+    }
+  });
+
+  app.delete("/api/grafana/recents/:id", async (c) => {
+    try {
+      return c.json(await grafana.removeRecent(c.req.param("id")));
+    } catch (err) {
+      return c.json({ error: errorMessage(err) }, 400);
+    }
+  });
 
   app.get("/api/grafana/dashboards", async (c) => {
     try {
@@ -57,6 +93,7 @@ export function registerGrafanaRoutes(app: Hono, grafana: GrafanaExplorer): void
         datasource?: string;
         explore_url_only?: boolean;
         enrich?: boolean;
+        remember?: boolean;
       };
       return c.json(await grafana.query(body));
     } catch (err) {
@@ -83,9 +120,11 @@ export function registerGrafanaRoutes(app: Hono, grafana: GrafanaExplorer): void
         query?: string;
         from?: string;
         to?: string;
+        language?: string;
       };
       return c.json(
         await grafana.brief({
+          language: asLanguage(body.language),
           logs: asLogs(body.logs),
           query: body.query,
           from: body.from,
@@ -148,6 +187,9 @@ export function registerGrafanaRoutes(app: Hono, grafana: GrafanaExplorer): void
         model?: string;
         asLucene?: boolean;
         panelType?: string;
+        language?: string;
+        datasource?: string;
+        alert?: unknown;
       };
       return c.json(
         await grafana.investigate({
@@ -163,6 +205,9 @@ export function registerGrafanaRoutes(app: Hono, grafana: GrafanaExplorer): void
           model: body.model,
           asLucene: body.asLucene,
           panelType: body.panelType,
+          language: asLanguage(body.language),
+          datasource: body.datasource,
+          alert: asAlert(body.alert),
         }),
       );
     } catch (err) {

@@ -1,6 +1,6 @@
-import { handleCodeBlock } from "@/lib/codeBlockActions";
 import {
   memo,
+  useCallback,
   useDeferredValue,
   useEffect,
   useLayoutEffect,
@@ -26,7 +26,6 @@ import {
 import { createPortal } from "react-dom";
 import {
   api,
-  type WorkspaceBlameLine,
   type WorkspaceDiagnostic,
   type WorkspaceDebugState,
   type WorkspaceEntry,
@@ -35,25 +34,26 @@ import {
   type WorkspaceHighlight,
   type WorkspaceIndexStatus,
   type WorkspaceLocation,
+  type WorkspaceMissingServer,
   type WorkspaceOutlineItem,
   type WorkspaceSignatureHelp,
 } from "@/lib/api";
-import { formatMarkdown } from "@/lib/markdown";
-import { askConfirm, askPrompt } from "@/lib/dialog";
+import { askAlert, askConfirm, askPrompt } from "@/lib/dialog";
 import { showUndoNotice } from "@/lib/notice";
 import { BusyButton } from "@/components/layout/Skeleton";
 import { Tooltip } from "@/components/layout/Tooltip";
 import { WorkspaceEditorTabs } from "./WorkspaceEditorTabs";
 import { matchModKey } from "@/lib/shortcuts";
 import { useDialogFocus } from "@/lib/useDialogFocus";
-import { isUnreachableError, UNREACHABLE_ERROR } from "@/lib/net";
-import { loadEditorDrafts, saveEditorDrafts } from "@/lib/editorDrafts";
+import { HttpError, isUnreachableError, UNREACHABLE_ERROR } from "@/lib/net";
+import { loadEditorDrafts, saveEditorDrafts, type EditorDraft } from "@/lib/editorDrafts";
 import { loadEditorOpenFiles, saveEditorOpenFiles } from "@/lib/editorOpenFiles";
 import {
   forgetWorkspaceFiles,
   loadWorkspaceFile,
   peekWorkspaceFile,
   rememberWorkspaceFile,
+  type WorkspaceFilePayload,
 } from "@/lib/workspaceFileCache";
 import {
   activateInGroup,
@@ -81,53 +81,29 @@ import {
   OverflowMenu,
   placePointerMenu,
 } from "@/components/layout/OverflowMenu";
+import { highlightSource, languageFromPath } from "@/lib/highlight";
+import { EditorInlineAi, EditorInlineProposal, type InlineAiMode } from "./EditorInlineAi";
 import {
-  highlightSource,
-  highlightVisible,
-  languageFromPath,
-  visibleHighlightSlice,
-  type HighlightDoc,
-} from "@/lib/highlight";
-import {
-  EDITOR_LINE_PX,
-  EDITOR_PAD_PX,
-  EDITOR_CHAR_PX,
-  EDITOR_VIEW_FALLBACK,
-  diagsInView,
-  editorScrollHeight,
-  editorViewRange,
-  lineOffsetInView,
-  markHeightPx,
-  marksInView,
-  overlayTranslateY,
-  inlineAiAnchorTop,
-  inlineAiSelectionRects,
-  shouldUpdateEditorView,
-  gutterNumberText,
-  wrapLineHeightsFromLines,
-  wrapVisualAt,
-  visualPrefix,
-  logicalIndexAtVisual,
-} from "@/lib/editorView";
-import { EditorMinimap } from "./EditorMinimap";
-import { EditorInlineAi, type InlineAiMode } from "./EditorInlineAi";
-import {
-  applyEnter,
-  applyTab,
   detectIndent,
+  FIND_MAX_MATCHES,
   findMatches,
-  offsetAtLine,
   offsetAtLineCol,
   offsetToLineCol,
-  replaceAllMatches,
-  replaceMatch,
+  replaceEvery,
+  replacementFor,
   suggestedChildPath,
-  toggleComment,
+  type FindOptions,
 } from "@/lib/editorEdit";
-import { EditHistory, remapWorkspacePath } from "@/lib/editorHistory";
+import type { EditorBlock, EditorMark } from "@/lib/editorExtensions";
+import {
+  agentChangeStops,
+  nextAgentChange,
+  noteAgentEdit,
+  type AgentEdits,
+} from "@/lib/editorAgentEdits";
+import { remapPathKeys, remapWorkspacePath } from "@/lib/editorHistory";
 import {
   applyCompletion,
-  caretOffset,
   completeAt,
   fromRemoteCompletion,
   harvestWords,
@@ -159,7 +135,6 @@ import {
 } from "@/lib/workspaceTree";
 import { listWindowRange, shouldUpdateListWindow, type ListWindow } from "@/lib/listWindow";
 import {
-  CANVAS_PREVIEW_SANDBOX,
   changeHunkCount,
   collapseLineDiff,
   isWorkspaceBinaryPreviewPath,
@@ -183,13 +158,11 @@ import {
   IconRefresh,
 } from "@/components/layout/Icons";
 import { SearchField } from "@/components/layout/SearchField";
-import { canvasFrameSrc, useCanvasFrameHtml } from "@/lib/canvasFrame";
 import {
   requestWorkspaceGoto,
   requestWorkspaceGotoSymbol,
   requestWorkspaceSearch,
   requestWorkspaceSplit,
-  WorkspaceFileSearch,
   WorkspaceQuickOpen,
   WORKSPACE_FORMAT_EVENT,
   WORKSPACE_GIT_EVENT,
@@ -206,7 +179,20 @@ import {
   type WorkspacePrCommentMark,
 } from "@/lib/workspaceOpenPr";
 import { WorkspaceGitPane } from "./WorkspaceGitPane";
-import { WorkspaceCompanion } from "./WorkspaceCompanion";
+import type { CodeEditorHandle, EditorMemory } from "./CodeEditor";
+import { EditorPane } from "./EditorPane";
+import { FindToggles } from "./FindToggles";
+import { WorkspacePreview } from "./WorkspacePreview";
+import { WorkspaceSearchPanel } from "./WorkspaceSearchPanel";
+import {
+  DebugPanel,
+  ProblemsPanel,
+  ReferencesPanel,
+  WorkspacePanelTabs,
+  type DebugAction,
+  type WorkspaceDock,
+  type WorkspacePanelId,
+} from "./WorkspacePanels";
 import { DockerExplorer } from "@/components/docker/DockerExplorer";
 import { useDockerStats } from "@/components/docker/DockerStatsPanel";
 import { dockerStatusLabel } from "@/lib/docker";
@@ -219,32 +205,16 @@ import {
 import { Store } from "@/state/store";
 import {
   applyOpenBuffer,
-  dirtyTextDocs,
-  markDocsSaved,
+  fromDiskText,
+  markDocSaved,
   previewHtmlView,
   stubOpenDoc,
+  syncDocWithDisk,
+  toDiskText,
+  toLf,
   upsertOpenDoc,
   type OpenDoc,
 } from "@/lib/editorOpenDoc";
-
-function svgPreviewSrc(markup: string): string {
-  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(markup)}`;
-}
-
-const MD_IMG_RE = /<img class="md-img" src="([^"]*)" alt="([^"]*)">/g;
-
-/**
- * Markdown preview without remote images: each `![alt](https://…)` becomes its alt text, so
- * README badges read as words instead of broken image boxes until the reader opts in.
- */
-export function blockMarkdownImages(html: string): { html: string; blocked: number } {
-  let blocked = 0;
-  const next = html.replace(MD_IMG_RE, (_m, src: string, alt: string) => {
-    blocked += 1;
-    return `<span class="md-img-alt" title="${src}">${alt || "image"}</span>`;
-  });
-  return { html: next, blocked };
-}
 
 function wordAtOffset(text: string, offset: number): string {
   const at = Math.max(0, Math.min(offset, text.length));
@@ -253,24 +223,73 @@ function wordAtOffset(text: string, offset: number): string {
   return left + right;
 }
 
-const EDITOR_GUTTER_PX = 48;
 const HOVER_MOVE_PX = 16;
 const HOVER_ABOVE_MIN_PX = 72;
 const HOVER_GAP_PX = 6;
+const POPUP_MIN_PX = 220;
+const DEBUG_POLL_MS = 700;
+const GHOST_WAIT_MS = 500;
+/** Files read back per agent edit event. A bigger sweep still shows up in the tree. */
+const MAX_AGENT_READS = 40;
 
-function hoverPopupPos(
-  line: number,
-  character: number,
-  scrollTop: number,
-  scrollLeft: number,
-): { left: number; top: number; above: boolean } {
-  const lineTop = EDITOR_PAD_PX + line * EDITOR_LINE_PX - scrollTop;
-  const above = lineTop >= HOVER_ABOVE_MIN_PX;
+type PopupPlace = { left: number; top: number; above: boolean };
+
+/** Put a popup under a spot in the text, or over it when there is no room below. */
+function popupAt(editor: CodeEditorHandle, offset: number, width = 280): PopupPlace | null {
+  const point = editor.pointAt(offset);
+  if (!point) return null;
+  const box = editor.view.dom.getBoundingClientRect();
+  const above = point.bottom + POPUP_MIN_PX > box.height && point.top > POPUP_MIN_PX;
   return {
-    left: Math.max(8, EDITOR_PAD_PX + character * EDITOR_CHAR_PX - scrollLeft),
-    top: above ? lineTop - HOVER_GAP_PX : lineTop + EDITOR_LINE_PX + HOVER_GAP_PX,
+    left: Math.max(8, Math.min(point.left, Math.max(8, box.width - width))),
+    top: above ? point.top : point.bottom,
     above,
   };
+}
+
+function loadFlag(key: string): boolean {
+  try {
+    return localStorage.getItem(key) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function saveFlag(key: string, on: boolean): void {
+  try {
+    localStorage.setItem(key, on ? "1" : "0");
+  } catch {
+    /* quota / private mode */
+  }
+}
+
+const WRAP_KEY = "locus-editor-wrap";
+const BLAME_KEY = "locus-editor-blame";
+const AI_TAB_KEY = "locus-editor-ai-tab";
+
+const EMPTY_DIAGNOSTICS: WorkspaceDiagnostic[] = [];
+
+function isTextDoc(doc: OpenDoc): boolean {
+  return doc.kind !== "image" && doc.kind !== "pdf";
+}
+
+function isDirty(doc: OpenDoc): boolean {
+  return isTextDoc(doc) && !doc.cold && doc.content !== doc.original;
+}
+
+function errorText(err: unknown, fallback: string): string {
+  return err instanceof Error ? err.message : fallback;
+}
+
+/** State whose latest value is readable right away, before React renders it. */
+function useLiveState<T>(initial: () => T) {
+  const [value, setValue] = useState(initial);
+  const ref = useRef(value);
+  const set = useCallback((next: T | ((current: T) => T)) => {
+    ref.current = typeof next === "function" ? (next as (current: T) => T)(ref.current) : next;
+    setValue(ref.current);
+  }, []);
+  return [value, set, ref] as const;
 }
 
 function DiffCounts({ additions, deletions }: { additions: number; deletions: number }) {
@@ -612,6 +631,7 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
   onFocusPath,
   onPromoted,
   onOpenPull,
+  dock,
 }: {
   sessionId: string;
   onFileCount?: (count: number) => void;
@@ -627,16 +647,19 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
   onFocusPath?: (path: string | null) => void;
   onPromoted?: (session: import("@locus/shared").AgentSession) => void;
   onOpenPull?: (info: { repoId: string; number: number }) => void;
+  /** Panels go here when the pane around the editor has a tab row. Without it they sit below. */
+  dock?: WorkspaceDock;
 }) {
   const store = useContext(Store);
   const [entries, setEntries] = useState<WorkspaceEntry[]>([]);
+  const entriesRef = useRef<WorkspaceEntry[]>([]);
   const [changes, setChanges] = useState<WorkspaceFileChange[]>([]);
   const [mode, setMode] = useState<"all" | "updated" | "git">("all");
-  const [docs, setDocs] = useState<OpenDoc[]>(() =>
+  const [docs, setDocs, docsRef] = useLiveState<OpenDoc[]>(() =>
     loadEditorOpenFiles(sessionId).paths.map(stubOpenDoc),
   );
   const [activePath, setActivePath] = useState(() => loadEditorOpenFiles(sessionId).active);
-  const [split, setSplit] = useState<EditorSplit | null>(
+  const [split, setSplit, splitRef] = useLiveState<EditorSplit | null>(
     () => loadEditorOpenFiles(sessionId).split ?? null,
   );
   const [splitDragging, setSplitDragging] = useState(false);
@@ -652,7 +675,10 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
     end: number;
     busy: boolean;
     error: string | null;
+    /** The model's answer, waiting for Accept or Reject. */
+    proposal?: { text: string; before: string; html: string };
   } | null>(null);
+  const inlineAiDom = useMemo(() => document.createElement("div"), []);
   const inlineAiSeq = useRef(0);
   const inlineAiRef = useRef(inlineAi);
   inlineAiRef.current = inlineAi;
@@ -660,10 +686,14 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState("");
   const [replaceQuery, setReplaceQuery] = useState("");
+  const [findOptions, setFindOptions] = useState<FindOptions>({});
   const [findIndex, setFindIndex] = useState(0);
   const [quickOpen, setQuickOpen] = useState(false);
   const [symbolOpen, setSymbolOpen] = useState(false);
-  const [fileSearch, setFileSearch] = useState(false);
+  const [ownPanel, setOwnPanel] = useState<WorkspacePanelId | null>(null);
+  const panel = dock ? dock.panel : ownPanel;
+  const setPanel = dock ? dock.onPanel : setOwnPanel;
+  const [searchSeed, setSearchSeed] = useState<{ text?: string; key: number }>({ key: 0 });
   const [pendingScroll, setPendingScroll] = useState<{
     path: string;
     line: number;
@@ -684,10 +714,13 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
   const [gitDest, setGitDest] = useState<string | undefined>();
   const [commitMsg, setCommitMsg] = useState("");
   const [blame, setBlame] = useState<string | null>(null);
-  const [blameLines, setBlameLines] = useState<WorkspaceBlameLine[]>([]);
-  const [problemsOpen, setProblemsOpen] = useState(false);
-  const [debugOpen, setDebugOpen] = useState(false);
   const [debug, setDebug] = useState<WorkspaceDebugState | null>(null);
+  const [debugError, setDebugError] = useState<string | null>(null);
+  const [debugBusy, setDebugBusy] = useState(false);
+  const [agentEdits, setAgentEdits] = useState<AgentEdits>({});
+  /** Text of each file before the agent's first unreviewed edit. */
+  const agentBefore = useRef(new Map<string, string | undefined>());
+  const [comparePath, setComparePath] = useState<string | null>(null);
   const [ctxMenu, setCtxMenu] = useState<
     | { kind: "explorer"; x: number; y: number; path: string; dir: boolean }
     | { kind: "editor"; x: number; y: number; start: number; end: number }
@@ -699,13 +732,10 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
   const dockerInspectStats = useDockerStats(dockerInspect?.id, Boolean(dockerInspect));
   const [branches, setBranches] = useState<string[]>([]);
   const [remotes, setRemotes] = useState<string[]>([]);
-  const [wrap, setWrap] = useState(() => {
-    try {
-      return localStorage.getItem("locus-editor-wrap") === "1";
-    } catch {
-      return false;
-    }
-  });
+  const [wrap, setWrap] = useState(() => loadFlag(WRAP_KEY));
+  const [showBlame, setShowBlame] = useState(() => loadFlag(BLAME_KEY));
+  const [aiTab, setAiTab] = useState(() => loadFlag(AI_TAB_KEY));
+  const [aiTabError, setAiTabError] = useState<string | null>(null);
   const [showMinimap, setShowMinimap] = useState(() => editorShowMinimap());
   const [tabSize, setTabSize] = useState(2);
   const [configIndent, setConfigIndent] = useState<string | null>(null);
@@ -722,36 +752,46 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
   } | null>(null);
   const [refs, setRefs] = useState<WorkspaceLocation[] | null>(null);
   const [occurs, setOccurs] = useState<WorkspaceHighlight[]>([]);
-  const [pylspMissing, setPylspMissing] = useState(false);
+  const [missingServer, setMissingServer] = useState<WorkspaceMissingServer | null>(null);
   const [prComments, setPrComments] = useState<WorkspacePrCommentMark[]>([]);
   const [openPrComment, setOpenPrComment] = useState<WorkspacePrCommentMark | null>(null);
   const prCommentRef = useRef<HTMLDivElement>(null);
   useDialogFocus(Boolean(openPrComment), () => setOpenPrComment(null), prCommentRef);
-  const [wrapWidth, setWrapWidth] = useState(640);
   const [signature, setSignature] = useState<{
     help: WorkspaceSignatureHelp;
-    left: number;
-    top: number;
+    offset: number;
+    place: PopupPlace;
   } | null>(null);
   const [promoting, setPromoting] = useState(false);
   const [indexCount, setIndexCount] = useState<number | null>(null);
   const [indexProgress, setIndexProgress] = useState<WorkspaceIndexStatus | null>(null);
   const [treeReady, setTreeReady] = useState(false);
-  const editorPane = useRef<HTMLTextAreaElement>(null);
-  const codeBody = useRef<HTMLDivElement>(null);
+  const panes = useRef<[CodeEditorHandle | null, CodeEditorHandle | null]>([null, null]);
+  const paneRefs = useMemo(
+    () =>
+      ([0, 1] as const).map((index) => (editor: CodeEditorHandle | null) => {
+        panes.current[index] = editor;
+      }),
+    [],
+  );
+  /** The editor that has the focus of the workspace. */
+  const editorPane = useMemo(
+    () => ({
+      get current() {
+        return panes.current[splitRef.current?.focused ?? 0];
+      },
+    }),
+    [splitRef],
+  );
+  const editorMemory = useRef<EditorMemory>(new Map());
   const splitRoot = useRef<HTMLDivElement>(null);
-  const docsRef = useRef(docs);
-  const splitRef = useRef(split);
   const toggleSplitRef = useRef<() => void>(() => {});
   const openSeq = useRef(0);
   const persistOpenFiles = useRef(false);
   const pendingRestoreActive = useRef<string | null>(null);
-  docsRef.current = docs;
-  splitRef.current = split;
   const treeScroll = useRef<HTMLDivElement>(null);
   const tabsRow = useRef<HTMLDivElement>(null);
   const findInput = useRef<HTMLInputElement>(null);
-  const browserFrame = useRef<HTMLIFrameElement>(null);
   const completeTimer = useRef(0);
   const hoverTimer = useRef(0);
   const completeSeq = useRef(0);
@@ -759,27 +799,27 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
   const reindexInflight = useRef(false);
   const reindexPoll = useRef(0);
   const extraWordsRef = useRef<string[]>([]);
-  const editHistory = useRef(new EditHistory());
-  const highlightPrev = useRef<HighlightDoc | null>(null);
-  const highlightPath = useRef("");
-  const highlightCodeRef = useRef("");
-  const viewRef = useRef({ start: 1, end: EDITOR_VIEW_FALLBACK });
-  const gutterShift = useRef<HTMLDivElement>(null);
-  const highlightShift = useRef<HTMLPreElement>(null);
-  const occursShift = useRef<HTMLDivElement>(null);
-  const inlineAiShift = useRef<HTMLFormElement>(null);
+  const sessionRef = useRef(sessionId);
+  sessionRef.current = sessionId;
+  /** Per file: saves in order, and a count that tells a disk read it is out of date. */
+  const saveChains = useRef(new Map<string, Promise<unknown>>());
+  /** Files whose disk check was put off until their save finishes. */
+  const recheck = useRef(new Set<string>());
+  const diskSeq = useRef(new Map<string, number>());
+  const ghostTimer = useRef(0);
+  const ghostCall = useRef<AbortController | null>(null);
   const openFileRef = useRef<
     (path: string, line?: number, restore?: boolean, reload?: boolean) => Promise<void>
   >(async () => undefined);
-  const scrollRaf = useRef(0);
   const draftTimer = useRef(0);
-  const [view, setView] = useState({ start: 1, end: EDITOR_VIEW_FALLBACK });
   const [menu, setMenu] = useState<{
     items: CompletionItem[];
     index: number;
-    left: number;
-    top: number;
+    offset: number;
+    place: PopupPlace;
   } | null>(null);
+  const menuRef = useRef(menu);
+  menuRef.current = menu;
   const active = docs.find((doc) => doc.path === activePath);
   const content = active?.content ?? "";
   const isImage = active?.kind === "image";
@@ -791,14 +831,7 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
   const showMarkdown = Boolean(isMd && active?.htmlView === "browser");
   const showSvg = Boolean(isSvg && active?.htmlView === "browser");
   const showPanePreview = showBrowser || showMarkdown || showSvg;
-  const [mdImagesFor, setMdImagesFor] = useState<string | null>(null);
-  const markdownPreview = useMemo(() => {
-    if (!showMarkdown) return { html: "", blocked: 0 };
-    const html = formatMarkdown(content) || " ";
-    return mdImagesFor === activePath ? { html, blocked: 0 } : blockMarkdownImages(html);
-  }, [showMarkdown, content, mdImagesFor, activePath]);
-  useCanvasFrameHtml(showBrowser ? content : "", browserFrame);
-  const dirty = Boolean(active && !isImage && !isPdf && active.content !== active.original);
+  const dirty = Boolean(active && isDirty(active));
   const project = useMemo(() => detectProjectKind(entries.map((row) => row.path)), [entries]);
   const lang = languageForFile(activePath, content, project.kind, languageFromPath);
   const indent = useMemo(
@@ -806,31 +839,12 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
     [configIndent, content, lang],
   );
   const runHint = runHintForProject(project.kind);
-  const findHits = useMemo(
-    () => (findOpen ? findMatches(content, findQuery) : []),
-    [content, findOpen, findQuery],
+  const find = useMemo(
+    () => (findOpen ? findMatches(content, findQuery, findOptions) : { matches: [] }),
+    [content, findOpen, findQuery, findOptions],
   );
-  if (highlightPath.current !== activePath) {
-    highlightPath.current = activePath;
-    highlightPrev.current = null;
-    highlightCodeRef.current = "";
-  }
-  const overlay = useMemo(() => {
-    const prev = highlightPrev.current;
-    const same = highlightCodeRef.current === content && prev?.lang === lang;
-    if (same && prev) {
-      if (prev.html.length) {
-        return { doc: prev, ...visibleHighlightSlice(prev, view.start, view.end) };
-      }
-      const painted = highlightVisible(content, lang, view.start, view.end, prev, prev.lines);
-      highlightPrev.current = painted.doc;
-      return painted;
-    }
-    const painted = highlightVisible(content, lang, view.start, view.end, prev);
-    highlightCodeRef.current = content;
-    highlightPrev.current = painted.doc;
-    return painted;
-  }, [content, lang, view.start, view.end]);
+  const findHits = find.matches;
+  const comparing = Boolean(active?.conflict && comparePath === activePath);
   const gutterMarks = useMemo(
     () =>
       isImage || isPdf || active?.baseline === undefined
@@ -839,10 +853,11 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
     [isImage, isPdf, active?.baseline, content],
   );
   const hasDiffHunks = gutterMarks.length > 0;
-  const showDiff = Boolean(hasDiffHunks && !editing && !showPanePreview);
+  const showDiff = Boolean(comparing || (hasDiffHunks && !editing && !showPanePreview));
+  const diffBase = comparing ? (active?.conflict?.disk ?? "") : active?.baseline;
   const diffRows = useMemo(
-    () => (showDiff && active?.baseline !== undefined ? lineDiff(active.baseline, content) : null),
-    [showDiff, active?.baseline, content],
+    () => (showDiff && diffBase !== undefined ? lineDiff(diffBase, content) : null),
+    [showDiff, diffBase, content],
   );
   const changeByPath = useMemo(() => new Map(changes.map((row) => [row.path, row])), [changes]);
   const statsByPath = useMemo(() => rollupChangeStats(changes), [changes]);
@@ -853,27 +868,42 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
   );
   const builtTree = useMemo(() => buildWorkspaceTree(visibleEntries), [visibleEntries]);
   const totals = useMemo(() => sumWorkspaceChanges(changes), [changes]);
-  const lineCount = Math.max(1, overlay.doc.lines.length);
-  const wrapHeights = useMemo(
-    () =>
-      wrap
-        ? wrapLineHeightsFromLines(overlay.doc.lines, wrapWidth, EDITOR_CHAR_PX, tabSize)
-        : undefined,
-    [wrap, overlay.doc.lines, wrapWidth, tabSize],
+  const editorRanges = useMemo<EditorMark[]>(() => {
+    const lines = occurs.length ? content.split("\n") : [];
+    const starts: number[] = [];
+    let at = 0;
+    for (const line of lines) {
+      starts.push(at);
+      at += line.length + 1;
+    }
+    const marks: EditorMark[] = [];
+    for (const row of occurs) {
+      const start = starts[row.startLine];
+      const end = starts[row.endLine];
+      if (start === undefined || end === undefined) continue;
+      marks.push({
+        from: start + row.startCharacter,
+        to: end + row.endCharacter,
+        className: `workspace-occur ${row.kind}`,
+      });
+    }
+    findHits.forEach((hit, i) =>
+      marks.push({
+        from: hit.from,
+        to: hit.to,
+        className: i === findIndex ? "workspace-find-hit on" : "workspace-find-hit",
+      }),
+    );
+    return marks;
+  }, [occurs, content, findHits, findIndex]);
+  const inlineAiAt = inlineAi ? Math.max(inlineAi.start, inlineAi.end) : -1;
+  const editorBlocks = useMemo<EditorBlock[]>(
+    () => (inlineAiAt < 0 ? [] : [{ key: "inline-ai", at: inlineAiAt, dom: inlineAiDom }]),
+    [inlineAiAt, inlineAiDom],
   );
-  const gutterText = useMemo(
-    () => gutterNumberText(overlay.padLines + 1, lineCount - overlay.tailLines),
-    [overlay.padLines, overlay.tailLines, lineCount],
-  );
-  const visibleMarks = useMemo(
-    () => marksInView(gutterMarks, view.start, view.end),
-    [gutterMarks, view.start, view.end],
-  );
-  const visibleDiags = useMemo(
-    () => diagsInView(diagnostics, view.start, view.end),
-    [diagnostics, view.start, view.end],
-  );
-  viewRef.current = view;
+  const problems = allProblems.length ? allProblems : diagnostics;
+  const onProblemCount = dock?.onProblemCount;
+  useEffect(() => onProblemCount?.(problems.length), [onProblemCount, problems.length]);
   const extraSig = docs
     .filter((doc) => doc.path !== activePath && doc.kind !== "image" && doc.kind !== "pdf")
     .map((doc) => doc.path)
@@ -886,7 +916,11 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
     hoverSeq.current += 1;
     window.clearTimeout(hoverTimer.current);
     setHover(null);
+    setSignature(null);
+    setOccurs([]);
     setOpenPrComment(null);
+    cancelGhost();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activePath, sessionId, showDiff, showPanePreview, isImage, isPdf]);
 
   useEffect(() => {
@@ -899,84 +933,6 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
     // docs is read for other open tabs; extraSig ignores the active file's keystrokes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activePath, extraSig]);
-
-  useLayoutEffect(() => {
-    const pane = codeBody.current;
-    if (!pane) return;
-    const applyWindow = (scrollTop: number, scrollLeft: number) => {
-      const y = overlayTranslateY(viewRef.current.start, scrollTop, wrapHeights);
-      if (gutterShift.current) gutterShift.current.style.transform = `translateY(${y}px)`;
-      if (highlightShift.current) {
-        highlightShift.current.style.transform = `translate(${-scrollLeft}px, ${y}px)`;
-      }
-      if (occursShift.current) {
-        occursShift.current.style.transform = `translate(${-scrollLeft}px, ${y}px)`;
-      }
-      if (inlineAiShift.current) inlineAiShift.current.style.transform = `translateY(${y}px)`;
-      const ta = editorPane.current;
-      if (ta && ta.scrollTop !== scrollTop) ta.scrollTop = scrollTop;
-    };
-    const syncView = () => {
-      if (pane.clientHeight <= 0) return;
-      const next = editorViewRange(pane.scrollTop, pane.clientHeight, lineCount, wrapHeights);
-      setView((cur) => (shouldUpdateEditorView(cur, next) ? next : cur));
-    };
-    const onPaneScroll = () => {
-      hoverSeq.current += 1;
-      window.clearTimeout(hoverTimer.current);
-      setHover(null);
-      applyWindow(pane.scrollTop, editorPane.current?.scrollLeft ?? 0);
-      if (scrollRaf.current) return;
-      scrollRaf.current = window.requestAnimationFrame(() => {
-        scrollRaf.current = 0;
-        syncView();
-      });
-    };
-    const ta = editorPane.current;
-    const onTaScroll = () => {
-      if (!ta) return;
-      hoverSeq.current += 1;
-      window.clearTimeout(hoverTimer.current);
-      setHover(null);
-      if (Math.abs(pane.scrollTop - ta.scrollTop) > 0.5) pane.scrollTop = ta.scrollTop;
-      applyWindow(pane.scrollTop, ta.scrollLeft);
-    };
-    applyWindow(pane.scrollTop, ta?.scrollLeft ?? 0);
-    syncView();
-    pane.addEventListener("scroll", onPaneScroll, { passive: true });
-    ta?.addEventListener("scroll", onTaScroll, { passive: true });
-    const ro = typeof ResizeObserver === "function" ? new ResizeObserver(onPaneScroll) : null;
-    ro?.observe(pane);
-    const main = pane.querySelector(".workspace-code-main");
-    const wrapRo =
-      typeof ResizeObserver === "function"
-        ? new ResizeObserver((entries) => {
-            const width = entries[0]?.contentRect.width;
-            if (width && width > 40) setWrapWidth(width);
-          })
-        : null;
-    if (ta) wrapRo?.observe(ta);
-    else if (main instanceof HTMLElement) wrapRo?.observe(main);
-    return () => {
-      pane.removeEventListener("scroll", onPaneScroll);
-      ta?.removeEventListener("scroll", onTaScroll);
-      ro?.disconnect();
-      wrapRo?.disconnect();
-      window.cancelAnimationFrame(scrollRaf.current);
-      scrollRaf.current = 0;
-    };
-  }, [activePath, lineCount, wrapHeights]);
-
-  useLayoutEffect(() => {
-    const pane = codeBody.current;
-    if (!pane) return;
-    const y = overlayTranslateY(view.start, pane.scrollTop, wrapHeights);
-    const t = `translateY(${y}px)`;
-    if (gutterShift.current) gutterShift.current.style.transform = t;
-    if (highlightShift.current) highlightShift.current.style.transform = t;
-    if (occursShift.current) occursShift.current.style.transform = t;
-    if (inlineAiShift.current) inlineAiShift.current.style.transform = t;
-  }, [view.start, overlay.html, activePath, wrapHeights, inlineAi]);
 
   useEffect(() => {
     onFocusPath?.(activePath || null);
@@ -1069,7 +1025,7 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
       }
       if (matchModKey(event, "f", true)) {
         event.preventDefault();
-        setFileSearch(true);
+        openSearch();
         return;
       }
       if (matchModKey(event, "\\")) {
@@ -1086,7 +1042,7 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
       setSymbolOpen(true);
     }
     function onSearch() {
-      setFileSearch(true);
+      openSearch();
     }
     function onReindex() {
       void reindex();
@@ -1136,6 +1092,15 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
 
   function applySnapshot(next: { entries: WorkspaceEntry[]; changes?: WorkspaceFileChange[] }) {
     const nextChanges = next.changes ?? [];
+    // An edit from a terminal or another app sends no event, but it usually changes the size.
+    const sizes = new Map(next.entries.map((row) => [row.path, row.size]));
+    const resized = docsRef.current.filter((doc) => {
+      const before = entriesRef.current.find((row) => row.path === doc.path)?.size;
+      const now = sizes.get(doc.path);
+      return before !== undefined && now !== undefined && before !== now;
+    });
+    if (resized.length) void checkDisk(resized.map((doc) => doc.path));
+    entriesRef.current = next.entries;
     setEntries((current) => (sameWorkspaceEntries(current, next.entries) ? current : next.entries));
     setChanges((current) => (sameWorkspaceChanges(current, nextChanges) ? current : nextChanges));
   }
@@ -1205,6 +1170,7 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
     setMode("all");
     setChanges([]);
     setEntries([]);
+    entriesRef.current = [];
     setExpanded(loadExplorerExpanded(sessionId));
     setEditing(true);
     setError(null);
@@ -1215,11 +1181,14 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
     setFindQuery("");
     setReplaceQuery("");
     setCursor({ line: 1, col: 1 });
-    setView({ start: 1, end: EDITOR_VIEW_FALLBACK });
-    highlightPrev.current = null;
-    highlightCodeRef.current = "";
     setQuickOpen(false);
-    setFileSearch(false);
+    setOwnPanel(null);
+    setAgentEdits({});
+    agentBefore.current.clear();
+    setComparePath(null);
+    setDebug(null);
+    setDebugError(null);
+    setMissingServer(null);
     setPendingScroll(null);
     setDiagnostics([]);
     setHover(null);
@@ -1229,13 +1198,15 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
     setBranches([]);
     setCommitMsg("");
     setBlame(null);
-    setProblemsOpen(false);
     setCtxMenu(null);
     setNameForm(null);
     setRefs(null);
     setSignature(null);
     setDockerInspect(null);
-    editHistory.current.clear();
+    editorMemory.current.clear();
+    saveChains.current.clear();
+    recheck.current.clear();
+    diskSeq.current.clear();
     window.clearInterval(reindexPoll.current);
     reindexPoll.current = 0;
     reindexInflight.current = false;
@@ -1366,45 +1337,16 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
     setPendingScroll({ path, line, nonce: scrollNonce.current });
   }
 
-  function scrollToLine(line?: number) {
-    if (!line || line < 1) return;
-    const pane = codeBody.current;
-    if (!pane) return;
-    pane.scrollTop =
-      EDITOR_PAD_PX +
-      (wrapHeights ? lineOffsetInView(line, 1, wrapHeights) : (line - 1) * EDITOR_LINE_PX);
-    const ta = editorPane.current;
-    if (ta) ta.scrollTop = pane.scrollTop;
-    const height =
-      pane.clientHeight > 0 ? pane.clientHeight : EDITOR_VIEW_FALLBACK * EDITOR_LINE_PX;
-    const next = editorViewRange(pane.scrollTop, height, lineCount, wrapHeights);
-    viewRef.current = next;
-    setView(next);
-    const y = overlayTranslateY(next.start, pane.scrollTop, wrapHeights);
-    const x = ta?.scrollLeft ?? 0;
-    if (gutterShift.current) gutterShift.current.style.transform = `translateY(${y}px)`;
-    if (highlightShift.current) {
-      highlightShift.current.style.transform = `translate(${-x}px, ${y}px)`;
-    }
-    if (occursShift.current) {
-      occursShift.current.style.transform = `translate(${-x}px, ${y}px)`;
-    }
-    if (inlineAiShift.current) inlineAiShift.current.style.transform = `translateY(${y}px)`;
-    if (!ta) return;
-    const start = offsetAtLine(ta.value, line);
-    ta.setSelectionRange(start, start);
-    setCursor(offsetToLineCol(ta.value, start));
-  }
-
   useLayoutEffect(() => {
     if (!pendingScroll || pendingScroll.path !== activePath) return;
-    if (!codeBody.current) return;
-    if (showPanePreview) return;
-    scrollToLine(pendingScroll.line);
+    if (active?.cold || showPanePreview || showDiff) return;
+    const editor = editorPane.current;
+    if (!editor) return;
+    editor.scrollToLine(pendingScroll.line);
     setPendingScroll(null);
     // content must already be committed so the scroller has the new height.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pendingScroll, activePath, content, showPanePreview]);
+  }, [pendingScroll, activePath, active?.cold, content, showPanePreview, showDiff]);
 
   useEffect(() => {
     if (!openPath) return;
@@ -1569,6 +1511,9 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
       const drafts = loadEditorDrafts(sessionId);
       setDocs((current) => {
         const open = current.find((doc) => doc.path === file.path);
+        if (open && isDirty(open)) {
+          return current.map((doc) => (doc === open ? syncDocWithDisk(doc, file.content) : doc));
+        }
         return upsertOpenDoc(
           current,
           applyOpenBuffer({
@@ -1596,6 +1541,8 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
     const cached = !reload ? peekWorkspaceFile(sessionId, nextPath) : undefined;
     if (cached) {
       paint(cached);
+      // The copy may be older than an edit made outside the app.
+      void checkDisk([cached.path]);
       return;
     }
 
@@ -1700,72 +1647,134 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
     );
   }
 
+  function saveDrafts() {
+    const drafts: Record<string, EditorDraft> = {};
+    for (const doc of docsRef.current) {
+      if (isDirty(doc)) drafts[doc.path] = { content: doc.content, base: doc.diskTag };
+    }
+    saveEditorDrafts(sessionId, drafts);
+  }
+
   useEffect(() => {
     window.clearTimeout(draftTimer.current);
-    draftTimer.current = window.setTimeout(() => {
-      const drafts: Record<string, string> = {};
-      for (const doc of docsRef.current) {
-        if (doc.kind === "image" || doc.kind === "pdf") continue;
-        if (doc.content !== doc.original) drafts[doc.path] = doc.content;
-      }
-      saveEditorDrafts(sessionId, drafts);
-    }, 320);
+    draftTimer.current = window.setTimeout(saveDrafts, 320);
     return () => window.clearTimeout(draftTimer.current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [docs, sessionId]);
 
   useEffect(() => {
     return () => {
       window.clearTimeout(draftTimer.current);
-      const drafts: Record<string, string> = {};
-      for (const doc of docsRef.current) {
-        if (doc.kind === "image" || doc.kind === "pdf") continue;
-        if (doc.content !== doc.original) drafts[doc.path] = doc.content;
-      }
-      saveEditorDrafts(sessionId, drafts);
+      saveDrafts();
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionId]);
 
-  async function reloadUnmodified(paths?: string[]) {
-    const targets = docsRef.current.filter((doc) => {
-      if (doc.kind === "image" || doc.kind === "pdf") return false;
-      if (doc.content !== doc.original) return false;
-      if (paths?.length && !paths.includes(doc.path)) return false;
-      return true;
-    });
-    if (!targets.length) return;
-    const updates = await Promise.all(
-      targets.map(async (doc) => {
-        try {
-          const file = await api.workspaceFile(sessionId, doc.path);
-          rememberWorkspaceFile(sessionId, file);
-          return { path: doc.path, content: file.content };
-        } catch {
-          return null;
-        }
-      }),
+  /** Text of a file on disk, or null when it is gone. Undefined when it could not be read. */
+  async function readDisk(path: string): Promise<WorkspaceFilePayload | null | undefined> {
+    const seq = (diskSeq.current.get(path) ?? 0) + 1;
+    diskSeq.current.set(path, seq);
+    let file: WorkspaceFilePayload | null | undefined;
+    try {
+      file = await api.workspaceFile(sessionId, path);
+    } catch (err) {
+      file = err instanceof HttpError && err.status === 404 ? null : undefined;
+    }
+    // A save or a newer read since then makes this one stale.
+    if (sessionRef.current !== sessionId || diskSeq.current.get(path) !== seq) return undefined;
+    if (file) rememberWorkspaceFile(sessionId, file);
+    return file;
+  }
+
+  /** Compare open files with the disk: reload clean ones, flag ones with unsaved edits. */
+  async function checkDisk(paths?: string[]) {
+    const targets = docsRef.current.filter(
+      (doc) => isTextDoc(doc) && !doc.cold && (!paths || paths.includes(doc.path)),
     );
-    setDocs((current) =>
-      current.map((doc) => {
-        const hit = updates.find((row) => row?.path === doc.path);
-        if (!hit || doc.content !== doc.original) return doc;
-        return { ...doc, content: hit.content, original: hit.content };
+    await Promise.all(
+      targets.map(async ({ path, diskTag }) => {
+        const file = saveChains.current.has(path) ? undefined : await readDisk(path);
+        // A save that ran meanwhile makes this read stale. Look again once it is done.
+        if (saveChains.current.has(path)) {
+          recheck.current.add(path);
+          return;
+        }
+        if (file === undefined) return;
+        setDocs((current) =>
+          current.map((doc) =>
+            doc.path === path && !doc.cold && doc.diskTag === diskTag
+              ? syncDocWithDisk(doc, file?.content ?? null)
+              : doc,
+          ),
+        );
       }),
     );
   }
 
+  /** Take in files the agent just wrote, remembering what they looked like before. */
+  async function noteAgentPaths(paths: string[]) {
+    for (const path of paths) {
+      if (agentBefore.current.has(path)) continue;
+      const open = docsRef.current.find((doc) => doc.path === path && !doc.cold);
+      const cached = peekWorkspaceFile(sessionId, path)?.content;
+      agentBefore.current.set(path, open?.original ?? (cached && toLf(cached)));
+    }
+    forgetWorkspaceFiles(sessionId, paths);
+    await checkDisk(paths);
+    for (const path of paths.slice(0, MAX_AGENT_READS)) {
+      const file = peekWorkspaceFile(sessionId, path) ?? (await readDisk(path));
+      if (sessionRef.current !== sessionId) return;
+      if (!file || !agentBefore.current.has(path)) continue;
+      // A file never opened here has no earlier copy, so git's version stands in.
+      const before = agentBefore.current.get(path) ?? toLf(file.baseline ?? "");
+      const after = toLf(file.content);
+      setAgentEdits((current) => noteAgentEdit(current, path, { before, after }));
+    }
+  }
+
+  function clearAgentEdits() {
+    agentBefore.current.clear();
+    setAgentEdits({});
+  }
+
+  function stepAgent(delta: 1 | -1) {
+    const stops = agentChangeStops(
+      agentEdits,
+      (path) => docsRef.current.find((doc) => doc.path === path && !doc.cold)?.content,
+    );
+    const next = nextAgentChange(stops, { path: activePath, line: cursor.line }, delta);
+    if (!next) return;
+    setComparePath(null);
+    void openFile(next.path, next.line);
+  }
+
   useEffect(() => {
     function onChanged(event: Event) {
-      const detail = (event as CustomEvent<{ sessionId?: string; paths?: string[] }>).detail;
+      const detail = (
+        event as CustomEvent<{ sessionId?: string; paths?: string[]; agent?: boolean }>
+      ).detail;
       if (detail?.sessionId && detail.sessionId !== sessionId) return;
-      forgetWorkspaceFiles(sessionId, detail?.paths);
+      if (detail?.agent && detail.paths?.length) {
+        void noteAgentPaths(detail.paths);
+      } else {
+        forgetWorkspaceFiles(sessionId, detail?.paths);
+        void checkDisk(detail?.paths);
+      }
       void refresh();
-      void reloadUnmodified(detail?.paths);
       void loadGit();
     }
+    // Edits made in another app show up when the person comes back to this one.
+    function onFocus() {
+      if (visible) void checkDisk();
+    }
     window.addEventListener("locus:workspace-changed", onChanged);
-    return () => window.removeEventListener("locus:workspace-changed", onChanged);
+    window.addEventListener("focus", onFocus);
+    return () => {
+      window.removeEventListener("locus:workspace-changed", onChanged);
+      window.removeEventListener("focus", onFocus);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionId, gitDest]);
+  }, [sessionId, gitDest, visible]);
 
   async function refreshBranches() {
     if (typeof api.workspaceGitBranches !== "function") return;
@@ -1812,7 +1821,8 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
     inlineAiSeq.current += 1;
     inlineAiRef.current = null;
     setInlineAi(null);
-  }, [activePath]);
+    for (const pane of panes.current) pane?.track(null);
+  }, [activePath, split?.focused]);
 
   useEffect(() => {
     if (!activePath || isImage || isPdf || showPanePreview) {
@@ -1836,26 +1846,16 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
           if (path !== activePath) return;
           setDiagnostics(res.diagnostics ?? []);
           setOccurs(res.highlights ?? []);
-          setPylspMissing(res.pylsp === false);
+          setMissingServer(res.missingServer ?? null);
           const help = res.signature;
           if (!help?.label) {
             setSignature(null);
             return;
           }
-          const ta = editorPane.current;
-          const offset = ta?.selectionStart ?? 0;
-          const pos = caretOffset(text, offset, {
-            pad: EDITOR_PAD_PX,
-            lineHeight: EDITOR_LINE_PX,
-            charWidth: 7.2,
-            scrollTop: codeBody.current?.scrollTop ?? 0,
-            scrollLeft: codeBody.current?.scrollLeft ?? 0,
-          });
-          setSignature({
-            help,
-            left: Math.max(8, Math.min(pos.left, 480)),
-            top: pos.top + EDITOR_LINE_PX,
-          });
+          const editor = editorPane.current;
+          const offset = editor?.selectionStart ?? 0;
+          const place = editor && popupAt(editor, offset, 480);
+          setSignature(place ? { help, offset, place } : null);
         })
         .catch(() => undefined);
     }, 400);
@@ -1902,7 +1902,7 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
   useEffect(() => {
     if (typeof api.workspaceProblems !== "function") return;
     const files = docs
-      .filter((doc) => doc.kind !== "image" && doc.kind !== "pdf" && !doc.cold)
+      .filter((doc) => isTextDoc(doc) && !doc.cold)
       .slice(0, 24)
       .map((doc) => ({ path: doc.path, content: doc.content }));
     if (!files.length) {
@@ -1926,28 +1926,86 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
       .catch(() => undefined);
   }, [sessionId]);
 
-  async function toggleBreakpoint(line: number) {
-    if (!activePath || typeof api.workspaceDebugBreakpoints !== "function") return;
+  const debugLive = debug?.status === "running" || debug?.status === "paused";
+  useEffect(() => {
+    if (!debugLive) return;
+    let cancelled = false;
+    const id = window.setInterval(() => {
+      void api
+        .workspaceDebug(sessionId)
+        .then((row) => {
+          if (cancelled) return;
+          setDebug((current) => (JSON.stringify(current) === JSON.stringify(row) ? current : row));
+        })
+        .catch(() => undefined);
+    }, DEBUG_POLL_MS);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
+  }, [sessionId, debugLive]);
+
+  const pausedFrame = debug?.status === "paused" ? debug.stack[0] : undefined;
+  const pausedAt = pausedFrame ? `${pausedFrame.path}:${pausedFrame.line}` : "";
+  useEffect(() => {
+    // Follow the program, but only into files that are in this workspace.
+    if (!pausedFrame || !entriesRef.current.some((row) => row.path === pausedFrame.path)) return;
+    void openFile(pausedFrame.path, pausedFrame.line);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pausedAt]);
+
+  async function toggleBreakpoint(path: string, line: number) {
+    if (!path || typeof api.workspaceDebugBreakpoints !== "function") return;
     try {
-      setDebug(await api.workspaceDebugBreakpoints(sessionId, { path: activePath, line }));
-    } catch {
-      /* ignore */
+      setDebug(await api.workspaceDebugBreakpoints(sessionId, { path, line }));
+    } catch (err) {
+      setError(errorText(err, "Could not set the breakpoint"));
     }
   }
 
-  async function runDebug(
-    action: "start" | "continue" | "stepOver" | "stepInto" | "stepOut" | "stop",
-  ) {
+  async function runDebug(action: DebugAction) {
+    setDebugBusy(true);
+    setDebugError(null);
     try {
-      if (action === "start") {
-        if (!activePath) return;
-        setDebug(await api.workspaceDebugStart(sessionId, activePath));
+      if (action !== "start") {
+        setDebug(await api.workspaceDebugCommand(sessionId, action));
         return;
       }
-      setDebug(await api.workspaceDebugCommand(sessionId, action === "stop" ? "stop" : action));
-    } catch {
-      /* ignore */
+      if (!activePath) return;
+      // The debugger runs the file on disk.
+      if (dirty && !(await saveDoc(activePath))) {
+        setDebugError(`Save ${activePath} before launching it.`);
+        return;
+      }
+      setDebug(await api.workspaceDebugStart(sessionId, activePath));
+    } catch (err) {
+      setDebugError(errorText(err, "The debugger did not respond"));
+    } finally {
+      setDebugBusy(false);
     }
+  }
+
+  async function installServer(server: WorkspaceMissingServer) {
+    const needs = `Completions, errors and Go to Definition for this file need ${server.name}.`;
+    if (!server.install) {
+      await askAlert({
+        title: `${server.name} is not installed`,
+        body: `${needs} Install it and make sure it is on the PATH of the machine running Locus.`,
+      });
+      return;
+    }
+    // Only a Host workspace has a terminal on the machine that runs the language server.
+    const here = Boolean(dock) && !remote;
+    const ok = await askConfirm({
+      title: `Install ${server.name}?`,
+      body: here
+        ? `${needs} This runs in the workspace terminal: ${server.install}`
+        : `${needs} Run this on the machine running Locus: ${server.install}`,
+      confirmLabel: here ? "Install" : "Copy command",
+    });
+    if (!ok) return;
+    if (here) requestWorkspaceTerminalRun(server.install);
+    else await navigator.clipboard.writeText(server.install).catch(() => undefined);
   }
 
   useEffect(() => {
@@ -1969,25 +2027,8 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
     return () => window.clearTimeout(timer);
   }, [sessionId, activePath, cursor.line]);
 
-  useEffect(() => {
-    if (!activePath || typeof api.workspaceBlameFile !== "function") {
-      setBlameLines([]);
-      return;
-    }
-    const path = activePath;
-    void api
-      .workspaceBlameFile(sessionId, path)
-      .then((res) => {
-        if (path !== activePath) return;
-        setBlameLines(res.items ?? []);
-      })
-      .catch(() => setBlameLines([]));
-  }, [sessionId, activePath, git?.files.length, git?.branch]);
-
-  async function applyFormatted(next: string) {
-    if (!activePath) return;
-    const ta = editorPane.current;
-    const at = Math.min(ta?.selectionStart ?? 0, next.length);
+  function applyFormatted(next: string) {
+    const at = Math.min(editorPane.current?.selectionStart ?? 0, next.length);
     applyEdit({ text: next, start: at, end: at });
   }
 
@@ -1998,6 +2039,7 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
         path: active.path,
         content: active.content,
       });
+      if (currentText(active.path) !== active.content) return;
       if (res.content !== active.content) applyFormatted(res.content);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not format");
@@ -2011,6 +2053,7 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
         path: active.path,
         content: active.content,
       });
+      if (currentText(active.path) !== active.content) return;
       if (res.content !== active.content) applyFormatted(res.content);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not organize imports");
@@ -2087,27 +2130,7 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
         ...editorInspectPos(),
         newName: nextName,
       });
-      const files = res.files ?? [];
-      setDocs((current) => {
-        let next = current;
-        for (const file of files) {
-          const open = next.find((doc) => doc.path === file.path);
-          if (open) {
-            next = next.map((doc) =>
-              doc.path === file.path ? { ...doc, content: file.content } : doc,
-            );
-          }
-        }
-        return next;
-      });
-      for (const file of files) {
-        const open = docs.find((doc) => doc.path === file.path);
-        if (!open) await api.saveWorkspaceFile(sessionId, file.path, file.content);
-      }
-      if (files.some((file) => file.path === active.path)) {
-        const hit = files.find((file) => file.path === active.path);
-        if (hit) applyFormatted(hit.content);
-      }
+      await applyFiles(res.files ?? []);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not rename");
     }
@@ -2127,9 +2150,7 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
   async function acceptAllHunks() {
     if (!active) return;
     setDocs((current) =>
-      current.map((doc) =>
-        doc.path === active.path ? { ...doc, original: doc.content, baseline: doc.content } : doc,
-      ),
+      current.map((doc) => (doc.path === active.path ? { ...doc, baseline: doc.content } : doc)),
     );
     if (typeof api.workspaceGitStage === "function") {
       try {
@@ -2164,14 +2185,11 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
 
   async function resolveConflicts(side: "ours" | "theirs") {
     if (!active) return;
+    const { path } = active;
     if (hasConflictMarkers(active.content)) {
       const next = resolveConflictMarkers(active.content, side);
       applyEdit({ text: next, start: 0, end: 0 });
-      try {
-        await api.saveWorkspaceFile(sessionId, active.path, next);
-      } catch {
-        /* buffer still resolved */
-      }
+      await saveDoc(path, { format: false });
       return;
     }
     if (typeof api.workspaceGitConflict !== "function") return;
@@ -2181,8 +2199,7 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
         ? await api.workspaceGitConflict(sessionId, active.path, side, dest)
         : await api.workspaceGitConflict(sessionId, active.path, side);
       setGit(status);
-      const file = await api.workspaceFile(sessionId, active.path);
-      applyEdit({ text: file.content, start: 0, end: 0 });
+      await takeDisk(path);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not resolve conflict");
     }
@@ -2236,66 +2253,70 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
   }
 
   function closeInlineAi() {
-    const range = inlineAiRef.current;
+    const wasOpen = inlineAiRef.current;
     inlineAiSeq.current += 1;
     inlineAiRef.current = null;
     setInlineAi(null);
-    const ta = editorPane.current;
-    if (!ta) return;
-    if (range && range.end > range.start) {
-      ta.setSelectionRange(range.start, range.end);
-    }
-    ta.focus();
-    rememberCursor(ta);
+    const editor = editorPane.current;
+    if (!editor) return;
+    const range = editor.tracked;
+    editor.track(null);
+    if (wasOpen && range && range.to > range.from) editor.setSelectionRange(range.from, range.to);
+    editor.focus();
+    rememberCursor(editor);
   }
 
   function openInlineAi() {
-    const ta = editorPane.current;
-    if (!ta || !active || isImage || isPdf) return;
+    const editor = editorPane.current;
+    if (!editor || !active || active.cold || isImage || isPdf) return;
     setMenu(null);
     setCtxMenu(null);
     dismissHover();
-    let start = ta.selectionStart;
-    let end = ta.selectionEnd;
+    cancelGhost();
+    let start = editor.selectionStart;
+    let end = editor.selectionEnd;
     if (end <= start && askRange && askRange.end > askRange.start) {
       start = askRange.start;
       end = askRange.end;
-      ta.setSelectionRange(start, end);
+      editor.setSelectionRange(start, end);
     }
     const next = { start, end, busy: false, error: null };
     inlineAiRef.current = next;
     inlineAiSeq.current += 1;
     setInlineAi(next);
+    editor.track({ from: start, to: end, className: "workspace-occur inline-ai" });
     if (end > start) setAskRange({ start, end });
-    queueMicrotask(() => {
-      const editor = editorPane.current;
-      if (editor && end > start) editor.setSelectionRange(start, end);
-    });
   }
 
-  function inlineAiSelectionMarks() {
-    if (!inlineAi || inlineAi.end <= inlineAi.start) return [];
-    const from = offsetToLineCol(content, Math.min(inlineAi.start, inlineAi.end));
-    const to = offsetToLineCol(content, Math.max(inlineAi.start, inlineAi.end));
-    return inlineAiSelectionRects({
-      startLine: from.line,
-      endLine: to.line,
-      startCol: from.col,
-      endCol: to.col,
-      viewStart: view.start,
-      viewEnd: view.end,
-      lineText: (line) => overlay.doc.lines[line - 1] ?? "",
-      heights: wrapHeights,
-      wrapWidth: wrap ? wrapWidth : undefined,
-      tabSize,
+  function acceptInlineAi() {
+    const editor = editorPane.current;
+    const proposal = inlineAiRef.current?.proposal;
+    const range = editor?.tracked;
+    if (!editor || !proposal || !range) return;
+    const text = editor.value;
+    if (text.slice(range.from, range.to) !== proposal.before) {
+      setInlineAi((cur) =>
+        cur ? { ...cur, error: "This code changed since. Reject it and ask again." } : cur,
+      );
+      return;
+    }
+    inlineAiSeq.current += 1;
+    inlineAiRef.current = null;
+    setInlineAi(null);
+    editor.track(null);
+    editor.applyEdit({
+      text: text.slice(0, range.from) + proposal.text + text.slice(range.to),
+      start: range.from,
+      end: range.from + proposal.text.length,
     });
   }
 
   async function submitInlineAi(prompt: string, mode: InlineAiMode) {
     if (!inlineAi || !active || isImage || isPdf) return;
-    const { start, end } = inlineAi;
-    const contentNow =
-      docsRef.current.find((doc) => doc.path === active.path)?.content ?? active.content;
+    const editor = editorPane.current;
+    if (!editor) return;
+    const contentNow = editor.value;
+    const { from: start, to: end } = editor.tracked ?? { from: inlineAi.start, to: inlineAi.end };
     if (mode === "ask") {
       if (!onAskAgent) {
         setInlineAi((cur) => (cur ? { ...cur, error: "Chat is not available" } : cur));
@@ -2335,12 +2356,31 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
         end,
       });
       if (seq !== inlineAiSeq.current) return;
-      const from = Math.min(start, end);
-      const to = Math.max(start, end);
-      const next = contentNow.slice(0, from) + res.text + contentNow.slice(to);
-      applyEdit({ text: next, start: from, end: from + res.text.length });
-      inlineAiRef.current = null;
-      setInlineAi(null);
+      const range = editor.tracked;
+      const now = editor.value;
+      const before = contentNow.slice(start, end);
+      if (!range || now.slice(range.from, range.to) !== before) {
+        throw new Error("The code changed while the model was writing. Try again.");
+      }
+      if (res.text === before) throw new Error("The model suggested no change.");
+      // Show whole lines, so an edit inside a line still reads as code.
+      const lineStart = now.lastIndexOf("\n", range.from - 1) + 1;
+      const lineEnd = now.indexOf("\n", range.to);
+      const whole =
+        now.slice(lineStart, range.from) +
+        res.text +
+        now.slice(range.to, lineEnd < 0 ? undefined : lineEnd);
+      editor.track({ from: range.from, to: range.to, className: "workspace-ai-del" });
+      setInlineAi((cur) =>
+        cur
+          ? {
+              ...cur,
+              busy: false,
+              error: null,
+              proposal: { text: res.text, before, html: highlightSource(whole, lang) },
+            }
+          : cur,
+      );
     } catch (err) {
       if (seq !== inlineAiSeq.current) return;
       setInlineAi((cur) =>
@@ -2351,46 +2391,149 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
     }
   }
 
-  async function save() {
-    if (!active || saving || isImage || isPdf) return;
-    setSaving(true);
-    setError(null);
-    try {
-      let text = active.content;
-      if (editorFormatOnSave() && typeof api.workspaceFormat === "function") {
-        try {
-          const formatted = await api.workspaceFormat(sessionId, {
-            path: active.path,
-            content: text,
-          });
-          if (formatted.content && formatted.content !== text) {
-            text = formatted.content;
-            const ta = editorPane.current;
-            const at = Math.min(ta?.selectionStart ?? 0, text.length);
-            applyEdit({ text, start: at, end: at });
-          }
-        } catch {
-          /* keep unformatted buffer */
-        }
+  function currentText(path: string): string | undefined {
+    return docsRef.current.find((doc) => doc.path === path && !doc.cold)?.content;
+  }
+
+  function setText(path: string, text: string) {
+    setDocs((current) =>
+      current.map((doc) =>
+        doc.path === path && doc.content !== text ? { ...doc, content: text } : doc,
+      ),
+    );
+  }
+
+  /** Put edited files into open buffers, or straight on disk when they are not open. */
+  async function applyFiles(files: Array<{ path: string; content: string }>) {
+    const closed = files.filter((file) => currentText(file.path) === undefined);
+    for (const file of files) {
+      if (!closed.includes(file)) setText(file.path, toLf(file.content));
+    }
+    const failed: string[] = [];
+    for (const file of closed) {
+      try {
+        await api.saveWorkspaceFile(sessionId, file.path, file.content);
+      } catch {
+        failed.push(file.path);
       }
-      await api.saveWorkspaceFile(sessionId, active.path, text);
-      rememberWorkspaceFile(sessionId, {
-        path: active.path,
-        content: text,
-        mtime: new Date().toISOString(),
-        baseline: active.baseline,
-      });
+    }
+    if (closed.length) {
+      forgetWorkspaceFiles(
+        sessionId,
+        closed.map((file) => file.path),
+      );
+    }
+    if (failed.length) setError(`Could not write ${failed.join(", ")}`);
+  }
+
+  type SaveOptions = {
+    /** Write even if the file changed on disk. */
+    force?: boolean;
+    format?: boolean;
+  };
+
+  /** Write one buffer. Returns what went wrong, or null. */
+  async function writeDoc(path: string, opts: SaveOptions): Promise<string | null> {
+    const find = () => docsRef.current.find((doc) => doc.path === path && !doc.cold);
+    const start = find();
+    if (!start || !isTextDoc(start)) return null;
+    let text = start.content;
+    if (
+      opts.format !== false &&
+      editorFormatOnSave() &&
+      typeof api.workspaceFormat === "function"
+    ) {
+      try {
+        const formatted = await api.workspaceFormat(sessionId, { path, content: text });
+        // Typing during the format wins. The result is for text that is no longer there.
+        if (formatted.content && currentText(path) === text) {
+          text = formatted.content;
+          setText(path, text);
+        }
+      } catch {
+        /* save it unformatted */
+      }
+    }
+    if (sessionRef.current !== sessionId) return null;
+    const doc = find();
+    if (!doc) return null;
+    text = doc.content;
+    const raw = toDiskText(doc, text);
+    const bump = () => diskSeq.current.set(path, (diskSeq.current.get(path) ?? 0) + 1);
+    bump();
+    try {
+      await api.saveWorkspaceFile(sessionId, path, raw, opts.force ? undefined : doc.diskTag);
+    } catch (err) {
+      if (!(err instanceof HttpError) || err.status !== 409) {
+        return errorText(err, "Could not save");
+      }
+      const file = await readDisk(path);
+      if (file === undefined) return `${path} changed on disk`;
       setDocs((current) =>
-        current.map((doc) =>
-          doc.path === active.path ? { ...doc, content: text, original: text } : doc,
+        current.map((row) =>
+          row.path === path ? syncDocWithDisk(row, file?.content ?? null) : row,
         ),
       );
-      void loadGit();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not save");
-    } finally {
-      setSaving(false);
+      return find()?.conflict ? `${path} changed on disk` : null;
     }
+    if (sessionRef.current !== sessionId) return null;
+    bump();
+    rememberWorkspaceFile(sessionId, {
+      path,
+      content: raw,
+      mtime: new Date().toISOString(),
+      baseline: doc.baseline,
+    });
+    setDocs((current) =>
+      current.map((row) => (row.path === path && !row.cold ? markDocSaved(row, text) : row)),
+    );
+    return null;
+  }
+
+  /** Saves of one file run in order, so an older one cannot land last. */
+  function queueSave(path: string, opts: SaveOptions): Promise<string | null> {
+    const chains = saveChains.current;
+    const run = (chains.get(path) ?? Promise.resolve()).then(() => writeDoc(path, opts));
+    chains.set(path, run);
+    return run.finally(() => {
+      if (chains.get(path) !== run) return;
+      chains.delete(path);
+      if (recheck.current.delete(path)) void checkDisk([path]);
+    });
+  }
+
+  async function saveDoc(path: string, opts: SaveOptions = {}): Promise<boolean> {
+    setSaving(true);
+    setError(null);
+    const problem = await queueSave(path, opts);
+    setSaving(false);
+    void loadGit();
+    if (!problem) return true;
+    // The conflict bar explains itself.
+    const conflicted = docsRef.current.find((doc) => doc.path === path)?.conflict;
+    if (!conflicted || path !== activePath) setError(problem);
+    return false;
+  }
+
+  function save() {
+    if (!active || isImage || isPdf) return;
+    void saveDoc(active.path);
+  }
+
+  /** Drop the buffer and take what is on disk. Undo in the editor brings the buffer back. */
+  async function takeDisk(path: string) {
+    const file = await readDisk(path);
+    if (!file) {
+      setError(`Could not read ${path}`);
+      return;
+    }
+    const disk = fromDiskText(file.content);
+    setComparePath(null);
+    setDocs((current) =>
+      current.map((doc) =>
+        doc.path === path ? { ...doc, ...disk, content: disk.original, conflict: undefined } : doc,
+      ),
+    );
   }
 
   function closeTab(path: string, group?: 0 | 1) {
@@ -2421,19 +2564,22 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
   }
 
   async function saveAll() {
-    const dirty = dirtyTextDocs(docs);
-    for (const doc of dirty) {
-      await api.saveWorkspaceFile(sessionId, doc.path, doc.content);
+    const paths = docsRef.current.filter(isDirty).map((doc) => doc.path);
+    if (!paths.length) return;
+    setSaving(true);
+    setError(null);
+    const failed: string[] = [];
+    for (const path of paths) {
+      const problem = await queueSave(path, { format: false });
+      if (problem) failed.push(problem.includes(path) ? problem : `${path}: ${problem}`);
     }
-    if (dirty.length) {
-      setDocs((current) =>
-        markDocsSaved(
-          current,
-          dirty.map((row) => row.path),
-        ),
+    setSaving(false);
+    if (failed.length) {
+      setError(
+        `Saved ${paths.length - failed.length} of ${paths.length} files. ${failed.join(". ")}`,
       );
-      void loadGit();
     }
+    void loadGit();
   }
 
   function closeOthers() {
@@ -2483,15 +2629,74 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
   }
 
   function toggleWrap() {
-    setWrap((current) => {
-      const next = !current;
-      try {
-        localStorage.setItem("locus-editor-wrap", next ? "1" : "0");
-      } catch {
-        /* ignore */
-      }
-      return next;
-    });
+    saveFlag(WRAP_KEY, !wrap);
+    setWrap(!wrap);
+  }
+
+  function toggleBlame() {
+    saveFlag(BLAME_KEY, !showBlame);
+    setShowBlame(!showBlame);
+  }
+
+  function toggleAiTab() {
+    saveFlag(AI_TAB_KEY, !aiTab);
+    setAiTab(!aiTab);
+    setAiTabError(null);
+    cancelGhost();
+  }
+
+  function cancelGhost() {
+    window.clearTimeout(ghostTimer.current);
+    ghostCall.current?.abort();
+    ghostCall.current = null;
+    editorPane.current?.setGhost(null);
+  }
+
+  /** Ask for a suggestion once typing pauses. Text that already matches one keeps it. */
+  function scheduleGhost(editor: CodeEditorHandle, path: string) {
+    if (!aiTab || aiTabError || typeof api.workspaceInlineComplete !== "function") return;
+    window.clearTimeout(ghostTimer.current);
+    ghostCall.current?.abort();
+    if (editor.ghost) return;
+    ghostTimer.current = window.setTimeout(() => {
+      void requestGhost(editor, path);
+    }, GHOST_WAIT_MS);
+  }
+
+  async function requestGhost(editor: CodeEditorHandle, path: string) {
+    const content = editor.value;
+    const offset = editor.selectionStart;
+    const ready = () =>
+      editor === editorPane.current &&
+      !menuRef.current &&
+      !inlineAiRef.current &&
+      editor.selectionStart === offset &&
+      editor.selectionEnd === offset;
+    if (!ready()) return;
+    const call = new AbortController();
+    ghostCall.current = call;
+    try {
+      const res = await api.workspaceInlineComplete(
+        sessionId,
+        { path, content, offset },
+        call.signal,
+      );
+      if (call.signal.aborted || !res.text || !ready() || editor.value !== content) return;
+      editor.setGhost({ at: offset, text: toLf(res.text) });
+    } catch (err) {
+      // Stop asking until the person says to go on, so a broken provider is not called per pause.
+      if (!call.signal.aborted) setAiTabError(errorText(err, "The model did not answer"));
+    }
+  }
+
+  function openSearch() {
+    const editor = editorPane.current;
+    const picked = editor?.value.slice(editor.selectionStart, editor.selectionEnd) ?? "";
+    setSearchSeed((current) => ({
+      text: picked && !picked.includes("\n") ? picked : undefined,
+      key: current.key + 1,
+    }));
+    setPanel("search");
   }
 
   function toggleMinimap() {
@@ -2509,8 +2714,11 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
     });
   }
 
-  function rememberCursor(ta: HTMLTextAreaElement) {
-    const next = offsetToLineCol(ta.value, ta.selectionStart);
+  function rememberCursor(editor: CodeEditorHandle) {
+    const start = editor.selectionStart;
+    const end = editor.selectionEnd;
+    const row = editor.view.state.doc.lineAt(start);
+    const next = { line: row.number, col: start - row.from + 1 };
     setCursor((cur) => (cur.line === next.line && cur.col === next.col ? cur : next));
     const pinned = inlineAiRef.current;
     if (pinned && pinned.end > pinned.start) {
@@ -2522,108 +2730,30 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
       return;
     }
     setAskRange((cur) => {
-      if (ta.selectionEnd > ta.selectionStart) {
-        if (cur?.start === ta.selectionStart && cur.end === ta.selectionEnd) return cur;
-        return { start: ta.selectionStart, end: ta.selectionEnd };
-      }
+      if (end > start) return cur?.start === start && cur.end === end ? cur : { start, end };
       return cur ? null : cur;
     });
   }
 
-  function placeEditorCaret(
-    ta: HTMLTextAreaElement,
-    clientX: number,
-    clientY: number,
-    preserveSelection = false,
-  ) {
-    const body = codeBody.current;
-    if (!body) return;
-    const bodyRect = body.getBoundingClientRect();
-    if (bodyRect.width <= 0 && bodyRect.height <= 0) {
-      rememberCursor(ta);
-      return;
-    }
-    const y = clientY - bodyRect.top + body.scrollTop - EDITOR_PAD_PX;
-    const visual = Math.max(0, Math.floor(y / EDITOR_LINE_PX));
-    const prefix = wrapHeights ? visualPrefix(wrapHeights) : null;
-    const line = prefix ? logicalIndexAtVisual(prefix, visual) : visual;
-    const x = clientX - bodyRect.left + body.scrollLeft - EDITOR_PAD_PX - EDITOR_GUTTER_PX;
-    const cols = Math.max(1, Math.floor(wrapWidth / EDITOR_CHAR_PX));
-    const visualStart = prefix ? (prefix[line] ?? line) : line;
-    const wrapRow = wrap && prefix ? Math.max(0, visual - visualStart) : 0;
-    const character = Math.max(0, Math.floor(x / EDITOR_CHAR_PX) + wrapRow * cols);
-    const offset = offsetAtLineCol(ta.value, line, character);
-    const from = Math.min(ta.selectionStart, ta.selectionEnd);
-    const to = Math.max(ta.selectionStart, ta.selectionEnd);
-    if (!(preserveSelection && to > from && offset >= from && offset <= to)) {
-      ta.selectionStart = offset;
-      ta.selectionEnd = offset;
-    }
-    rememberCursor(ta);
+  /** Change the open file as one undo step, even while its diff is showing. */
+  function applyEdit(next: { text: string; start: number; end: number }) {
+    const editor = editorPane.current;
+    if (editor) editor.applyEdit(next);
+    else setText(activePath, next.text);
   }
 
-  function applyEdit(
-    next: { text: string; start: number; end: number },
-    source?: "undo" | "redo",
-    path = activePath,
-  ) {
-    if (!path) return;
-    if (source !== "undo" && source !== "redo") {
-      const doc = docsRef.current.find((item) => item.path === path);
-      if (doc && doc.content !== next.text) {
-        const ta = editorPane.current;
-        editHistory.current.push({
-          path,
-          text: doc.content,
-          start: ta?.selectionStart ?? 0,
-          end: ta?.selectionEnd ?? ta?.selectionStart ?? 0,
-        });
-      }
-    }
-    if (path !== activePath) setActivePath(path);
-    setDocs((current) =>
-      current.map((doc) => (doc.path === path ? { ...doc, content: next.text } : doc)),
-    );
-    setCursor(offsetToLineCol(next.text, next.start));
-    queueMicrotask(() => {
-      const ta = editorPane.current;
-      if (!ta) return;
-      ta.focus();
-      ta.setSelectionRange(next.start, next.end);
-    });
+  function onPaneChange(path: string, text: string, editor: CodeEditorHandle, typed: boolean) {
+    setText(path, text);
+    if (editor !== editorPane.current) return;
+    if (typed || menuRef.current) scheduleComplete(text, editor.selectionStart, false);
+    if (typed) scheduleGhost(editor, path);
   }
 
-  function undoEdit() {
-    const snap = editHistory.current.popUndo();
-    if (!snap) return;
-    const doc = docsRef.current.find((item) => item.path === snap.path);
-    const ta = editorPane.current;
-    if (doc) {
-      editHistory.current.pushRedo({
-        path: snap.path,
-        text: doc.content,
-        start: ta?.selectionStart ?? 0,
-        end: ta?.selectionEnd ?? ta?.selectionStart ?? 0,
-      });
-    }
-    applyEdit({ text: snap.text, start: snap.start, end: snap.end }, "undo", snap.path);
-  }
-
-  function redoEdit() {
-    const snap = editHistory.current.popRedo();
-    if (!snap) return;
-    const doc = docsRef.current.find((item) => item.path === snap.path);
-    const ta = editorPane.current;
-    if (doc) {
-      editHistory.current.pushUndoKeepRedo({
-        path: snap.path,
-        text: doc.content,
-        start: ta?.selectionStart ?? 0,
-        end: ta?.selectionEnd ?? ta?.selectionStart ?? 0,
-      });
-    }
-    applyEdit({ text: snap.text, start: snap.start, end: snap.end }, "redo", snap.path);
-  }
+  useLayoutEffect(() => {
+    const editor = editorPane.current;
+    if (editor) rememberCursor(editor);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activePath, active?.cold, split?.focused]);
 
   function applyMenuItem(item: CompletionItem) {
     const ta = editorPane.current;
@@ -2645,7 +2775,7 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
       let next = current;
       for (const [path, list] of grouped) {
         const open = next.find((doc) => doc.path === path);
-        if (!open) continue;
+        if (!open || open.cold) continue;
         let text = open.content;
         const ordered = [...list].sort(
           (a, b) => b.startLine - a.startLine || b.startCharacter - a.startCharacter,
@@ -2662,7 +2792,7 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
   }
 
   function scheduleComplete(text: string, offset: number, forced: boolean) {
-    if (!activePath || isImage || isPdf || showDiff || showBrowser) return;
+    if (!activePath || isImage || isPdf || showDiff || showPanePreview) return;
     if (!shouldAutoComplete(text, offset, forced, lang)) {
       setMenu(null);
       return;
@@ -2692,20 +2822,12 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
       indent,
       forced,
     });
-    const pos = caretOffset(text, offset, {
-      pad: 12,
-      lineHeight: 18,
-      charWidth: 7.2,
-      scrollTop: codeBody.current?.scrollTop ?? 0,
-      scrollLeft: codeBody.current?.scrollLeft ?? 0,
-    });
-    const place = {
-      left: Math.max(8, Math.min(pos.left, 480)),
-      top: pos.top + 18,
+    const show = (items: CompletionItem[]) => {
+      const editor = editorPane.current;
+      const place = editor && popupAt(editor, offset, 360);
+      setMenu(place && items.length ? { items, index: 0, offset, place } : null);
     };
-    if (local.length) {
-      setMenu({ items: local, index: 0, left: place.left, top: place.top });
-    }
+    if (local.length) show(local);
     let remote: CompletionItem[] = [];
     try {
       const { line, col } = offsetToLineCol(text, offset);
@@ -2720,26 +2842,34 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
       remote = [];
     }
     if (seq !== completeSeq.current || path !== activePath) return;
-    const items = mergeCompletions(remote, local);
-    if (!items.length) {
-      setMenu(null);
-      return;
-    }
-    setMenu({
-      items,
-      index: 0,
-      left: place.left,
-      top: place.top,
-    });
+    show(mergeCompletions(remote, local));
   }
 
   function jumpFind(delta: number) {
     if (!findHits.length) return;
-    const next = (findIndex + delta + findHits.length * 8) % findHits.length;
+    const next = (findIndex + delta + findHits.length) % findHits.length;
     setFindIndex(next);
-    const start = findHits[next] ?? 0;
-    applyEdit({ text: content, start, end: start + findQuery.trim().length });
-    scrollToLine(offsetToLineCol(content, start).line);
+    const hit = findHits[next];
+    if (hit) editorPane.current?.reveal(hit.from, hit.to);
+  }
+
+  function replaceCurrent() {
+    const hit = findHits[Math.min(findIndex, findHits.length - 1)];
+    const editor = editorPane.current;
+    if (!hit || !editor) return;
+    const insert = replacementFor(hit, replaceQuery, findOptions.regex);
+    editor.view.dispatch({
+      changes: { from: hit.from, to: hit.to, insert },
+      selection: { anchor: hit.from + insert.length },
+      userEvent: "input.replace",
+      scrollIntoView: true,
+    });
+  }
+
+  function replaceAll() {
+    const text = replaceEvery(content, findQuery, replaceQuery, findOptions);
+    const at = Math.min(editorPane.current?.selectionStart ?? 0, text.length);
+    applyEdit({ text, start: at, end: at });
   }
 
   function openFind() {
@@ -2747,8 +2877,19 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
     const ta = editorPane.current;
     if (ta && ta.selectionEnd > ta.selectionStart) {
       setFindQuery(content.slice(ta.selectionStart, ta.selectionEnd));
+      const at = ta.selectionStart;
+      const hits = findMatches(content, content.slice(at, ta.selectionEnd), findOptions).matches;
+      setFindIndex(
+        Math.max(
+          0,
+          hits.findIndex((hit) => hit.from === at),
+        ),
+      );
     }
-    queueMicrotask(() => findInput.current?.focus());
+    queueMicrotask(() => {
+      findInput.current?.focus();
+      findInput.current?.select();
+    });
   }
 
   function parentDir(): string {
@@ -2806,6 +2947,8 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
     setError(null);
     try {
       await api.deleteWorkspaceFile(sessionId, path);
+      forgetWorkspaceFiles(sessionId, [path]);
+      editorMemory.current.delete(path);
       setDocs((current) => {
         const next = current.filter((item) => item.path !== path);
         setActivePath((on) => (on === path ? (next.at(-1)?.path ?? "") : on));
@@ -2831,6 +2974,9 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
     try {
       const res = await api.renameWorkspacePath(sessionId, from, to);
       const dest = res.path;
+      for (const editor of panes.current) editor?.rename(from, dest);
+      remapPathKeys(editorMemory.current, from, dest);
+      forgetWorkspaceFiles(sessionId);
       setDocs((current) =>
         current.map((doc) => ({ ...doc, path: remapWorkspacePath(doc.path, from, dest) })),
       );
@@ -2841,7 +2987,6 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
         for (const path of current) next.add(remapWorkspacePath(path, from, dest));
         return commitExpanded(next);
       });
-      editHistory.current.remapPaths(from, dest);
       expandToFile(dest);
       await refresh();
     } catch (err) {
@@ -2861,6 +3006,7 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
     } catch {
       setRefs([]);
     }
+    setPanel("references");
   }
 
   function dismissHover() {
@@ -2941,30 +3087,12 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
     action();
   }
 
-  function applyFix(action: { title: string; files: Array<{ path: string; content: string }> }) {
+  function applyFix(action: { files: Array<{ path: string; content: string }> }) {
     setFixes(null);
-    setDocs((current) => {
-      let next = current;
-      for (const file of action.files) {
-        const open = next.find((doc) => doc.path === file.path);
-        if (open) {
-          next = next.map((doc) =>
-            doc.path === file.path ? { ...doc, content: file.content } : doc,
-          );
-        }
-      }
-      return next;
-    });
-    for (const file of action.files) {
-      if (file.path === activePath) applyFormatted(file.content);
-      else if (!docs.some((doc) => doc.path === file.path)) {
-        void api.saveWorkspaceFile(sessionId, file.path, file.content);
-      }
-    }
+    void applyFiles(action.files);
   }
 
-  async function onEditorKey(e: KeyboardEvent<HTMLTextAreaElement>) {
-    const ta = e.currentTarget;
+  async function onEditorKey(e: globalThis.KeyboardEvent, ta: CodeEditorHandle) {
     const meta = e.metaKey || e.ctrlKey;
     if (hover && e.key !== "Shift" && e.key !== "Control" && e.key !== "Alt" && e.key !== "Meta") {
       dismissHover();
@@ -2972,6 +3100,11 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
     if (ctxMenu && e.key === "Escape") {
       e.preventDefault();
       setCtxMenu(null);
+      return;
+    }
+    if (inlineAi?.proposal && e.key === "Enter" && meta) {
+      e.preventDefault();
+      acceptInlineAi();
       return;
     }
     if (inlineAi && e.key === "Escape") {
@@ -3025,12 +3158,7 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
     if (matchModKey(e, "s")) {
       e.preventDefault();
       e.stopPropagation();
-      void save();
-      return;
-    }
-    if (e.key === "Escape" && refs) {
-      e.preventDefault();
-      setRefs(null);
+      save();
       return;
     }
     if (e.key === "F12") {
@@ -3044,16 +3172,6 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
     if (e.key === "F2") {
       e.preventDefault();
       void renameSymbol();
-      return;
-    }
-    if (matchModKey(e, "z", true) || matchModKey(e, "y")) {
-      e.preventDefault();
-      redoEdit();
-      return;
-    }
-    if (matchModKey(e, "z")) {
-      e.preventDefault();
-      undoEdit();
       return;
     }
     if (e.altKey && e.shiftKey && e.key.toLowerCase() === "f") {
@@ -3085,7 +3203,7 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
     if (matchModKey(e, "f", true)) {
       e.preventDefault();
       e.stopPropagation();
-      setFileSearch(true);
+      openSearch();
       return;
     }
     if (matchModKey(e, "f") || matchModKey(e, "h")) {
@@ -3100,24 +3218,9 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
       const raw = await askPrompt({ title: "Go to line", value: String(cursor.line) });
       const line = Number.parseInt(raw ?? "", 10);
       if (!Number.isFinite(line) || line < 1) return;
-      const start = offsetAtLine(content, line);
-      applyEdit({ text: content, start, end: start });
-      scrollToLine(line);
+      ta.scrollToLine(line);
+      ta.focus();
       return;
-    }
-    if (meta && e.key === "/") {
-      e.preventDefault();
-      applyEdit(toggleComment(content, ta.selectionStart, ta.selectionEnd, lang));
-      return;
-    }
-    if (e.key === "Tab") {
-      e.preventDefault();
-      applyEdit(applyTab(content, ta.selectionStart, ta.selectionEnd, indent, e.shiftKey));
-      return;
-    }
-    if (e.key === "Enter" && !meta && !e.altKey) {
-      e.preventDefault();
-      applyEdit(applyEnter(content, ta.selectionStart, indent));
     }
   }
 
@@ -3152,9 +3255,12 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
     ? Math.max(6, Math.min(92, Math.round((indexScanned / 20_000) * 100)))
     : 0;
   const otherSplitPath = split ? otherPath(split) : "";
-  const otherSplitDoc = otherSplitPath
-    ? docs.find((doc) => doc.path === otherSplitPath)
-    : undefined;
+  const otherDiagnostics = useMemo(
+    () =>
+      otherSplitPath ? allProblems.filter((row) => row.path === otherSplitPath) : EMPTY_DIAGNOSTICS,
+    [allProblems, otherSplitPath],
+  );
+  const agentPaths = Object.keys(agentEdits);
   const splitPercent = split ? Math.round(split.frac * 100) : 50;
 
   function renderTabs(
@@ -3183,6 +3289,543 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
       />
     );
   }
+
+  function renderChrome() {
+    return (
+      <>
+        {activePath && outline.length ? (
+          <nav className="workspace-outline" aria-label="File outline">
+            {activePath.split("/").map((part, i, parts) => {
+              const folder = parts.slice(0, i + 1).join("/");
+              const isLast = i === parts.length - 1;
+              return (
+                <span key={`${part}-${i}`}>
+                  {i ? " / " : ""}
+                  {isLast ? (
+                    part
+                  ) : (
+                    <button
+                      type="button"
+                      className="workspace-outline-item"
+                      onClick={() => {
+                        setExpanded((current) => {
+                          const next = new Set(current);
+                          let acc = "";
+                          for (const seg of parts.slice(0, i + 1)) {
+                            acc = acc ? `${acc}/${seg}` : seg;
+                            next.add(acc);
+                          }
+                          return next;
+                        });
+                        setMode("all");
+                        void folder;
+                      }}
+                    >
+                      {part}
+                    </button>
+                  )}
+                </span>
+              );
+            })}
+            <span className="workspace-outline-sep">·</span>
+            {outline.slice(0, 12).map((item) => (
+              <button
+                key={`${item.name}:${item.line}`}
+                type="button"
+                className="workspace-outline-item"
+                onClick={() => requestScroll(activePath, item.line)}
+              >
+                {item.name}
+              </button>
+            ))}
+          </nav>
+        ) : null}
+        {fixes?.length ? (
+          <ul className="workspace-problems" aria-label="Quick Fix">
+            {fixes.map((action) => (
+              <li key={action.title}>
+                <button type="button" onClick={() => applyFix(action)}>
+                  {action.fixAll ? `Fix all · ${action.title}` : action.title}
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        {nameForm ? (
+          <form
+            className="workspace-rename"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void submitNameForm();
+            }}
+          >
+            <input
+              className="workspace-find-replace"
+              value={nameForm.value}
+              aria-label={nameForm.kind === "path" ? "Rename path" : "Rename symbol"}
+              autoFocus
+              onChange={(event) =>
+                setNameForm((current) =>
+                  current ? { ...current, value: event.target.value } : current,
+                )
+              }
+              onKeyDown={(event) => {
+                if (event.key === "Escape") {
+                  event.preventDefault();
+                  setNameForm(null);
+                }
+              }}
+            />
+            <button type="submit" className="btn small">
+              Rename
+            </button>
+            <button type="button" className="btn small ghost" onClick={() => setNameForm(null)}>
+              Cancel
+            </button>
+          </form>
+        ) : null}
+        {findOpen && activePath && !showPanePreview && !isImage && !isPdf && !showDiff ? (
+          <div className="workspace-find" role="search">
+            <SearchField
+              ref={findInput}
+              className="workspace-find-input"
+              wrapClassName="workspace-find-wrap"
+              value={findQuery}
+              placeholder="Find in file"
+              aria-label="Find in file"
+              aria-invalid={Boolean(find.error)}
+              onChange={(event) => {
+                setFindQuery(event.target.value);
+                setFindIndex(0);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  jumpFind(event.shiftKey ? -1 : 1);
+                }
+                if (event.key === "Escape") {
+                  event.preventDefault();
+                  setFindOpen(false);
+                  editorPane.current?.focus();
+                }
+              }}
+            />
+            <FindToggles
+              value={findOptions}
+              onChange={(next) => {
+                setFindOptions(next);
+                setFindIndex(0);
+              }}
+            />
+            <input
+              className="workspace-find-replace"
+              value={replaceQuery}
+              placeholder="Replace"
+              aria-label="Replace"
+              onChange={(event) => setReplaceQuery(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key !== "Enter") return;
+                event.preventDefault();
+                replaceCurrent();
+              }}
+            />
+            <span className="workspace-find-count">
+              {find.error ??
+                (findQuery
+                  ? findHits.length
+                    ? `${Math.min(findIndex, findHits.length - 1) + 1} of ${findHits.length.toLocaleString()}${findHits.length >= FIND_MAX_MATCHES ? "+" : ""}`
+                    : "No matches"
+                  : "")}
+            </span>
+            <button
+              type="button"
+              className="btn small ghost"
+              disabled={!findHits.length}
+              onClick={() => jumpFind(-1)}
+            >
+              Prev
+            </button>
+            <button
+              type="button"
+              className="btn small ghost"
+              disabled={!findHits.length}
+              onClick={() => jumpFind(1)}
+            >
+              Next
+            </button>
+            <button
+              type="button"
+              className="btn small ghost"
+              disabled={!findHits.length}
+              onClick={replaceCurrent}
+            >
+              Replace
+            </button>
+            <button
+              type="button"
+              className="btn small ghost"
+              disabled={!findHits.length}
+              onClick={replaceAll}
+            >
+              Replace all
+            </button>
+            <button
+              type="button"
+              className="btn icon ghost small"
+              aria-label="Close find"
+              onClick={() => setFindOpen(false)}
+            >
+              <IconClose />
+            </button>
+          </div>
+        ) : null}
+        {agentPaths.length ? (
+          <div className="workspace-agent-bar" role="status">
+            <span>
+              Agent changed {agentPaths.length} {agentPaths.length === 1 ? "file" : "files"}
+            </span>
+            <button type="button" className="btn small ghost" onClick={() => stepAgent(-1)}>
+              Previous change
+            </button>
+            <button type="button" className="btn small ghost" onClick={() => stepAgent(1)}>
+              Next change
+            </button>
+            <button type="button" className="btn small ghost" onClick={clearAgentEdits}>
+              Done
+            </button>
+          </div>
+        ) : null}
+        {active?.conflict ? (
+          <div className="workspace-conflict-bar" role="alert">
+            {active.conflict.disk === null
+              ? `${activePath} was deleted on disk while you had unsaved edits.`
+              : `${activePath} changed on disk while you had unsaved edits.`}
+            {active.conflict.disk === null ? null : (
+              <>
+                <button
+                  type="button"
+                  className="btn small ghost"
+                  aria-pressed={comparing}
+                  onClick={() => setComparePath(comparing ? null : activePath)}
+                >
+                  {comparing ? "Back to editing" : "Compare"}
+                </button>
+                <button
+                  type="button"
+                  className="btn small ghost"
+                  onClick={() => void takeDisk(activePath)}
+                >
+                  Use the file on disk
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              className="btn small ghost"
+              onClick={() => void saveDoc(activePath, { force: true })}
+            >
+              {active.conflict.disk === null ? "Save it again" : "Overwrite with mine"}
+            </button>
+          </div>
+        ) : null}
+        {active &&
+        (hasConflictMarkers(content) ||
+          git?.files.some((row) => row.path === active.path && row.conflicted)) ? (
+          <div className="workspace-conflict-bar" role="status">
+            Merge conflict
+            <button
+              type="button"
+              className="btn small ghost"
+              onClick={() => void resolveConflicts("ours")}
+            >
+              Take ours
+            </button>
+            <button
+              type="button"
+              className="btn small ghost"
+              onClick={() => void resolveConflicts("theirs")}
+            >
+              Take theirs
+            </button>
+          </div>
+        ) : null}
+      </>
+    );
+  }
+
+  /** Popups that belong to the caret, so only the focused side has them. */
+  function renderPopups() {
+    return (
+      <>
+        {menu ? (
+          <ul
+            className={`workspace-complete${menu.place.above ? " above" : ""}`}
+            role="listbox"
+            aria-label="Completions"
+            style={{ left: menu.place.left, top: menu.place.top }}
+          >
+            {menu.items.map((item, i) => (
+              <li key={`${item.kind}:${item.label}:${i}`}>
+                <button
+                  type="button"
+                  role="option"
+                  aria-selected={i === menu.index}
+                  className={`workspace-complete-item ${i === menu.index ? "on" : ""}`}
+                  onMouseDown={(event) => {
+                    event.preventDefault();
+                    applyMenuItem(item);
+                  }}
+                >
+                  <span className="workspace-complete-kind">{item.kind}</span>
+                  <span className="workspace-complete-label">{item.label}</span>
+                  {item.detail ? (
+                    <span className="workspace-complete-detail">{item.detail}</span>
+                  ) : null}
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        {hover ? (
+          <pre
+            className={`workspace-hover${hover.above ? " above" : ""}`}
+            style={{ left: hover.left, top: hover.top }}
+          >
+            {hover.text}
+          </pre>
+        ) : null}
+        {openPrComment ? (
+          <div
+            className="workspace-pr-comment"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Review comment"
+            ref={prCommentRef}
+          >
+            {openPrComment.author ? <strong>{openPrComment.author}</strong> : null}
+            <p>{openPrComment.body}</p>
+            <button type="button" className="btn small" onClick={() => setOpenPrComment(null)}>
+              Close
+            </button>
+          </div>
+        ) : null}
+        {signature && !menu ? (
+          <div
+            className={`workspace-signature${signature.place.above ? " above" : ""}`}
+            style={{ left: signature.place.left, top: signature.place.top }}
+          >
+            <code>{signature.help.label}</code>
+            {signature.help.parameters[signature.help.activeParameter]?.documentation ? (
+              <p>{signature.help.parameters[signature.help.activeParameter]?.documentation}</p>
+            ) : null}
+          </div>
+        ) : null}
+      </>
+    );
+  }
+
+  /** Popups are placed in pixels, so move them with the text or drop them once it is gone. */
+  function onEditorScroll() {
+    dismissHover();
+    const editor = editorPane.current;
+    if (!editor) return;
+    setMenu((cur) => {
+      const place = cur && popupAt(editor, cur.offset, 360);
+      return cur && place ? { ...cur, place } : null;
+    });
+    setSignature((cur) => {
+      const place = cur && popupAt(editor, cur.offset, 480);
+      return cur && place ? { ...cur, place } : null;
+    });
+  }
+
+  function onEditorHover(event: MouseEvent, editor: CodeEditorHandle) {
+    if (typeof api.workspaceInspect !== "function" || !activePath) return;
+    const movedFar =
+      !hover ||
+      Math.abs(event.clientX - hover.originX) > HOVER_MOVE_PX ||
+      Math.abs(event.clientY - hover.originY) > HOVER_MOVE_PX;
+    if (!movedFar) return;
+    if (hover) dismissHover();
+    const originX = event.clientX;
+    const originY = event.clientY;
+    const path = activePath;
+    window.clearTimeout(hoverTimer.current);
+    hoverTimer.current = window.setTimeout(() => {
+      const offset = editor.offsetAt(originX, originY);
+      if (offset === null) return;
+      const text = editor.value;
+      const at = offsetToLineCol(text, offset);
+      const seq = (hoverSeq.current += 1);
+      void api
+        .workspaceInspect(sessionId, {
+          path,
+          content: text,
+          line: at.line - 1,
+          character: at.col - 1,
+        })
+        .then((res) => {
+          if (seq !== hoverSeq.current) return;
+          const line = res.hover?.startLine ?? at.line - 1;
+          const character = res.hover?.startCharacter ?? at.col - 1;
+          const point =
+            res.hover?.text && editor === editorPane.current
+              ? editor.pointAt(offsetAtLineCol(text, line, character))
+              : null;
+          if (!point || !res.hover) {
+            setHover(null);
+            return;
+          }
+          const above = point.top >= HOVER_ABOVE_MIN_PX;
+          setHover({
+            text: res.hover.text,
+            left: Math.max(8, point.left),
+            top: above ? point.top - HOVER_GAP_PX : point.bottom + HOVER_GAP_PX,
+            above,
+            originX,
+            originY,
+          });
+        })
+        .catch(() => {
+          if (seq === hoverSeq.current) setHover(null);
+        });
+    }, 280);
+  }
+
+  function onEditorContextMenu(event: MouseEvent, editor: CodeEditorHandle) {
+    event.preventDefault();
+    dismissHover();
+    setMenu(null);
+    const at = editor.offsetAt(event.clientX, event.clientY);
+    const inside = at !== null && at >= editor.selectionStart && at <= editor.selectionEnd;
+    if (at !== null && !inside) editor.setSelectionRange(at, at);
+    setCtxMenu({
+      kind: "editor",
+      x: event.clientX,
+      y: event.clientY,
+      start: editor.selectionStart,
+      end: editor.selectionEnd,
+    });
+  }
+
+  function renderPane(index: 0 | 1) {
+    const focused = !split || split.focused === index;
+    const path = focused ? activePath : otherSplitPath;
+    const doc = focused ? active : docs.find((row) => row.path === path);
+    const preview = doc && (!isTextDoc(doc) || (doc.htmlView === "browser" && !comparing));
+    return (
+      <div
+        key={index}
+        className="workspace-live"
+        data-editor-side={index}
+        style={split ? { gridArea: index === 0 ? "left" : "right" } : undefined}
+        onMouseDown={focused ? undefined : () => focusPane(index)}
+      >
+        {focused ? renderChrome() : null}
+        <div className="workspace-code-body">
+          {preview ? (
+            <WorkspacePreview sessionId={sessionId} doc={doc} />
+          ) : focused && diffRows ? (
+            <DiffBody
+              rows={diffRows}
+              lang={lang}
+              {...(comparing
+                ? {}
+                : {
+                    onRevertHunk: revertHunk,
+                    onAcceptHunk: acceptHunk,
+                    onAcceptAll: () => void acceptAllHunks(),
+                    onRejectAll: rejectAllHunks,
+                  })}
+            />
+          ) : (
+            <EditorPane
+              ref={paneRefs[index]}
+              sessionId={sessionId}
+              path={path}
+              doc={doc}
+              projectKind={project.kind}
+              indent={focused ? configIndent : null}
+              tabSize={tabSize}
+              wrap={wrap}
+              minimap={showMinimap}
+              showBlame={showBlame}
+              blameKey={`${git?.branch ?? ""}:${git?.files.length ?? 0}`}
+              debug={debug}
+              diagnostics={focused ? diagnostics : otherDiagnostics}
+              prComments={prComments}
+              changes={focused ? gutterMarks : undefined}
+              agentEdit={agentEdits[path]}
+              ranges={focused ? editorRanges : undefined}
+              blocks={focused ? editorBlocks : undefined}
+              memory={editorMemory.current}
+              onChange={(text, editor, typed) => onPaneChange(path, text, editor, typed)}
+              onFocus={() => focusPane(index)}
+              onGutterLine={(line) => void toggleBreakpoint(path, line)}
+              onComment={setOpenPrComment}
+              {...(focused
+                ? {
+                    onSelect: rememberCursor,
+                    onScroll: onEditorScroll,
+                    onKeyDown: (event, editor) => void onEditorKey(event, editor),
+                    onClick: (event) => {
+                      if (event.metaKey || event.ctrlKey) void gotoDefinition();
+                    },
+                    onContextMenu: onEditorContextMenu,
+                    onMouseMove: onEditorHover,
+                    onMouseLeave: dismissHover,
+                  }
+                : {})}
+            >
+              {focused ? renderPopups() : null}
+            </EditorPane>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  const searchUsed = useRef(false);
+  if (panel === "search") searchUsed.current = true;
+  const openLineAt = (path: string, line: number) => void openFile(path, line);
+  const panels = (
+    <>
+      {panel === "problems" ? (
+        <ProblemsPanel
+          items={problems}
+          activePath={activePath}
+          onOpen={openLineAt}
+          onAskAgent={onAskAgent}
+          testCommand={(path, message) => testCommandForDiagnostic(path, message, project.kind)}
+          onRun={requestWorkspaceTerminalRun}
+        />
+      ) : null}
+      {panel === "references" ? <ReferencesPanel items={refs} onOpen={openLineAt} /> : null}
+      {panel === "debug" ? (
+        <DebugPanel
+          sessionId={sessionId}
+          debug={debug}
+          error={debugError}
+          program={isImage || isPdf ? "" : activePath}
+          busy={debugBusy}
+          onAction={(action) => void runDebug(action)}
+          onOpen={openLineAt}
+        />
+      ) : null}
+      {searchUsed.current ? (
+        <div hidden={panel !== "search"}>
+          <WorkspaceSearchPanel
+            key={sessionId}
+            sessionId={sessionId}
+            seed={searchSeed.text}
+            focusKey={searchSeed.key}
+            visible={panel === "search"}
+            onOpen={openLineAt}
+          />
+        </div>
+      ) : null}
+    </>
+  );
 
   return (
     <div className="workspace-editor">
@@ -3407,7 +4050,7 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
                     busy={saving}
                     busyLabel="Saving…"
                     disabled={!dirty}
-                    onClick={() => void save()}
+                    onClick={save}
                   >
                     {dirty ? "Save" : "Saved"}
                   </BusyButton>
@@ -3433,6 +4076,22 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
                   </MenuItem>
                   <MenuItem active={wrap} pressed={wrap} onClick={toggleWrap}>
                     Wrap
+                  </MenuItem>
+                  <MenuItem
+                    active={showBlame}
+                    pressed={showBlame}
+                    title="Show who last changed each line"
+                    onClick={toggleBlame}
+                  >
+                    Blame
+                  </MenuItem>
+                  <MenuItem
+                    active={aiTab}
+                    pressed={aiTab}
+                    title="Suggest code when you pause typing. Sends the code around the caret to your model. Tab accepts."
+                    onClick={toggleAiTab}
+                  >
+                    AI suggestions
                   </MenuItem>
                   <MenuItem
                     active={showMinimap}
@@ -3471,9 +4130,9 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
                 </MenuItem>
               ) : null}
               <MenuItem
-                active={fileSearch}
-                pressed={fileSearch}
-                onClick={() => setFileSearch((open) => !open)}
+                active={panel === "search"}
+                pressed={panel === "search"}
+                onClick={() => (panel === "search" ? setPanel(null) : openSearch())}
               >
                 Search
               </MenuItem>
@@ -3534,864 +4193,53 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
                 split.focused === 1 ? tabsRow : undefined,
               )}
             </div>
-            {otherSplitPath ? (
-              <div
-                className="workspace-companion-slot"
-                style={{ gridArea: split.focused === 0 ? "right" : "left" }}
-              >
-                <WorkspaceCompanion
-                  sessionId={sessionId}
-                  path={otherSplitPath}
-                  content={otherSplitDoc?.content ?? ""}
-                  kind={otherSplitDoc?.kind}
-                  onFocus={() => focusPane(split.focused === 0 ? 1 : 0)}
-                />
-              </div>
-            ) : null}
           </>
         ) : null}
-        <div
-          className="workspace-live"
-          style={split ? { gridArea: split.focused === 0 ? "left" : "right" } : undefined}
-        >
-          {activePath && outline.length ? (
-            <nav className="workspace-outline" aria-label="File outline">
-              {activePath.split("/").map((part, i, parts) => {
-                const folder = parts.slice(0, i + 1).join("/");
-                const isLast = i === parts.length - 1;
-                return (
-                  <span key={`${part}-${i}`}>
-                    {i ? " / " : ""}
-                    {isLast ? (
-                      part
-                    ) : (
-                      <button
-                        type="button"
-                        className="workspace-outline-item"
-                        onClick={() => {
-                          setExpanded((current) => {
-                            const next = new Set(current);
-                            let acc = "";
-                            for (const seg of parts.slice(0, i + 1)) {
-                              acc = acc ? `${acc}/${seg}` : seg;
-                              next.add(acc);
-                            }
-                            return next;
-                          });
-                          setMode("all");
-                          void folder;
-                        }}
-                      >
-                        {part}
-                      </button>
-                    )}
-                  </span>
-                );
-              })}
-              <span className="workspace-outline-sep">·</span>
-              {outline.slice(0, 12).map((item) => (
-                <button
-                  key={`${item.name}:${item.line}`}
-                  type="button"
-                  className="workspace-outline-item"
-                  onClick={() => requestScroll(activePath, item.line)}
-                >
-                  {item.name}
-                </button>
-              ))}
-            </nav>
-          ) : null}
-          {problemsOpen && (allProblems.length || diagnostics.length) ? (
-            <ul className="workspace-problems" aria-label="Problems">
-              {(allProblems.length ? allProblems : diagnostics).map((diag, i) => (
-                <li key={`${diag.path}:${diag.startLine}:${diag.message}:${i}`}>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (diag.path && diag.path !== activePath)
-                        void openFile(diag.path, diag.startLine + 1);
-                      else requestScroll(diag.path || activePath, diag.startLine + 1);
-                    }}
-                  >
-                    {diag.path && diag.path !== activePath ? `${diag.path} · ` : ""}
-                    {diag.severity} · {diag.startLine + 1}: {diag.message}
-                  </button>
-                  {onAskAgent ? (
-                    <button
-                      type="button"
-                      className="btn small ghost workspace-problems-fix"
-                      onClick={() =>
-                        onAskAgent(
-                          `Fix this ${diag.severity} in ${diag.path || activePath}:${diag.startLine + 1}: ${diag.message}`,
-                        )
-                      }
-                    >
-                      Fix with agent
-                    </button>
-                  ) : null}
-                  {testCommandForDiagnostic(diag.path || activePath, diag.message, project.kind) ? (
-                    <button
-                      type="button"
-                      className="btn small ghost workspace-problems-fix"
-                      onClick={() => {
-                        const cmd = testCommandForDiagnostic(
-                          diag.path || activePath,
-                          diag.message,
-                          project.kind,
-                        );
-                        if (cmd) requestWorkspaceTerminalRun(cmd);
-                      }}
-                    >
-                      Run test
-                    </button>
-                  ) : null}
-                </li>
-              ))}
-            </ul>
-          ) : null}
-          {debugOpen ? (
-            <div className="workspace-debug" aria-label="Debug">
-              <div className="workspace-debug-actions">
-                <button
-                  type="button"
-                  className="btn small ghost"
-                  disabled={!activePath}
-                  onClick={() => void runDebug("start")}
-                >
-                  Launch
-                </button>
-                <button
-                  type="button"
-                  className="btn small ghost"
-                  onClick={() => void runDebug("continue")}
-                >
-                  Continue
-                </button>
-                <button
-                  type="button"
-                  className="btn small ghost"
-                  onClick={() => void runDebug("stepOver")}
-                >
-                  Step
-                </button>
-                <button
-                  type="button"
-                  className="btn small ghost"
-                  onClick={() => void runDebug("stepInto")}
-                >
-                  Step in
-                </button>
-                <button
-                  type="button"
-                  className="btn small ghost"
-                  onClick={() => void runDebug("stop")}
-                >
-                  Stop
-                </button>
-                <span className="hint">
-                  {debug?.status ?? "idle"}
-                  {debug?.program ? ` · ${debug.program}` : ""}
-                </span>
-              </div>
-              {debug?.error ? <p className="hint">{debug.error}</p> : null}
-              {debug?.stack.length ? (
-                <ul className="workspace-problems" aria-label="Call stack">
-                  {debug.stack.map((frame) => (
-                    <li key={frame.id}>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const rel = frame.path.replace(/^file:\/\//, "");
-                          const path = rel.includes("/workspace/")
-                            ? rel.slice(rel.indexOf("/workspace/") + "/workspace/".length)
-                            : activePath;
-                          if (path) void openFile(path, frame.line);
-                        }}
-                      >
-                        {frame.name} · {frame.line}
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              ) : null}
-              {debug?.variables.length ? (
-                <ul className="workspace-debug-vars">
-                  {debug.variables.map((row) => (
-                    <li key={row.name}>
-                      {row.name} = {row.value}
-                    </li>
-                  ))}
-                </ul>
-              ) : null}
-            </div>
-          ) : null}
-          {fixes?.length ? (
-            <ul className="workspace-problems" aria-label="Quick Fix">
-              {fixes.map((action) => (
-                <li key={action.title}>
-                  <button type="button" onClick={() => applyFix(action)}>
-                    {action.fixAll ? `Fix all · ${action.title}` : action.title}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          ) : null}
-          {refs ? (
-            <ul className="workspace-problems" aria-label="References">
-              {refs.length ? (
-                refs.map((item, i) => (
-                  <li key={`${item.path}:${item.line}:${item.character}:${i}`}>
-                    <button type="button" onClick={() => void openFile(item.path, item.line + 1)}>
-                      {item.path}:{item.line + 1}
-                    </button>
-                  </li>
-                ))
-              ) : (
-                <li>No references</li>
-              )}
-            </ul>
-          ) : null}
-          {nameForm ? (
-            <form
-              className="workspace-rename"
-              onSubmit={(event) => {
-                event.preventDefault();
-                void submitNameForm();
-              }}
-            >
-              <input
-                className="workspace-find-replace"
-                value={nameForm.value}
-                aria-label={nameForm.kind === "path" ? "Rename path" : "Rename symbol"}
-                autoFocus
-                onChange={(event) =>
-                  setNameForm((current) =>
-                    current ? { ...current, value: event.target.value } : current,
-                  )
-                }
-                onKeyDown={(event) => {
-                  if (event.key === "Escape") {
-                    event.preventDefault();
-                    setNameForm(null);
-                  }
-                }}
-              />
-              <button type="submit" className="btn small">
-                Rename
-              </button>
-              <button type="button" className="btn small ghost" onClick={() => setNameForm(null)}>
-                Cancel
-              </button>
-            </form>
-          ) : null}
-          {findOpen && activePath && !isImage && !isPdf && !showPanePreview && !showDiff ? (
-            <div className="workspace-find" role="search">
-              <SearchField
-                ref={findInput}
-                className="workspace-find-input"
-                wrapClassName="workspace-find-wrap"
-                value={findQuery}
-                placeholder="Find in file"
-                aria-label="Find in file"
-                onChange={(event) => {
-                  setFindQuery(event.target.value);
-                  setFindIndex(0);
-                }}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    event.preventDefault();
-                    jumpFind(event.shiftKey ? -1 : 1);
-                  }
-                  if (event.key === "Escape") {
-                    event.preventDefault();
-                    setFindOpen(false);
-                    editorPane.current?.focus();
-                  }
-                }}
-              />
-              <input
-                className="workspace-find-replace"
-                value={replaceQuery}
-                placeholder="Replace"
-                aria-label="Replace"
-                onChange={(event) => setReplaceQuery(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    event.preventDefault();
-                    const start = findHits[findIndex];
-                    if (start === undefined) return;
-                    applyEdit(replaceMatch(content, start, findQuery.trim(), replaceQuery));
-                  }
-                }}
-              />
-              <span className="workspace-find-count">
-                {findQuery.trim()
-                  ? findHits.length
-                    ? `${Math.min(findIndex, findHits.length - 1) + 1} of ${findHits.length}`
-                    : "No matches"
-                  : ""}
-              </span>
-              <button
-                type="button"
-                className="btn small ghost"
-                disabled={!findHits.length}
-                onClick={() => jumpFind(-1)}
-              >
-                Prev
-              </button>
-              <button
-                type="button"
-                className="btn small ghost"
-                disabled={!findHits.length}
-                onClick={() => jumpFind(1)}
-              >
-                Next
-              </button>
-              <button
-                type="button"
-                className="btn small ghost"
-                disabled={!findHits.length}
-                onClick={() =>
-                  applyEdit(replaceAllMatches(content, findQuery.trim(), replaceQuery))
-                }
-              >
-                All
-              </button>
+        {split ? [renderPane(0), renderPane(1)] : [renderPane(0)]}
+        {dock ? (
+          dock.host && createPortal(panels, dock.host)
+        ) : (
+          <div
+            className="workspace-dock"
+            hidden={!panel}
+            style={split ? { gridArea: "dock" } : undefined}
+          >
+            <div className="workspace-dock-tabs">
+              <WorkspacePanelTabs active={panel} problems={problems.length} onPick={setPanel} />
               <button
                 type="button"
                 className="btn icon ghost small"
-                aria-label="Close find"
-                onClick={() => setFindOpen(false)}
+                aria-label="Close panel"
+                onClick={() => setPanel(null)}
               >
                 <IconClose />
               </button>
             </div>
-          ) : null}
-          {active &&
-          (hasConflictMarkers(content) ||
-            git?.files.some((row) => row.path === active.path && row.conflicted)) ? (
-            <div className="workspace-conflict-bar" role="status">
-              Merge conflict
-              <button
-                type="button"
-                className="btn small ghost"
-                onClick={() => void resolveConflicts("ours")}
-              >
-                Take ours
-              </button>
-              <button
-                type="button"
-                className="btn small ghost"
-                onClick={() => void resolveConflicts("theirs")}
-              >
-                Take theirs
-              </button>
-            </div>
-          ) : null}
-          <div className="workspace-code-body" ref={codeBody}>
-            {isImage && activePath ? (
-              <div className="workspace-image">
-                <img
-                  alt={activePath.split("/").pop() ?? "Screenshot"}
-                  src={api.workspaceRawUrl(sessionId, activePath)}
-                />
-              </div>
-            ) : isPdf && activePath ? (
-              <iframe
-                className="workspace-pdf"
-                title={activePath.split("/").pop() ?? "PDF"}
-                src={api.workspaceRawUrl(sessionId, activePath)}
-              />
-            ) : showBrowser ? (
-              <iframe
-                ref={browserFrame}
-                className="workspace-browser"
-                title={activePath.split("/").pop() ?? "HTML"}
-                sandbox={CANVAS_PREVIEW_SANDBOX}
-                src={canvasFrameSrc()}
-                data-srcdoc={content}
-              />
-            ) : showMarkdown ? (
-              <div className="workspace-markdown-wrap">
-                {markdownPreview.blocked ? (
-                  <div className="workspace-md-images" role="status">
-                    <span>
-                      External images blocked ({markdownPreview.blocked}) — showing their alt text.
-                    </span>
-                    <button
-                      type="button"
-                      className="btn small ghost"
-                      onClick={() => setMdImagesFor(activePath)}
-                    >
-                      Load
-                    </button>
-                  </div>
-                ) : null}
-                <div
-                  className="workspace-markdown pr-md"
-                  dangerouslySetInnerHTML={{ __html: markdownPreview.html }}
-                  onClick={(event) => handleCodeBlock(event.target)}
-                />
-              </div>
-            ) : showSvg ? (
-              <div className="workspace-svg workspace-image">
-                <img alt={activePath.split("/").pop() ?? "SVG"} src={svgPreviewSrc(content)} />
-              </div>
-            ) : showDiff && diffRows ? (
-              <DiffBody
-                rows={diffRows}
-                lang={lang}
-                onRevertHunk={revertHunk}
-                onAcceptHunk={acceptHunk}
-                onAcceptAll={() => void acceptAllHunks()}
-                onRejectAll={rejectAllHunks}
-              />
-            ) : (
-              <>
-                <div
-                  className="workspace-editor-sizer"
-                  aria-hidden
-                  data-editor-sizer
-                  style={{ height: editorScrollHeight(lineCount, wrapHeights) }}
-                />
-                <div
-                  className={wrap ? "workspace-editor-window wrap" : "workspace-editor-window"}
-                  style={{ tabSize }}
-                >
-                  {activePath ? (
-                    <div
-                      className={`workspace-gutter-col${blameLines.length ? " has-blame" : ""}`}
-                      onClick={(e) => {
-                        if (wrap && wrapHeights) return;
-                        const rect = e.currentTarget.getBoundingClientRect();
-                        const line =
-                          view.start +
-                          Math.floor((e.clientY - rect.top - EDITOR_PAD_PX) / EDITOR_LINE_PX);
-                        if (line >= 1 && line <= lineCount) void toggleBreakpoint(line);
-                      }}
-                    >
-                      <div className="workspace-gutter-shift" ref={gutterShift} aria-hidden>
-                        {wrap && wrapHeights ? (
-                          <div className="workspace-gutter workspace-gutter-wrap">
-                            {Array.from(
-                              { length: Math.max(0, view.end - view.start + 1) },
-                              (_, i) => {
-                                const line = view.start + i;
-                                if (line > lineCount) return null;
-                                return (
-                                  <span
-                                    key={line}
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      void toggleBreakpoint(line);
-                                    }}
-                                    style={{
-                                      top:
-                                        EDITOR_PAD_PX +
-                                        lineOffsetInView(line, view.start, wrapHeights),
-                                    }}
-                                  >
-                                    {line}
-                                  </span>
-                                );
-                              },
-                            )}
-                          </div>
-                        ) : (
-                          <pre className="workspace-gutter">{gutterText}</pre>
-                        )}
-                        {visibleMarks.length ? (
-                          <div className="workspace-gutter-marks">
-                            {visibleMarks.map((mark) => (
-                              <span
-                                key={`${mark.kind}:${mark.startLine}`}
-                                className={`workspace-gutter-mark ${mark.kind}`}
-                                data-gutter-mark={mark.kind}
-                                style={{
-                                  top:
-                                    EDITOR_PAD_PX +
-                                    lineOffsetInView(mark.startLine, view.start, wrapHeights),
-                                  height:
-                                    mark.kind === "del"
-                                      ? 2
-                                      : markHeightPx(mark.startLine, mark.lineCount, wrapHeights),
-                                }}
-                              />
-                            ))}
-                          </div>
-                        ) : null}
-                        {(debug?.breakpoints ?? []).some(
-                          (bp) =>
-                            bp.path === activePath && bp.line >= view.start && bp.line < view.end,
-                        ) ? (
-                          <div className="workspace-gutter-bps">
-                            {(debug?.breakpoints ?? [])
-                              .filter(
-                                (bp) =>
-                                  bp.path === activePath &&
-                                  bp.line >= view.start &&
-                                  bp.line < view.end,
-                              )
-                              .map((bp) => (
-                                <span
-                                  key={`${bp.path}:${bp.line}`}
-                                  className="workspace-gutter-bp"
-                                  title={`Breakpoint ${bp.path}:${bp.line}`}
-                                  style={{
-                                    top:
-                                      EDITOR_PAD_PX +
-                                      lineOffsetInView(bp.line, view.start, wrapHeights),
-                                  }}
-                                />
-                              ))}
-                          </div>
-                        ) : null}
-                        {visibleDiags.length ? (
-                          <div className="workspace-gutter-diags">
-                            {visibleDiags.map((diag, i) => (
-                              <span
-                                key={`${diag.startLine}:${diag.message}:${i}`}
-                                className={`workspace-gutter-diag ${diag.severity}`}
-                                title={diag.message}
-                                style={{
-                                  top:
-                                    EDITOR_PAD_PX +
-                                    lineOffsetInView(diag.startLine + 1, view.start, wrapHeights),
-                                }}
-                              />
-                            ))}
-                          </div>
-                        ) : null}
-                        {blameLines.length ? (
-                          <div className="workspace-gutter-blame" aria-hidden>
-                            {blameLines
-                              .filter((row) => row.line >= view.start && row.line < view.end)
-                              .map((row) => (
-                                <span
-                                  key={row.line}
-                                  title={`${row.author} ${row.sha}`}
-                                  style={{
-                                    top:
-                                      EDITOR_PAD_PX +
-                                      lineOffsetInView(row.line, view.start, wrapHeights),
-                                  }}
-                                >
-                                  {(row.author.split(" ")[0] ?? row.author).slice(0, 6)}
-                                </span>
-                              ))}
-                          </div>
-                        ) : null}
-                        {prComments.some((row) => row.path === activePath) ? (
-                          <div className="workspace-gutter-comments">
-                            {prComments
-                              .filter(
-                                (row) =>
-                                  row.path === activePath &&
-                                  row.line >= view.start &&
-                                  row.line <= view.end,
-                              )
-                              .map((row) => (
-                                <button
-                                  key={`${row.path}:${row.line}:${row.body.slice(0, 12)}`}
-                                  type="button"
-                                  className="workspace-gutter-comment"
-                                  title={row.author ? `${row.author}: ${row.body}` : row.body}
-                                  style={{
-                                    top:
-                                      EDITOR_PAD_PX +
-                                      lineOffsetInView(row.line, view.start, wrapHeights),
-                                  }}
-                                  onClick={() => setOpenPrComment(row)}
-                                >
-                                  ●
-                                </button>
-                              ))}
-                          </div>
-                        ) : null}
-                      </div>
-                    </div>
-                  ) : null}
-                  <div className="workspace-code-main">
-                    {activePath ? (
-                      <pre
-                        ref={highlightShift}
-                        className="workspace-highlight"
-                        aria-hidden
-                        dangerouslySetInnerHTML={{ __html: overlay.html || " " }}
-                      />
-                    ) : null}
-                    {activePath ? (
-                      <div className="workspace-occurs" ref={occursShift} aria-hidden>
-                        {occurs
-                          .filter(
-                            (row) =>
-                              row.startLine + 1 >= view.start && row.startLine + 1 <= view.end,
-                          )
-                          .map((row, i) => {
-                            const lineText = overlay.doc.lines[row.startLine] ?? "";
-                            const vis = wrap
-                              ? wrapVisualAt(
-                                  lineText,
-                                  row.startCharacter,
-                                  wrapWidth,
-                                  EDITOR_CHAR_PX,
-                                  tabSize,
-                                )
-                              : { row: 0, col: row.startCharacter };
-                            return (
-                              <span
-                                key={`${row.startLine}:${row.startCharacter}:${i}`}
-                                className={`workspace-occur ${row.kind}`}
-                                style={{
-                                  top:
-                                    EDITOR_PAD_PX +
-                                    lineOffsetInView(row.startLine + 1, view.start, wrapHeights) +
-                                    vis.row * EDITOR_LINE_PX,
-                                  left: EDITOR_PAD_PX + vis.col * EDITOR_CHAR_PX,
-                                  width: Math.max(
-                                    6,
-                                    Math.max(1, row.endCharacter - row.startCharacter) *
-                                      EDITOR_CHAR_PX,
-                                  ),
-                                  height: EDITOR_LINE_PX,
-                                }}
-                              />
-                            );
-                          })}
-                        {inlineAiSelectionMarks().map((rect, i) => (
-                          <span
-                            key={`inline-ai:${rect.top}:${rect.left}:${i}`}
-                            className="workspace-occur inline-ai"
-                            data-testid="editor-inline-ai-sel"
-                            style={rect}
-                          />
-                        ))}
-                      </div>
-                    ) : null}
-                    <textarea
-                      ref={editorPane}
-                      wrap={wrap ? "soft" : "off"}
-                      value={content}
-                      onChange={(e) => {
-                        const next = e.target.value;
-                        const prev = docsRef.current.find((doc) => doc.path === activePath);
-                        const now = Date.now();
-                        if (prev && prev.content !== next) {
-                          editHistory.current.recordTyping(
-                            {
-                              path: activePath,
-                              text: prev.content,
-                              start: e.currentTarget.selectionStart,
-                              end: e.currentTarget.selectionEnd,
-                            },
-                            activePath,
-                            now,
-                          );
-                        }
-                        setDocs((current) => {
-                          const idx = current.findIndex((doc) => doc.path === activePath);
-                          if (idx < 0) return current;
-                          const doc = current[idx]!;
-                          if (doc.content === next) return current;
-                          const copy = current.slice();
-                          copy[idx] = { ...doc, content: next };
-                          return copy;
-                        });
-                        rememberCursor(e.currentTarget);
-                        scheduleComplete(next, e.currentTarget.selectionStart, false);
-                      }}
-                      onSelect={(e) => rememberCursor(e.currentTarget)}
-                      onClick={(e) => {
-                        rememberCursor(e.currentTarget);
-                        if (e.metaKey || e.ctrlKey) void gotoDefinition();
-                      }}
-                      onContextMenu={(e) => {
-                        e.preventDefault();
-                        dismissHover();
-                        setMenu(null);
-                        placeEditorCaret(e.currentTarget, e.clientX, e.clientY, true);
-                        setCtxMenu({
-                          kind: "editor",
-                          x: e.clientX,
-                          y: e.clientY,
-                          start: e.currentTarget.selectionStart,
-                          end: e.currentTarget.selectionEnd,
-                        });
-                      }}
-                      onMouseMove={(e) => {
-                        if (typeof api.workspaceInspect !== "function" || !activePath) return;
-                        const body = codeBody.current;
-                        const host = e.currentTarget.parentElement;
-                        if (!body || !host) return;
-                        const movedFar =
-                          !hover ||
-                          Math.abs(e.clientX - hover.originX) > HOVER_MOVE_PX ||
-                          Math.abs(e.clientY - hover.originY) > HOVER_MOVE_PX;
-                        if (hover && movedFar) {
-                          hoverSeq.current += 1;
-                          setHover(null);
-                        }
-                        if (!movedFar) return;
-                        const bodyRect = body.getBoundingClientRect();
-                        const y = e.clientY - bodyRect.top + body.scrollTop - EDITOR_PAD_PX;
-                        const line = Math.max(0, Math.floor(y / EDITOR_LINE_PX));
-                        const x =
-                          e.clientX -
-                          bodyRect.left +
-                          body.scrollLeft -
-                          EDITOR_PAD_PX -
-                          EDITOR_GUTTER_PX;
-                        const character = Math.max(0, Math.floor(x / EDITOR_CHAR_PX));
-                        const originX = e.clientX;
-                        const originY = e.clientY;
-                        const path = activePath;
-                        const text = content;
-                        window.clearTimeout(hoverTimer.current);
-                        hoverTimer.current = window.setTimeout(() => {
-                          const seq = (hoverSeq.current += 1);
-                          void api
-                            .workspaceInspect(sessionId, {
-                              path,
-                              content: text,
-                              line,
-                              character,
-                            })
-                            .then((res) => {
-                              if (seq !== hoverSeq.current) return;
-                              if (!res.hover?.text) {
-                                setHover(null);
-                                return;
-                              }
-                              const liveBody = codeBody.current ?? body;
-                              const pos = hoverPopupPos(
-                                res.hover.startLine ?? line,
-                                res.hover.startCharacter ?? character,
-                                liveBody.scrollTop,
-                                liveBody.scrollLeft,
-                              );
-                              setHover({
-                                text: res.hover.text,
-                                left: pos.left,
-                                top: pos.top,
-                                above: pos.above,
-                                originX,
-                                originY,
-                              });
-                            })
-                            .catch(() => {
-                              if (seq !== hoverSeq.current) return;
-                              setHover(null);
-                            });
-                        }, 280);
-                      }}
-                      onMouseLeave={dismissHover}
-                      onMouseOut={dismissHover}
-                      onKeyDown={onEditorKey}
-                      spellCheck={false}
-                      disabled={!activePath}
-                      placeholder="Open a file, or press Ctrl/Cmd+P"
-                    />
-                    {menu ? (
-                      <ul
-                        className="workspace-complete"
-                        role="listbox"
-                        aria-label="Completions"
-                        style={{ left: menu.left, top: menu.top }}
-                      >
-                        {menu.items.map((item, i) => (
-                          <li key={`${item.kind}:${item.label}:${i}`}>
-                            <button
-                              type="button"
-                              role="option"
-                              aria-selected={i === menu.index}
-                              className={`workspace-complete-item ${i === menu.index ? "on" : ""}`}
-                              onMouseDown={(event) => {
-                                event.preventDefault();
-                                applyMenuItem(item);
-                              }}
-                            >
-                              <span className="workspace-complete-kind">{item.kind}</span>
-                              <span className="workspace-complete-label">{item.label}</span>
-                              {item.detail ? (
-                                <span className="workspace-complete-detail">{item.detail}</span>
-                              ) : null}
-                            </button>
-                          </li>
-                        ))}
-                      </ul>
-                    ) : null}
-                    {hover ? (
-                      <pre
-                        className={`workspace-hover${hover.above ? " above" : ""}`}
-                        style={{ left: hover.left, top: hover.top }}
-                      >
-                        {hover.text}
-                      </pre>
-                    ) : null}
-                    {inlineAi ? (
-                      <EditorInlineAi
-                        ref={inlineAiShift}
-                        top={inlineAiAnchorTop(
-                          offsetToLineCol(content, Math.max(inlineAi.start, inlineAi.end)).line,
-                          view.start,
-                          wrapHeights,
-                        )}
-                        hasSelection={inlineAi.end > inlineAi.start}
-                        busy={inlineAi.busy}
-                        error={inlineAi.error}
-                        onClose={closeInlineAi}
-                        onSubmit={(prompt, mode) => void submitInlineAi(prompt, mode)}
-                      />
-                    ) : null}
-                    {openPrComment ? (
-                      <div
-                        className="workspace-pr-comment"
-                        role="dialog"
-                        aria-modal="true"
-                        aria-label="Review comment"
-                        ref={prCommentRef}
-                      >
-                        {openPrComment.author ? <strong>{openPrComment.author}</strong> : null}
-                        <p>{openPrComment.body}</p>
-                        <button
-                          type="button"
-                          className="btn small"
-                          onClick={() => setOpenPrComment(null)}
-                        >
-                          Close
-                        </button>
-                      </div>
-                    ) : null}
-                    {signature ? (
-                      <div
-                        className="workspace-signature"
-                        style={{ left: signature.left, top: signature.top }}
-                      >
-                        <code>{signature.help.label}</code>
-                        {signature.help.parameters[signature.help.activeParameter]
-                          ?.documentation ? (
-                          <p>
-                            {
-                              signature.help.parameters[signature.help.activeParameter]
-                                ?.documentation
-                            }
-                          </p>
-                        ) : null}
-                      </div>
-                    ) : null}
-                  </div>
-                  <EditorMinimap
-                    hostRef={codeBody}
-                    text={content}
-                    lineCount={Math.max(1, content.split("\n").length)}
-                    binary={Boolean(isImage || isPdf)}
-                    enabled={showMinimap}
-                  />
-                </div>
-              </>
-            )}
+            <div className="workspace-dock-body">{panels}</div>
           </div>
-        </div>
+        )}
+        {inlineAi
+          ? createPortal(
+              inlineAi.proposal ? (
+                <EditorInlineProposal
+                  html={inlineAi.proposal.html}
+                  removes={!inlineAi.proposal.text}
+                  error={inlineAi.error}
+                  onAccept={acceptInlineAi}
+                  onReject={closeInlineAi}
+                />
+              ) : (
+                <EditorInlineAi
+                  hasSelection={inlineAi.end > inlineAi.start}
+                  busy={inlineAi.busy}
+                  error={inlineAi.error}
+                  onClose={closeInlineAi}
+                  onSubmit={(prompt, mode) => void submitInlineAi(prompt, mode)}
+                />
+              ),
+              inlineAiDom,
+            )
+          : null}
         <div
           className="workspace-status"
           aria-label="Editor status"
@@ -4427,19 +4275,34 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
             ) : null}
           </div>
           <div className="workspace-status-end">
-            {allProblems.length || diagnostics.length ? (
+            {missingServer ? (
+              <button
+                type="button"
+                className="workspace-status-index workspace-status-server"
+                title={`${missingServer.name} is not installed, so this file has basic completions only`}
+                onClick={() => void installServer(missingServer)}
+              >
+                {missingServer.name} missing
+              </button>
+            ) : null}
+            {aiTab && aiTabError ? (
+              <button
+                type="button"
+                className="workspace-status-index workspace-status-server"
+                title={`${aiTabError}. Click to try again.`}
+                onClick={() => setAiTabError(null)}
+              >
+                AI suggestions paused
+              </button>
+            ) : null}
+            {problems.length ? (
               <button
                 type="button"
                 className="workspace-status-index workspace-status-errors"
-                aria-pressed={problemsOpen}
-                onClick={() => setProblemsOpen((open) => !open)}
+                aria-pressed={panel === "problems"}
+                onClick={() => setPanel(panel === "problems" ? null : "problems")}
               >
-                {
-                  (allProblems.length ? allProblems : diagnostics).filter(
-                    (row) => row.severity === "error",
-                  ).length
-                }{" "}
-                errors
+                {problems.filter((row) => row.severity === "error").length} errors
               </button>
             ) : null}
             {indexing ? (
@@ -4478,14 +4341,6 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
                 <span className="workspace-status-blame">{blame}</span>
               </MenuItem>
             ) : null}
-            {pylspMissing && /\.py$/.test(activePath) ? (
-              <MenuItem
-                disabled
-                title="Install python-lsp-server for completions and Go to Definition"
-              >
-                <span className="workspace-status-pylsp">Install python-lsp-server</span>
-              </MenuItem>
-            ) : null}
             {project.label || activePath || blame ? <MenuSep /> : null}
             {runHint ? (
               <MenuItem
@@ -4509,9 +4364,9 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
               </span>
             </MenuItem>
             <MenuItem
-              checked={debugOpen}
+              checked={panel === "debug"}
               title="Debugger (gutter click toggles breakpoints)"
-              onClick={() => setDebugOpen((open) => !open)}
+              onClick={() => setPanel(panel === "debug" ? null : "debug")}
             >
               Debug{debug && debug.status !== "idle" ? ` · ${debug.status}` : ""}
             </MenuItem>
@@ -4788,12 +4643,6 @@ export const WorkspaceEditor = memo(function WorkspaceEditor({
           setQuickOpen(false);
           setSymbolOpen(false);
         }}
-        onOpen={(path, line) => void openFile(path, line)}
-      />
-      <WorkspaceFileSearch
-        sessionId={sessionId}
-        open={fileSearch}
-        onClose={() => setFileSearch(false)}
         onOpen={(path, line) => void openFile(path, line)}
       />
     </div>

@@ -12,7 +12,7 @@ theme packs.
 |---|---|---|
 | Hand-written | `apps/desktop/src/index.css`, `styles/themeStyles.css` | Remix copies the colours |
 | Token data | `packages/shared/src/models/tokenThemeData.ts` (75 colour-only themes such as Nord) | Yes |
-| Crafted | `packages/shared/src/models/craftedThemes.ts` (16 themes compiled from specs) | Yes |
+| Crafted | `packages/shared/src/models/craftedThemes.ts` (62 themes compiled from specs) | Yes |
 
 Token themes compile to the same CSS blocks they used to be. The desktop app
 installs token and crafted CSS once at startup (`ensureCraftedThemeCss`).
@@ -54,6 +54,11 @@ generator and `manage_theme` see).
   every hue gets an accent of the same perceived brightness. Contrast repair
   changes lightness only, so a repaired red stays the same red. In the editor, **Use the image's colours** picks the
   seed and backdrop colours from the backdrop image.
+- **`layout.background`** includes fourteen drawn backdrops: `snow`, `fireworks`,
+  `confetti`, `lights` (string lights), `hearts`, `bats`, `leaves`, `clovers`,
+  `stars`, `bubbles`, `blizzard`, `pines`, `snowmen` and `santa`. They take up to four
+  `backgroundColors`. `motion.backdrop: "fall"` scrolls a tiled pattern
+  downwards in a seamless loop; backdrops that do not tile drift instead.
 - **`adaptive`** makes one theme follow the system light/dark setting. The
   other scheme is regrown from the seed, or mirrored, and `variants.light` /
   `variants.dark` pin colours for either one. Adaptive themes can fill either

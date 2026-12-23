@@ -4,6 +4,7 @@ import {
   type RepoAbout,
   parseIssueState,
   parsePullCheckRollup,
+  parsePullReviewDecision,
   type ForgeRepoHint,
   type GitForgeAccount,
   type IssueComment,
@@ -15,6 +16,7 @@ import {
   type PullCommit,
   type PullFile,
   type PullListState,
+  type PullMergeMethod,
   type PullRequestDetail,
   type PullRequestRef,
   type RepoBranchList,
@@ -47,6 +49,15 @@ import { listGithubCheckAttempts } from "./forgeCiAttempts.js";
 import { commitGiteaFileToNewBranch } from "./forgeCommitFile.js";
 import { setGithubCommitStatus } from "./forgeCommitStatus.js";
 import { uploadGithubSarif } from "./forgeCodeScanning.js";
+import { githubRecentCommits, githubTree } from "./forgeBrowse.js";
+import {
+  createGithubIssue,
+  githubMergeable,
+  githubReviews,
+  replyGithub,
+  setGithubIssueState,
+  updateGithubPull,
+} from "./forgeManage.js";
 import { compareGiteaCommits, giteaReviewHistory } from "./giteaReviewHistory.js";
 
 function githubCompatible(account: GitForgeAccount): boolean {
@@ -159,7 +170,7 @@ async function listGithubPullsRest(
   const { ok, json, text } = await githubJson<GithubPullListRow[]>(
     fetchFn,
     account,
-    `/repos/${owner}/${repo}/pulls?state=${ghState}&per_page=30`,
+    `/repos/${owner}/${repo}/pulls?state=${ghState}&per_page=100`,
   );
   if (!ok || !Array.isArray(json)) throw fail({ status: 400 } as Response, text);
   return json.flatMap((row) => mapGithubRestPull(row, mapForge(account)) ?? []);
@@ -210,6 +221,7 @@ type GithubGraphqlPull = {
   headRefName?: string;
   baseRefName?: string;
   headRefOid?: string;
+  reviewDecision?: string | null;
   comments?: { totalCount?: number };
   reviews?: { totalCount?: number };
   reviewRequests?: {
@@ -235,7 +247,7 @@ async function listGithubPullsGraphql(
     account,
     `query($owner: String!, $name: String!, $states: [PullRequestState!]) {
       repository(owner: $owner, name: $name) {
-        pullRequests(first: 30, states: $states, orderBy: {field: UPDATED_AT, direction: DESC}) {
+        pullRequests(first: 100, states: $states, orderBy: {field: UPDATED_AT, direction: DESC}) {
           nodes {
             number
             title
@@ -248,6 +260,7 @@ async function listGithubPullsGraphql(
             headRefName
             baseRefName
             headRefOid
+            reviewDecision
             comments { totalCount }
             reviews { totalCount }
             reviewRequests(first: 10) {
@@ -302,6 +315,7 @@ function mapGithubGraphqlPull(
     reviewCount: typeof reviewCount === "number" ? reviewCount : undefined,
     reviewers: reviewers.length ? reviewers : undefined,
     checkState,
+    reviewDecision: parsePullReviewDecision(node.reviewDecision),
   };
 }
 
@@ -332,6 +346,8 @@ export async function getGithubPull(
     labels?: Array<{ name?: string } | string>;
     merged_at?: string | null;
     merge_commit_sha?: string | null;
+    mergeable?: boolean | null;
+    mergeable_state?: string;
   }>(fetchFn, account, `/repos/${owner}/${repo}/pulls/${number}`);
   if (!pull.ok) throw fail({ status: pull.status } as Response, pull.text);
   const flags = pullFlags({
@@ -360,8 +376,9 @@ export async function getGithubPull(
     reviewCount: summary?.reviewCount,
     reviewers: reviewers.length ? reviewers : summary?.reviewers,
     checkState: summary?.checkState,
+    reviewDecision: summary?.reviewDecision,
   };
-  const [files, reviewComments, issueComments, commits, checks, viewed, checkRuns] =
+  const [files, reviewComments, issueComments, commits, checks, viewed, checkRuns, reviews] =
     await Promise.all([
       githubJson<
         Array<{ filename?: string; status?: string; patch?: string; previous_filename?: string }>
@@ -380,6 +397,7 @@ export async function getGithubPull(
           side?: string;
           created_at?: string;
           html_url?: string;
+          in_reply_to_id?: number;
         }>
       >(fetchFn, account, `/repos/${owner}/${repo}/pulls/${number}/comments?per_page=100`),
       githubJson<
@@ -418,6 +436,7 @@ export async function getGithubPull(
             account,
             `/repos/${owner}/${repo}/commits/${summary.headSha}/check-runs?filter=latest&per_page=100`,
           ).catch(() => undefined),
+      githubReviews(fetchFn, [account, owner, repo, number]),
     ]);
   return {
     ...summary,
@@ -434,6 +453,10 @@ export async function getGithubPull(
     ],
     commits: githubCommits(commits.json),
     checks: githubChecks(checks.json, checkRuns?.ok ? checkRuns.json.check_runs : undefined),
+    reviews,
+    ...(flags.state === "open" || flags.state === "draft"
+      ? { mergeable: githubMergeable(pull.json) }
+      : {}),
   };
 }
 
@@ -476,6 +499,13 @@ export async function commentGithub(
   number: number,
   input: PostCommentInput,
 ): Promise<{ ok: boolean; output: string }> {
+  if (input.path && input.line && githubCompatible(account)) {
+    return giteaLineComment(fetchFn, account, owner, repo, number, {
+      ...input,
+      path: input.path,
+      line: input.line,
+    });
+  }
   if (input.path && input.line) {
     const pull = await githubJson<{ head?: { sha?: string } }>(
       fetchFn,
@@ -512,6 +542,44 @@ export async function commentGithub(
   return { ok, output: text.slice(0, 4000) };
 }
 
+/** Gitea and Forgejo take line comments only as part of a review, and name the line by side. */
+async function giteaLineComment(
+  fetchFn: ForgeFetcher,
+  account: GitForgeAccount,
+  owner: string,
+  repo: string,
+  number: number,
+  input: { body: string; path: string; line: number; side?: "LEFT" | "RIGHT" },
+): Promise<{ ok: boolean; output: string }> {
+  const { ok, output } = await reviewGithub(fetchFn, account, owner, repo, number, {
+    body: "",
+    event: "COMMENT",
+    comments: [{ path: input.path, line: input.line, side: input.side, body: input.body }],
+  });
+  return { ok, output };
+}
+
+/** They thread comments by file and line, so an answer is another comment on the same line. */
+async function replyGitea(
+  fetchFn: ForgeFetcher,
+  account: GitForgeAccount,
+  owner: string,
+  repo: string,
+  number: number,
+  threadId: string,
+  body: string,
+): Promise<{ ok: boolean; output: string }> {
+  const pull = await getGithubPull(fetchFn, account, owner, repo, number);
+  const root = pull.comments.find((row) => row.threadId === threadId && row.path && row.line);
+  if (!root?.path || !root.line) return { ok: false, output: "That comment is gone" };
+  return giteaLineComment(fetchFn, account, owner, repo, number, {
+    body,
+    path: root.path,
+    line: root.line,
+    side: root.side,
+  });
+}
+
 export async function reviewGithub(
   fetchFn: ForgeFetcher,
   account: GitForgeAccount,
@@ -537,6 +605,11 @@ export async function reviewGithub(
             ? { start_line: row.startLine, start_side: row.side === "LEFT" ? "LEFT" : "RIGHT" }
             : {}),
           line: row.line,
+          ...(githubCompatible(account)
+            ? row.side === "LEFT"
+              ? { old_position: row.line }
+              : { new_position: row.line }
+            : {}),
           body: row.body,
           side: row.side === "LEFT" ? "LEFT" : "RIGHT",
         })),
@@ -569,15 +642,15 @@ export async function mergeGithub(
   owner: string,
   repo: string,
   number: number,
+  method: PullMergeMethod = "merge",
 ): Promise<{ ok: boolean; output: string }> {
   const { ok, text } = await githubJson(
     fetchFn,
     account,
     `/repos/${owner}/${repo}/pulls/${number}/merge`,
-    {
-      method: "PUT",
-      body: JSON.stringify({ merge_method: "merge" }),
-    },
+    githubCompatible(account)
+      ? { method: "POST", body: JSON.stringify({ Do: method }) }
+      : { method: "PUT", body: JSON.stringify({ merge_method: method }) },
   );
   return { ok, output: text.slice(0, 4000) };
 }
@@ -728,6 +801,7 @@ function githubReviewComments(
         side?: string;
         created_at?: string;
         html_url?: string;
+        in_reply_to_id?: number;
       }>
     | undefined,
 ): PullComment[] {
@@ -744,6 +818,7 @@ function githubReviewComments(
         side: row.side === "LEFT" ? "LEFT" : row.side === "RIGHT" ? "RIGHT" : undefined,
         createdAt: row.created_at ?? "",
         url: row.html_url,
+        threadId: String(row.in_reply_to_id ?? row.id),
         ...(row.original_commit_id || row.commit_id
           ? { commitId: row.original_commit_id ?? row.commit_id }
           : {}),
@@ -1016,6 +1091,9 @@ function githubStandaloneIssueComments(
   });
 }
 
+/** Pages of the issues endpoint read at most to fill one list. */
+const GITHUB_ISSUE_PAGES = 4;
+
 export async function listGithubIssues(
   fetchFn: ForgeFetcher,
   account: GitForgeAccount,
@@ -1024,14 +1102,20 @@ export async function listGithubIssues(
   state: IssueListState,
 ): Promise<Omit<IssueRef, "repoId">[]> {
   const ghState = state === "all" ? "all" : state;
-  const { ok, status, json, text } = await githubJson<GithubIssueRow[]>(
-    fetchFn,
-    account,
-    `/repos/${owner}/${repo}/issues?state=${ghState}&per_page=30&sort=updated`,
-  );
-  if (status === 404 || status === 410) return [];
-  if (!ok || !Array.isArray(json)) throw fail({ status: 400 } as Response, text);
-  return json.flatMap((row) => mapGithubIssue(row, mapForge(account)) ?? []);
+  const issues: Omit<IssueRef, "repoId">[] = [];
+  // Pull requests come back in this list too, so one page can hold few issues or none.
+  for (let page = 1; page <= GITHUB_ISSUE_PAGES; page += 1) {
+    const { ok, status, json, text } = await githubJson<GithubIssueRow[]>(
+      fetchFn,
+      account,
+      `/repos/${owner}/${repo}/issues?state=${ghState}&per_page=100&page=${page}&sort=updated`,
+    );
+    if (status === 404 || status === 410) return [];
+    if (!ok || !Array.isArray(json)) throw fail({ status: 400 } as Response, text);
+    issues.push(...json.flatMap((row) => mapGithubIssue(row, mapForge(account)) ?? []));
+    if (json.length < 100 || issues.length >= 100) break;
+  }
+  return issues.slice(0, 100);
 }
 
 export async function getGithubIssue(
@@ -1393,7 +1477,31 @@ export function createGithubForgeAdapter(fetchFn: ForgeFetcher): ForgeAdapter {
       reviewGithub(fetchFn, account, owner, repo, number, input),
     reviewBodies: (account, owner, repo, number) =>
       githubReviewBodies(fetchFn, account, owner, repo, number),
-    merge: (account, owner, repo, number) => mergeGithub(fetchFn, account, owner, repo, number),
+    merge: (account, owner, repo, number, method) =>
+      mergeGithub(fetchFn, account, owner, repo, number, method),
+    updatePull: (account, owner, repo, number, input) =>
+      updateGithubPull(fetchFn, [account, owner, repo, number], input, async (query, vars) => {
+        const res = await githubGraphql<{ errors?: Array<{ message?: string }> }>(
+          fetchFn,
+          account,
+          query,
+          vars,
+        );
+        // GraphQL answers 200 with the refusal inside.
+        const refused = res.json.errors?.[0]?.message;
+        return { ok: res.ok && !refused, output: refused ?? res.text.slice(0, 4000) };
+      }),
+    replyToComment: (account, owner, repo, number, threadId, body) =>
+      githubCompatible(account)
+        ? replyGitea(fetchFn, account, owner, repo, number, threadId, body)
+        : replyGithub(fetchFn, [account, owner, repo, number], threadId, body),
+    createIssue: (account, owner, repo, input) =>
+      createGithubIssue(fetchFn, [account, owner, repo], input),
+    setIssueState: (account, owner, repo, number, state) =>
+      setGithubIssueState(fetchFn, [account, owner, repo, number], state),
+    listTree: (account, owner, repo, ref) => githubTree(fetchFn, [account, owner, repo], ref),
+    recentCommits: (account, owner, repo, input) =>
+      githubRecentCommits(fetchFn, [account, owner, repo], input),
     setFileViewed: (account, owner, repo, number, path, viewed) =>
       setGithubFileViewed(fetchFn, account, owner, repo, number, path, viewed),
     latestCommitSha: (account, owner, repo, ref) =>

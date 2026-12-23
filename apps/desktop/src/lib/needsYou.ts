@@ -3,6 +3,7 @@ import {
   askUserItems,
   canonicalToolCall,
   isAskUserToolName,
+  isBlenderScriptCall,
   isRequestIntegrationToolName,
   type AgentSession,
   type BoardSummary,
@@ -44,8 +45,14 @@ export function isBatchableApproval(name: string): boolean {
   return !isAskUserToolName(name) && !isRequestIntegrationToolName(name);
 }
 
-export function batchableApprovals<T extends { call: { name: string } }>(items: T[]): T[] {
-  return items.filter((item) => isBatchableApproval(item.call.name));
+export function batchableApprovals<
+  T extends { call: { name: string; arguments?: Record<string, unknown> } },
+>(items: T[]): T[] {
+  return items.filter(
+    (item) =>
+      isBatchableApproval(item.call.name) &&
+      !isBlenderScriptCall(item.call.name, item.call.arguments),
+  );
 }
 
 export function needsYouHumanItems(sessions: AgentSession[]): NeedsYouItem[] {

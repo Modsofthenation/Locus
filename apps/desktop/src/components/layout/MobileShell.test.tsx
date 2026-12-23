@@ -28,6 +28,8 @@ vi.mock("@/components/guest/VncPane", () => ({
 vi.mock("@/lib/api", () => ({
   api: {
     chat: vi.fn(async () => ({ ok: true })),
+    execTool: vi.fn(async () => ({ ok: true, output: "" })),
+    saveWorkspaceFile: vi.fn(async () => ({ ok: true })),
     abortChat: vi.fn(async () => ({ ok: true })),
     clearChat: vi.fn(),
     fork: vi.fn(),
@@ -1771,6 +1773,44 @@ describe("MobileShell", () => {
     expect(api.createSession).toHaveBeenCalledWith(expect.objectContaining({ kind: "game" }));
     expect(host.querySelector("[data-testid='mobile-canvas']")).toBeTruthy();
     expect(host.textContent).toContain("Fresh Loop");
+  });
+
+  it("shows a failed playtest on the phone and sends it to the agent", async () => {
+    vi.mocked(api.execTool).mockResolvedValue({
+      ok: false,
+      output: "Playwright desktop 1280×800 (live)\nfail  click Restart — no such button",
+    });
+    render({
+      sessions: [session({ id: "g1", title: "Ember Run", kind: "game", runtime: "docker" })],
+      canvasHtml: { g1: "<html><body><canvas></canvas></body></html>" },
+    });
+    const press = (label: string, selector = "button") =>
+      act(async () => {
+        [...host.querySelectorAll<HTMLButtonElement>(selector)]
+          .find((btn) => btn.textContent?.includes(label))!
+          .click();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+    await press("More", ".mobile-tab");
+    await press("Ember Run");
+    await press("Playtest");
+    await act(async () => {
+      await vi.waitFor(() => expect(api.saveWorkspaceFile).toHaveBeenCalled());
+    });
+    const card = host.querySelector(".game-playtest.is-bad")!;
+    expect(card.textContent).toContain("no such button");
+    vi.mocked(api.chat).mockClear();
+    await press("Fix it");
+    await act(async () => {
+      await vi.waitFor(() =>
+        expect(api.chat).toHaveBeenCalledWith(
+          "g1",
+          expect.stringContaining("no such button"),
+          undefined,
+        ),
+      );
+    });
   });
 
   it("opens a Design canvas with Comment and an instruction composer", async () => {

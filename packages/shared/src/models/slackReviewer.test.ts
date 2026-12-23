@@ -866,7 +866,24 @@ describe("review context, thread replies and feedback", () => {
         { id: 1, path: "a.ts", line: 3, severity: "major", body: "Use <@U1> & `x`" },
         { id: 2, path: "b.ts", line: 0, severity: "nit", body: "y".repeat(300) },
       ]),
-    ).toMatch(/^\n1\. \*major\* `a\.ts:3` Use &lt;@U1&gt; &amp; `x`\n2\. \*nit\* `b\.ts` y+…$/);
+    ).toMatch(
+      /^\n\n\*Findings\* \(1 major, 1 nit\)\n\n:large_orange_circle: \*#1 major\* · `a\.ts:3`\nUse &lt;@U1&gt; &amp; `x`\n\n:white_circle: \*#2 nit\* · `b\.ts`\ny+…\n$/,
+    );
+    // Cut between words, and never inside an open code span.
+    const cut = sr.formatSlackReviewFindings([
+      {
+        path: "a.ts",
+        line: 1,
+        severity: "nit",
+        body: `${"word ".repeat(44)}\`some long code here too`,
+      },
+    ]);
+    expect(cut).toContain("word `some long code…`\n");
+    expect(
+      sr.formatSlackPartSummaries(
+        "CI is failing. Part 1 of 2: A: b.\nPart 2 of 2: See Part 1 of 2: c.",
+      ),
+    ).toBe("CI is failing.\n• *Part 1 of 2:* A: b.\n• *Part 2 of 2:* See Part 1 of 2: c.");
     expect(sr.slackMissedFilesList(["a.ts"])).toBe("`a.ts`");
     expect(sr.slackMissedFilesList(["a.ts", "b`x.ts", "c.ts", "d.ts", "e.ts"])).toBe(
       "`a.ts`, `b'x.ts`, `c.ts` and 2 more",
@@ -1160,7 +1177,7 @@ describe("confidence, category and line ranges", () => {
       suggestion: "safe()",
     };
     expect(sr.formatSlackReviewFindings([row])).toBe(
-      "\n2. *major* _security, low confidence_ `a.ts:10-12` Token leaks",
+      "\n\n*Findings* (1 major)\n\n:large_orange_circle: *#2 major* · security · low confidence · `a.ts:10-12`\nToken leaks\n",
     );
     expect(sr.formatSlackReviewComment(row)).toBe(
       "**#2 · major · security · low confidence**: Token leaks\n\n```suggestion\nsafe()\n```",
@@ -1175,7 +1192,9 @@ describe("confidence, category and line ranges", () => {
     // A medium-confidence finding without a category reads as before.
     expect(
       sr.formatSlackReviewFindings([{ ...row, confidence: "medium", category: undefined }]),
-    ).toBe("\n2. *major* `a.ts:10-12` Token leaks");
+    ).toBe(
+      "\n\n*Findings* (1 major)\n\n:large_orange_circle: *#2 major* · `a.ts:10-12`\nToken leaks\n",
+    );
   });
 
   it("still recognises its own tagged inline comments on the PR", () => {

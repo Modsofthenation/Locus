@@ -2,7 +2,6 @@ import { DESIGN_CANVAS_PATH } from "./recipes.js";
 import { withPaletteCss, type DesignPalette } from "./designPalette.js";
 import { stripHtmlComments } from "./htmlMarkup.js";
 import { canonicalToolName } from "./toolChip.js";
-import { ASSET_POSE_PRESETS } from "./assetCanvas.js";
 import { HOST_FALLBACK_ATTR } from "./hostFallback.js";
 
 export { HOST_FALLBACK_ATTR, looksHostFallbackCanvas } from "./hostFallback.js";
@@ -64,6 +63,9 @@ function canvasScriptIsStub(html: string): boolean {
   if (!/<canvas\b/i.test(html)) return false;
   const inner = scriptInnerText(html);
   if (CANVAS_PLACEHOLDER_RE.test(html)) return true;
+  // The code can live in its own file, such as game.js or src/main.js. A vendored kit is not it.
+  if (/<script\b[^>]*\bsrc\s*=\s*["'](?!https?:|data:|blob:|(?:\.?\/)?vendor\/)/i.test(html))
+    return false;
   const code = inner
     .replace(/\/\*[\s\S]*?\*\//g, "")
     .replace(/\/\/.*$/gm, "")
@@ -92,7 +94,8 @@ export function canvasReadsPixels(html?: string | null): boolean {
 /**
  * Vendored ES modules and relative scripts cannot run in a srcdoc iframe
  * (opaque origin + canvas-frame CSP has no 'self'). Relative photos also
- * taint canvas getImageData there. Serve those pages over HTTP.
+ * taint canvas getImageData there, and its CSP blocks fetch, so rooms.json or
+ * waves.json never load. Serve those pages over HTTP.
  */
 export function canvasNeedsHttp(html?: string | null): boolean {
   const text = html ?? "";
@@ -104,6 +107,11 @@ export function canvasNeedsHttp(html?: string | null): boolean {
     return true;
   if (/<link\b[^>]*\bhref\s*=\s*["'](?:\.\/|\.\.\/)[^"']+/i.test(text)) return true;
   if (canvasLoadsRelativeRaster(text)) return true;
+  if (
+    /\bfetch\s*\(/.test(text) &&
+    /["'`](?!https?:|data:|blob:|\/\/)[^"'`\s]+\.json["'`]/i.test(text)
+  )
+    return true;
   return false;
 }
 
@@ -403,7 +411,7 @@ export function fallbackGameCanvasHtml(brief: string, palette: DesignPalette): s
   return withPaletteCss(html, palette);
 }
 
-/** Last-resort studio so an Assets turn never leaves a blank canvas. */
+/** Last-resort studio so an Assets turn never leaves a blank canvas. Its exporters are real. */
 export function fallbackAssetCanvasHtml(brief: string, palette: DesignPalette): string {
   const trimmed = brief.trim().replace(/\s+/g, " ").slice(0, 160);
   const title = trimmed.split(/[.!?]/)[0]?.trim().slice(0, 48) || "Asset studio";
@@ -414,104 +422,36 @@ export function fallbackAssetCanvasHtml(brief: string, palette: DesignPalette): 
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>${escapeHtml(title)}</title>
   <style>
-    :root { --font-sans: ui-sans-serif, system-ui, sans-serif; --head: 0; --arms: 0; --legs: 0; --twist: 0; --zoom: 1; }
-    html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font-family: var(--font-sans); overflow: hidden; }
-    #hud { position: fixed; left: 12px; top: 12px; font: 600 14px/1.3 var(--font-sans); z-index: 2; pointer-events: none; }
+    html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font-family: ui-sans-serif, system-ui, sans-serif; overflow: hidden; }
     #hint { position: fixed; left: 12px; bottom: 12px; color: var(--muted); font-size: 12px; z-index: 2; max-width: 70%; pointer-events: none; }
     canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
-    #rig { position: absolute; width: 0; height: 0; }
   </style>
 </head>
 <body>
   <canvas id="stage" data-locus-asset-stage></canvas>
-  <div id="rig" data-locus-asset-model></div>
-  <div id="hud">Studio · <span id="clip">idle</span></div>
-  <div id="hint">${escapeHtml(trimmed || "Orbit · pose sliders · attach a photo to reconstruct")}</div>
-  <script>
-    const PRESETS = ${JSON.stringify(ASSET_POSE_PRESETS)};
-    const canvas = document.getElementById("stage");
-    const ctx = canvas.getContext("2d");
-    const studio = {
-      clip: "idle", playing: true, yaw: 0.4,
-      hull: { verts: new Array(24), faces: new Array(12) },
-      paint: null
-    };
-    window.__assetStudio = studio;
-    function resize(){ canvas.width = innerWidth; canvas.height = innerHeight; }
-    function pose(p){
-      const root = document.documentElement.style;
-      if (p.head != null) root.setProperty("--head", String(p.head));
-      if (p.arms != null) root.setProperty("--arms", String(p.arms));
-      if (p.legs != null) root.setProperty("--legs", String(p.legs));
-      if (p.twist != null) root.setProperty("--twist", String(p.twist));
-    }
-    function play(name){
-      studio.clip = name || "idle";
-      studio.playing = true;
-      document.getElementById("clip").textContent = studio.clip;
-      document.documentElement.setAttribute("data-clip", studio.clip);
-      const p = PRESETS[studio.clip];
-      if (p) pose(p);
-    }
-    function cam(){
-      const s = getComputedStyle(document.documentElement);
-      return {
-        yaw: studio.yaw + (Number(s.getPropertyValue("--twist")) || 0) * Math.PI / 180,
-        pitch: (Number(s.getPropertyValue("--head")) || 0) * Math.PI / 220,
-        zoom: Number(s.getPropertyValue("--zoom")) || 1,
-        wireframe: document.documentElement.classList.contains("locus-wireframe")
-      };
-    }
-    studio.cam = cam;
-    studio.ctx = ctx;
-    studio.resize = resize;
-    function drawPlaceholder(){
-      resize();
-      const w = canvas.width, h = canvas.height;
-      ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--bg") || "#1c1916";
-      ctx.fillRect(0, 0, w, h);
-      ctx.save();
-      ctx.translate(w/2, h/2);
-      ctx.scale(cam().zoom, cam().zoom * 0.92);
-      ctx.rotate(cam().yaw * 0.25);
-      ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--primary") || "#c4b8a4";
-      ctx.beginPath(); ctx.ellipse(0, 8, 72, 118, 0, 0, Math.PI * 2); ctx.fill();
-      ctx.restore();
-    }
-    studio.paint = drawPlaceholder;
-    function tick(){
-      if (studio.playing) studio.yaw += 0.012;
-      studio.paint();
-      requestAnimationFrame(tick);
-    }
-    window.__locusAsset = {
-      mode(m){ document.documentElement.setAttribute("data-locus-asset-mode", m || "3d"); },
-      wireframe(on){ document.documentElement.classList.toggle("locus-wireframe", !!on); },
-      orbit(on){ studio.playing = on !== false; },
-      zoom(z){ document.documentElement.style.setProperty("--zoom", String(z)); },
-      pose, play, pause(){ studio.playing = false; },
-      exportGlb(){ console.log("glb"); }, exportPng(){ console.log("png"); },
-      exportStl(){ console.log("stl"); }, exportTextures(){ console.log("tex"); },
-      stats(){ return { mode: "3d", topology: "triangle", verts: studio.hull.verts.length, tris: studio.hull.faces.length, faces: studio.hull.faces.length, printable: false, units: "m", clip: studio.clip, playing: studio.playing }; }
-    };
-    addEventListener("resize", resize);
-    canvas.addEventListener("pointermove", function(e){ if (e.buttons) studio.yaw += e.movementX * 0.01; });
-    document.documentElement.classList.add("locus-orbit");
-    resize(); tick();
-  </script>
+  <div id="hint">${escapeHtml(trimmed || "Attach a photo to reconstruct")}</div>
   <script type="module">
-    import { reconstructFromPhoto, paintPhotoHull } from ${JSON.stringify("./vendor/reconstruct.js")};
-    const studio = window.__assetStudio;
+    import { createAssetStudio, photoHullMesh, THREE } from "./vendor/studio3d.js";
+    import { reconstructFromPhoto } from "./vendor/reconstruct.js";
+    const primary = getComputedStyle(document.documentElement).getPropertyValue("--primary").trim();
+    function placeholderModel(){
+      const mesh = new THREE.Mesh(
+        new THREE.SphereGeometry(0.5, 48, 32),
+        new THREE.MeshStandardMaterial({ color: primary || "#c4b8a4", roughness: 0.7 })
+      );
+      mesh.scale.set(0.72, 1.18, 0.72);
+      mesh.name = "Placeholder";
+      return mesh;
+    }
     try {
-      const next = await reconstructFromPhoto("./source.png");
-      if (next && next.verts && next.verts.length) {
-        studio.hull = next;
-        studio.paint = function(){
-          studio.resize();
-          paintPhotoHull(studio.ctx, studio.hull, studio.cam());
-        };
-      }
-    } catch (err) { /* keep the placeholder hull until a photo lands */ }
+      const studio = createAssetStudio();
+      let model;
+      try { model = photoHullMesh(await reconstructFromPhoto()); }
+      catch (err) { model = placeholderModel(); /* placeholder model until a photo lands */ }
+      studio.setModel(model);
+    } catch (err) {
+      document.getElementById("hint").textContent = "The 3D studio could not start: " + (err && err.message || err);
+    }
   </script>
 </body>
 </html>`;

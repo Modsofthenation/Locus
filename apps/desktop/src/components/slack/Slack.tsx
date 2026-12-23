@@ -75,7 +75,6 @@ import {
   type SlackGifHit,
   type SlackMessage,
   type SlackPostAs,
-  type SlackSearchHit,
   type SlackStatus,
 } from "@locus/shared";
 import { loadLastAgent, pickProvider, saveLastAgent } from "@/lib/lastAgent";
@@ -93,6 +92,8 @@ import {
 } from "@/lib/listWindow";
 import { openSettings, useStore, type Action } from "@/state/store";
 import {
+  IconSend,
+  IconArrowUpRight,
   IconClose,
   IconHash,
   IconLock,
@@ -104,7 +105,17 @@ import { EmptyHero, EmptyHint } from "@/components/layout/EmptyHero";
 import { ErrorBanner, InlineError, Skeleton } from "@/components/layout/Skeleton";
 import { useDialogFocus } from "@/lib/useDialogFocus";
 import { ModelPicker } from "@/components/settings/ModelPicker";
-import { SearchField } from "@/components/layout/SearchField";
+import { SlackSearch } from "./SlackSearch";
+import { SlackFilters } from "./SlackFilters";
+import { useSlackDraft } from "./useSlackDraft";
+import { SlackFormatting } from "./SlackFormatting";
+const activityLabels = {
+  all: "All",
+  mention: "Mentions",
+  thread: "Threads",
+  dm: "DMs",
+  unread: "Unread",
+};
 
 const GROUP_MS = 5 * 60 * 1000;
 export const LAST_SLACK_CHANNEL_KEY = "locus.slack.lastChannel";
@@ -1094,15 +1105,26 @@ export function SlackPane() {
   const { state, dispatch } = useStore();
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [draft, setDraft] = useState("");
-  const [threadDraft, setThreadDraft] = useState("");
+  const [draft, setDraft, clearChannelDraft] = useSlackDraft(state.selectedSlackChannelId);
+  const [threadDraft, setThreadDraft, clearThreadDraft] = useSlackDraft(
+    state.selectedSlackChannelId,
+    state.slackThreadTs,
+  );
+  const [activityFilter, setActivityFilter] = useState<keyof typeof activityLabels>("all");
+  const destination = useRef({
+    channel: state.selectedSlackChannelId,
+    thread: state.slackThreadTs,
+  });
+  useLayoutEffect(() => {
+    destination.current = { channel: state.selectedSlackChannelId, thread: state.slackThreadTs };
+  }, [state.selectedSlackChannelId, state.slackThreadTs]);
   const [replies, setReplies] = useState<SlackMessage[]>([]);
   const [askOpen, setAskOpen] = useState(false);
   const [askText, setAskText] = useState("");
   const [askThread, setAskThread] = useState<string | undefined>();
   const [askProviderId, setAskProviderId] = useState("");
   const [askModel, setAskModel] = useState("");
-  const [hoverTs, setHoverTs] = useState<string | null>(null);
+
   const [gifFor, setGifFor] = useState<"channel" | "thread" | null>(null);
   const [channelFile, setChannelFile] = useState<File | null>(null);
   const [threadFile, setThreadFile] = useState<File | null>(null);
@@ -1110,9 +1132,7 @@ export function SlackPane() {
   const [emoji, setEmoji] = useState<SlackEmojiMap>({});
   const [historyChannelId, setHistoryChannelId] = useState<string | null>(null);
   const [repliesReady, setRepliesReady] = useState(false);
-  const [searchQuery, setSearchQuery] = useState("");
-  const [searchHits, setSearchHits] = useState<SlackSearchHit[]>([]);
-  const [searchOpen, setSearchOpen] = useState(false);
+
   const [editingTs, setEditingTs] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState("");
   const [alsoSend, setAlsoSend] = useState(false);
@@ -1124,13 +1144,7 @@ export function SlackPane() {
   const threadComposer = useRef<HTMLTextAreaElement>(null);
   const channelFileInput = useRef<HTMLInputElement>(null);
   const threadFileInput = useRef<HTMLInputElement>(null);
-  const drafts = useRef(new Map<string, string>());
-  const draftRef = useRef(draft);
-  const threadDraftRef = useRef(threadDraft);
-  const prevChannelRef = useRef<string | null>(null);
-  const prevThreadRef = useRef<string | null>(null);
-  draftRef.current = draft;
-  threadDraftRef.current = threadDraft;
+
   const slackAccount = (state.config?.integrations ?? []).find((row) => slackClientReady(row));
   const connected = Boolean(state.slackStatus?.connected || slackAccount);
   const booting = slackWorkspaceBooting({
@@ -1328,37 +1342,6 @@ export function SlackPane() {
   }
 
   useEffect(() => {
-    const q = searchQuery.trim();
-    if (q.length < 2) {
-      setSearchHits([]);
-      return;
-    }
-    let cancelled = false;
-    const timer = window.setTimeout(() => {
-      void api
-        .slackSearch(q)
-        .then((hits) => {
-          if (!cancelled) setSearchHits(hits);
-        })
-        .catch(() => {
-          if (!cancelled) setSearchHits([]);
-        });
-    }, 250);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [searchQuery]);
-
-  function openSearchHit(hit: SlackSearchHit) {
-    dispatch({ type: "selectSlackChannel", id: hit.channelId });
-    const thread = hit.threadTs || hit.ts;
-    dispatch({ type: "slackThread", ts: thread });
-    setSearchOpen(false);
-    setSearchQuery("");
-  }
-
-  useEffect(() => {
     if (state.slackActivityOpen) return;
     if (state.selectedSlackChannelId) {
       saveLastSlackChannel(state.selectedSlackChannelId);
@@ -1376,36 +1359,26 @@ export function SlackPane() {
   ]);
 
   useEffect(() => {
-    const next = state.selectedSlackChannelId;
-    const prev = prevChannelRef.current;
-    if (prev && prev !== next) {
-      drafts.current.set(prev, draftRef.current);
-      setGifFor(null);
-      setAskOpen(false);
-      setAskThread(undefined);
-      setChannelFile(null);
-    }
-    prevChannelRef.current = next;
-    setDraft(next ? (drafts.current.get(next) ?? "") : "");
+    setGifFor(null);
+    setAskOpen(false);
+    setAskThread(undefined);
+    setAskText("");
+    setChannelFile(null);
+    setChannelCursor(0);
   }, [state.selectedSlackChannelId]);
-
   useEffect(() => {
-    const next = state.slackThreadTs;
-    const prev = prevThreadRef.current;
-    if (prev && prev !== next) {
-      drafts.current.set(`thread:${prev}`, threadDraftRef.current);
-      setThreadFile(null);
-    }
-    prevThreadRef.current = next;
-    setThreadDraft(next ? (drafts.current.get(`thread:${next}`) ?? "") : "");
+    setThreadFile(null);
+    setThreadCursor(0);
+    setGifFor((current) => (current === "thread" ? null : current));
     setAlsoSend(false);
     setEditingTs(null);
-  }, [state.slackThreadTs]);
+  }, [state.selectedSlackChannelId, state.slackThreadTs]);
 
   useEffect(() => {
     if (!state.selectedSlackChannelId) return;
-    composer.current?.focus();
-  }, [state.selectedSlackChannelId]);
+    const input = state.slackThreadTs ? threadComposer.current : composer.current;
+    input?.focus();
+  }, [state.selectedSlackChannelId, state.slackThreadTs]);
 
   useEffect(() => {
     function onKey(e: globalThis.KeyboardEvent) {
@@ -1417,11 +1390,7 @@ export function SlackPane() {
         e.preventDefault();
         return;
       }
-      if (searchOpen) {
-        setSearchOpen(false);
-        e.preventDefault();
-        return;
-      }
+
       if (gifFor) {
         setGifFor(null);
         e.preventDefault();
@@ -1440,7 +1409,7 @@ export function SlackPane() {
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [askOpen, dispatch, editingTs, gifFor, searchOpen, state.slackThreadTs]);
+  }, [askOpen, dispatch, editingTs, gifFor, state.slackThreadTs]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1634,11 +1603,21 @@ export function SlackPane() {
         replyBroadcast: Boolean(threadTs && replyBroadcast),
       });
       dispatch({ type: "slackMessage", message });
+      if (threadTs) clearThreadDraft();
+      else clearChannelDraft();
+      if (
+        destination.current.channel !== id ||
+        (threadTs && destination.current.thread !== threadTs)
+      )
+        return;
       if (threadTs) {
+        setAlsoSend(false);
+        if (file) setThreadFile((current) => (current === file ? null : current));
         setReplies((rows) => mergeSlackMessageRows(rows, [message]));
         setRepliesReady(true);
         threadScroll.pinToLatest();
       } else {
+        if (file) setChannelFile((current) => (current === file ? null : current));
         channelScroll.pinToLatest();
       }
     } catch (err) {
@@ -1806,19 +1785,8 @@ export function SlackPane() {
     setAskOpen(true);
   }
 
-  function clearChannelDraft() {
-    const id = state.selectedSlackChannelId;
-    if (id) drafts.current.set(id, "");
-    setDraft("");
-  }
-
-  function clearThreadDraft() {
-    const ts = state.slackThreadTs;
-    if (ts) drafts.current.set(`thread:${ts}`, "");
-    setThreadDraft("");
-  }
-
   function onComposerKey(e: KeyboardEvent<HTMLTextAreaElement>, thread?: string) {
+    if (e.nativeEvent.isComposing) return;
     const hits = thread ? threadMentionHits : channelMentionHits;
     const mention = thread ? threadMention : channelMention;
     if (mention && hits.length) {
@@ -1840,8 +1808,9 @@ export function SlackPane() {
       }
       if (e.key === "Escape") {
         e.preventDefault();
-        if (thread) setThreadCursor(threadDraft.length);
-        else setChannelCursor(draft.length);
+        e.stopPropagation();
+        if (thread) setThreadCursor(0);
+        else setChannelCursor(0);
         return;
       }
     }
@@ -1861,23 +1830,8 @@ export function SlackPane() {
     }
     if (e.key !== "Enter" || e.shiftKey) return;
     e.preventDefault();
-    if (thread) {
-      const text = threadDraft;
-      const file = threadFile;
-      const broadcast = alsoSend;
-      clearThreadDraft();
-      setThreadFile(null);
-      setAlsoSend(false);
-      threadScroll.pinToLatest();
-      void send(text, thread, undefined, file, broadcast);
-      return;
-    }
-    const text = draft;
-    const file = channelFile;
-    clearChannelDraft();
-    setChannelFile(null);
-    channelScroll.pinToLatest();
-    void send(text, undefined, undefined, file);
+    if (thread) void send(threadDraft, thread, undefined, threadFile, alsoSend);
+    else void send(draft, undefined, undefined, channelFile);
   }
 
   if (booting) {
@@ -1935,6 +1889,12 @@ export function SlackPane() {
 
   if (state.slackActivityOpen) {
     const mentionNames = slackActivityMentionNames(state.slackStatus);
+    const items = state.slackActivity.filter(
+      (item) =>
+        activityFilter === "all" ||
+        item.kind === activityFilter ||
+        (activityFilter === "unread" && item.kind === "dm"),
+    );
     return (
       <div className="slack-pane">
         {error ? <ErrorBanner message={error} /> : null}
@@ -1950,27 +1910,51 @@ export function SlackPane() {
             </div>
           </div>
         ) : (
-          <div className="slack-activity" data-testid="slack-activity">
-            {state.slackActivity.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                className="slack-activity-item"
-                onClick={() => {
-                  dispatch({ type: "selectSlackChannel", id: item.channelId });
-                  if (item.kind === "mention" || item.kind === "thread") {
-                    dispatch({ type: "slackThread", ts: item.threadTs || item.ts });
-                  }
-                }}
-              >
-                <span className="slack-activity-kind">{slackActivityHeadline(item)}</span>
-                <span className="slack-activity-text">
-                  {slackActivityPreview(item.text, mentionNames)}
-                </span>
-                <span className="slack-activity-ts">{formatSlackTs(item.ts)}</span>
-              </button>
-            ))}
-          </div>
+          <>
+            <SlackFilters
+              labels={activityLabels}
+              label="Filter activity"
+              value={activityFilter}
+              onChange={setActivityFilter}
+            />
+            <div className="slack-activity" data-testid="slack-activity">
+              {!items.length && (
+                <div className="slack-empty-thread">
+                  No activity in this filter.{" "}
+                  <button className="btn small" onClick={() => setActivityFilter("all")}>
+                    Show all
+                  </button>
+                </div>
+              )}
+              {items.map((item, index) => (
+                <div key={item.id}>
+                  {(!index || !sameDay(items[index - 1]!.ts, item.ts)) && (
+                    <div className="slack-day">
+                      {item.ts === "0" ? "Earlier" : dayLabel(item.ts)}
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    className="slack-activity-item"
+                    onClick={() => {
+                      dispatch({ type: "selectSlackChannel", id: item.channelId });
+                      if (item.kind === "mention" || item.kind === "thread") {
+                        dispatch({ type: "slackThread", ts: item.threadTs || item.ts });
+                      }
+                    }}
+                  >
+                    <span className="slack-activity-kind">{slackActivityHeadline(item)}</span>
+                    <span className="slack-activity-text">
+                      {slackActivityPreview(item.text, mentionNames)}
+                    </span>
+                    <span className="slack-activity-ts">
+                      {item.ts !== "0" && formatSlackTs(item.ts)}
+                    </span>
+                  </button>
+                </div>
+              ))}
+            </div>
+          </>
         )}
       </div>
     );
@@ -2013,48 +1997,12 @@ export function SlackPane() {
           </button>
           <SlackListenButton channelId={channel.id} channelName={conversationBareName(channel)} />
           <SlackLocusChip session={bound} />
-          <p className="hint">{slackPresenceHint(state.slackStatus, channel)}</p>
+          <p className="hint" title={slackPresenceHint(state.slackStatus, channel)}>
+            {slackPresenceHint(state.slackStatus, channel)}
+          </p>
         </div>
         <div className="row-actions">
-          <div className="slack-search">
-            <SearchField
-              className="search"
-              wrapClassName="slack-search-wrap"
-              value={searchQuery}
-              placeholder="Search messages"
-              aria-label="Search Slack messages"
-              onFocus={() => setSearchOpen(true)}
-              onChange={(e) => {
-                setSearchQuery(e.target.value);
-                setSearchOpen(true);
-              }}
-            />
-            {searchOpen && searchQuery.trim().length >= 2 ? (
-              <ul className="slack-search-hits" role="listbox" aria-label="Search results">
-                {searchHits.length === 0 ? (
-                  <li className="hint">No matches</li>
-                ) : (
-                  searchHits.map((hit) => (
-                    <li key={`${hit.channelId}:${hit.ts}`}>
-                      <button
-                        type="button"
-                        className="slack-search-hit"
-                        onClick={() => openSearchHit(hit)}
-                      >
-                        <span className="slack-search-ch">
-                          {hit.channelName ? `#${hit.channelName}` : hit.channelId}
-                        </span>
-                        <span className="slack-search-tx">
-                          {hit.userName ? `${hit.userName}: ` : ""}
-                          {hit.text}
-                        </span>
-                      </button>
-                    </li>
-                  ))
-                )}
-              </ul>
-            ) : null}
-          </div>
+          <SlackSearch />
           {bound ? (
             <button
               className="btn small"
@@ -2095,6 +2043,7 @@ export function SlackPane() {
               rel="noreferrer"
               data-testid="slack-open-slack"
             >
+              <IconArrowUpRight />
               Open in Slack
             </a>
           ) : null}
@@ -2177,14 +2126,12 @@ export function SlackPane() {
                             youAvatar={youAvatar}
                             agent={Boolean(lastPostTs && row.ts === lastPostTs)}
                             activeThread={state.slackThreadTs === row.ts}
-                            hover={hoverTs === row.ts}
                             emoji={emoji}
                             busy={busy}
                             inChannel
                             editing={editingTs === row.ts}
                             editDraft={editingTs === row.ts ? editDraft : undefined}
                             onEditDraft={setEditDraft}
-                            onHover={setHoverTs}
                             onReply={() => dispatch({ type: "slackThread", ts: threadTs })}
                             onReact={(name) => void reactOn(row, name)}
                             onAsk={() => {
@@ -2229,7 +2176,7 @@ export function SlackPane() {
               <SlackGifPicker
                 onPick={(gif) => {
                   const text = draft;
-                  clearChannelDraft();
+
                   setGifFor(null);
                   channelScroll.pinToLatest();
                   void send(text, undefined, gif);
@@ -2242,6 +2189,7 @@ export function SlackPane() {
             ) : null}
             <textarea
               ref={composer}
+              aria-label={`Message ${label}`}
               value={draft}
               rows={2}
               placeholder={`Message ${label}`}
@@ -2252,7 +2200,9 @@ export function SlackPane() {
               }}
               onSelect={(e) => setChannelCursor(e.currentTarget.selectionStart)}
               onClick={(e) => setChannelCursor(e.currentTarget.selectionStart)}
-              onKeyUp={(e) => setChannelCursor(e.currentTarget.selectionStart)}
+              onKeyUp={(e) =>
+                e.key !== "Escape" && setChannelCursor(e.currentTarget.selectionStart)
+              }
               onKeyDown={(e) => onComposerKey(e)}
             />
             {channelMentionHits.length ? (
@@ -2263,8 +2213,9 @@ export function SlackPane() {
               />
             ) : null}
             <div className="slack-composer-bar">
+              <SlackFormatting input={composer} change={setDraft} />
               <span className="hint">
-                Enter to send · Attach · GIF · Shift+Enter for a new line
+                Enter to send · Shift+Enter for a new line
                 {canPostAsBot ? "" : " · as you"}
               </span>
               <div className="row-actions">
@@ -2292,6 +2243,7 @@ export function SlackPane() {
                   disabled={busy}
                   onClick={() => channelFileInput.current?.click()}
                 >
+                  <IconPaperclip />
                   Attach
                 </button>
                 <button
@@ -2306,14 +2258,10 @@ export function SlackPane() {
                   className="btn small primary"
                   disabled={busy || (!draft.trim() && !channelFile)}
                   onClick={() => {
-                    const text = draft;
-                    const file = channelFile;
-                    clearChannelDraft();
-                    setChannelFile(null);
-                    channelScroll.pinToLatest();
-                    void send(text, undefined, undefined, file);
+                    void send(draft, undefined, undefined, channelFile);
                   }}
                 >
+                  <IconSend />
                   Send
                 </button>
               </div>
@@ -2384,13 +2332,11 @@ export function SlackPane() {
                             you={Boolean(youId && row.userId === youId)}
                             youAvatar={youAvatar}
                             agent={Boolean(lastPostTs && row.ts === lastPostTs)}
-                            hover={hoverTs === row.ts}
                             emoji={emoji}
                             busy={busy}
                             editing={editingTs === row.ts}
                             editDraft={editingTs === row.ts ? editDraft : undefined}
                             onEditDraft={setEditDraft}
-                            onHover={setHoverTs}
                             onReact={(name) => void reactOn(row, name)}
                             onAsk={() => openAsk(state.slackThreadTs ?? row.ts)}
                             onStartEdit={() => {
@@ -2454,7 +2400,7 @@ export function SlackPane() {
                 <SlackGifPicker
                   onPick={(gif) => {
                     const text = threadDraft;
-                    clearThreadDraft();
+
                     setGifFor(null);
                     threadScroll.pinToLatest();
                     void send(text, state.slackThreadTs ?? undefined, gif);
@@ -2467,6 +2413,7 @@ export function SlackPane() {
               ) : null}
               <textarea
                 ref={threadComposer}
+                aria-label="Reply in thread"
                 value={threadDraft}
                 rows={2}
                 placeholder={`Reply in ${label}`}
@@ -2477,7 +2424,9 @@ export function SlackPane() {
                 }}
                 onSelect={(e) => setThreadCursor(e.currentTarget.selectionStart)}
                 onClick={(e) => setThreadCursor(e.currentTarget.selectionStart)}
-                onKeyUp={(e) => setThreadCursor(e.currentTarget.selectionStart)}
+                onKeyUp={(e) =>
+                  e.key !== "Escape" && setThreadCursor(e.currentTarget.selectionStart)
+                }
                 onKeyDown={(e) => onComposerKey(e, state.slackThreadTs ?? undefined)}
               />
               {threadMentionHits.length ? (
@@ -2488,6 +2437,7 @@ export function SlackPane() {
                 />
               ) : null}
               <div className="slack-composer-bar">
+                <SlackFormatting input={threadComposer} change={setThreadDraft} />
                 <label className="slack-also-send">
                   <input
                     type="checkbox"
@@ -2529,6 +2479,7 @@ export function SlackPane() {
                     disabled={busy}
                     onClick={() => threadFileInput.current?.click()}
                   >
+                    <IconPaperclip />
                     Attach
                   </button>
                   <button
@@ -2544,15 +2495,16 @@ export function SlackPane() {
                   className="btn small primary"
                   disabled={busy || (!threadDraft.trim() && !threadFile)}
                   onClick={() => {
-                    const text = threadDraft;
-                    const file = threadFile;
-                    clearThreadDraft();
-                    setThreadFile(null);
-                    setAlsoSend(false);
-                    threadScroll.pinToLatest();
-                    void send(text, state.slackThreadTs ?? undefined, undefined, file, alsoSend);
+                    void send(
+                      threadDraft,
+                      state.slackThreadTs ?? undefined,
+                      undefined,
+                      threadFile,
+                      alsoSend,
+                    );
                   }}
                 >
+                  <IconSend />
                   Reply
                 </button>
               </div>
@@ -2822,14 +2774,14 @@ function SlackMessageRow(props: {
   youAvatar?: string;
   agent: boolean;
   activeThread?: boolean;
-  hover: boolean;
+
   emoji: SlackEmojiMap;
   busy?: boolean;
   inChannel?: boolean;
   editing?: boolean;
   editDraft?: string;
   onEditDraft?: (text: string) => void;
-  onHover: (ts: string | null) => void;
+
   onReply?: () => void;
   onReact: (name: string) => void;
   onAsk: () => void;
@@ -2843,7 +2795,9 @@ function SlackMessageRow(props: {
   const articleRef = useRef<HTMLElement>(null);
   const name = props.you ? "You" : props.message.userName || props.message.userId || "someone";
   const color = hue(props.message.userName || props.message.userId || name);
-  const showActions = props.hover || reactOpen;
+  const [focused, setFocused] = useState(false);
+  const [hover, setHover] = useState(false);
+  const showActions = hover || reactOpen || focused;
   const photo = props.message.avatarUrl || (props.you ? props.youAvatar : undefined);
   const broadcast = Boolean(props.inChannel && isSlackThreadBroadcast(props.message));
 
@@ -2867,10 +2821,15 @@ function SlackMessageRow(props: {
   return (
     <article
       ref={articleRef}
+      tabIndex={0}
+      onFocus={() => setFocused(true)}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget)) setFocused(false);
+      }}
       className={`slack-msg${props.compact ? " compact" : ""}${props.you ? " you" : ""}${props.activeThread ? " thread-open" : ""}${broadcast ? " broadcast" : ""}`}
-      onMouseEnter={() => props.onHover(props.message.ts)}
+      onMouseEnter={() => setHover(true)}
       onMouseLeave={() => {
-        if (!reactOpen) props.onHover(null);
+        setHover(false);
       }}
     >
       <span
@@ -2975,9 +2934,15 @@ function SlackMessageRow(props: {
           </div>
         ) : null}
         {props.message.replyCount && !broadcast ? (
-          <button className="slack-thread-count" type="button" onClick={props.onReply}>
-            {props.message.replyCount} {props.message.replyCount === 1 ? "reply" : "replies"}
-          </button>
+          props.onReply ? (
+            <button className="slack-thread-count" type="button" onClick={props.onReply}>
+              {props.message.replyCount} {props.message.replyCount === 1 ? "reply" : "replies"}
+            </button>
+          ) : (
+            <div className="slack-reply-divider">
+              {props.message.replyCount} {props.message.replyCount === 1 ? "reply" : "replies"}
+            </div>
+          )
         ) : null}
       </div>
       {showActions ? (
@@ -3125,7 +3090,10 @@ export function pickDefaultSlackChannel(
   );
 }
 
-export function slackChannelGroups(rows: SlackConversation[]): Array<{
+export function slackChannelGroups(
+  rows: SlackConversation[],
+  includeShortcuts = true,
+): Array<{
   id: SlackSidebarGroupId;
   label: string;
   items: SlackConversation[];
@@ -3144,5 +3112,8 @@ export function slackChannelGroups(rows: SlackConversation[]): Array<{
     { id: "channels", label: "Channels", items: channels },
     { id: "dms", label: "Direct messages", items: dms },
   ];
-  return groups.filter((group) => group.items.length > 0);
+  return groups.filter(
+    (group) =>
+      group.items.length > 0 && (includeShortcuts || group.id === "channels" || group.id === "dms"),
+  );
 }

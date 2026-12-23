@@ -13,25 +13,43 @@ Open **Codebase** on the left icon rail.
 
 The empty state says this explicitly: tokens stay in Settings → Git; Locus stays the local catalog.
 
+## All repos
+
+With more than one repo linked, **All repos** at the top of the sidebar lists open pull requests from every repo in the order you would want them: **Needs your review**, **Ready to merge**, **Needs work** (failing checks or requested changes), then everything still waiting. Below it is every repo with its open pull request, issue, and agent counts.
+
+Repos without a token are not read until you open them, because anonymous requests come out of a small hourly allowance.
+
+## Unlink
+
 Unlink from the repo header, the sidebar ⋯ menu, or Settings. Existing agents keep their checkout.
 
 A `Locus.md` at the repository root is guiding context for Locus agents. After clone, it is loaded into the system prompt ahead of `AGENTS.md`, `CLAUDE.md`, and `.locus/rules` (same character budget). Put conventions, domain terms, and how-to-work notes there.
 
 ## Repo home
 
-Select a linked repo. The header shows the forge, default ref, and open PR count, plus **Continue** (when a live coding agent exists), **Open product**, **New agent** / **Start agent**, **Setup environment**, **New automation**, and **Unlink**. The sidebar groups repos by forge and shows open PR counts.
+Select a linked repo. The header holds the tabs, a link to the forge, **Open in IDE**, and **Continue** (when a live coding agent exists) or **Start agent**. The ⋯ menu has **New agent**, **Open product**, **Setup environment**, **Garden**, **New job**, **Fetch**, and **Unlink**. Each repo opens on the tab you left it on.
 
 | Tab | What you get |
 | --- | --- |
-| Overview | URL, default branch, last fetch, a shortcut into the PR inbox, open issue count |
+| Overview | Counts, the review inbox, the README, latest commits, what Brain knows, and the remote |
+| Code | Every file on any branch, without cloning. See [Code](#code) |
+| Pull requests | Open, draft, or all PRs, with search and filters. See [Pull requests](#pull-requests) |
+| Issues | Open, closed, or all issues (not pull requests), with search and labels. See [Issues](#issues) |
+| Agents | Agents and jobs attached to this repo, including review sessions |
 | Architecture | Repo, Feature, and Code sections. **Analyse** a Host or Docker checkout, **Suggest improvements**, or **Improve with agent** |
-| Pull requests | Open, draft, or all PRs. Rows show author, branches, activity, reviewers, and builds. **Review with agent** on a selected PR |
-| Issues | Open, closed, or all issues (not pull requests). Rows show author, labels, and `#number`. Comment posts to the forge |
-| Agents | Sessions attached to this repo, including review sessions |
-| Automations | Jobs whose repo is this catalog row |
-| Settings | Display name, default ref, account, Docker image, **Auto-review new pull requests**, Unlink |
+| Settings | Display name, default branch, account, Docker image, **Auto-review new pull requests**, review prompt, Unlink |
 
 **Continue** reopens the live coding agent bound to that repo (most recently updated). **Open product** is the same reuse (start the guest if it is stopped) even when no agent exists yet — it starts a coding chat from the repo's named environment when **Save as environment…** has bound one after setup. **New agent** / **Start agent** always starts a **new** coding chat and Docker container from that row (URL, ref, image, playbook). **Setup environment** starts a Docker agent that installs dependencies, starts the app, verifies a real product action, and writes `.locus/environment.json` so later agents run `install` then `start` after clone. When that setup session looks good, **Save as environment…** (agent menu, or `locus agent save-environment`) captures a golden workspace, stores a named environment without the setup recipe, and binds it to the repo so **Open product** / later **Start agent** boot from that image. **New automation** pre-fills a job from the same row. **Garden** (repo actions menu) starts a Docker **Gardener** agent; see [Gardener](#gardener). `Ctrl/Cmd+N` on Codebase opens Link repo or the New agent form. The command palette has a Codebase group (jump to a repo, open `#123`). CLI: `locus repo agent <id> --reuse` vs `--new`; `locus repo setup <id>` for environment setup.
+
+## Code
+
+Pick a branch, then a file. **Go to file** filters the whole tree, and Enter opens the first match. The README opens when nothing is picked.
+
+- Click a line number to pick a line and Shift+click another to pick the lines between. **Ask an agent about lines 10-24** opens a new agent with the file and lines filled in. **Copy link** and **Open on GitHub** point at the same lines.
+- **Preview** renders Markdown, **Source** shows the text, and **History** lists the commits that touched the file.
+- **Open in IDE** opens the file in the repo's IDE workspace.
+
+Files over 256 KB and files that are not text link to the forge instead. A very large repo may list only part of its files; the count under the tree says so.
 
 ## Architecture
 
@@ -43,17 +61,18 @@ The Architecture tab is three sections on the linked repo: **Repo** (the whole c
 
 ## Pull requests
 
-The Pull requests tab is a split inbox: the list stays on the left (Draft badge, title, author, `#number`, updated time, head → base) and the selected PR opens on the right. The Overview **Review inbox** is the same table with Created, Activity, Reviewers, and Builds columns. Lists and opened PR details are cached for two minutes (on disk under `~/.locus/repos/` and in the UI) so switching sections or reloading does not hit the forge again. Comment, review, and merge refresh the open PR.
+The Pull requests tab is a split inbox: the list stays on the left and the selected PR opens on the right. Each row says what the PR is waiting for. Search by title, author, branch, or number, and filter by **Needs your review**, **Yours**, **Checks failing**, or **Ready to merge**. Your name comes from the account in Settings → Git. Lists and opened PR details are cached for two minutes (on disk under `~/.locus/repos/` and in the UI) so switching sections or reloading does not hit the forge again. The open PR refreshes itself while checks run.
 
-- **Overview** — files / diff / checks / load-path cards, a **Change stack** list of independent cohorts, an agent summary from the latest review session (not the PR description), architecture-aware traces (tests, APIs, UI, jobs, permissions), operator notes that supplement the next AI review, and the changed-file list. Click a path to jump into Files.
+- **Overview** — a merge box, the description, an agent summary from the latest review session, the changed files, a **Change stack** list of independent cohorts, and architecture-aware traces (tests, APIs, UI, jobs, permissions) with operator notes that supplement the next AI review.
 - **Stack** — a layer-by-layer walkthrough of the diff. Cohorts group unrelated work; layers follow load-path reading order (contracts before consumers, then tests) and show only the hunk ranges that belong to that layer. Opening Stack fills range summaries from a host completion when a provider is configured; GET stays heuristic so the tab never waits on a model. Layers that are a new call flow, lifecycle, or data model can show a Mermaid diagram. `J` / `K` move layers, `Z` focuses the diff. The snapshot dropdown keeps prior head SHAs (read-only). Comment posts to the forge on the current head. Files stays the full explorer. **Update** rebuilds when the head moves. Agent chat turn diffs reuse the same walkthrough.
-- **Conversation** — markdown description, comment timeline, a comment box, and **Submit review** (Comment / Approve / Request changes). Path + line still work from this composer.
-- **Files** — filterable explorer tree of changed files (same nested folders as Docker Files) plus numbered unified diffs with per-file +/- counts. The selected file is expanded; other files stay collapsed so large PRs stay fast. Click a hunk line to comment on that path.
+- **Files** — a filterable tree of changed files plus numbered diffs, unified or split. Review threads sit under the hunk they are about, and you can reply there. Click a line to comment on it: **Add to review** keeps the comment until you send the review, **Comment now** posts it straight away. Mark files **Viewed** to track what is left.
+- **Conversation** — comments, threads, and reviews in order, with a comment box and **Submit review** (Comment / Approve / Request changes). An approval needs no text. The review goes out with every line comment waiting in it. An unsent review is kept, even after a restart, until you send it.
+- **Checks** — every check, failed ones first with the part of the log that says why, and **Fix with agent**.
 - **Review with agent** — always starts a **new** Docker review session (own chat + container) at the PR head. It does not reuse the repo coding agent or a live preview session. The guest fetches that branch (or the forge PR/MR ref) from the remote into `/workspace`; you do not need a local checkout. The prompt includes the load path brief, the change stack walkthrough, existing PR comments, and any operator notes, and tells the agent not to clone again. The agent can read the tree and call host-side PR tools (`git_pr_get` includes clipped unified diffs plus optional `include`/`paths`, plus `git_pr_loadpath`, `git_pr_comment`, `git_pr_review`, `git_pr_checks`, and `git_pr_comments`, which returns every comment in full where `git_pr_get` clips each to its first line). Coding and review sessions also get `git_issue_list` / `git_issue_get` / `git_issue_comment` for GitHub, GitLab, and Bitbucket issues (not PRs). On Cursor CLI those same tools are on the session-scoped locus MCP server, not a third-party forge MCP. Coding sessions there get the PR tools too, so a CLI agent can read and answer review feedback (`git_pr_comments`, `git_pr_comment`); only review sessions get `git_pr_review`. Push stays off unless you start a normal agent on the branch. Clicking **Review with agent** again starts another isolated reviewer; open an existing review from the repo Agents tab to continue that thread.
 - **Fix with agent** — resumes the coding agent bound to that PR, or starts one on the head branch, with the reviewer JSON verdict and load path. When CI is red, the prompt leads with the failing check names, condensed job logs, and the head SHA, and asks the agent to reproduce the failure in the guest before fixing it. Stay on the PR branch. CLI: `locus repo fix-session <id> <number>`.
-- **Merge** — asks for confirm, then merges on the forge. Disabled for drafts and already-merged PRs. Protected default branches (`main` / `master`) stay gated. When the latest review verdict is at or above `review.requireApprovalAtRisk` (default `high`: a FAIL or `risk: high`), Merge shows the reviewer's reasons and needs **Approve and merge**. The verdict and its risk show next to **Agent summary**.
+- **Merge** — the merge box on Overview shows reviews, checks, conflicts, and load-path risk. Pick **Merge commit**, **Squash**, or **Rebase** (where the forge has it), confirm, and it merges on the forge. Disabled for drafts and PRs with conflicts. **Ready for review**, **Convert to draft**, **Close**, and **Reopen** are here and in the ⋯ menu. Protected default branches (`main` / `master`) stay gated. When the latest review verdict is at or above `review.requireApprovalAtRisk` (default `high`: a FAIL or `risk: high`), Merge shows the reviewer's reasons and needs **Approve and merge**. The verdict and its risk show next to **Agent summary**.
 
-GitHub is the full thread model. GitLab notes and Bitbucket comments use the same page with fewer thread features.
+GitHub is the full thread model. GitLab notes and Bitbucket comments use the same page with fewer thread features. GitLab and Bitbucket take line comments one at a time, so if the review itself is refused after some were posted, the error says how many went out and only the rest stay in your draft.
 
 PR links in the artifact drawer open this page when the repo is linked; otherwise they open the forge.
 
@@ -102,7 +121,11 @@ GitHub checks include Actions / app check runs as well as commit statuses. GitLa
 
 ## Issues
 
-The Issues tab is the same split inbox as Pull requests: list on the left (title, author, `#number`, labels) and the selected issue on the right (markdown body, comment timeline, comment box). GitHub hides pull requests from this list (those stay on Pull requests). GitLab issues and Bitbucket issue-tracker rows use the same page. Lists and opened issue details share the two-minute cache under `~/.locus/repos/`. Comment refreshes the open issue.
+The Issues tab is the same split inbox as Pull requests, with search and a label filter. The selected issue shows its description, comments, and a comment box. GitHub hides pull requests from this list (those stay on Pull requests). GitLab issues and Bitbucket issue-tracker rows use the same page. Azure DevOps work items are not listed. Lists and opened issue details share the two-minute cache.
+
+- **New issue** files one on the forge with a title, a Markdown description, and labels the repo already uses.
+- **Fix with agent** starts a coding agent on a new branch with the issue and its comments. It opens a pull request that links the issue. CLI: `locus repo fix-issue <id> <number>`.
+- **Close** and **Reopen** are in the ⋯ menu.
 
 Agents call `git_issue_list`, `git_issue_get`, and `git_issue_comment` on the host (Approve / Deny for comment). This is a Forge extension, not a Settings → Integrations product.
 

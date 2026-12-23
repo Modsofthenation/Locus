@@ -1,19 +1,16 @@
 import {
-  BOARD_AI_ACTIONS,
-  BOARD_ALIGN_OPS,
-  BOARD_DISTRIBUTE_OPS,
+  BOARD_DEFAULT_SIZE,
   BOARD_GRID,
-  BOARD_IMAGE_MIMES,
-  BOARD_PORTS,
-  BOARD_RESIZE_HANDLES,
   alignBoardObjects,
   bindBoardCite,
   boardAiPrompt,
-  boardCitePresentation,
-  boardConnectorAnchors,
-  boardConnectorElbow,
+  boardConnectorShape,
+  boardFramesInPresentationOrder,
+  boardFreeSlot,
+  boardLineShape,
+  boardObjectFromInkStroke,
   boardObjectPort,
-  cameraToFit,
+  boardObjectsFromText,
   clusterBoardStickies,
   connectBoardObjects,
   distributeBoardObjects,
@@ -21,10 +18,13 @@ import {
   duplicateBoardObjects,
   emptyBoardTable,
   emptyBoardTimeline,
-  boardObjectFromInkStroke,
   frameBoardSelection,
   hitBoardObject,
   layerBoardObjects,
+  maybeStackDroppedStickies,
+  nextPresentFrameIndex,
+  normalizeRect,
+  objectsForClipboard,
   objectsInRect,
   parseBoardClipboard,
   parseBoardPaste,
@@ -36,2376 +36,1648 @@ import {
   selectionMoveIds,
   selectionStickyStackIds,
   serializeBoardClipboard,
+  snapBoardBox,
   snapBoardCoord,
   spawnConnectedBoardObject,
   stackBoardStickies,
-  maybeStackDroppedStickies,
   stepBoardFontSize,
+  stickyStackMembers,
+  tidyBoardObjects,
   translateBoardObjects,
   unstackBoardStickies,
-  stickyStackMembers,
-  objectsForClipboard,
-  boardFramesInPresentationOrder,
-  nextPresentFrameIndex,
-  objectsInFrame,
   type BoardAiActionId,
   type BoardAlignOp,
+  type BoardChanges,
   type BoardCite,
-  type BoardCiteKind,
   type BoardCiteLiveContext,
   type BoardComment,
   type BoardDistributeOp,
   type BoardDocument,
+  type BoardGuide,
   type BoardLayerOp,
   type BoardObject,
   type BoardPort,
   type BoardResizeHandle,
-  type BoardRunTarget,
   type BoardShapeKind,
+  type BoardStickyColor,
 } from "@locus/shared";
 import {
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  type DragEvent as ReactDragEvent,
+  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
-  type ReactNode,
 } from "react";
-import { createPortal } from "react-dom";
-import { api } from "@/lib/api";
-import { mermaidSvg } from "@/lib/mermaidDiagram";
-import { useStore } from "@/state/store";
-import {
-  IconChat,
-  IconClone,
-  IconClose,
-  IconCluster,
-  IconFrame,
-  IconLayerBack,
-  IconLayerFront,
-  IconStack,
-  IconTaskBurst,
-  IconTaskList,
-} from "@/components/layout/Icons";
-import {
-  fixedContainingOrigin,
-  MenuItem,
-  MenuLabel,
-  MenuSep,
-  placePointerMenu,
-} from "@/components/layout/OverflowMenu";
-import { Select } from "@/components/layout/Select";
 import { Tooltip } from "@/components/layout/Tooltip";
-import { shortcutHint } from "@/lib/shortcuts";
+import { api } from "@/lib/api";
 import { showNotice } from "@/lib/notice";
-import { BoardShapeFace, BoardShapePicker } from "./BoardShapePicker";
-import { BoardTableObject } from "./BoardTableObject";
-import { BoardTimelineObject } from "./BoardTimelineObject";
+import { shortcutHint } from "@/lib/shortcuts";
+import { useStore } from "@/state/store";
+import { BoardCardPicker } from "./BoardCardPicker";
+import { BoardCommentPopover } from "./BoardCommentPopover";
+import { BoardConnectors } from "./BoardConnectors";
+import { BoardContextMenu } from "./BoardContextMenu";
+import { BOARD_TOOL_KEYS, BoardDock, type BoardTool } from "./BoardDock";
+import { exportBoardPng } from "./boardExport";
+import { BoardIcon } from "./BoardIcons";
+import { boardImageSize, filesFromClipboard, isBoardImageFile } from "./boardImages";
+import { BoardMinimap } from "./BoardMinimap";
+import { BoardObjectView, BoardTextEditor, type BoardObjectActions } from "./BoardObjectView";
+import { BoardPanel, boardObjectLabel, type BoardPanelTab } from "./BoardPanel";
+import { BoardPlanPicker } from "./BoardPlanPicker";
+import { BoardRunDialog, type BoardRunInput } from "./BoardRunDialog";
+import { BoardSelectionBar, BoardSelectionFrame, type ScreenBox } from "./BoardSelectionBar";
+import { BoardShapePicker } from "./BoardShapePicker";
+import type { BoardSaveStatus } from "./boardSync";
+import { useBoardCamera } from "./useBoardCamera";
+import { useBoardHistory } from "./useBoardHistory";
 
-type Tool =
-  | "select"
-  | "pan"
-  | "sticky"
-  | "text"
-  | "shape"
-  | "connector"
-  | "frame"
-  | "card"
-  | "comment"
-  | "table"
-  | "timeline"
-  | "mermaid"
-  | "draw";
+type Point = { x: number; y: number };
+type RunSubject = { title: string; frameId?: string; objectIds?: string[] };
 
-const STICKY_COLORS = ["amber", "mint", "sky", "rose", "violet", "paper"] as const;
-const OBJECT_Z = 1000;
+const DIAGRAM_START = "sequenceDiagram\n  Actor->>System: request\n  System-->>Actor: response";
+const SNAP_PX = 6;
+const FRESH_MS = 6000;
+const NUDGE: Record<string, Point> = {
+  ArrowLeft: { x: -1, y: 0 },
+  ArrowRight: { x: 1, y: 0 },
+  ArrowUp: { x: 0, y: -1 },
+  ArrowDown: { x: 0, y: 1 },
+};
 
 function newId(): string {
   return crypto.randomUUID();
 }
 
 function typingTarget(target: EventTarget | null): boolean {
-  const el = target as HTMLElement | null;
-  if (!el) return false;
-  const tag = el.tagName;
-  return tag === "INPUT" || tag === "TEXTAREA" || el.isContentEditable;
+  if (!(target instanceof HTMLElement)) return false;
+  return /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName) || target.isContentEditable;
 }
 
-function isBoardImageFile(file: File): boolean {
-  if ((BOARD_IMAGE_MIMES as readonly string[]).includes(file.type)) return true;
-  return /\.(png|jpe?g|gif|webp)$/i.test(file.name);
+/** Keys and the clipboard belong to the board unless something in front of it, or chat, has focus. */
+function elsewhere(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  return Boolean(target.closest("[role='dialog'], [role='menu'], .ide-chat"));
 }
 
-function filesFromClipboard(data: DataTransfer | null): File[] {
-  if (!data) return [];
-  const out: File[] = [];
-  const seen = new Set<File>();
-  const push = (file: File | null) => {
-    if (!file || seen.has(file) || !isBoardImageFile(file)) return;
-    seen.add(file);
-    out.push(file);
+/** Follow one pointer drag to its end, wherever on the page it ends. */
+function trackPointer(move: (event: PointerEvent) => void, up: (event: PointerEvent) => void) {
+  const end = (event: PointerEvent) => {
+    window.removeEventListener("pointermove", move, true);
+    window.removeEventListener("pointerup", end, true);
+    window.removeEventListener("pointercancel", end, true);
+    up(event);
   };
-  if (data.files) for (const file of Array.from(data.files)) push(file);
-  if (data.items) {
-    for (const item of Array.from(data.items)) {
-      if (item.kind === "file") push(item.getAsFile());
-    }
-  }
-  return out;
-}
-
-function boardImageSize(file: File): Promise<{ w: number; h: number }> {
-  const fallback = { w: 240, h: 180 };
-  return new Promise((resolve) => {
-    if (typeof Image === "undefined") {
-      resolve(fallback);
-      return;
-    }
-    const url = URL.createObjectURL(file);
-    const img = new Image();
-    let settled = false;
-    const done = (w: number, h: number) => {
-      if (settled) return;
-      settled = true;
-      URL.revokeObjectURL(url);
-      resolve({ w, h });
-    };
-    const fromNatural = () => {
-      const nw = img.naturalWidth || img.width;
-      const nh = img.naturalHeight || img.height;
-      if (!nw || !nh) {
-        done(fallback.w, fallback.h);
-        return;
-      }
-      const scale = Math.min(1, 480 / Math.max(nw, nh));
-      done(
-        Math.max(BOARD_GRID * 4, snapBoardCoord(nw * scale)),
-        Math.max(BOARD_GRID * 3, snapBoardCoord(nh * scale)),
-      );
-    };
-    img.onload = fromNatural;
-    img.onerror = () => done(fallback.w, fallback.h);
-    img.src = url;
-    // jsdom marks blob URLs complete with no decode; keep that fast path.
-    if (img.complete) {
-      if (img.naturalWidth > 0) fromNatural();
-      else done(fallback.w, fallback.h);
-    }
-  });
-}
-
-function citeLiveContext(state: {
-  sessions: BoardCiteLiveContext["sessions"];
-  repos: BoardCiteLiveContext["repos"];
-  slackConversations: BoardCiteLiveContext["slack"];
-  automations: BoardCiteLiveContext["automations"];
-}): BoardCiteLiveContext {
-  return {
-    sessions: state.sessions,
-    repos: state.repos,
-    slack: state.slackConversations,
-    automations: state.automations,
-  };
-}
-
-function connectorPoints(from: BoardObject, to: BoardObject): string {
-  const ends = boardConnectorAnchors(from, to);
-  return boardConnectorElbow(ends.from, ends.to)
-    .map((pt) => `${pt.x},${pt.y}`)
-    .join(" ");
+  window.addEventListener("pointermove", move, true);
+  window.addEventListener("pointerup", end, true);
+  window.addEventListener("pointercancel", end, true);
 }
 
 export function BoardCanvas(props: {
   board: BoardDocument;
-  onChange: (board: BoardDocument) => void;
+  onChange: (board: BoardDocument, changes: BoardChanges) => void;
+  /** A board the server sent back from a comment call. */
+  onServerBoard?: (board: BoardDocument) => void;
   onOpenCite: (cite: BoardCite) => void;
-  onRunFrame: (frameId: string, target: BoardRunTarget) => void;
+  onRun: (input: BoardRunInput) => Promise<boolean>;
   onAskLocus?: (prompt: string) => void;
   onBriefCite?: (cite: BoardCite) => void;
   onPinPlan?: (frameId: string, sessionId: string) => void;
+  saveStatus?: BoardSaveStatus;
+  saveError?: string;
+  onRetrySave?: () => void;
 }) {
   const { state, dispatch } = useStore();
+  const { board } = props;
+  const objects = board.objects;
   const root = useRef<HTMLDivElement>(null);
-  const [tool, setTool] = useState<Tool>("select");
-  const [cam, setCam] = useState({ x: -40, y: -40, z: 1 });
-  const [selected, setSelected] = useState<string[]>([]);
+  const history = useBoardHistory(board, props.onChange);
+  const { current, gesture } = history;
+  const view = useBoardCamera(board.id, root, objects);
+  const { cam } = view;
+
+  const [tool, setTool] = useState<BoardTool>("select");
+  const [picked, setSelected] = useState<string[]>([]);
   const [editing, setEditing] = useState<string | null>(null);
   const [space, setSpace] = useState(false);
-  const [draft, setDraft] = useState<string>(props.board.objects[0]?.text ?? "");
+  const [dragging, setDragging] = useState(false);
   const [connectorFrom, setConnectorFrom] = useState<string | null>(null);
-  const [portDrag, setPortDrag] = useState<{
-    from: { x: number; y: number };
-    to: { x: number; y: number };
-  } | null>(null);
-  const [cardOpen, setCardOpen] = useState(false);
-  const [shapeOpen, setShapeOpen] = useState(false);
-  const [overlayShapeOpen, setOverlayShapeOpen] = useState(false);
-  const [pendingShape, setPendingShape] = useState<BoardShapeKind>("rounded");
-  const [inkDraft, setInkDraft] = useState<{ x: number; y: number }[] | null>(null);
-  const [inkColor, setInkColor] = useState<(typeof STICKY_COLORS)[number]>("paper");
-  const [runOpen, setRunOpen] = useState<string | null>(null);
-  const [pinPlanOpen, setPinPlanOpen] = useState<string | null>(null);
-  const [presentIndex, setPresentIndex] = useState<number | null>(null);
-  const [commentFor, setCommentFor] = useState<string | null>(null);
-  const [commentBody, setCommentBody] = useState("");
+  const [wire, setWire] = useState<{ from: Point; to: Point } | null>(null);
+  const [guides, setGuides] = useState<BoardGuide[]>([]);
   const [marquee, setMarquee] = useState<{ x: number; y: number; w: number; h: number } | null>(
     null,
   );
-  const [canUndo, setCanUndo] = useState(false);
-  const [canRedo, setCanRedo] = useState(false);
-  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null);
-  const history = useRef<BoardDocument[]>([props.board]);
-  const histAt = useRef(0);
-  const boardRef = useRef(props.board);
-  const gesture = useRef(false);
-  if (!gesture.current) boardRef.current = props.board;
+  const [cardOpen, setCardOpen] = useState(false);
+  const [shapeOpen, setShapeOpen] = useState(false);
+  const [swapShape, setSwapShape] = useState(false);
+  const [shape, setShape] = useState<BoardShapeKind>("rounded");
+  const [ink, setInk] = useState<{ color: BoardStickyColor; width: number }>({
+    color: "paper",
+    width: 2.5,
+  });
+  const [inkDraft, setInkDraft] = useState<Point[] | null>(null);
+  const [run, setRun] = useState<RunSubject | null>(null);
+  const [planFor, setPlanFor] = useState<string | null>(null);
+  const [presentIndex, setPresentIndex] = useState<number | null>(null);
+  const [commentFor, setCommentFor] = useState<string | null>(null);
+  const [menu, setMenu] = useState<Point | null>(null);
+  const [panel, setPanel] = useState<BoardPanelTab | null>(null);
+  const [map, setMap] = useState(false);
+  const [fresh, setFresh] = useState<string[]>([]);
 
+  const known = useRef(new Set(objects.map((row) => row.id)));
+  const pointer = useRef<Point | null>(null);
+  const menuAt = useRef<Point | null>(null);
+  const clip = useRef<string | null>(null);
+  const cameBack = useRef(cam);
+  const nudging = useRef(false);
+
+  const byId = useMemo(() => new Map(objects.map((row) => [row.id, row])), [objects]);
+  const selected = useMemo(() => picked.filter((id) => byId.has(id)), [picked, byId]);
+  const selection = useMemo(() => selected.map((id) => byId.get(id)!), [selected, byId]);
+  const only = selection.length === 1 ? selection[0] : undefined;
+  const allLocked = selection.length > 0 && selection.every((row) => row.locked);
+  const frames = useMemo(() => boardFramesInPresentationOrder(objects), [objects]);
+  const presenting = presentIndex != null && frames.length > 0;
+  const openComments = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const row of board.comments) {
+      if (!row.resolved) counts.set(row.objectId, (counts.get(row.objectId) ?? 0) + 1);
+    }
+    return counts;
+  }, [board.comments]);
+  const openCount = board.comments.filter((row) => !row.resolved).length;
+  const cites = useMemo<BoardCiteLiveContext>(
+    () => ({
+      sessions: state.sessions,
+      repos: state.repos,
+      slack: state.slackConversations,
+      automations: state.automations,
+    }),
+    [state.sessions, state.repos, state.slackConversations, state.automations],
+  );
+
+  // Point out objects that arrived from an agent or another window.
   useEffect(() => {
-    history.current = [boardRef.current];
-    histAt.current = 0;
-    setCanUndo(false);
-    setCanRedo(false);
-  }, [props.board.id]);
-
-  const objects = props.board.objects;
-  const frames = objects.filter((row) => row.type === "frame");
-  const citeCtx = citeLiveContext(state);
+    const added = objects.filter((row) => !known.current.has(row.id));
+    for (const row of added) known.current.add(row.id);
+    const visible = added.filter((row) => row.type !== "connector").map((row) => row.id);
+    if (visible.length) setFresh((cur) => [...cur, ...visible]);
+  }, [objects]);
+  useEffect(() => {
+    if (!fresh.length) return;
+    const timer = setTimeout(() => setFresh([]), FRESH_MS);
+    return () => clearTimeout(timer);
+  }, [fresh]);
 
   useEffect(() => {
     const focusId = state.boardFocusObjectId;
-    if (!focusId || state.selectedBoardId !== props.board.id) return;
-    const obj = boardRef.current.objects.find((row) => row.id === focusId);
+    if (!focusId || state.selectedBoardId !== board.id) return;
+    const obj = current.current.objects.find((row) => row.id === focusId);
     if (obj && obj.type !== "connector") {
       setSelected([obj.id]);
-      setCam(cameraToFit([obj], viewport()));
+      view.fit([obj]);
     }
-    dispatch({ type: "selectBoard", id: props.board.id });
-  }, [state.boardFocusObjectId, state.selectedBoardId, props.board.id, dispatch]);
+    dispatch({ type: "selectBoard", id: board.id });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state.boardFocusObjectId, state.selectedBoardId, board.id, dispatch]);
 
-  function syncHist() {
-    setCanUndo(histAt.current > 0);
-    setCanRedo(histAt.current < history.current.length - 1);
-  }
-
-  function viewport() {
-    const rect = root.current?.getBoundingClientRect();
-    return { w: rect?.width ?? 800, h: rect?.height ?? 560 };
-  }
-
-  function zoomTo(nextZ: number, origin?: { x: number; y: number }) {
-    const z = Math.min(2.4, Math.max(0.25, nextZ));
-    const world = origin ?? {
-      x: viewport().w / 2 / cam.z + cam.x,
-      y: viewport().h / 2 / cam.z + cam.y,
-    };
-    setCam({
-      z,
-      x: world.x - (world.x - cam.x) * (cam.z / z),
-      y: world.y - (world.y - cam.y) * (cam.z / z),
-    });
-  }
-
-  function fitTo(next: BoardObject[] = objects) {
-    setCam(cameraToFit(next, viewport()));
-  }
-
-  function presentFrame(delta: number) {
-    const ordered = boardFramesInPresentationOrder(boardRef.current.objects);
-    if (!ordered.length) return;
-    const selectedFrameIndex = ordered.findIndex((row) => selected.includes(row.id));
-    const next = nextPresentFrameIndex(ordered.length, presentIndex, selectedFrameIndex, delta);
-    const frame = ordered[next]!;
-    setPresentIndex(next);
-    setSelected([frame.id]);
-    fitTo(objectsInFrame(boardRef.current, frame.id));
-  }
-
-  function spawnMindMapChild() {
-    const id = selected.length === 1 ? selected[0] : undefined;
-    if (!id) return;
-    const spawned = spawnConnectedBoardObject(boardRef.current.objects, id, "e");
-    if (!spawned.id) return;
-    commit({ ...boardRef.current, objects: spawned.objects });
-    setSelected([spawned.id]);
-    setEditing(spawned.id);
-    setDraft("");
-  }
-
+  const presentFrameId = presenting ? frames[presentIndex]?.id : undefined;
   useEffect(() => {
-    function onKey(event: KeyboardEvent) {
-      if (event.code === "Space") {
-        if (!typingTarget(event.target)) {
-          event.preventDefault();
-          setSpace(event.type === "keydown");
-        }
-        return;
-      }
-      if (event.type !== "keydown") return;
-      const meta = event.metaKey || event.ctrlKey;
-      if (typingTarget(event.target)) {
-        if (event.key === "Escape") (event.target as HTMLElement).blur();
-        return;
-      }
-      if (meta && event.key.toLowerCase() === "z") {
-        event.preventDefault();
-        stepHistory(event.shiftKey ? 1 : -1);
-        return;
-      }
-      if (meta && event.key.toLowerCase() === "d") {
-        event.preventDefault();
-        duplicateSelected();
-        return;
-      }
-      if (meta && event.key.toLowerCase() === "c") {
-        event.preventDefault();
-        copySelected();
-        return;
-      }
-      if (meta && event.key.toLowerCase() === "a") {
-        event.preventDefault();
-        setSelected(objects.filter((row) => row.type !== "connector").map((row) => row.id));
-        return;
-      }
-      if (meta && event.key === "0") {
-        event.preventDefault();
-        fitTo();
-        return;
-      }
-      if (meta && (event.key === "=" || event.key === "+")) {
-        event.preventDefault();
-        zoomTo(cam.z * 1.08);
-        return;
-      }
-      if (meta && event.key === "-") {
-        event.preventDefault();
-        zoomTo(cam.z * 0.92);
-        return;
-      }
-      if (meta && event.key === "]") {
-        event.preventDefault();
-        layerSelected(event.shiftKey ? "front" : "forward");
-        return;
-      }
-      if (meta && event.key === "[") {
-        event.preventDefault();
-        layerSelected(event.shiftKey ? "back" : "backward");
-        return;
-      }
-      if (meta) return;
-      if (event.key === "Delete" || event.key === "Backspace") {
-        event.preventDefault();
-        removeSelected();
-        return;
-      }
-      if (event.key === "Escape") {
-        event.preventDefault();
-        setPresentIndex(null);
-        if (
-          commentFor ||
-          cardOpen ||
-          runOpen ||
-          pinPlanOpen ||
-          connectorFrom ||
-          ctxMenu ||
-          shapeOpen
-        ) {
-          setCommentFor(null);
-          setCardOpen(false);
-          setShapeOpen(false);
-          setOverlayShapeOpen(false);
-          setRunOpen(null);
-          setPinPlanOpen(null);
-          setConnectorFrom(null);
-          setCtxMenu(null);
-          return;
-        }
-        if (tool !== "select") {
-          setTool("select");
-          return;
-        }
-        setSelected([]);
-        setEditing(null);
-        return;
-      }
-      if (event.key === "v" || event.key === "V") {
-        setTool("select");
-        setShapeOpen(false);
-        setOverlayShapeOpen(false);
-      }
-      if (event.key === "h" || event.key === "H") {
-        setTool("pan");
-        setShapeOpen(false);
-      }
-      if (event.key === "n" || event.key === "N") {
-        setTool("sticky");
-        setShapeOpen(false);
-      }
-      if (event.key === "t" || event.key === "T") {
-        setTool("text");
-        setShapeOpen(false);
-      }
-      if (event.key === "r" || event.key === "R") {
-        setTool("shape");
-        setShapeOpen(true);
-      }
-      if (event.key === "p" || event.key === "P") {
-        setTool("draw");
-        setSelected([]);
-        setShapeOpen(false);
-      }
-      if (event.key === "l" || event.key === "L") {
-        setTool("connector");
-        setShapeOpen(false);
-      }
-      if (event.key === "f" || event.key === "F") {
-        setTool("frame");
-        setShapeOpen(false);
-      }
-      if (event.key === "c" || event.key === "C") {
-        setTool("comment");
-        setShapeOpen(false);
-      }
-      const overlayOpen = Boolean(
-        commentFor || cardOpen || runOpen || pinPlanOpen || connectorFrom || ctxMenu || shapeOpen,
-      );
-      if (event.key === "m" || event.key === "M") {
-        if (overlayOpen) return;
-        setTool("mermaid");
-        setShapeOpen(false);
-      }
-      if (event.key === "Tab") {
-        if (overlayOpen || selected.length !== 1) return;
-        const tag = (event.target as HTMLElement | null)?.tagName;
-        if (tag === "BUTTON" || tag === "A" || tag === "SELECT") return;
-        event.preventDefault();
-        spawnMindMapChild();
-        return;
-      }
-      if (event.key === "j" || event.key === "J") {
-        if (overlayOpen) return;
-        event.preventDefault();
-        presentFrame(1);
-        return;
-      }
-      if (event.key === "k" || event.key === "K") {
-        if (overlayOpen) return;
-        event.preventDefault();
-        presentFrame(-1);
-        return;
-      }
-    }
-    window.addEventListener("keydown", onKey);
-    window.addEventListener("keyup", onKey);
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      window.removeEventListener("keyup", onKey);
-    };
-  });
+    const frame = presentFrameId ? byId.get(presentFrameId) : undefined;
+    if (frame) view.fit([frame], false);
+    // Refit when the window changes size, not on every edit.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [presentFrameId, view.size.width, view.size.height]);
 
-  function commit(next: BoardDocument, record = true) {
-    boardRef.current = next;
-    if (record) {
-      history.current = history.current.slice(0, histAt.current + 1);
-      history.current.push(next);
-      histAt.current = history.current.length - 1;
-      syncHist();
-    }
-    props.onChange(next);
+  // --- editing -----------------------------------------------------------------------------
+
+  function commitObjects(next: BoardObject[], record = true) {
+    for (const row of next) known.current.add(row.id);
+    history.commit({ ...current.current, objects: next }, record);
   }
 
-  function stepHistory(dir: number) {
-    const at = histAt.current + dir;
-    if (at < 0 || at >= history.current.length) return;
-    histAt.current = at;
-    syncHist();
-    const snap = history.current[at];
-    if (snap) {
-      boardRef.current = snap;
-      props.onChange(snap);
-    }
+  /** New objects go on top. Boards that never used layers have no `z` to beat. */
+  function onTop(rows: BoardObject[]): BoardObject[] {
+    const layers = current.current.objects.filter((row) => row.type !== "frame" && row.z);
+    if (!layers.length) return rows;
+    const top = Math.max(...layers.map((row) => row.z ?? 0));
+    return rows.map((row, i) =>
+      row.type === "frame" || row.type === "connector" ? row : { ...row, z: top + 1 + i },
+    );
   }
 
-  function worldFromEvent(event: { clientX: number; clientY: number }): { x: number; y: number } {
-    const rect = root.current?.getBoundingClientRect();
-    const sx = event.clientX - (rect?.left ?? 0);
-    const sy = event.clientY - (rect?.top ?? 0);
-    return { x: sx / cam.z + cam.x, y: sy / cam.z + cam.y };
+  function insert(rows: BoardObject[]) {
+    commitObjects(rehomeBoardObjects([...current.current.objects, ...onTop(rows)]));
+    setSelected(rows.map((row) => row.id));
+    setTool("select");
   }
 
-  function upsert(obj: BoardObject, record = true) {
-    const current = boardRef.current;
-    const objectsNext = current.objects.some((row) => row.id === obj.id)
-      ? current.objects.map((row) => (row.id === obj.id ? obj : row))
-      : [...current.objects, obj];
-    commit({ ...current, objects: rehomeBoardObjects(objectsNext, new Set([obj.id])) }, record);
+  function update(obj: BoardObject, record = true) {
+    const old = current.current.objects.find((row) => row.id === obj.id);
+    if (!old || old.locked) return;
+    commitObjects(
+      current.current.objects.map((row) => (row.id === obj.id ? obj : row)),
+      record,
+    );
+  }
+
+  function patchSelected(patch: Partial<BoardObject>, types?: BoardObject["type"][]) {
+    const ids = new Set(selected);
+    commitObjects(
+      current.current.objects.map((row) =>
+        ids.has(row.id) && !row.locked && (!types || types.includes(row.type))
+          ? { ...row, ...patch }
+          : row,
+      ),
+    );
   }
 
   function removeSelected() {
-    if (!selected.length) return;
-    commit(dropBoardObjects(boardRef.current, selected));
+    const ids = selection.filter((row) => !row.locked).map((row) => row.id);
+    if (!ids.length) return;
+    const next = dropBoardObjects(current.current, ids);
+    history.commit({ ...next, objects: rehomeBoardObjects(next.objects) });
     setSelected([]);
+    setEditing(null);
   }
 
   function duplicateSelected() {
-    const next = duplicateBoardObjects(boardRef.current.objects, selected);
+    const next = duplicateBoardObjects(current.current.objects, selected);
     if (!next.ids.length) return;
-    commit({ ...boardRef.current, objects: next.objects });
+    commitObjects(next.objects.map((row) => (next.ids.includes(row.id) ? unlock(row) : row)));
     setSelected(next.ids);
   }
 
-  function copySelected() {
-    const slice = objectsForClipboard(boardRef.current.objects, selected);
-    if (!slice.length) return;
-    const text = serializeBoardClipboard(slice);
-    void navigator.clipboard?.writeText?.(text);
+  function unlock(row: BoardObject): BoardObject {
+    return row.locked ? { ...row, locked: undefined } : row;
   }
 
-  function pasteObjects(raw: string, at?: { x: number; y: number }) {
-    const objectsClip = parseBoardClipboard(raw);
-    if (objectsClip) {
-      const copies = remapBoardObjects(objectsClip, { dx: BOARD_GRID, dy: BOARD_GRID });
-      commit({
-        ...boardRef.current,
-        objects: rehomeBoardObjects([...boardRef.current.objects, ...copies]),
-      });
-      setSelected(copies.map((row) => row.id));
-      setTool("select");
-      return true;
+  function toggleLock() {
+    const ids = new Set(selected);
+    const locked = allLocked ? undefined : true;
+    commitObjects(
+      current.current.objects.map((row) => (ids.has(row.id) ? { ...row, locked } : row)),
+    );
+  }
+
+  function layerSelected(op: BoardLayerOp) {
+    if (selected.length) commitObjects(layerBoardObjects(current.current.objects, selected, op));
+  }
+
+  function alignSelected(op: BoardAlignOp) {
+    commitObjects(rehomeBoardObjects(alignBoardObjects(current.current.objects, selected, op)));
+  }
+
+  function distributeSelected(axis: BoardDistributeOp) {
+    commitObjects(
+      rehomeBoardObjects(distributeBoardObjects(current.current.objects, selected, axis)),
+    );
+  }
+
+  function tidySelected() {
+    commitObjects(rehomeBoardObjects(tidyBoardObjects(current.current.objects, selected)));
+  }
+
+  function frameSelected() {
+    const next = frameBoardSelection(current.current.objects, selected);
+    if (!next.frameId) return;
+    commitObjects(next.objects);
+    setSelected([next.frameId]);
+    setEditing(next.frameId);
+  }
+
+  function stackSelected() {
+    const next = stackBoardStickies(current.current.objects, selected);
+    commitObjects(next);
+    const stack = next.find((row) => selected.includes(row.id) && row.stackId)?.stackId;
+    if (stack) setSelected(stickyStackMembers(next, stack).map((row) => row.id));
+  }
+
+  function unstackSelected() {
+    commitObjects(unstackBoardStickies(current.current.objects, selected));
+  }
+
+  function edit(id: string) {
+    const obj = current.current.objects.find((row) => row.id === id);
+    if (!obj || obj.locked) return;
+    if (["table", "timeline", "ink", "image", "card"].includes(obj.type)) return;
+    setSelected([id]);
+    setEditing(id);
+  }
+
+  function finishText(id: string, text: string, contentHeight: number) {
+    setEditing((cur) => (cur === id ? null : cur));
+    const obj = current.current.objects.find((row) => row.id === id);
+    if (!obj) return;
+    if (obj.type === "connector") {
+      update({ ...obj, label: text.trim() || undefined });
+      return;
     }
-    const cite = parseBoardPaste(raw);
-    if (!cite) return false;
-    const bound = bindBoardCite(cite, citeCtx);
-    const pos = at ?? { x: cam.x + 120, y: cam.y + 120 };
+    if (obj.type === "text" && !text.trim()) {
+      history.commit(dropBoardObjects(current.current, [id]));
+      return;
+    }
+    const grows = obj.type === "sticky" || obj.type === "text";
+    const need = Math.ceil((contentHeight + 18) / BOARD_GRID) * BOARD_GRID;
+    update({ ...obj, text, h: grows && contentHeight + 18 > obj.h + 2 ? need : obj.h });
+  }
+
+  function askLocus(action: BoardAiActionId = "ask") {
+    if (action === "cluster") {
+      const next = clusterBoardStickies(current.current.objects, selected);
+      if (!next.frameIds.length) return;
+      commitObjects(next.objects);
+      setSelected(next.frameIds);
+      return;
+    }
+    props.onAskLocus?.(boardAiPrompt(current.current, selected, action));
+  }
+
+  function openRun(ids: string[] = selected) {
+    const rows = current.current.objects.filter((row) => ids.includes(row.id));
+    const first = rows[0];
+    if (!first) return;
+    if (rows.length === 1 && first.type === "frame") {
+      setRun({ title: first.text || "this frame", frameId: first.id });
+    } else {
+      const title = rows.length === 1 ? "this object" : `${rows.length} objects`;
+      setRun({ title, objectIds: rows.map((row) => row.id) });
+    }
+  }
+
+  const doCommand = useRef<BoardObjectActions>(null!);
+  doCommand.current = {
+    change: update,
+    select: (id) => setSelected([id]),
+    edit,
+    finishText,
+    openCite: props.onOpenCite,
+    openComments: setCommentFor,
+    toggleDone: (id) => {
+      const obj = current.current.objects.find((row) => row.id === id);
+      if (obj) update({ ...obj, done: obj.done ? undefined : true });
+    },
+    run: (id) => openRun([id]),
+  };
+  const actions = useMemo<BoardObjectActions>(
+    () => ({
+      change: (next, record) => doCommand.current.change(next, record),
+      select: (id) => doCommand.current.select(id),
+      edit: (id) => doCommand.current.edit(id),
+      finishText: (id, text, height) => doCommand.current.finishText(id, text, height),
+      openCite: (cite) => doCommand.current.openCite(cite),
+      openComments: (id) => doCommand.current.openComments(id),
+      toggleDone: (id) => doCommand.current.toggleDone(id),
+      run: (id) => doCommand.current.run(id),
+    }),
+    [],
+  );
+
+  // --- adding ------------------------------------------------------------------------------
+
+  /** An empty spot near the middle of what is on screen. */
+  function slot(size: { w: number; h: number }): Point {
+    const mid = view.center();
+    const box = { x: mid.x - size.w / 2, y: mid.y - size.h / 2, ...size };
+    const free = !objects.some(
+      (row) =>
+        row.type !== "frame" &&
+        row.type !== "connector" &&
+        row.x < box.x + box.w &&
+        row.x + row.w > box.x &&
+        row.y < box.y + box.h &&
+        row.y + row.h > box.y,
+    );
+    if (free || !objects.length) return { x: snapBoardCoord(box.x), y: snapBoardCoord(box.y) };
+    return boardFreeSlot(objects, size);
+  }
+
+  function reveal(rows: BoardObject[]) {
+    const box = selectionBounds(
+      rows,
+      rows.map((row) => row.id),
+    );
+    if (!box) return;
+    const { w, h } = view.viewport();
+    const { x, y, z } = view.live.current;
+    const seen = box.x < x + w / z && box.x + box.w > x && box.y < y + h / z && box.y + box.h > y;
+    if (!seen) view.centerOn({ x: box.x + box.w / 2, y: box.y + box.h / 2 });
+  }
+
+  function place(kind: BoardTool, at: Point, drawn?: { w: number; h: number }) {
+    if (kind === "select" || kind === "pan" || kind === "comment") return;
+    if (kind === "connector" || kind === "draw") return;
+    const size = drawn ?? BOARD_DEFAULT_SIZE[kind];
+    const centered = !drawn && kind !== "text" && kind !== "frame";
+    const obj: BoardObject = {
+      id: newId(),
+      type: kind,
+      x: snapBoardCoord(centered ? at.x - size.w / 2 : at.x),
+      y: snapBoardCoord(centered ? at.y - size.h / 2 : at.y),
+      w: size.w,
+      h: size.h,
+      text: "",
+    };
+    if (kind === "sticky") obj.color = "amber";
+    if (kind === "shape") obj.shape = shape;
+    if (kind === "frame") obj.text = "Frame";
+    if (kind === "mermaid") obj.text = DIAGRAM_START;
+    if (kind === "table") {
+      obj.text = "Table";
+      obj.table = emptyBoardTable();
+    }
+    if (kind === "timeline") {
+      obj.text = "Timeline";
+      obj.timeline = emptyBoardTimeline();
+    }
+    insert([obj]);
+    setShapeOpen(false);
+    if (kind !== "table" && kind !== "timeline") setEditing(obj.id);
+  }
+
+  function addCard(cite: BoardCite, at?: Point) {
+    const bound = bindBoardCite(cite, cites);
+    const size = BOARD_DEFAULT_SIZE.card;
+    const pos = at ?? slot(size);
     const obj: BoardObject = {
       id: newId(),
       type: "card",
       x: snapBoardCoord(pos.x),
       y: snapBoardCoord(pos.y),
-      w: 220,
-      h: 72,
+      ...size,
       cite: bound,
       text: bound.label,
     };
-    upsert(obj);
-    setSelected([obj.id]);
-    return true;
+    insert([obj]);
+    reveal([obj]);
+    setCardOpen(false);
   }
 
-  async function addImageFiles(files: File[], at?: { x: number; y: number }) {
-    const images = files.filter(isBoardImageFile);
-    if (!images.length) return false;
-    let x = at?.x ?? cam.x + 120;
-    let y = at?.y ?? cam.y + 120;
-    const next = [...boardRef.current.objects];
-    const ids: string[] = [];
-    for (const file of images) {
+  async function addImages(files: File[], at?: Point) {
+    const pos = at ?? slot({ w: 240, h: 180 });
+    const added: BoardObject[] = [];
+    for (const file of files.filter(isBoardImageFile)) {
       try {
-        const { assetId } = await api.uploadBoardAsset(props.board.id, file);
+        const { assetId } = await api.uploadBoardAsset(board.id, file);
         const size = await boardImageSize(file);
-        const obj: BoardObject = {
+        added.push({
           id: newId(),
           type: "image",
-          x: snapBoardCoord(x),
-          y: snapBoardCoord(y),
-          w: size.w,
-          h: size.h,
+          x: snapBoardCoord(pos.x) + added.length * BOARD_GRID,
+          y: snapBoardCoord(pos.y) + added.length * BOARD_GRID,
+          ...size,
           assetId,
           text: file.name,
-        };
-        next.push(obj);
-        ids.push(obj.id);
-        x += BOARD_GRID;
-        y += BOARD_GRID;
+        });
       } catch (err) {
         showNotice(err instanceof Error ? err.message : "Could not add image");
       }
     }
-    if (!ids.length) return false;
-    commit({ ...boardRef.current, objects: rehomeBoardObjects(next) });
-    setSelected(ids);
-    setTool("select");
+    if (added.length) insert(added);
+  }
+
+  function pasteText(raw: string): boolean {
+    const copied = parseBoardClipboard(raw);
+    if (copied) {
+      const copies = remapBoardObjects(copied, { dx: BOARD_GRID, dy: BOARD_GRID }).map(unlock);
+      insert(copies);
+      reveal(copies);
+      return true;
+    }
+    const at = pointer.current;
+    const cite = parseBoardPaste(raw);
+    if (cite) {
+      addCard(cite, at ?? undefined);
+      return true;
+    }
+    const rows = boardObjectsFromText(raw, at ?? slot({ w: 160, h: 140 }));
+    if (!rows.length) return false;
+    insert(rows);
     return true;
   }
 
-  function placeObject(x: number, y: number) {
-    const sx = snapBoardCoord(x);
-    const sy = snapBoardCoord(y);
-    if (tool === "sticky") {
-      const obj: BoardObject = {
-        id: newId(),
-        type: "sticky",
-        x: sx,
-        y: sy,
-        w: 160,
-        h: 140,
-        text: "",
-        color: "amber",
-      };
-      upsert(obj);
-      setSelected([obj.id]);
-      setEditing(obj.id);
-      setDraft("");
-      setTool("select");
+  function copyText(): string | undefined {
+    const slice = objectsForClipboard(current.current.objects, selected);
+    return slice.length ? serializeBoardClipboard(slice) : undefined;
+  }
+
+  function copySelected() {
+    const text = copyText();
+    if (!text) return;
+    clip.current = text;
+    void navigator.clipboard?.writeText?.(text).catch(() => undefined);
+  }
+
+  // --- presenting and panels -----------------------------------------------------------------
+
+  function present(delta: number) {
+    const rows = boardFramesInPresentationOrder(current.current.objects);
+    if (!rows.length) {
+      showNotice("Add a frame to present. Each frame is one slide.");
       return;
     }
-    if (tool === "text") {
-      const obj: BoardObject = {
-        id: newId(),
-        type: "text",
-        x: sx,
-        y: sy,
-        w: 280,
-        h: 40,
-        text: "Text",
-      };
-      upsert(obj);
-      setSelected([obj.id]);
-      setEditing(obj.id);
-      setDraft("Text");
-      setTool("select");
+    if (presentIndex == null) cameBack.current = view.live.current;
+    const from = rows.findIndex((row) => selected.includes(row.id));
+    setPresentIndex(nextPresentFrameIndex(rows.length, presentIndex, from, delta));
+    setSelected([]);
+    setEditing(null);
+    setCommentFor(null);
+    setMenu(null);
+    setTool("select");
+  }
+
+  function stopPresenting() {
+    setPresentIndex(null);
+    view.move(cameBack.current);
+  }
+
+  function go(id: string) {
+    const obj = current.current.objects.find((row) => row.id === id);
+    if (!obj) return;
+    setSelected([id]);
+    setEditing(null);
+    if (obj.type === "frame") {
+      view.fit([obj]);
       return;
     }
-    if (tool === "shape") {
-      const obj: BoardObject = {
-        id: newId(),
-        type: "shape",
-        x: sx,
-        y: sy,
-        w: 180,
-        h: 80,
-        text: "Box",
-        shape: pendingShape,
-      };
-      upsert(obj);
-      setSelected([obj.id]);
-      setTool("select");
-      setShapeOpen(false);
-      return;
-    }
-    if (tool === "table") {
-      const obj: BoardObject = {
-        id: newId(),
-        type: "table",
-        x: sx,
-        y: sy,
-        w: 760,
-        h: 300,
-        text: "Table view",
-        table: emptyBoardTable(),
-      };
-      upsert(obj);
-      setSelected([obj.id]);
-      setTool("select");
-      return;
-    }
-    if (tool === "timeline") {
-      const obj: BoardObject = {
-        id: newId(),
-        type: "timeline",
-        x: sx,
-        y: sy,
-        w: 860,
-        h: 280,
-        text: "Timeline view",
-        timeline: emptyBoardTimeline(),
-      };
-      upsert(obj);
-      setSelected([obj.id]);
-      setTool("select");
-      return;
-    }
-    if (tool === "mermaid") {
-      const obj: BoardObject = {
-        id: newId(),
-        type: "mermaid",
-        x: sx,
-        y: sy,
-        w: 420,
-        h: 280,
-        text: "sequenceDiagram\n  Actor->>System: request\n  System-->>Actor: response",
-      };
-      upsert(obj);
-      setSelected([obj.id]);
-      setEditing(obj.id);
-      setDraft(obj.text ?? "");
-      setTool("select");
-      return;
-    }
-    if (tool === "draw") return;
-    if (tool === "frame") {
-      const obj: BoardObject = {
-        id: newId(),
-        type: "frame",
-        x: sx,
-        y: sy,
-        w: 480,
-        h: 320,
-        text: "Frame",
-      };
-      upsert(obj);
-      setSelected([obj.id]);
-      setTool("select");
-      return;
-    }
-    if (tool === "card") {
-      setCardOpen(true);
-      return;
+    const box = selectionBounds(current.current.objects, [id]);
+    if (!box) return;
+    if (view.live.current.z < 0.5) view.zoomTo(1);
+    view.centerOn({ x: box.x + box.w / 2, y: box.y + box.h / 2 });
+  }
+
+  async function submitComment(body: string): Promise<boolean> {
+    if (!commentFor) return false;
+    try {
+      props.onServerBoard?.(await api.addBoardComment(board.id, commentFor, body));
+      return true;
+    } catch (err) {
+      showNotice(err instanceof Error ? err.message : "Could not add the comment");
+      return false;
     }
   }
 
-  function onWheel(event: React.WheelEvent) {
+  async function resolveComment(comment: BoardComment, resolved: boolean) {
+    try {
+      props.onServerBoard?.(await api.resolveBoardComment(board.id, comment.id, resolved));
+    } catch (err) {
+      showNotice(err instanceof Error ? err.message : "Could not update the comment");
+    }
+  }
+
+  function pickTool(next: BoardTool) {
+    setTool(next);
+    setConnectorFrom(null);
+    setSwapShape(false);
+    if (next !== "select") setSelected([]);
+  }
+
+  // --- pointer -----------------------------------------------------------------------------
+
+  function startPan(event: ReactPointerEvent) {
     event.preventDefault();
-    const world = worldFromEvent(event);
-    const factor = event.deltaY < 0 ? 1.08 : 0.92;
-    zoomTo(cam.z * factor, world);
+    const origin = { x: event.clientX, y: event.clientY };
+    const start = view.live.current;
+    trackPointer(
+      (ev) =>
+        view.move({
+          z: start.z,
+          x: start.x - (ev.clientX - origin.x) / start.z,
+          y: start.y - (ev.clientY - origin.y) / start.z,
+        }),
+      () => undefined,
+    );
   }
 
-  function startPan(event: ReactPointerEvent<HTMLDivElement>) {
-    const ox = event.clientX;
-    const oy = event.clientY;
-    const start = { ...cam };
-    const move = (ev: PointerEvent) => {
-      setCam({
-        ...start,
-        x: start.x - (ev.clientX - ox) / start.z,
-        y: start.y - (ev.clientY - oy) / start.z,
-      });
-    };
-    const up = () => {
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", up);
-    };
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", up);
-  }
-
-  function startMove(hit: BoardObject, world: { x: number; y: number }, add: boolean) {
-    const nextSelected = add
+  function startMove(hit: BoardObject, start: Point, add: boolean) {
+    const next = add
       ? selected.includes(hit.id)
         ? selected.filter((id) => id !== hit.id)
         : [...selected, hit.id]
       : selected.includes(hit.id)
         ? selected
-        : selectionStickyStackIds(boardRef.current.objects, hit.id);
-    setSelected(nextSelected);
+        : selectionStickyStackIds(current.current.objects, hit.id);
+    setSelected(next);
     setEditing(null);
     if (add) return;
-    const orig = boardRef.current.objects;
-    const ids = selectionMoveIds(orig, nextSelected);
-    const start = world;
+    const orig = current.current.objects;
+    const ids = selectionMoveIds(orig, next);
+    const bounds = selectionBounds(orig, [...ids]);
+    const { w, h } = view.viewport();
+    const { x, y, z } = view.live.current;
+    const near = orig.filter(
+      (row) =>
+        !ids.has(row.id) &&
+        row.type !== "connector" &&
+        row.type !== "ink" &&
+        row.x < x + w / z &&
+        row.x + row.w > x &&
+        row.y < y + h / z &&
+        row.y + row.h > y,
+    );
     let dragged = false;
-    gesture.current = true;
-    const move = (ev: PointerEvent) => {
-      const now = worldFromEvent(ev);
-      const dx = snapBoardCoord(now.x - start.x);
-      const dy = snapBoardCoord(now.y - start.y);
-      if (!dx && !dy) return;
-      dragged = true;
-      commit({ ...boardRef.current, objects: translateBoardObjects(orig, ids, dx, dy) }, false);
-    };
-    const up = () => {
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", up);
-      gesture.current = false;
-      if (!dragged) return;
-      const rehomed = rehomeBoardObjects(boardRef.current.objects, ids);
-      const stacked = maybeStackDroppedStickies(rehomed, ids);
-      commit({ ...boardRef.current, objects: stacked }, true);
-      if (stacked !== rehomed) {
-        const sid = stacked.find((row) => ids.has(row.id) && row.stackId)?.stackId;
-        if (sid) setSelected(stickyStackMembers(stacked, sid).map((row) => row.id));
-      }
-    };
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", up);
+    trackPointer(
+      (ev) => {
+        const now = view.toWorld(ev);
+        const raw = { x: now.x - start.x, y: now.y - start.y };
+        if (!dragged) {
+          if (Math.hypot(raw.x, raw.y) * view.live.current.z < 4) return;
+          dragged = true;
+          gesture.current = true;
+          setDragging(true);
+        }
+        let dx = snapBoardCoord(raw.x);
+        let dy = snapBoardCoord(raw.y);
+        if (ev.altKey) {
+          dx = Math.round(raw.x);
+          dy = Math.round(raw.y);
+          setGuides([]);
+        } else if (bounds) {
+          const moved = { ...bounds, x: bounds.x + raw.x, y: bounds.y + raw.y };
+          const snap = snapBoardBox(moved, near, SNAP_PX / view.live.current.z);
+          if (snap.dx != null) dx = Math.round(raw.x + snap.dx);
+          if (snap.dy != null) dy = Math.round(raw.y + snap.dy);
+          setGuides(snap.guides);
+        }
+        commitObjects(translateBoardObjects(orig, ids, dx, dy), false);
+      },
+      () => {
+        if (!dragged) {
+          if (selected.length > 1 && selected.includes(hit.id)) {
+            setSelected(selectionStickyStackIds(current.current.objects, hit.id));
+          }
+          return;
+        }
+        gesture.current = false;
+        setDragging(false);
+        setGuides([]);
+        const homed = rehomeBoardObjects(current.current.objects, ids);
+        const stacked = maybeStackDroppedStickies(homed, ids);
+        commitObjects(stacked);
+        if (stacked !== homed) {
+          const stack = stacked.find((row) => ids.has(row.id) && row.stackId)?.stackId;
+          if (stack) setSelected(stickyStackMembers(stacked, stack).map((row) => row.id));
+        }
+      },
+    );
   }
 
-  function startMarquee(world: { x: number; y: number }, add: boolean) {
-    const start = world;
-    let rect = { x: start.x, y: start.y, w: 0, h: 0 };
-    const move = (ev: PointerEvent) => {
-      const now = worldFromEvent(ev);
-      rect = { x: start.x, y: start.y, w: now.x - start.x, h: now.y - start.y };
-      setMarquee(rect);
-    };
-    const up = () => {
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", up);
-      setMarquee(null);
-      const ids = objectsInRect(boardRef.current.objects, rect);
-      if (!rect.w && !rect.h && ids.length === 0) {
-        if (!add) setSelected([]);
-        setEditing(null);
-        return;
-      }
-      setSelected(add ? Array.from(new Set([...selected, ...ids])) : ids);
-      setEditing(null);
-    };
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", up);
+  /** Drag out a rectangle. A press that never moves ends with an empty one. */
+  function dragRect(start: Point, done: (rect: ReturnType<typeof normalizeRect> | null) => void) {
+    let rect: { x: number; y: number; w: number; h: number } | null = null;
+    trackPointer(
+      (ev) => {
+        const now = view.toWorld(ev);
+        const next = { ...start, w: now.x - start.x, h: now.y - start.y };
+        if (!rect && Math.hypot(next.w, next.h) * view.live.current.z < 4) return;
+        rect = next;
+        setMarquee(normalizeRect(next));
+      },
+      () => {
+        setMarquee(null);
+        done(rect ? normalizeRect(rect) : null);
+      },
+    );
   }
 
-  function layerSelected(op: BoardLayerOp) {
-    if (!selected.length) return;
-    commit({
-      ...boardRef.current,
-      objects: layerBoardObjects(boardRef.current.objects, selected, op),
+  function startMarquee(start: Point, add: boolean, pressed?: BoardObject) {
+    setEditing(null);
+    dragRect(start, (rect) => {
+      if (rect) {
+        const ids = objectsInRect(current.current.objects, rect);
+        setSelected(add ? Array.from(new Set([...selected, ...ids])) : ids);
+      } else if (pressed) {
+        setSelected(add ? Array.from(new Set([...selected, pressed.id])) : [pressed.id]);
+      } else if (!add) setSelected([]);
     });
-    setCtxMenu(null);
   }
 
-  function alignSelected(op: BoardAlignOp) {
-    if (selected.length < 2) return;
-    commit({
-      ...boardRef.current,
-      objects: rehomeBoardObjects(alignBoardObjects(boardRef.current.objects, selected, op)),
-    });
-    setCtxMenu(null);
+  function startInk(start: Point) {
+    const points = [start];
+    setSelected([]);
+    setInkDraft(points);
+    trackPointer(
+      (ev) => {
+        const now = view.toWorld(ev);
+        const last = points[points.length - 1]!;
+        if (Math.hypot(now.x - last.x, now.y - last.y) < 0.75) return;
+        points.push(now);
+        setInkDraft([...points]);
+      },
+      () => {
+        setInkDraft(null);
+        const obj = boardObjectFromInkStroke(newId(), points, ink.color, ink.width);
+        if (obj) {
+          commitObjects(rehomeBoardObjects([...current.current.objects, ...onTop([obj])]));
+        }
+      },
+    );
   }
 
-  function distributeSelected(axis: BoardDistributeOp) {
-    if (selected.length < 3) return;
-    commit({
-      ...boardRef.current,
-      objects: rehomeBoardObjects(distributeBoardObjects(boardRef.current.objects, selected, axis)),
-    });
-    setCtxMenu(null);
+  function startPort(event: ReactPointerEvent, port: BoardPort) {
+    if (!only || only.type === "connector") return;
+    const fromId = only.id;
+    const from = boardObjectPort(only, port);
+    const press = view.toWorld(event);
+    let dragged = false;
+    trackPointer(
+      (ev) => {
+        const to = view.toWorld(ev);
+        dragged ||= Math.hypot(to.x - press.x, to.y - press.y) * view.live.current.z > 6;
+        if (dragged) setWire({ from, to });
+      },
+      (ev) => {
+        setWire(null);
+        const to = view.toWorld(ev);
+        const hit = dragged ? hitBoardObject(current.current.objects, to.x, to.y) : undefined;
+        if (hit && hit.id === fromId) return;
+        if (hit && hit.type !== "connector" && hit.type !== "frame") {
+          commitObjects(connectBoardObjects(current.current.objects, fromId, hit.id));
+          return;
+        }
+        spawnChild(fromId, port, dragged ? to : undefined);
+      },
+    );
   }
 
-  function frameSelected() {
-    const next = frameBoardSelection(boardRef.current.objects, selected);
-    if (!next.frameId) return;
-    commit({ ...boardRef.current, objects: next.objects });
-    setSelected([next.frameId]);
-    setCtxMenu(null);
-  }
-
-  function clusterSelected() {
-    const next = clusterBoardStickies(boardRef.current.objects, selected);
-    if (!next.frameIds.length) return;
-    commit({ ...boardRef.current, objects: next.objects });
-    setSelected(next.frameIds);
-    setCtxMenu(null);
-  }
-
-  function stackSelected() {
-    const next = stackBoardStickies(boardRef.current.objects, selected);
-    commit({ ...boardRef.current, objects: next });
-    const sid = next.find((row) => selected.includes(row.id) && row.stackId)?.stackId;
-    if (sid) setSelected(stickyStackMembers(next, sid).map((row) => row.id));
-    setCtxMenu(null);
-  }
-
-  function unstackSelected() {
-    commit({
-      ...boardRef.current,
-      objects: unstackBoardStickies(boardRef.current.objects, selected),
-    });
-    setCtxMenu(null);
-  }
-
-  function startPortDrag(event: ReactPointerEvent, port: BoardPort) {
-    event.preventDefault();
-    event.stopPropagation();
-    const fromObj = objects.find((row) => row.id === selected[0]);
-    if (!fromObj || fromObj.type === "connector") return;
-    const start = boardObjectPort(fromObj, port);
-    setPortDrag({ from: start, to: start });
-    gesture.current = true;
-    const move = (ev: PointerEvent) => {
-      setPortDrag({ from: start, to: worldFromEvent(ev) });
-    };
-    const up = (ev: PointerEvent) => {
-      window.removeEventListener("pointermove", move, true);
-      window.removeEventListener("pointerup", up, true);
-      window.removeEventListener("pointercancel", up, true);
-      gesture.current = false;
-      setPortDrag(null);
-      const world = worldFromEvent(ev);
-      if (Math.hypot(world.x - start.x, world.y - start.y) < 8) return;
-      const hit = hitBoardObject(boardRef.current.objects, world.x, world.y);
-      if (hit && hit.id !== fromObj.id && hit.type !== "connector" && hit.type !== "frame") {
-        commit({
-          ...boardRef.current,
-          objects: connectBoardObjects(boardRef.current.objects, fromObj.id, hit.id),
-        });
-        return;
-      }
-      const spawned = spawnConnectedBoardObject(boardRef.current.objects, fromObj.id, port);
-      if (!spawned.id) return;
-      commit({ ...boardRef.current, objects: spawned.objects });
-      setSelected([spawned.id]);
-    };
-    window.addEventListener("pointermove", move, true);
-    window.addEventListener("pointerup", up, true);
-    window.addEventListener("pointercancel", up, true);
-  }
-
-  function askLocus(action: BoardAiActionId = "ask") {
-    if (action === "cluster") {
-      clusterSelected();
-      return;
-    }
-    props.onAskLocus?.(boardAiPrompt(boardRef.current, selected, action));
-    setCtxMenu(null);
+  /** Add a linked object: beside its parent, or where the connector was dropped. */
+  function spawnChild(fromId: string, port: BoardPort, at?: Point) {
+    const spawned = spawnConnectedBoardObject(current.current.objects, fromId, port);
+    if (!spawned.id) return;
+    commitObjects(
+      rehomeBoardObjects(
+        spawned.objects.map((row) => {
+          if (row.id !== spawned.id) return row;
+          const moved = at
+            ? { x: snapBoardCoord(at.x - row.w / 2), y: snapBoardCoord(at.y - row.h / 2) }
+            : {};
+          return onTop([{ ...row, ...moved }])[0]!;
+        }),
+      ),
+    );
+    setSelected([spawned.id]);
+    setEditing(spawned.id);
   }
 
   function startResize(event: ReactPointerEvent, handle: BoardResizeHandle) {
-    event.stopPropagation();
-    const start = worldFromEvent(event);
-    const orig = boardRef.current.objects;
+    const start = view.toWorld(event);
+    const orig = current.current.objects;
     const ids = new Set(
-      selected.filter((id) => orig.some((row) => row.id === id && row.type !== "connector")),
+      selection.filter((row) => row.type !== "connector" && !row.locked).map((row) => row.id),
     );
     if (!ids.size) return;
-    gesture.current = true;
-    const proportional = handle.length === 2;
+    // Pictures keep their shape from a corner; everything else does so only with Shift.
+    const keepRatio =
+      handle.length === 2 &&
+      (ids.size > 1 || selection.some((row) => row.type === "image" || row.type === "ink"));
     let resized = false;
-    const move = (ev: PointerEvent) => {
-      const now = worldFromEvent(ev);
-      resized = true;
-      commit(
-        {
-          ...boardRef.current,
-          objects: scaleBoardSelection(
+    trackPointer(
+      (ev) => {
+        const now = view.toWorld(ev);
+        if (!resized) {
+          resized = true;
+          gesture.current = true;
+          setDragging(true);
+        }
+        commitObjects(
+          scaleBoardSelection(
             orig,
             ids,
             handle,
             now.x - start.x,
             now.y - start.y,
-            proportional || ev.shiftKey,
+            keepRatio !== ev.shiftKey,
           ),
-        },
-        false,
-      );
-    };
-    const up = () => {
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", up);
-      gesture.current = false;
-      if (!resized) return;
-      commit({ ...boardRef.current, objects: rehomeBoardObjects(boardRef.current.objects) }, true);
-    };
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", up);
-  }
-
-  function startInk(event: ReactPointerEvent<HTMLDivElement>, world: { x: number; y: number }) {
-    const points = [world];
-    const color = inkColor;
-    setSelected([]);
-    setInkDraft(points);
-    gesture.current = true;
-    const pointerId = event.pointerId;
-    const stage = event.currentTarget;
-    try {
-      stage.setPointerCapture(pointerId);
-    } catch {
-      /* jsdom */
-    }
-    const sample = (ev: PointerEvent | MouseEvent) => {
-      const now = worldFromEvent(ev);
-      const last = points[points.length - 1]!;
-      if (Math.hypot(now.x - last.x, now.y - last.y) < 0.75) return;
-      points.push(now);
-      setInkDraft([...points]);
-    };
-    let done = false;
-    const up = () => {
-      if (done) return;
-      done = true;
-      stage.removeEventListener("pointermove", sample);
-      window.removeEventListener("pointermove", sample, true);
-      window.removeEventListener("mousemove", sample, true);
-      stage.removeEventListener("pointerup", up);
-      window.removeEventListener("pointerup", up);
-      window.removeEventListener("mouseup", up);
-      window.removeEventListener("pointercancel", up);
-      gesture.current = false;
-      setInkDraft(null);
-      const obj = boardObjectFromInkStroke(newId(), points, color);
-      if (!obj) return;
-      upsert(obj);
-    };
-    stage.addEventListener("pointermove", sample);
-    window.addEventListener("pointermove", sample, true);
-    window.addEventListener("mousemove", sample, true);
-    stage.addEventListener("pointerup", up);
-    window.addEventListener("pointerup", up);
-    window.addEventListener("mouseup", up);
-    window.addEventListener("pointercancel", up);
-  }
-
-  function onContextMenu(event: React.MouseEvent) {
-    event.preventDefault();
-    const world = worldFromEvent(event);
-    const hit = pickBoardHit(objects, world.x, world.y, 14 / cam.z);
-    if (hit && !selected.includes(hit.id)) {
-      setSelected(selectionStickyStackIds(objects, hit.id));
-    }
-    setCtxMenu({ x: event.clientX, y: event.clientY });
+          false,
+        );
+      },
+      () => {
+        if (!resized) return;
+        gesture.current = false;
+        setDragging(false);
+        commitObjects(rehomeBoardObjects(current.current.objects));
+      },
+    );
   }
 
   function onPointerDown(event: ReactPointerEvent<HTMLDivElement>) {
-    if (event.button === 1 || space || tool === "pan") {
+    setMenu(null);
+    if (event.button === 1 || (event.button === 0 && (space || tool === "pan" || presenting))) {
       startPan(event);
       return;
     }
-    if (
-      (event.target as HTMLElement | null)?.closest(
-        ".board-resize, .board-port, .board-overlay-bar, .board-ctx, .board-frames, .board-widget-ui, .board-shape-pop",
-      )
-    ) {
+    if (event.button !== 0) return;
+    if ((event.target as HTMLElement).closest(".board-resize, .board-port, .board-widget-ui")) {
       return;
     }
-    setCtxMenu(null);
-    const world = worldFromEvent(event);
+    const world = view.toWorld(event);
     if (tool === "draw") {
-      startInk(event, world);
+      startInk(world);
       return;
     }
-    const hit = hitBoardObject(objects, world.x, world.y);
+    const hit = hitBoardObject(current.current.objects, world.x, world.y);
     if (tool === "connector") {
-      if (hit) {
-        if (connectorFrom && connectorFrom !== hit.id) {
-          upsert({
-            id: newId(),
-            type: "connector",
-            x: 0,
-            y: 0,
-            w: 0,
-            h: 0,
-            fromId: connectorFrom,
-            toId: hit.id,
-          });
-          setConnectorFrom(null);
-          setTool("select");
-        } else setConnectorFrom(hit.id);
+      if (!hit) {
+        setConnectorFrom(null);
+        return;
       }
+      if (connectorFrom && connectorFrom !== hit.id) {
+        commitObjects(connectBoardObjects(current.current.objects, connectorFrom, hit.id));
+        setConnectorFrom(null);
+        setTool("select");
+        return;
+      }
+      startConnector(hit, world);
       return;
     }
     if (tool === "comment") {
       if (hit) {
         setCommentFor(hit.id);
-        setCommentBody("");
+        setTool("select");
       }
+      return;
+    }
+    if (tool === "frame" || tool === "shape") {
+      dragRect(world, (rect) => {
+        const drawn =
+          rect && rect.w >= BOARD_GRID * 2 && rect.h >= BOARD_GRID
+            ? { w: snapBoardCoord(rect.w), h: snapBoardCoord(rect.h) }
+            : undefined;
+        place(tool, drawn ? rect! : world, drawn);
+      });
       return;
     }
     if (tool !== "select") {
-      placeObject(world.x, world.y);
+      // Placing on release keeps the new editor from losing focus to this press.
+      trackPointer(
+        () => undefined,
+        () => place(tool, world),
+      );
       return;
     }
-    const picked = pickBoardHit(objects, world.x, world.y, 14 / cam.z);
-    if (picked?.type === "connector") {
-      setSelected(event.shiftKey ? Array.from(new Set([...selected, picked.id])) : [picked.id]);
+    const target = pickBoardHit(current.current.objects, world.x, world.y, 10 / cam.z);
+    if (target?.type === "connector") {
+      setSelected(
+        !event.shiftKey
+          ? [target.id]
+          : selected.includes(target.id)
+            ? selected.filter((id) => id !== target.id)
+            : [...selected, target.id],
+      );
       setEditing(null);
       return;
     }
-    if (picked) {
-      startMove(picked, world, event.shiftKey);
-      return;
-    }
-    startMarquee(world, event.shiftKey);
+    if (target && !target.locked) startMove(target, world, event.shiftKey);
+    else startMarquee(world, event.shiftKey, target);
   }
 
-  function onPaste(event: React.ClipboardEvent) {
-    if (typingTarget(event.target)) return;
-    const images = filesFromClipboard(event.clipboardData);
-    if (images.length) {
-      event.preventDefault();
-      void addImageFiles(images, { x: cam.x + 120, y: cam.y + 120 });
-      return;
-    }
-    const text = event.clipboardData?.getData("text/plain") ?? "";
-    if (!text) return;
-    if (pasteObjects(text, { x: cam.x + 120, y: cam.y + 120 })) event.preventDefault();
+  /** Drag from one object to another, or click one and then the other. */
+  function startConnector(from: BoardObject, start: Point) {
+    setConnectorFrom(from.id);
+    trackPointer(
+      (ev) => {
+        const to = view.toWorld(ev);
+        if (Math.hypot(to.x - start.x, to.y - start.y) * view.live.current.z > 6) {
+          setWire({ from: start, to });
+        }
+      },
+      (ev) => {
+        setWire(null);
+        const to = view.toWorld(ev);
+        const hit = hitBoardObject(current.current.objects, to.x, to.y);
+        if (!hit || hit.id === from.id) return;
+        commitObjects(connectBoardObjects(current.current.objects, from.id, hit.id));
+        setConnectorFrom(null);
+        setTool("select");
+      },
+    );
   }
 
-  function onDragOver(event: React.DragEvent) {
-    if (event.dataTransfer?.types && Array.from(event.dataTransfer.types).includes("Files")) {
-      event.preventDefault();
-    }
+  function onDoubleClick(event: ReactMouseEvent) {
+    if (tool !== "select" || presenting) return;
+    if ((event.target as HTMLElement).closest("button, input, textarea, .board-widget-ui")) return;
+    const world = view.toWorld(event);
+    const hit = pickBoardHit(current.current.objects, world.x, world.y, 10 / cam.z);
+    if (hit?.type === "connector") edit(hit.id);
+    else if (!hit || hit.type === "frame") place("sticky", world);
   }
 
-  function onDrop(event: React.DragEvent) {
-    const files = event.dataTransfer?.files ? Array.from(event.dataTransfer.files) : [];
-    const images = files.filter(isBoardImageFile);
+  function onContextMenu(event: ReactMouseEvent) {
+    event.preventDefault();
+    if (presenting) return;
+    const world = view.toWorld(event);
+    menuAt.current = world;
+    const hit = pickBoardHit(current.current.objects, world.x, world.y, 10 / cam.z);
+    if (!hit) setSelected([]);
+    else if (!selected.includes(hit.id)) {
+      setSelected(selectionStickyStackIds(current.current.objects, hit.id));
+    }
+    setMenu({ x: event.clientX, y: event.clientY });
+  }
+
+  function onDrop(event: ReactDragEvent) {
+    const images = Array.from(event.dataTransfer?.files ?? []).filter(isBoardImageFile);
     if (!images.length) return;
     event.preventDefault();
-    void addImageFiles(images, worldFromEvent(event));
+    void addImages(images, view.toWorld(event));
   }
 
-  function onCopy(event: React.ClipboardEvent) {
-    if (typingTarget(event.target)) return;
-    const slice = objectsForClipboard(boardRef.current.objects, selected);
-    if (!slice.length) return;
-    event.preventDefault();
-    event.clipboardData.setData("text/plain", serializeBoardClipboard(slice));
+  // --- keyboard and clipboard ----------------------------------------------------------------
+
+  function endNudge() {
+    if (!nudging.current) return;
+    nudging.current = false;
+    gesture.current = false;
+    commitObjects(rehomeBoardObjects(current.current.objects, new Set(selected)));
   }
 
-  async function submitComment() {
-    if (!commentFor || !commentBody.trim()) return;
-    const next = await api.addBoardComment(props.board.id, commentFor, commentBody.trim());
-    props.onChange(next);
-    setCommentFor(null);
-    setCommentBody("");
-    setTool("select");
+  function escape() {
+    if (presenting) stopPresenting();
+    else if (commentFor || connectorFrom || menu || shapeOpen || swapShape) {
+      setCommentFor(null);
+      setConnectorFrom(null);
+      setMenu(null);
+      setShapeOpen(false);
+      setSwapShape(false);
+    } else if (tool !== "select") setTool("select");
+    else if (selected.length) setSelected([]);
+    else setPanel(null);
+    setEditing(null);
   }
 
-  async function resolveComment(commentId: string) {
-    const next = await api.resolveBoardComment(props.board.id, commentId);
-    props.onChange(next);
+  function onModKey(event: KeyboardEvent): boolean {
+    const key = event.key.toLowerCase();
+    if (key === "f" && !event.shiftKey) setPanel("outline");
+    else if (key === "0") view.fit();
+    else if (key === "=" || key === "+") view.zoomTo(view.live.current.z * 1.2);
+    else if (key === "-") view.zoomTo(view.live.current.z / 1.2);
+    else if (presenting) return false;
+    else if (key === "z") history.step(event.shiftKey ? 1 : -1);
+    else if (key === "y") history.step(1);
+    else if (key === "d") duplicateSelected();
+    else if (key === "a") selectAll();
+    else if (key === "l" && event.shiftKey) {
+      if (selected.length) toggleLock();
+    } else if (key === "]" || key === "}") layerSelected(event.shiftKey ? "front" : "forward");
+    else if (key === "[" || key === "{") layerSelected(event.shiftKey ? "back" : "backward");
+    else return false;
+    return true;
   }
 
-  function addCard(cite: BoardCite) {
-    const bound = bindBoardCite(cite, citeCtx);
-    const obj: BoardObject = {
-      id: newId(),
-      type: "card",
-      x: snapBoardCoord(cam.x + 120),
-      y: snapBoardCoord(cam.y + 120),
-      w: 220,
-      h: 72,
-      cite: bound,
-      text: bound.label,
+  function onPlainKey(event: KeyboardEvent): boolean {
+    const key = event.key;
+    const onControl =
+      event.target instanceof HTMLElement &&
+      Boolean(event.target.closest("button, a, summary, [role='tab']"));
+    if (key === "Escape") {
+      escape();
+      return true;
+    }
+    if (key === "j" || key === "J") {
+      present(1);
+      return true;
+    }
+    if (key === "k" || key === "K") {
+      present(-1);
+      return true;
+    }
+    if (presenting) {
+      if (["ArrowRight", "ArrowDown", "PageDown"].includes(key)) present(1);
+      else if (["ArrowLeft", "ArrowUp", "PageUp"].includes(key)) present(-1);
+      else return false;
+      return true;
+    }
+    if (key === "Delete" || key === "Backspace") {
+      removeSelected();
+      return true;
+    }
+    const nudge = NUDGE[key];
+    if (nudge && !onControl) {
+      const ids = selectionMoveIds(current.current.objects, selected);
+      if (!ids.size) return false;
+      const by = BOARD_GRID * (event.shiftKey ? 5 : 1);
+      nudging.current = true;
+      gesture.current = true;
+      commitObjects(
+        translateBoardObjects(current.current.objects, ids, nudge.x * by, nudge.y * by),
+        false,
+      );
+      return true;
+    }
+    if (key === "Enter" && only && !onControl) {
+      if (only.type === "card" && only.cite) props.onOpenCite(only.cite);
+      else edit(only.id);
+      return true;
+    }
+    if (key === "Tab" && only && !onControl && only.type !== "connector" && !event.shiftKey) {
+      spawnChild(only.id, "e");
+      return true;
+    }
+    const next = BOARD_TOOL_KEYS[key.toLowerCase()];
+    if (!next || event.shiftKey) return false;
+    pickTool(next);
+    setShapeOpen(next === "shape");
+    return true;
+  }
+
+  function selectAll() {
+    setSelected(objects.filter((row) => row.type !== "connector").map((row) => row.id));
+  }
+
+  useEffect(() => {
+    const modalOpen = Boolean(cardOpen || run || planFor);
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.altKey || event.isComposing || modalOpen) return;
+      if (typingTarget(event.target)) {
+        if (event.key === "Escape" && !elsewhere(event.target)) {
+          (event.target as HTMLElement).blur();
+        }
+        return;
+      }
+      if (elsewhere(event.target)) return;
+      if (event.code === "Space") {
+        if ((event.target as HTMLElement | null)?.closest?.("button, a, summary")) return;
+        event.preventDefault();
+        if (presenting) present(1);
+        else setSpace(true);
+        return;
+      }
+      const used = event.metaKey || event.ctrlKey ? onModKey(event) : onPlainKey(event);
+      if (used) event.preventDefault();
+    }
+    function onKeyUp(event: KeyboardEvent) {
+      if (event.code === "Space") setSpace(false);
+      if (NUDGE[event.key]) endNudge();
+    }
+    function onBlur() {
+      setSpace(false);
+      endNudge();
+    }
+    function onCopy(event: ClipboardEvent) {
+      if (modalOpen || typingTarget(event.target) || elsewhere(event.target)) return;
+      if (window.getSelection()?.toString()) return;
+      const text = copyText();
+      if (!text || !event.clipboardData) return;
+      event.preventDefault();
+      event.clipboardData.setData("text/plain", text);
+      clip.current = text;
+      if (event.type === "cut") removeSelected();
+    }
+    function onPaste(event: ClipboardEvent) {
+      if (modalOpen || presenting) return;
+      if (typingTarget(event.target) || elsewhere(event.target)) return;
+      const images = filesFromClipboard(event.clipboardData);
+      if (images.length) {
+        event.preventDefault();
+        void addImages(images, pointer.current ?? undefined);
+        return;
+      }
+      const text = event.clipboardData?.getData("text/plain") || clip.current || "";
+      if (text && pasteText(text)) event.preventDefault();
+    }
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", onBlur);
+    window.addEventListener("copy", onCopy);
+    window.addEventListener("cut", onCopy);
+    window.addEventListener("paste", onPaste);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", onBlur);
+      window.removeEventListener("copy", onCopy);
+      window.removeEventListener("cut", onCopy);
+      window.removeEventListener("paste", onPaste);
     };
-    upsert(obj);
-    setCardOpen(false);
-    setTool("select");
+  });
+
+  // --- what to draw --------------------------------------------------------------------------
+
+  const stickies = selection.filter((row) => row.type === "sticky");
+  const stackId = stickies[0]?.stackId;
+  const oneStack = Boolean(stackId) && stickies.every((row) => row.stackId === stackId);
+  const canStack = stickies.length >= 2 && !oneStack;
+  const canUnstack = stickies.some((row) => row.stackId);
+  const stackCount = oneStack && stickies.length === selected.length ? stickies.length : 0;
+
+  function screenBox(ids: string[]): ScreenBox | null {
+    const box = selectionBounds(objects, ids);
+    if (!box) return null;
+    return {
+      left: (box.x - cam.x) * cam.z,
+      top: (box.y - cam.y) * cam.z,
+      width: box.w * cam.z,
+      height: box.h * cam.z,
+    };
   }
 
-  const selectedObj = objects.find((row) => row.id === selected[0]);
-  const selectedStickies = objects.filter(
-    (row) => selected.includes(row.id) && row.type === "sticky",
-  );
-  const canStackStickies =
-    selectedStickies.length >= 2 &&
-    !selectedStickies.every((row) => row.stackId && row.stackId === selectedStickies[0]?.stackId);
-  const canUnstackStickies = selectedStickies.some((row) => row.stackId);
-  const stackCount = (() => {
-    const sid = selectedStickies[0]?.stackId;
-    if (!sid || selectedStickies.some((row) => row.stackId !== sid)) return 0;
-    if (selected.length !== selectedStickies.length) return 0;
-    const members = stickyStackMembers(objects, sid);
-    return members.length >= 2 && members.length === selectedStickies.length ? members.length : 0;
-  })();
-  const selBox = selectionBounds(objects, selected);
-  const overlay = selBox
-    ? {
-        left: (selBox.x - cam.x) * cam.z,
-        top: (selBox.y - cam.y) * cam.z,
-        width: selBox.w * cam.z,
-        height: selBox.h * cam.z,
-      }
-    : null;
-  const box = marquee
-    ? {
-        x: Math.min(marquee.x, marquee.x + marquee.w),
-        y: Math.min(marquee.y, marquee.y + marquee.h),
-        w: Math.abs(marquee.w),
-        h: Math.abs(marquee.h),
-      }
-    : null;
+  const selBox = selected.length && !presenting ? screenBox(selected) : null;
+  const showBar = selBox && tool === "select" && !editing && !dragging && !marquee;
+  const commentObj = commentFor ? byId.get(commentFor) : undefined;
+  const commentBox = commentObj && !presenting ? screenBox([commentObj.id]) : null;
+  const editWire = editing ? byId.get(editing) : undefined;
+  const wireEnds =
+    editWire?.type === "connector"
+      ? [byId.get(editWire.fromId ?? ""), byId.get(editWire.toId ?? "")]
+      : [];
+  const wireMid =
+    wireEnds[0] && wireEnds[1]
+      ? boardConnectorShape(wireEnds[0], wireEnds[1], editWire).mid
+      : undefined;
+  const freshHere = fresh.filter((id) => byId.has(id));
+  const gridStep = BOARD_GRID * cam.z * (cam.z < 0.5 ? 5 : 1);
+  const status = props.saveStatus;
 
   return (
-    <div className="board-workspace">
-      <div className="board-toolbar" role="toolbar" aria-label="Board tools">
-        {(
-          [
-            ["select", "Select", "V"],
-            ["pan", "Pan", "H"],
-            ["sticky", "Sticky", "N"],
-            ["text", "Text", "T"],
-            ["shape", "Shape", "R"],
-            ["draw", "Draw", "P"],
-            ["connector", "Connector", "L"],
-            ["frame", "Frame", "F"],
-            ["comment", "Comment", "C"],
-          ] as const
-        ).map(([id, label, hint]) => (
-          <button
-            key={id}
-            type="button"
-            className={tool === id || (id === "shape" && shapeOpen) ? "active" : ""}
-            aria-pressed={tool === id || (id === "shape" && shapeOpen)}
-            title={hint ? `${label} (${hint})` : label}
-            onClick={() => {
-              if (id === "shape") {
-                setTool("shape");
-                setShapeOpen((open) => !open);
-                setOverlayShapeOpen(false);
-                return;
-              }
-              setTool(id);
-              setShapeOpen(false);
-              setOverlayShapeOpen(false);
-              if (id === "draw") setSelected([]);
-            }}
-          >
-            {label}
-          </button>
-        ))}
-        <span className="board-insert" role="group" aria-label="Insert">
-          {(
-            [
-              ["table", "Table", ""],
-              ["timeline", "Timeline", ""],
-              ["mermaid", "Mermaid", "M"],
-              ["card", "Card", ""],
-            ] as const
-          ).map(([id, label, hint]) => (
-            <button
-              key={id}
-              type="button"
-              className={tool === id ? "active" : ""}
-              aria-pressed={tool === id}
-              title={hint ? `${label} (${hint})` : label}
-              onClick={() => {
-                setTool(id);
-                setShapeOpen(false);
-                setOverlayShapeOpen(false);
-                if (id === "card") setCardOpen(true);
-              }}
-            >
-              {label}
-            </button>
-          ))}
-        </span>
-        {tool === "draw" ? (
-          <span className="board-ink-colors" role="group" aria-label="Ink color">
-            {STICKY_COLORS.map((color) => (
-              <button
-                key={color}
-                type="button"
-                className={`board-swatch color-${color}${inkColor === color ? " active" : ""}`}
-                aria-label={color}
-                aria-pressed={inkColor === color}
-                title={color}
-                onClick={() => setInkColor(color)}
-              />
-            ))}
-          </span>
-        ) : null}
-        {shapeOpen ? (
-          <BoardShapePicker
-            value={pendingShape}
-            onPick={(kind) => {
-              setPendingShape(kind);
-              setTool("shape");
-              setShapeOpen(false);
-              if (selectedObj?.type === "shape" && selected.length === 1) {
-                upsert({ ...selectedObj, shape: kind });
-              }
-            }}
-            onClose={() => setShapeOpen(false)}
-          />
-        ) : null}
-        {props.onAskLocus ? (
-          <button
-            type="button"
-            className="board-ask"
-            title="Ask Locus about this selection or the whole board"
-            onClick={() => askLocus()}
-          >
-            Ask Locus
-          </button>
-        ) : null}
-        <span className="board-toolbar-gap" />
-        <Tooltip label={shortcutHint("undo")}>
-          <button type="button" disabled={!canUndo} onClick={() => stepHistory(-1)}>
-            Undo
-          </button>
-        </Tooltip>
-        <Tooltip label={shortcutHint("redo")}>
-          <button type="button" disabled={!canRedo} onClick={() => stepHistory(1)}>
-            Redo
-          </button>
-        </Tooltip>
-        <div className="board-zoom">
-          <Tooltip label="Zoom out">
-            <button type="button" aria-label="Zoom out" onClick={() => zoomTo(cam.z * 0.92)}>
-              −
-            </button>
-          </Tooltip>
-          <span>{Math.round(cam.z * 100)}%</span>
-          <Tooltip label="Zoom in">
-            <button type="button" aria-label="Zoom in" onClick={() => zoomTo(cam.z * 1.08)}>
-              +
-            </button>
-          </Tooltip>
-          <Tooltip label={`Zoom to fit (${shortcutHint("board-fit")})`}>
-            <button type="button" aria-label="Zoom to fit" onClick={() => fitTo()}>
-              Fit
-            </button>
-          </Tooltip>
-        </div>
-      </div>
-      <div
-        ref={root}
-        className={`board-stage tool-${tool}`}
-        onWheel={onWheel}
-        onPointerDown={onPointerDown}
-        onContextMenu={onContextMenu}
-        onPaste={onPaste}
-        onCopy={onCopy}
-        onDragOver={onDragOver}
-        onDrop={onDrop}
-        tabIndex={0}
-      >
-        {frames.length ? (
-          <nav className="board-frames" aria-label="Frames">
-            {frames.map((row) => (
-              <button
-                key={row.id}
-                type="button"
-                className={selected.includes(row.id) ? "active" : ""}
-                onClick={() => {
-                  setSelected([row.id]);
-                  fitTo([row]);
-                }}
-              >
-                {row.text || "Untitled"}
-              </button>
-            ))}
-          </nav>
-        ) : null}
+    <div className={`board-workspace${presenting ? " presenting" : ""}`}>
+      <div className="board-main">
         <div
-          className="board-world"
+          ref={root}
+          className={`board-stage tool-${space ? "pan" : tool}`}
           style={{
-            transform: `translate(${-cam.x * cam.z}px, ${-cam.y * cam.z}px) scale(${cam.z})`,
+            backgroundSize: `${gridStep}px ${gridStep}px`,
+            backgroundPosition: `${-cam.x * cam.z}px ${-cam.y * cam.z}px`,
           }}
+          onPointerDownCapture={(event) => {
+            // The press may unmount the field being typed in, and React sends no blur for that.
+            const field = document.activeElement;
+            if (
+              field !== event.target &&
+              typingTarget(field) &&
+              event.currentTarget.contains(field)
+            ) {
+              (field as HTMLElement).blur();
+            }
+          }}
+          onPointerDown={onPointerDown}
+          onPointerMove={(event) => {
+            pointer.current = view.toWorld(event);
+          }}
+          onPointerLeave={() => {
+            pointer.current = null;
+          }}
+          onDoubleClick={onDoubleClick}
+          onContextMenu={onContextMenu}
+          onDragOver={(event) => {
+            if (Array.from(event.dataTransfer?.types ?? []).includes("Files")) {
+              event.preventDefault();
+            }
+          }}
+          onDrop={onDrop}
+          tabIndex={0}
+          role="region"
+          aria-label="Board canvas"
         >
-          {objects
-            .filter((row) => row.type === "frame")
-            .map((obj) => (
-              <div
+          <div
+            className="board-world"
+            style={{
+              transform: `translate(${-cam.x * cam.z}px, ${-cam.y * cam.z}px) scale(${cam.z})`,
+            }}
+          >
+            {frames.map((obj) => (
+              <BoardObjectView
                 key={obj.id}
-                className={`board-obj frame ${selected.includes(obj.id) ? "selected" : ""}`}
-                style={{
-                  left: obj.x,
-                  top: obj.y,
-                  width: obj.w,
-                  height: obj.h,
-                  zIndex: obj.z ?? 0,
-                }}
-                onDoubleClick={() => {
-                  setEditing(obj.id);
-                  setDraft(obj.text ?? "");
-                }}
-              >
-                <span className="board-frame-title">{obj.text || "Frame"}</span>
-                <button
-                  type="button"
-                  className="board-run"
-                  onPointerDown={(event) => event.stopPropagation()}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    setRunOpen(obj.id);
-                  }}
-                >
-                  Run
-                </button>
-                {editing === obj.id ? (
-                  <textarea
-                    value={draft}
-                    autoFocus
-                    onChange={(event) => setDraft(event.target.value)}
-                    onPointerDown={(event) => event.stopPropagation()}
-                    onBlur={() => {
-                      upsert({ ...obj, text: draft });
-                      setEditing(null);
-                    }}
-                  />
-                ) : null}
-              </div>
+                boardId={board.id}
+                obj={obj}
+                selected={selected.includes(obj.id)}
+                editing={editing === obj.id}
+                comments={openComments.get(obj.id) ?? 0}
+                fresh={fresh.includes(obj.id)}
+                cites={cites}
+                actions={actions}
+              />
             ))}
-          <svg className="board-wires" aria-hidden>
-            {objects
-              .filter((row) => row.type === "connector")
-              .map((obj) => {
-                const from = objects.find((row) => row.id === obj.fromId);
-                const to = objects.find((row) => row.id === obj.toId);
-                if (!from || !to) return null;
-                const ends = boardConnectorAnchors(from, to);
-                return (
-                  <g key={obj.id}>
-                    <polyline
-                      className={selected.includes(obj.id) ? "selected" : ""}
-                      points={connectorPoints(from, to)}
-                    />
-                    {obj.label ? (
-                      <text x={(ends.from.x + ends.to.x) / 2} y={(ends.from.y + ends.to.y) / 2 - 6}>
-                        {obj.label}
-                      </text>
-                    ) : null}
-                  </g>
-                );
-              })}
-            {portDrag ? (
-              <polyline
-                className="preview"
-                points={boardConnectorElbow(portDrag.from, portDrag.to)
-                  .map((pt) => `${pt.x},${pt.y}`)
-                  .join(" ")}
-              />
-            ) : null}
-            {inkDraft && inkDraft.length > 1 ? (
-              <polyline
-                className={`ink color-${inkColor}`}
-                points={inkDraft.map((pt) => `${pt.x},${pt.y}`).join(" ")}
-              />
-            ) : null}
-          </svg>
-          {objects
-            .filter((row) => row.type !== "frame" && row.type !== "connector")
-            .map((obj) => (
-              <div
-                key={obj.id}
-                className={`board-obj ${obj.type} color-${obj.color ?? "paper"} ${selected.includes(obj.id) ? "selected" : ""} shape-${obj.shape ?? "rect"}${obj.stackId ? " stacked" : ""}${obj.type === "card" && obj.cite && boardCitePresentation(obj.cite, citeCtx).stale ? " stale" : ""}`}
-                style={{
-                  left: obj.x,
-                  top: obj.y,
-                  width: obj.w,
-                  height: obj.h,
-                  zIndex: OBJECT_Z + (obj.z ?? 0),
-                  fontSize:
-                    obj.fontSize &&
-                    (obj.type === "sticky" || obj.type === "text" || obj.type === "shape")
-                      ? obj.fontSize
-                      : undefined,
-                }}
-                onDoubleClick={(event) => {
-                  event.stopPropagation();
-                  if (obj.type === "card" && obj.cite) {
-                    props.onOpenCite(obj.cite);
-                    return;
-                  }
-                  if (
-                    obj.type === "image" ||
-                    obj.type === "table" ||
-                    obj.type === "timeline" ||
-                    obj.type === "ink"
-                  ) {
-                    return;
-                  }
-                  setEditing(obj.id);
-                  setDraft(obj.text ?? "");
-                }}
-              >
-                {obj.type === "image" && obj.assetId ? (
-                  <img
-                    className="board-obj-image"
-                    src={`/api/boards/${props.board.id}/assets/${encodeURIComponent(obj.assetId)}`}
-                    alt={obj.text || "Image"}
-                    draggable={false}
-                  />
-                ) : obj.type === "card" ? (
-                  <CardFace obj={obj} ctx={citeCtx} />
-                ) : obj.type === "table" ? (
-                  <BoardTableObject
-                    obj={obj}
-                    onSelect={() => setSelected([obj.id])}
-                    onChange={(next) => upsert(next)}
-                  />
-                ) : obj.type === "timeline" ? (
-                  <BoardTimelineObject
-                    obj={obj}
-                    onSelect={() => setSelected([obj.id])}
-                    onChange={(next) => upsert(next)}
-                  />
-                ) : obj.type === "mermaid" ? (
-                  editing === obj.id ? (
-                    <textarea
-                      value={draft}
-                      autoFocus
-                      onChange={(event) => setDraft(event.target.value)}
-                      onPointerDown={(event) => event.stopPropagation()}
-                      onBlur={() => {
-                        upsert({ ...obj, text: draft });
-                        setEditing(null);
-                      }}
-                    />
-                  ) : (
-                    <BoardMermaidFace source={obj.text ?? ""} />
-                  )
-                ) : obj.type === "shape" ? (
-                  <BoardShapeFace kind={obj.shape}>
-                    {editing === obj.id ? (
-                      <textarea
-                        value={draft}
-                        autoFocus
-                        onChange={(event) => setDraft(event.target.value)}
-                        onPointerDown={(event) => event.stopPropagation()}
-                        onBlur={() => {
-                          upsert({ ...obj, text: draft });
-                          setEditing(null);
-                        }}
-                      />
-                    ) : (
-                      <span className="board-obj-text">{obj.text || ""}</span>
-                    )}
-                  </BoardShapeFace>
-                ) : obj.type === "ink" && obj.ink ? (
-                  <svg
-                    className="board-ink"
-                    viewBox={`0 0 ${Math.max(1, obj.w)} ${Math.max(1, obj.h)}`}
-                    preserveAspectRatio="none"
-                  >
-                    <polyline
-                      points={obj.ink.points.map((pt) => `${pt.x},${pt.y}`).join(" ")}
-                      strokeWidth={obj.ink.width ?? 2.5}
-                    />
-                  </svg>
-                ) : editing === obj.id ? (
-                  <textarea
-                    value={draft}
-                    autoFocus
-                    onChange={(event) => setDraft(event.target.value)}
-                    onPointerDown={(event) => event.stopPropagation()}
-                    onBlur={() => {
-                      upsert({ ...obj, text: draft });
-                      setEditing(null);
-                    }}
+            <svg className="board-wires" aria-hidden>
+              <BoardConnectors objects={objects} selected={selected} />
+              {wire ? (
+                <path className="board-wire-preview" d={boardLineShape(wire.from, wire.to).d} />
+              ) : null}
+            </svg>
+            {objects.map((obj) =>
+              obj.type === "frame" || obj.type === "connector" ? null : (
+                <BoardObjectView
+                  key={obj.id}
+                  boardId={board.id}
+                  obj={obj}
+                  selected={selected.includes(obj.id) || connectorFrom === obj.id}
+                  editing={editing === obj.id}
+                  comments={openComments.get(obj.id) ?? 0}
+                  fresh={fresh.includes(obj.id)}
+                  cites={cites}
+                  actions={actions}
+                />
+              ),
+            )}
+            <svg className="board-wires over" aria-hidden>
+              {inkDraft && inkDraft.length > 1 ? (
+                <polyline
+                  className={`board-ink-draft color-${ink.color}`}
+                  strokeWidth={ink.width}
+                  points={inkDraft.map((pt) => `${pt.x},${pt.y}`).join(" ")}
+                />
+              ) : null}
+              {guides.map((row) =>
+                row.axis === "x" ? (
+                  <line
+                    key="x"
+                    className="guide"
+                    x1={row.at}
+                    x2={row.at}
+                    y1={row.from}
+                    y2={row.to}
                   />
                 ) : (
-                  <span className="board-obj-text">{obj.text || obj.cite?.label || ""}</span>
-                )}
-                {props.board.comments.some((row) => row.objectId === obj.id && !row.resolved) ? (
-                  <span className="board-comment-dot" />
-                ) : null}
+                  <line
+                    key="y"
+                    className="guide"
+                    x1={row.from}
+                    x2={row.to}
+                    y1={row.at}
+                    y2={row.at}
+                  />
+                ),
+              )}
+            </svg>
+            {editWire && wireMid ? (
+              <div className="board-wire-editor" style={{ left: wireMid.x, top: wireMid.y }}>
+                <BoardTextEditor
+                  key={editWire.id}
+                  value={editWire.label ?? ""}
+                  label="Connector label"
+                  single
+                  onDone={(text) => finishText(editWire.id, text, 0)}
+                />
               </div>
-            ))}
-          {box && (box.w > 2 || box.h > 2) ? (
-            <div
-              className="board-marquee"
-              style={{ left: box.x, top: box.y, width: box.w, height: box.h }}
+            ) : null}
+            {marquee ? (
+              <div
+                className={`board-marquee${tool === "select" ? "" : " draw"}`}
+                style={{ left: marquee.x, top: marquee.y, width: marquee.w, height: marquee.h }}
+              />
+            ) : null}
+          </div>
+          {selBox && tool === "select" ? (
+            <BoardSelectionFrame
+              box={selBox}
+              selected={only}
+              multi={selected.length > 1}
+              locked={allLocked || Boolean(editing)}
+              onResizeStart={startResize}
+              onPortStart={startPort}
             />
           ) : null}
         </div>
-        {overlay && tool === "select" && !editing ? (
-          <SelectionOverlay
-            box={overlay}
-            size={selBox!}
-            selected={selectedObj}
-            multi={selected.length > 1}
-            onResizeStart={startResize}
-            onPortStart={startPortDrag}
-            onDuplicate={duplicateSelected}
-            onDelete={removeSelected}
-            onComment={() => {
-              if (selected[0]) {
-                setCommentFor(selected[0]);
-                setCommentBody("");
-              }
-            }}
-            onLayer={layerSelected}
-            onFrame={selected.length > 1 ? frameSelected : undefined}
-            onStack={canStackStickies ? stackSelected : undefined}
-            onUnstack={canUnstackStickies ? unstackSelected : undefined}
-            stackCount={stackCount || undefined}
-            onColor={(color) => {
-              const ids = new Set(selected);
-              commit({
-                ...boardRef.current,
-                objects: boardRef.current.objects.map((row) =>
-                  ids.has(row.id) && (row.type === "sticky" || row.type === "ink")
-                    ? { ...row, color }
-                    : row,
-                ),
-              });
-              if (selectedObj?.type === "ink") setInkColor(color);
-            }}
+
+        {!objects.length && tool === "select" ? (
+          <div className="board-hint">
+            <strong>This board is empty</strong>
+            <span>
+              Double-click to add a sticky, press F to draw a frame, or paste a list or a link.
+            </span>
+          </div>
+        ) : null}
+
+        {presenting ? (
+          <div className="board-present-bar board-float" role="toolbar" aria-label="Presentation">
+            <button type="button" aria-label="Previous frame" onClick={() => present(-1)}>
+              <BoardIcon name="prev" />
+            </button>
+            <span data-testid="board-present-hint" role="status">
+              <strong>{frames[presentIndex]?.text || "Frame"}</strong>
+              <span className="board-present-count">
+                Presenting frame {presentIndex + 1} of {frames.length}
+              </span>
+            </span>
+            <button type="button" aria-label="Next frame" onClick={() => present(1)}>
+              <BoardIcon name="next" />
+            </button>
+            <button type="button" className="board-overlay-text" onClick={stopPresenting}>
+              Exit
+            </button>
+          </div>
+        ) : (
+          <>
+            <BoardDock
+              tool={tool}
+              shapeOpen={shapeOpen}
+              shape={shape}
+              ink={ink}
+              onTool={pickTool}
+              onShapeOpen={setShapeOpen}
+              onShape={(kind) => {
+                setShape(kind);
+                pickTool("shape");
+                setShapeOpen(false);
+              }}
+              onInk={setInk}
+              onCard={() => setCardOpen(true)}
+              onImages={(files) => void addImages(files)}
+            />
+            <div className="board-actions board-float">
+              {props.onAskLocus ? (
+                <Tooltip
+                  label={selected.length ? "Ask about the selection" : "Ask about this board"}
+                >
+                  <button type="button" className="board-ask" onClick={() => askLocus()}>
+                    <BoardIcon name="ask" size={16} /> Ask Locus
+                  </button>
+                </Tooltip>
+              ) : null}
+              <Tooltip label="Present frames (J)">
+                <button type="button" aria-label="Present" onClick={() => present(1)}>
+                  <BoardIcon name="present" />
+                </button>
+              </Tooltip>
+              <Tooltip label={`Outline and search (${shortcutHint("board-find")})`}>
+                <button
+                  type="button"
+                  aria-label="Outline"
+                  aria-pressed={panel === "outline"}
+                  onClick={() => setPanel(panel === "outline" ? null : "outline")}
+                >
+                  <BoardIcon name="outline" />
+                </button>
+              </Tooltip>
+              <Tooltip label="Comments">
+                <button
+                  type="button"
+                  aria-label={openCount ? `Comments, ${openCount} open` : "Comments"}
+                  aria-pressed={panel === "comments"}
+                  onClick={() => setPanel(panel === "comments" ? null : "comments")}
+                >
+                  <BoardIcon name="comment" />
+                  {openCount ? <span className="board-count">{openCount}</span> : null}
+                </button>
+              </Tooltip>
+            </div>
+            <div className="board-corner left">
+              <div className="board-history board-float">
+                <Tooltip label={`Undo (${shortcutHint("undo")})`}>
+                  <button
+                    type="button"
+                    aria-label="Undo"
+                    disabled={!history.canUndo}
+                    onClick={() => history.step(-1)}
+                  >
+                    <BoardIcon name="undo" />
+                  </button>
+                </Tooltip>
+                <Tooltip label={`Redo (${shortcutHint("redo")})`}>
+                  <button
+                    type="button"
+                    aria-label="Redo"
+                    disabled={!history.canRedo}
+                    onClick={() => history.step(1)}
+                  >
+                    <BoardIcon name="redo" />
+                  </button>
+                </Tooltip>
+              </div>
+              {status === "error" ? (
+                <div className="board-save error board-float" role="alert">
+                  <span title={props.saveError}>Not saved</span>
+                  <button type="button" onClick={props.onRetrySave}>
+                    Retry
+                  </button>
+                </div>
+              ) : status ? (
+                <span className="board-save">{status === "saving" ? "Saving…" : "Saved"}</span>
+              ) : null}
+            </div>
+            <div className="board-corner right">
+              {map && view.size.width ? (
+                <BoardMinimap
+                  objects={objects}
+                  cam={cam}
+                  stage={view.size}
+                  onMove={view.centerOn}
+                />
+              ) : null}
+              <div className="board-zoom board-float">
+                <Tooltip label="Map">
+                  <button
+                    type="button"
+                    aria-label="Map"
+                    aria-pressed={map}
+                    onClick={() => setMap(!map)}
+                  >
+                    <BoardIcon name="map" />
+                  </button>
+                </Tooltip>
+                <Tooltip label="Zoom out">
+                  <button
+                    type="button"
+                    aria-label="Zoom out"
+                    onClick={() => view.zoomTo(cam.z / 1.2)}
+                  >
+                    −
+                  </button>
+                </Tooltip>
+                <Tooltip label="Zoom to 100%">
+                  <button
+                    type="button"
+                    className="board-zoom-level"
+                    aria-label={`Zoom ${Math.round(cam.z * 100)}%, reset to 100%`}
+                    onClick={() => view.zoomTo(1)}
+                  >
+                    {Math.round(cam.z * 100)}%
+                  </button>
+                </Tooltip>
+                <Tooltip label="Zoom in">
+                  <button
+                    type="button"
+                    aria-label="Zoom in"
+                    onClick={() => view.zoomTo(cam.z * 1.2)}
+                  >
+                    +
+                  </button>
+                </Tooltip>
+                <Tooltip label={`Zoom to fit (${shortcutHint("board-fit")})`}>
+                  <button type="button" aria-label="Zoom to fit" onClick={() => view.fit()}>
+                    <BoardIcon name="fit" />
+                  </button>
+                </Tooltip>
+              </div>
+            </div>
+            {freshHere.length ? (
+              <div className="board-fresh board-float" role="status">
+                <span>
+                  {freshHere.length === 1 ? "1 new object" : `${freshHere.length} new objects`}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelected(freshHere);
+                    view.fit(freshHere.map((id) => byId.get(id)!));
+                    setFresh([]);
+                  }}
+                >
+                  Show
+                </button>
+              </div>
+            ) : null}
+          </>
+        )}
+
+        {showBar ? (
+          <BoardSelectionBar
+            box={selBox}
+            stage={view.size}
+            objects={selection}
+            locked={allLocked}
+            stackCount={stackCount}
+            onPatch={patchSelected}
             onFontSize={(dir) => {
               const ids = new Set(selected);
-              commit({
-                ...boardRef.current,
-                objects: boardRef.current.objects.map((row) =>
-                  ids.has(row.id) &&
-                  (row.type === "sticky" || row.type === "text" || row.type === "shape")
+              commitObjects(
+                current.current.objects.map((row) =>
+                  ids.has(row.id) && !row.locked && ["sticky", "text", "shape"].includes(row.type)
                     ? { ...row, fontSize: stepBoardFontSize(row.fontSize, dir) }
                     : row,
                 ),
-              });
+              );
             }}
-            onShape={() => {
-              setOverlayShapeOpen((open) => !open);
-              setShapeOpen(false);
-            }}
+            onShape={() => setSwapShape((open) => !open)}
+            onAlign={alignSelected}
+            onDistribute={distributeSelected}
+            onTidy={tidySelected}
+            onFrame={frameSelected}
+            onStack={canStack ? stackSelected : undefined}
+            onUnstack={canUnstack ? unstackSelected : undefined}
+            onRun={() => openRun()}
             onAsk={props.onAskLocus ? askLocus : undefined}
             onBrief={
-              props.onBriefCite &&
-              selected.length === 1 &&
-              selectedObj?.type === "card" &&
-              (selectedObj.cite?.kind === "jira" || selectedObj.cite?.kind === "linear") &&
-              selectedObj.cite
-                ? () => {
-                    if (selectedObj.cite) props.onBriefCite?.(selectedObj.cite);
-                  }
+              props.onBriefCite && (only?.cite?.kind === "jira" || only?.cite?.kind === "linear")
+                ? () => props.onBriefCite?.(only.cite!)
                 : undefined
             }
+            onLabel={() => only && edit(only.id)}
+            onDuplicate={duplicateSelected}
+            onComment={() => only && setCommentFor(only.id)}
+            onLock={toggleLock}
+            onDelete={removeSelected}
           />
         ) : null}
-        {overlay && overlayShapeOpen && selectedObj?.type === "shape" ? (
+        {showBar && swapShape && only?.type === "shape" ? (
           <div
             className="board-shape-overlay"
             style={{
-              left: overlay!.left,
-              top: overlay!.top + overlay!.height + 12,
+              left: Math.max(8, Math.min(selBox.left, view.size.width - 336)),
+              top: Math.max(8, Math.min(selBox.top + selBox.height + 12, view.size.height - 428)),
             }}
           >
             <BoardShapePicker
-              value={selectedObj.shape}
+              value={only.shape}
               onPick={(kind) => {
-                upsert({ ...selectedObj, shape: kind });
-                setPendingShape(kind);
-                setOverlayShapeOpen(false);
+                update({ ...only, shape: kind });
+                setShape(kind);
+                setSwapShape(false);
               }}
-              onClose={() => setOverlayShapeOpen(false)}
+              onClose={() => setSwapShape(false)}
             />
           </div>
         ) : null}
+        {commentObj && commentBox ? (
+          <BoardCommentPopover
+            key={commentObj.id}
+            subject={boardObjectLabel(commentObj)}
+            comments={board.comments.filter(
+              (row) => row.objectId === commentObj.id && !row.resolved,
+            )}
+            box={commentBox}
+            stage={view.size}
+            onSubmit={submitComment}
+            onResolve={(row, resolved) => void resolveComment(row, resolved)}
+            onClose={() => setCommentFor(null)}
+          />
+        ) : null}
       </div>
-      {ctxMenu ? (
+
+      {panel && !presenting ? (
+        <BoardPanel
+          board={board}
+          tab={panel}
+          selected={selected}
+          onTab={setPanel}
+          onClose={() => setPanel(null)}
+          onGo={go}
+          onOpenComments={(id) => {
+            go(id);
+            setCommentFor(id);
+          }}
+          onResolve={(row, resolved) => void resolveComment(row, resolved)}
+        />
+      ) : null}
+
+      {menu ? (
         <BoardContextMenu
-          x={ctxMenu.x}
-          y={ctxMenu.y}
+          x={menu.x}
+          y={menu.y}
           hasSelection={selected.length > 0}
           multi={selected.length > 1}
           canDistribute={selected.length > 2}
-          isFrame={selectedObj?.type === "frame"}
-          canStack={canStackStickies}
-          canUnstack={canUnstackStickies}
-          onClose={() => setCtxMenu(null)}
-          onDuplicate={() => {
-            duplicateSelected();
-            setCtxMenu(null);
-          }}
-          onCopy={() => {
+          isFrame={only?.type === "frame"}
+          canStack={canStack}
+          canUnstack={canUnstack}
+          locked={allLocked}
+          connector={only?.type === "connector"}
+          onClose={() => setMenu(null)}
+          onDuplicate={duplicateSelected}
+          onCopy={copySelected}
+          onCut={() => {
             copySelected();
-            setCtxMenu(null);
-          }}
-          onDelete={() => {
             removeSelected();
-            setCtxMenu(null);
           }}
+          onDelete={removeSelected}
           onLayer={layerSelected}
           onAlign={alignSelected}
           onDistribute={distributeSelected}
           onFrame={frameSelected}
           onStack={stackSelected}
           onUnstack={unstackSelected}
-          onComment={() => {
-            if (selected[0]) {
-              setCommentFor(selected[0]);
-              setCommentBody("");
-            }
-            setCtxMenu(null);
+          onTidy={tidySelected}
+          onLock={toggleLock}
+          onComment={() => selected[0] && setCommentFor(selected[0])}
+          onEdit={() => only && edit(only.id)}
+          onFit={() => view.fit(selection)}
+          onRun={() => openRun()}
+          onExportFrame={() => {
+            if (!only) return;
+            void exportBoardPng(current.current, only.id).catch((err: unknown) =>
+              showNotice(err instanceof Error ? err.message : "Could not export the frame"),
+            );
           }}
-          onEdit={() => {
-            if (!selectedObj || selectedObj.type === "connector") return;
-            setEditing(selectedObj.id);
-            setDraft(selectedObj.text ?? "");
-            setCtxMenu(null);
-          }}
-          onFit={() => {
-            const ids = objects.filter((row) => selected.includes(row.id));
-            if (ids.length) fitTo(ids);
-            setCtxMenu(null);
-          }}
-          onRun={() => {
-            if (selectedObj?.type === "frame") setRunOpen(selectedObj.id);
-            setCtxMenu(null);
-          }}
-          onPinPlan={
-            props.onPinPlan
-              ? () => {
-                  if (selectedObj?.type === "frame") setPinPlanOpen(selectedObj.id);
-                  setCtxMenu(null);
-                }
-              : undefined
-          }
+          onPinPlan={props.onPinPlan && only ? () => setPlanFor(only.id) : undefined}
           onAsk={props.onAskLocus ? askLocus : undefined}
+          onAddSticky={() => place("sticky", menuAt.current ?? view.center())}
+          onSelectAll={selectAll}
+          onFitAll={() => view.fit()}
         />
       ) : null}
-      {commentFor ? (
-        <form
-          className="board-pop"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void submitComment();
-          }}
-        >
-          <p>Comment</p>
-          <textarea value={commentBody} onChange={(event) => setCommentBody(event.target.value)} />
-          <div className="board-pop-actions">
-            <button type="button" className="btn ghost" onClick={() => setCommentFor(null)}>
-              Cancel
-            </button>
-            <button type="submit" className="btn primary">
-              Pin
-            </button>
-          </div>
-        </form>
+      {cardOpen ? (
+        <BoardCardPicker onClose={() => setCardOpen(false)} onPick={(cite) => addCard(cite)} />
       ) : null}
-      {cardOpen ? <CardPicker onClose={() => setCardOpen(false)} onPick={addCard} /> : null}
-      {runOpen ? (
-        <div className="board-pop">
-          <p>Run this frame</p>
-          <div className="board-pop-actions">
-            {(["agent", "design", "plan"] as BoardRunTarget[]).map((target) => (
-              <button
-                key={target}
-                type="button"
-                className="btn"
-                onClick={() => {
-                  props.onRunFrame(runOpen, target);
-                  setRunOpen(null);
-                }}
-              >
-                {target}
-              </button>
-            ))}
-            <button type="button" className="btn ghost" onClick={() => setRunOpen(null)}>
-              Cancel
-            </button>
-          </div>
-        </div>
-      ) : null}
-      {pinPlanOpen ? (
-        <div className="board-pop" data-testid="board-pin-plan">
-          <p>Pin /plan onto this frame</p>
-          <div className="board-pop-actions board-pin-plan-list">
-            {state.sessions
-              .filter((row) => row.plan?.items?.length)
-              .slice(0, 12)
-              .map((row) => (
-                <button
-                  key={row.id}
-                  type="button"
-                  className="btn"
-                  onClick={() => {
-                    props.onPinPlan?.(pinPlanOpen, row.id);
-                    setPinPlanOpen(null);
-                  }}
-                >
-                  {row.title}
-                </button>
-              ))}
-            {!state.sessions.some((row) => row.plan?.items?.length) ? (
-              <p className="hint">
-                No sessions with a plan yet. Run a frame as plan, or Accept a /plan first.
-              </p>
-            ) : null}
-            <button type="button" className="btn ghost" onClick={() => setPinPlanOpen(null)}>
-              Cancel
-            </button>
-          </div>
-        </div>
-      ) : null}
-      {presentIndex != null ? (
-        <p className="board-present-hint hint" data-testid="board-present-hint">
-          Presenting frame {presentIndex + 1} · J / K next/prev
-        </p>
-      ) : null}
-      <CommentList comments={props.board.comments} onResolve={(id) => void resolveComment(id)} />
-    </div>
-  );
-}
-
-function BoardMermaidFace({ source }: { source: string }) {
-  const svg = mermaidSvg(source);
-  if (svg) {
-    return (
-      <div
-        className="board-mermaid-face"
-        data-testid="board-mermaid"
-        dangerouslySetInnerHTML={{ __html: svg }}
-      />
-    );
-  }
-  return <pre className="board-mermaid-source">{source || "Mermaid"}</pre>;
-}
-
-function CardFace(props: { obj: BoardObject; ctx: BoardCiteLiveContext }) {
-  const live = props.obj.cite ? boardCitePresentation(props.obj.cite, props.ctx) : null;
-  return (
-    <>
-      <span className="board-card-kind">
-        {props.obj.cite?.kind ?? "card"}
-        {live?.stale ? " · stale" : ""}
-      </span>
-      <span className="board-obj-text">{live?.label || props.obj.text || ""}</span>
-      {live?.detail ? <span className="board-card-detail">{live.detail}</span> : null}
-    </>
-  );
-}
-
-function OverlayBtn(props: {
-  title: string;
-  onClick: () => void;
-  danger?: boolean;
-  accent?: boolean;
-  children: ReactNode;
-}) {
-  return (
-    <button
-      type="button"
-      className={`board-overlay-btn${props.danger ? " danger" : ""}${props.accent ? " ask" : ""}`}
-      title={props.title}
-      aria-label={props.title}
-      onClick={props.onClick}
-    >
-      {props.children}
-    </button>
-  );
-}
-
-function SelectionOverlay(props: {
-  box: { left: number; top: number; width: number; height: number };
-  size: { w: number; h: number };
-  selected?: BoardObject;
-  multi?: boolean;
-  onResizeStart: (event: ReactPointerEvent, handle: BoardResizeHandle) => void;
-  onPortStart: (event: ReactPointerEvent, port: BoardPort) => void;
-  onDuplicate: () => void;
-  onDelete: () => void;
-  onComment: () => void;
-  onLayer: (op: BoardLayerOp) => void;
-  onFrame?: () => void;
-  onStack?: () => void;
-  onUnstack?: () => void;
-  stackCount?: number;
-  onColor: (color: (typeof STICKY_COLORS)[number]) => void;
-  onFontSize?: (dir: 1 | -1) => void;
-  onShape?: () => void;
-  onAsk?: (action: BoardAiActionId) => void;
-  onBrief?: () => void;
-}) {
-  const sticky = props.selected?.type === "sticky";
-  const ink = props.selected?.type === "ink";
-  const connector = props.selected?.type === "connector" && !props.multi;
-  const canFont =
-    props.selected &&
-    (props.selected.type === "sticky" ||
-      props.selected.type === "text" ||
-      props.selected.type === "shape");
-  const shape = props.selected?.type === "shape";
-  const barBelow = props.box.top < 56;
-  const ports =
-    !props.multi &&
-    props.selected &&
-    props.selected.type !== "frame" &&
-    props.selected.type !== "connector" &&
-    props.selected.type !== "ink";
-  return (
-    <div
-      className="board-overlay"
-      style={{
-        left: props.box.left,
-        top: props.box.top,
-        width: props.box.width,
-        height: props.box.height,
-      }}
-    >
-      {!connector
-        ? BOARD_RESIZE_HANDLES.filter((handle) => !ports || handle.length === 2).map((handle) => (
-            <button
-              key={handle}
-              type="button"
-              className={`board-resize ${handle}`}
-              aria-label={`Resize ${handle}`}
-              onPointerDown={(event) => {
-                event.preventDefault();
-                event.stopPropagation();
-                event.currentTarget.setPointerCapture(event.pointerId);
-                props.onResizeStart(event, handle);
-              }}
-            />
-          ))
-        : null}
-      {ports
-        ? BOARD_PORTS.map((port) => (
-            <button
-              key={port}
-              type="button"
-              className={`board-port ${port}`}
-              aria-label={`Connect ${port}`}
-              onPointerDown={(event) => {
-                event.preventDefault();
-                event.stopPropagation();
-                props.onPortStart(event, port);
-              }}
-            />
-          ))
-        : null}
-      <div
-        className={`board-overlay-bar${barBelow ? " below" : ""}`}
-        onPointerDown={(event) => event.stopPropagation()}
-      >
-        <span className="board-overlay-size">
-          {connector
-            ? "Connector"
-            : props.stackCount
-              ? `Stack · ${props.stackCount}`
-              : `${Math.round(props.size.w)} × ${Math.round(props.size.h)}`}
-        </span>
-        {canFont ? (
-          <>
-            <OverlayBtn title="Smaller text" onClick={() => props.onFontSize?.(-1)}>
-              A−
-            </OverlayBtn>
-            <OverlayBtn title="Larger text" onClick={() => props.onFontSize?.(1)}>
-              A+
-            </OverlayBtn>
-          </>
-        ) : null}
-        {shape && props.onShape ? (
-          <OverlayBtn title="Change shape" onClick={props.onShape}>
-            ◇
-          </OverlayBtn>
-        ) : null}
-        {props.onFrame ? (
-          <OverlayBtn title="Frame selection" onClick={props.onFrame}>
-            <IconFrame />
-          </OverlayBtn>
-        ) : null}
-        {props.onStack ? (
-          <OverlayBtn title="Stack stickies" onClick={props.onStack}>
-            <IconStack />
-          </OverlayBtn>
-        ) : null}
-        {props.onUnstack ? (
-          <OverlayBtn title="Unstack" onClick={props.onUnstack}>
-            <IconStack />
-          </OverlayBtn>
-        ) : null}
-        {props.onAsk ? (
-          <>
-            <OverlayBtn title="Ask Locus" accent onClick={() => props.onAsk?.("ask")}>
-              <IconTaskBurst />
-            </OverlayBtn>
-            {sticky ? (
-              <OverlayBtn title="Cluster stickies" onClick={() => props.onAsk?.("cluster")}>
-                <IconCluster />
-              </OverlayBtn>
-            ) : null}
-            {props.onBrief ? (
-              <OverlayBtn title="Brief from brain" onClick={props.onBrief}>
-                Brief
-              </OverlayBtn>
-            ) : null}
-            <OverlayBtn title="Summarize into a sticky" onClick={() => props.onAsk?.("summarize")}>
-              <IconTaskList />
-            </OverlayBtn>
-            <span className="board-overlay-sep" />
-          </>
-        ) : null}
-        {sticky || ink
-          ? STICKY_COLORS.map((color) => (
-              <button
-                key={color}
-                type="button"
-                className={`board-swatch color-${color}`}
-                aria-label={color}
-                title={color}
-                onClick={() => props.onColor(color)}
-              />
-            ))
-          : null}
-        {sticky || ink ? <span className="board-overlay-sep" /> : null}
-        <OverlayBtn title="Duplicate" onClick={props.onDuplicate}>
-          <IconClone />
-        </OverlayBtn>
-        <OverlayBtn title="Comment" onClick={props.onComment}>
-          <IconChat />
-        </OverlayBtn>
-        <OverlayBtn title="Bring to front" onClick={() => props.onLayer("front")}>
-          <IconLayerFront />
-        </OverlayBtn>
-        <OverlayBtn title="Send to back" onClick={() => props.onLayer("back")}>
-          <IconLayerBack />
-        </OverlayBtn>
-        <OverlayBtn title="Delete" danger onClick={props.onDelete}>
-          <IconClose />
-        </OverlayBtn>
-      </div>
-    </div>
-  );
-}
-
-function BoardContextMenu(props: {
-  x: number;
-  y: number;
-  hasSelection: boolean;
-  multi: boolean;
-  canDistribute: boolean;
-  isFrame: boolean;
-  canStack: boolean;
-  canUnstack: boolean;
-  onClose: () => void;
-  onDuplicate: () => void;
-  onCopy: () => void;
-  onDelete: () => void;
-  onLayer: (op: BoardLayerOp) => void;
-  onAlign: (op: BoardAlignOp) => void;
-  onDistribute: (axis: BoardDistributeOp) => void;
-  onFrame: () => void;
-  onStack: () => void;
-  onUnstack: () => void;
-  onComment: () => void;
-  onEdit: () => void;
-  onFit: () => void;
-  onRun: () => void;
-  onPinPlan?: () => void;
-  onAsk?: (action: BoardAiActionId) => void;
-}) {
-  const root = useRef<HTMLDivElement>(null);
-  const [place, setPlace] = useState<{ top: number; left: number } | null>(null);
-
-  useLayoutEffect(() => {
-    const menu = root.current;
-    if (!menu) return;
-    const origin = fixedContainingOrigin(menu);
-    const rect = menu.getBoundingClientRect();
-    const next = placePointerMenu({
-      x: props.x,
-      y: props.y,
-      pop: {
-        width: rect.width > 0 ? rect.width : 220,
-        height: rect.height > 0 ? rect.height : 1,
-      },
-      viewport: { width: window.innerWidth, height: window.innerHeight },
-      origin,
-    });
-    setPlace((cur) => (cur && cur.left === next.left && cur.top === next.top ? cur : next));
-  }, [props.x, props.y]);
-
-  const menu = (
-    <>
-      <button
-        type="button"
-        className="board-ctx-backdrop"
-        aria-label="Close menu"
-        onPointerDown={props.onClose}
-      />
-      <div
-        ref={root}
-        className="menu-pop board-ctx"
-        role="menu"
-        aria-label="Board"
-        style={{ left: place?.left ?? props.x, top: place?.top ?? props.y }}
-        onPointerDown={(event) => event.stopPropagation()}
-      >
-        {props.onAsk
-          ? BOARD_AI_ACTIONS.map((row) => (
-              <MenuItem key={row.id} onClick={() => props.onAsk?.(row.id)}>
-                {row.label}
-              </MenuItem>
-            ))
-          : null}
-        {props.onAsk ? <MenuSep /> : null}
-        <MenuItem disabled={!props.hasSelection} onClick={props.onDuplicate}>
-          Duplicate
-        </MenuItem>
-        <MenuItem disabled={!props.hasSelection} onClick={props.onCopy}>
-          Copy
-        </MenuItem>
-        <MenuItem danger disabled={!props.hasSelection} onClick={props.onDelete}>
-          Delete
-        </MenuItem>
-        <MenuSep />
-        <MenuLabel>Layer</MenuLabel>
-        <MenuItem disabled={!props.hasSelection} onClick={() => props.onLayer("front")}>
-          Bring to front
-        </MenuItem>
-        <MenuItem disabled={!props.hasSelection} onClick={() => props.onLayer("forward")}>
-          Bring forward
-        </MenuItem>
-        <MenuItem disabled={!props.hasSelection} onClick={() => props.onLayer("backward")}>
-          Send backward
-        </MenuItem>
-        <MenuItem disabled={!props.hasSelection} onClick={() => props.onLayer("back")}>
-          Send to back
-        </MenuItem>
-        <MenuSep />
-        <MenuLabel>Align</MenuLabel>
-        {BOARD_ALIGN_OPS.map((op) => (
-          <MenuItem key={op} disabled={!props.multi} onClick={() => props.onAlign(op)}>
-            Align {op}
-          </MenuItem>
-        ))}
-        {BOARD_DISTRIBUTE_OPS.map((axis) => (
-          <MenuItem
-            key={axis}
-            disabled={!props.canDistribute}
-            onClick={() => props.onDistribute(axis)}
-          >
-            Distribute {axis}
-          </MenuItem>
-        ))}
-        <MenuItem disabled={!props.multi} onClick={props.onFrame}>
-          Frame selection
-        </MenuItem>
-        <MenuItem disabled={!props.canStack} onClick={props.onStack}>
-          Stack stickies
-        </MenuItem>
-        <MenuItem disabled={!props.canUnstack} onClick={props.onUnstack}>
-          Unstack
-        </MenuItem>
-        <MenuSep />
-        <MenuItem disabled={!props.hasSelection} onClick={props.onEdit}>
-          Edit
-        </MenuItem>
-        <MenuItem disabled={!props.hasSelection} onClick={props.onComment}>
-          Comment
-        </MenuItem>
-        <MenuItem disabled={!props.hasSelection} onClick={props.onFit}>
-          Zoom to selection
-        </MenuItem>
-        {props.isFrame ? <MenuItem onClick={props.onRun}>Run this frame</MenuItem> : null}
-        {props.isFrame && props.onPinPlan ? (
-          <MenuItem onClick={props.onPinPlan}>Pin /plan onto frame</MenuItem>
-        ) : null}
-      </div>
-    </>
-  );
-
-  return createPortal(menu, document.body);
-}
-
-function CommentList(props: { comments: BoardComment[]; onResolve: (id: string) => void }) {
-  const open = props.comments.filter((row) => !row.resolved);
-  if (!open.length) return null;
-  return (
-    <ul className="board-comments">
-      {open.slice(-4).map((row) => (
-        <li key={row.id}>
-          <strong>{row.author}</strong> {row.body}
-          <button type="button" className="btn ghost small" onClick={() => props.onResolve(row.id)}>
-            Resolve
-          </button>
-        </li>
-      ))}
-    </ul>
-  );
-}
-
-function CardPicker(props: { onClose: () => void; onPick: (cite: BoardCite) => void }) {
-  const { state } = useStore();
-  const kinds: { kind: BoardCiteKind; label: string }[] = [
-    { kind: "agent", label: "Agent" },
-    { kind: "design", label: "Design" },
-    { kind: "pull", label: "Pull request" },
-    { kind: "slack", label: "Slack" },
-    { kind: "file", label: "File" },
-    { kind: "automation", label: "Job" },
-    { kind: "jira", label: "Jira" },
-    { kind: "linear", label: "Linear" },
-    { kind: "brain", label: "Brain" },
-  ];
-  const [kind, setKind] = useState<BoardCiteKind>("agent");
-  const [custom, setCustom] = useState("");
-  const [repoId, setRepoId] = useState(state.repos[0]?.id ?? "");
-  const [pulls, setPulls] = useState<{ number: number; title: string; repoId: string }[]>([]);
-  const [brainNodes, setBrainNodes] = useState<{ id: string; name: string; type?: string }[]>([]);
-
-  useEffect(() => {
-    if (kind !== "brain") {
-      setBrainNodes([]);
-      return;
-    }
-    let cancelled = false;
-    void api.brain().then(
-      (doc) => {
-        if (!cancelled) {
-          setBrainNodes(
-            doc.nodes.slice(0, 24).map((row) => ({
-              id: row.id,
-              name: row.name,
-              type: row.type,
-            })),
-          );
-        }
-      },
-      () => {
-        if (!cancelled) setBrainNodes([]);
-      },
-    );
-    return () => {
-      cancelled = true;
-    };
-  }, [kind]);
-
-  useEffect(() => {
-    if (kind !== "pull" || !repoId) {
-      setPulls([]);
-      return;
-    }
-    let cancelled = false;
-    void api.repoPulls(repoId, "open").then(
-      (rows) => {
-        if (!cancelled) {
-          setPulls(
-            rows.slice(0, 12).map((row) => ({
-              repoId,
-              number: row.number,
-              title: `${row.title} #${row.number}`,
-            })),
-          );
-        }
-      },
-      () => {
-        if (!cancelled) setPulls([]);
-      },
-    );
-    return () => {
-      cancelled = true;
-    };
-  }, [kind, repoId]);
-
-  const options = useMemo(() => {
-    if (kind === "agent")
-      return state.sessions
-        .filter(
-          (row) =>
-            !row.archived && row.kind !== "design" && row.kind !== "board" && row.kind !== "ide",
-        )
-        .slice(0, 12)
-        .map((row) => ({
-          id: row.id,
-          label: row.title,
-          cite: { kind, sessionId: row.id, label: row.title } satisfies BoardCite,
-        }));
-    if (kind === "design")
-      return state.sessions
-        .filter((row) => row.kind === "design" && !row.archived)
-        .slice(0, 12)
-        .map((row) => ({
-          id: row.id,
-          label: row.title,
-          cite: { kind, sessionId: row.id, label: row.title } satisfies BoardCite,
-        }));
-    if (kind === "automation")
-      return state.automations.slice(0, 12).map((row) => ({
-        id: row.id,
-        label: row.name,
-        cite: { kind, automationId: row.id, label: row.name } satisfies BoardCite,
-      }));
-    if (kind === "slack")
-      return state.slackConversations.slice(0, 12).map((row) => ({
-        id: row.id,
-        label: row.name,
-        cite: { kind, channelId: row.id, label: row.name } satisfies BoardCite,
-      }));
-    if (kind === "pull")
-      return pulls.map((row) => ({
-        id: `${row.repoId}:${row.number}`,
-        label: row.title,
-        cite: {
-          kind,
-          repoId: row.repoId,
-          number: row.number,
-          label: row.title,
-        } satisfies BoardCite,
-      }));
-    if (kind === "brain")
-      return brainNodes.map((row) => ({
-        id: row.id,
-        label: row.type ? `${row.name} · ${row.type}` : row.name,
-        cite: { kind, nodeId: row.id, label: row.name } satisfies BoardCite,
-      }));
-    if (kind === "file") return [];
-    if (kind === "jira" || kind === "linear") return [];
-    return [];
-  }, [kind, state.sessions, state.automations, state.slackConversations, pulls, brainNodes]);
-
-  return (
-    <div className="board-pop board-card-picker">
-      <p>Pin a card</p>
-      <div className="board-pop-actions">
-        {kinds.map((row) => (
-          <button
-            key={row.kind}
-            type="button"
-            className={`btn ${kind === row.kind ? "primary" : "ghost"}`}
-            onClick={() => setKind(row.kind)}
-          >
-            {row.label}
-          </button>
-        ))}
-      </div>
-      {kind === "pull" && state.repos.length ? (
-        <Select
-          compact
-          ariaLabel="Repository"
-          value={repoId}
-          options={state.repos.map((row) => ({ value: row.id, label: row.name }))}
-          onChange={setRepoId}
+      {run ? (
+        <BoardRunDialog
+          title={run.title}
+          onRun={(input) =>
+            props.onRun({ ...input, frameId: run.frameId, objectIds: run.objectIds })
+          }
+          onClose={() => setRun(null)}
         />
       ) : null}
-      <ul className="board-card-list">
-        {options.map((row) => (
-          <li key={row.id}>
-            <button type="button" onClick={() => props.onPick(row.cite)}>
-              {row.label}
-            </button>
-          </li>
-        ))}
-      </ul>
-      {kind === "file" ||
-      kind === "jira" ||
-      kind === "linear" ||
-      kind === "pull" ||
-      kind === "brain" ? (
-        <form
-          className="board-pop-actions"
-          onSubmit={(event) => {
-            event.preventDefault();
-            const value = custom.trim();
-            if (!value) return;
-            if (kind === "file") {
-              props.onPick({ kind, path: value, label: value });
-            } else if (kind === "jira" || kind === "linear") {
-              props.onPick({ kind, key: value, label: value });
-            } else if (kind === "brain") {
-              props.onPick({ kind, nodeId: value, label: value });
-            } else {
-              const match = value.match(/(.+?)[#\s]+(\d+)$/);
-              const repo = state.repos.find((row) => row.id === repoId) ?? state.repos[0];
-              props.onPick({
-                kind,
-                repoId: repo?.id,
-                number: match ? Number(match[2]) : Number(value) || 1,
-                label: value,
-              });
-            }
-            setCustom("");
+      {planFor ? (
+        <BoardPlanPicker
+          onPick={(sessionId) => {
+            props.onPinPlan?.(planFor, sessionId);
+            setPlanFor(null);
           }}
-        >
-          <input
-            value={custom}
-            onChange={(event) => setCustom(event.target.value)}
-            placeholder={
-              kind === "file"
-                ? "src/app.ts"
-                : kind === "jira"
-                  ? "OPS-12"
-                  : kind === "linear"
-                    ? "ENG-12"
-                    : kind === "brain"
-                      ? "service:billing-gateway"
-                      : "repo #12"
-            }
-          />
-          <button type="submit" className="btn primary">
-            Pin
-          </button>
-        </form>
+          onClose={() => setPlanFor(null)}
+        />
       ) : null}
-      <button type="button" className="btn ghost" onClick={props.onClose}>
-        Cancel
-      </button>
     </div>
   );
 }

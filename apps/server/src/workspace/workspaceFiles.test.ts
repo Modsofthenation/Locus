@@ -436,6 +436,51 @@ describe("workspace files", () => {
     expect(await readFile(join(dir, "src", "b.ts"), "utf8")).toContain("barZ");
   });
 
+  it.each(["rg", "walk"] as const)(
+    "keeps line endings and the end of file (%s)",
+    async (engine) => {
+      const dir = await mkdtemp(join(tmpdir(), "locus-ws-grep-eol-"));
+      cleanup.push(dir);
+      await writeFile(join(dir, "lf.ts"), "foo\nbar\n");
+      await writeFile(join(dir, "crlf.ts"), "foo\r\nbar\r\n");
+      await writeFile(join(dir, "none.ts"), "bar\nfoo");
+      const latin1 = Buffer.from([0x66, 0x6f, 0x6f, 0x20, 0xe9, 0x0a]);
+      await writeFile(join(dir, "latin1.ts"), latin1);
+      const res = await grepWorkspace(dir, "foo", 80, { replace: "baz$&", engine });
+      expect(res.replaced).toBe(3);
+      expect(await readFile(join(dir, "lf.ts"), "utf8")).toBe("baz$&\nbar\n");
+      expect(await readFile(join(dir, "crlf.ts"), "utf8")).toBe("baz$&\r\nbar\r\n");
+      expect(await readFile(join(dir, "none.ts"), "utf8")).toBe("bar\nbaz$&");
+      expect(await readFile(join(dir, "latin1.ts"))).toEqual(latin1);
+    },
+  );
+
+  it.each(["rg", "walk"] as const)("previews a replace without writing (%s)", async (engine) => {
+    const dir = await mkdtemp(join(tmpdir(), "locus-ws-grep-preview-"));
+    cleanup.push(dir);
+    await writeFile(join(dir, "a.ts"), "foo\n");
+    const res = await grepWorkspace(dir, "foo", 80, { replace: "bar", preview: true, engine });
+    expect(res.items).toEqual([{ path: "a.ts", line: 1, text: "foo", after: "bar" }]);
+    expect(res.edits).toEqual([{ path: "a.ts", before: "foo\n", after: "bar\n" }]);
+    expect(await readFile(join(dir, "a.ts"), "utf8")).toBe("foo\n");
+  });
+
+  it.each(["rg", "walk"] as const)("matches case and whole words (%s)", async (engine) => {
+    const dir = await mkdtemp(join(tmpdir(), "locus-ws-grep-case-"));
+    cleanup.push(dir);
+    await writeFile(join(dir, "a.ts"), "count\nCount\ncounter\n");
+    const lines = async (opts: object, query = "count") =>
+      (await grepWorkspace(dir, query, 80, { engine, ...opts })).items
+        .map((row) => row.line)
+        .sort();
+    expect(await lines({})).toEqual([1, 2, 3]);
+    expect(await lines({ caseSensitive: true })).toEqual([1, 3]);
+    expect(await lines({ wholeWord: true })).toEqual([1, 2]);
+    expect(await lines({ wholeWord: true, caseSensitive: true })).toEqual([1]);
+    expect(await lines({ regex: true }, "cou?nt")).toEqual([1, 3]);
+    expect(await lines({ regex: true, caseSensitive: false }, "cou?nt")).toEqual([1, 2, 3]);
+  });
+
   it("skips cache trees and .locusignore folders when grepping", async () => {
     const dir = await mkdtemp(join(tmpdir(), "locus-ws-grep-skip-"));
     cleanup.push(dir);

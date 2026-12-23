@@ -1,11 +1,23 @@
-import { isAssetSession, isDesignSession, isGameSession, type SessionKind } from "./session.js";
+import {
+  isAssetSession,
+  isBlenderProjectSession,
+  isDesignSession,
+  isGameSession,
+  type AgentSession,
+  type SessionKind,
+} from "./session.js";
 import { sessionDisplayName } from "./persona.js";
 import { ASSET_CLIPS, ASSET_SOURCE_FILE } from "./assetCanvas.js";
+import type { AssetMeshReport } from "./meshReport.js";
 import { UNUSED_LINKED_ASSETS_PREFIX } from "../selfCorrect.js";
 
 export const ASSET_PACK_DIR = ".locus-asset";
 export const ASSET_PACK_MANIFEST = `${ASSET_PACK_DIR}/manifest.json`;
 export const ASSET_PACK_PREVIEW = `${ASSET_PACK_DIR}/preview.png`;
+/** Blender sessions can share one folder, so each keeps its own pack. */
+export function blenderPackDir(sessionId: string): string {
+  return `.locus-blender/packs/${sessionId.replace(/[^A-Za-z0-9_-]/g, "") || "session"}`;
+}
 export const LINKED_ASSETS_DIR = "vendor/assets";
 export const LINKED_ASSETS_INDEX = `${LINKED_ASSETS_DIR}/index.json`;
 
@@ -48,6 +60,9 @@ export type AssetPackManifest = {
   columns?: number;
   rows?: number;
   units?: "m" | "mm";
+  source?: "blender";
+  /** Measured from model.glb. */
+  mesh?: AssetMeshReport;
   updatedAt: string;
 };
 
@@ -58,6 +73,10 @@ export type AssetPackSummary = {
   updatedAt: string;
   files: string[];
   clips?: string[];
+  /** Exported from a .blend file rather than the web studio. */
+  source?: "blender";
+  /** Measured from the exported GLB. */
+  mesh?: AssetMeshReport;
 };
 
 export type SessionAssetRef = {
@@ -146,12 +165,15 @@ export function assetPreviewRel(files?: string[]): string {
 
 export function assetPreviewUrl(
   sessionId: string,
-  pack?: { files?: string[]; updatedAt?: string },
+  pack?: { files?: string[]; updatedAt?: string; source?: "blender" },
 ): string {
   const id = sessionId.trim();
   if (!id) return "";
-  const rel = assetPreviewRel(pack?.files);
-  const url = `/api/sessions/${encodeURIComponent(id)}/canvas-files/${rel}`;
+  const base = `/api/sessions/${encodeURIComponent(id)}`;
+  const url =
+    pack?.source === "blender"
+      ? `${base}/blender/preview`
+      : `${base}/canvas-files/${assetPreviewRel(pack?.files)}`;
   const stamp = pack?.updatedAt ? Date.parse(pack.updatedAt) : NaN;
   return Number.isFinite(stamp) && stamp > 0 ? `${url}?t=${stamp}` : url;
 }
@@ -228,6 +250,7 @@ export function parseAssetPackManifest(raw: unknown): AssetPackManifest | null {
     columns: num(row.columns),
     rows: num(row.rows),
     units,
+    ...(row.source === "blender" ? { source: "blender" as const } : {}),
     updatedAt:
       typeof row.updatedAt === "string" && row.updatedAt.trim()
         ? row.updatedAt.trim()
@@ -256,6 +279,7 @@ export function parseAssetPackSummary(raw: unknown): AssetPackSummary | undefine
         : new Date().toISOString(),
     files,
     ...(clips?.length ? { clips } : {}),
+    ...(row.source === "blender" ? { source: "blender" as const } : {}),
   };
 }
 
@@ -340,6 +364,8 @@ export function summarizeAssetPack(manifest: AssetPackManifest): AssetPackSummar
     updatedAt: manifest.updatedAt,
     files: manifest.files.map((file) => file.name),
     ...(manifest.clips.length ? { clips: manifest.clips } : {}),
+    ...(manifest.source ? { source: manifest.source } : {}),
+    ...(manifest.mesh ? { mesh: manifest.mesh } : {}),
   };
 }
 
@@ -408,7 +434,7 @@ export function formatLinkedAssetsPrompt(assets: LinkedAssetPrompt[]): string {
         : "";
     const load =
       asset.kind === "mesh" || asset.kind === "rigged"
-        ? `Load the GLB with the vendored Three GLTFLoader from ${dir}/model.glb (relative). Honor clip names when playing animations.`
+        ? `Load ${dir}/model.glb (relative) with GLTFLoader from ./vendor/jsm/loaders/GLTFLoader.js (the Three.js kit). Honor clip names when playing animations.`
         : asset.kind === "sheet"
           ? `Draw frames from the sheet with drawImage. Do not regenerate pixels.`
           : `Use the PNG as the sprite (drawImage / <img src>). Do not redraw it.`;
@@ -490,21 +516,26 @@ export function canLinkAssetSessions(kind?: SessionKind): boolean {
   return isGameSession({ kind }) || isDesignSession({ kind });
 }
 
+type LinkableSession = Pick<AgentSession, "id" | "title"> &
+  Partial<Pick<AgentSession, "kind" | "runtime" | "playbook" | "archived" | "assetPack">>;
+
+/** Sessions whose files Games and Design can link: web studios, and Blender once it has a GLB. */
+export function isLinkableAssetSession(
+  session: Partial<Pick<AgentSession, "kind" | "runtime" | "playbook" | "archived" | "assetPack">>,
+): boolean {
+  if (session.archived) return false;
+  return isAssetSession(session) || (isBlenderProjectSession(session) && !!session.assetPack);
+}
+
 export function assetMentionItems(input: {
   session: { id: string; kind?: SessionKind };
-  sessions: Array<{
-    id: string;
-    kind?: SessionKind;
-    title: string;
-    archived?: boolean;
-    assetPack?: AssetPackSummary;
-  }>;
+  sessions: LinkableSession[];
 }): AssetMentionItem[] {
   if (!canLinkAssetSessions(input.session.kind)) return [];
   const taken = new Set<string>();
   const items: AssetMentionItem[] = [];
   const rows = input.sessions
-    .filter((row) => isAssetSession(row) && !row.archived && row.id !== input.session.id)
+    .filter((row) => isLinkableAssetSession(row) && row.id !== input.session.id)
     .sort((a, b) => sessionDisplayName(a).localeCompare(sessionDisplayName(b)));
   for (const row of rows) {
     const slug = row.assetPack?.slug || uniqueAssetSlug(sessionDisplayName(row), row.id, taken);
@@ -556,20 +587,14 @@ function assetMentionScore(item: AssetMentionItem, query: string): number {
 
 export function resolveAssetMention(
   slug: string,
-  sessions: Array<{
-    id: string;
-    kind?: SessionKind;
-    title: string;
-    archived?: boolean;
-    assetPack?: AssetPackSummary;
-  }>,
+  sessions: LinkableSession[],
 ): { id: string; slug: string } | undefined {
   const q = slug
     .replace(/^asset:/i, "")
     .trim()
     .toLowerCase();
   if (!q) return undefined;
-  const assets = sessions.filter((row) => isAssetSession(row) && !row.archived);
+  const assets = sessions.filter(isLinkableAssetSession);
   const exact = assets.find(
     (row) =>
       row.assetPack?.slug.toLowerCase() === q ||

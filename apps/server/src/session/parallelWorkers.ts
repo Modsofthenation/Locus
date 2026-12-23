@@ -69,6 +69,11 @@ function now(): string {
   return new Date().toISOString();
 }
 
+async function changedFiles(worktree: { path: string; baseSha: string }): Promise<string[]> {
+  const diff = await worktreeDiff(worktree).catch(() => "");
+  return [...diff.matchAll(/^diff --git a\/.+ b\/(.+)$/gm)].map((row) => row[1]!);
+}
+
 /** What parallel agents need from `SessionService`. */
 export type ParallelWorkerPorts = {
   require: (sessionId: string) => Promise<AgentSession>;
@@ -95,6 +100,8 @@ export type ParallelWorkerPorts = {
   docker: Pick<DockerEngine, "get" | "restoreWorkspace">;
   store: Pick<JsonStore, "dataDir" | "loadConfig" | "loadSessions">;
   chatEngine: WorkerRankComplete;
+  /** Look for things worth remembering in the attempt someone picked. */
+  learnFromPick: (worker: AgentSession, files: string[], others: number) => Promise<void>;
 };
 
 /** Spawn, Board, Compare, Verify, Merge, Discard, and Rank for a parallel agents group. */
@@ -265,9 +272,15 @@ export class ParallelWorkers {
   }
 
   async mergeWorker(sessionId: string, workerId: string): Promise<AgentSession> {
+    // Read both before the merge: the attempt can be discarded right after it.
+    const worker = await this.ports.require(workerId);
+    const files = worker.worktree ? await changedFiles(worker.worktree) : [];
     const parent = await this.mergeWorkerInto(sessionId, workerId);
     await this.recordPick(parent, workerId).catch(() => undefined);
+    const others = (parent.compare?.memberIds ?? []).filter((id) => id !== workerId).length;
     if (isSampleSession(parent)) await markFirstRunAt(this.ports.store.dataDir, "sampleMergedAt");
+    // The model call can take a while and the merge is done, so do not hold it up.
+    else if (others) void this.ports.learnFromPick(worker, files, others).catch(() => undefined);
     return parent;
   }
 

@@ -243,12 +243,20 @@ export const TOOL_SCHEMAS: Record<ComputerUseToolName, JsonSchema> = {
   blender_editor: {
     type: "object",
     properties: {
-      action: { type: "string", enum: ["create", "inspect", "validate", "render", "export"] },
+      action: {
+        type: "string",
+        enum: ["create", "inspect", "validate", "render", "export", "script"],
+      },
       file: {
         type: "string",
         description: "Relative .blend file under the selected Host workspace",
       },
       format: { type: "string", enum: ["glb", "fbx", "obj", "stl"] },
+      script: {
+        type: "string",
+        description:
+          "Relative .py file to run on the .blend file (action=script). The operator reads and approves it first.",
+      },
     },
     required: ["action", "file"],
     additionalProperties: false,
@@ -257,7 +265,7 @@ export const TOOL_SCHEMAS: Record<ComputerUseToolName, JsonSchema> = {
     type: "object",
     properties: {
       jobId: { type: "string" },
-      waitMs: { type: "number", description: "Bounded 0-10000 ms wait before result polling" },
+      waitMs: { type: "number", description: "Wait up to 30000 ms for the job to finish" },
     },
     additionalProperties: false,
   },
@@ -897,7 +905,8 @@ export const TOOL_SCHEMAS: Record<ComputerUseToolName, JsonSchema> = {
     properties: {
       query: {
         type: "string",
-        description: "Lucene query from the operator prompt",
+        description:
+          "Lucene query from the operator prompt, or LogQL when datasource is a Loki one",
       },
       q: { type: "string", description: "Alias for query" },
       lucene: { type: "string", description: "Alias for query" },
@@ -1689,7 +1698,7 @@ export const TOOL_SCHEMAS: Record<ComputerUseToolName, JsonSchema> = {
         type: "array",
         items: { type: "object" },
         description:
-          "Canvas objects to create or replace by id. type: sticky, text, shape, connector, frame, card, image, table, timeline, ink, or mermaid. Optional fontSize (12-48). Optional stackId groups stickies into a stack. shape: rect, rounded, ellipse, diamond, triangle, hexagon, arrow-right, cylinder, cloud, callout, document, pill, and other BOARD_SHAPE_KINDS. table: { columns:[{id,name,kind:text|status|person|date|number|select}], rows:[{id,cells:{columnId:value}}] }. timeline: { scale:days|weeks|months, items:[{id,title,start,end}] } with YYYY-MM-DD dates. ink: { points:[{x,y}] } in object-local coordinates. mermaid: put sequenceDiagram / stateDiagram-v2 / erDiagram source in text.",
+          "Canvas objects to create, or to change by id. For an object that exists, pass only the fields that change. A new object without x and y gets a free spot, inside frameId when given. type: sticky, text, shape, connector, frame, card, image, table, timeline, ink, or mermaid. Optional fontSize (12-48). Optional stackId groups stickies into a stack. shape: rect, rounded, ellipse, diamond, triangle, hexagon, arrow-right, cylinder, cloud, callout, document, pill, and other BOARD_SHAPE_KINDS. table: { columns:[{id,name,kind:text|status|person|date|number|select}], rows:[{id,cells:{columnId:value}}] }. timeline: { scale:days|weeks|months, items:[{id,title,start,end}] } with YYYY-MM-DD dates. ink: { points:[{x,y}] } in object-local coordinates. mermaid: put sequenceDiagram / stateDiagram-v2 / erDiagram source in text. connector: fromId, toId, label, line (elbow|straight|curved), arrows (end|both|none), dashed. done: true ticks off a sticky.",
       },
     },
     required: ["objects"],

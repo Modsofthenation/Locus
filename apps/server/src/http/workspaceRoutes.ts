@@ -1,5 +1,5 @@
 import type { Hono } from "hono";
-import type { SessionWorkspace } from "../workspace/sessionWorkspace.js";
+import { WorkspaceConflictError, type SessionWorkspace } from "../workspace/sessionWorkspace.js";
 import { notFoundErrorJson } from "./sessionJson.js";
 
 export function registerWorkspaceRoutes(app: Hono, workspace: SessionWorkspace): void {
@@ -35,12 +35,24 @@ export function registerWorkspaceRoutes(app: Hono, workspace: SessionWorkspace):
   });
 
   app.put("/api/sessions/:id/workspace/file", async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as { path?: string; content?: string };
+    const body = (await c.req.json().catch(() => ({}))) as {
+      path?: string;
+      content?: string;
+      expected?: string;
+    };
     try {
       return c.json(
-        await workspace.writeWorkspace(c.req.param("id"), body.path ?? "", body.content ?? ""),
+        await workspace.writeWorkspace(
+          c.req.param("id"),
+          body.path ?? "",
+          body.content ?? "",
+          typeof body.expected === "string" ? body.expected : undefined,
+        ),
       );
     } catch (err) {
+      if (err instanceof WorkspaceConflictError) {
+        return c.json({ error: err.message }, 409);
+      }
       return notFoundErrorJson(c, err);
     }
   });
@@ -121,6 +133,29 @@ export function registerWorkspaceRoutes(app: Hono, workspace: SessionWorkspace):
     }
   });
 
+  app.post("/api/sessions/:id/workspace/inline-complete", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      path?: string;
+      content?: string;
+      offset?: number;
+    };
+    try {
+      return c.json(
+        await workspace.inlineCompleteWorkspace(
+          c.req.param("id"),
+          {
+            path: body.path ?? "",
+            content: body.content ?? "",
+            offset: typeof body.offset === "number" ? body.offset : 0,
+          },
+          c.req.raw.signal,
+        ),
+      );
+    } catch (err) {
+      return notFoundErrorJson(c, err);
+    }
+  });
+
   app.post("/api/sessions/:id/workspace/search", async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as { query?: string; limit?: number };
     try {
@@ -143,7 +178,10 @@ export function registerWorkspaceRoutes(app: Hono, workspace: SessionWorkspace):
       glob?: string;
       exclude?: string;
       regex?: boolean;
+      caseSensitive?: boolean;
+      wholeWord?: boolean;
       replace?: string;
+      preview?: boolean;
     };
     try {
       return c.json(
@@ -155,10 +193,22 @@ export function registerWorkspaceRoutes(app: Hono, workspace: SessionWorkspace):
             glob: body.glob,
             exclude: body.exclude,
             regex: body.regex === true,
+            caseSensitive: typeof body.caseSensitive === "boolean" ? body.caseSensitive : undefined,
+            wholeWord: body.wholeWord === true,
             replace: typeof body.replace === "string" ? body.replace : undefined,
+            preview: body.preview === true,
           },
         ),
       );
+    } catch (err) {
+      return notFoundErrorJson(c, err);
+    }
+  });
+
+  app.post("/api/sessions/:id/workspace/grep/undo", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { undoId?: string };
+    try {
+      return c.json(await workspace.undoReplaceWorkspace(c.req.param("id"), body.undoId ?? ""));
     } catch (err) {
       return notFoundErrorJson(c, err);
     }
@@ -655,6 +705,26 @@ export function registerWorkspaceRoutes(app: Hono, workspace: SessionWorkspace):
     }
     try {
       return c.json(await workspace.debugWorkspaceCommand(c.req.param("id"), action));
+    } catch (err) {
+      return notFoundErrorJson(c, err);
+    }
+  });
+
+  app.post("/api/sessions/:id/workspace/debug/variables", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { ref?: string };
+    try {
+      return c.json(await workspace.debugWorkspaceVariables(c.req.param("id"), body.ref ?? ""));
+    } catch (err) {
+      return notFoundErrorJson(c, err);
+    }
+  });
+
+  app.post("/api/sessions/:id/workspace/debug/evaluate", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { expression?: string };
+    try {
+      return c.json(
+        await workspace.debugWorkspaceEvaluate(c.req.param("id"), body.expression?.trim() ?? ""),
+      );
     } catch (err) {
       return notFoundErrorJson(c, err);
     }

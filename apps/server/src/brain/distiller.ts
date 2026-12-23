@@ -2,6 +2,7 @@ import {
   distillSessionText,
   hasUsableKey,
   isBrainMemoryKind,
+  memoryFilePaths,
   isClaudeCodeProvider,
   isKiroCliProvider,
   isGenericCliProvider,
@@ -26,6 +27,8 @@ export interface DistilledObservation {
   ambient: boolean;
   source: "user_stated" | "agent" | "session" | "indexer";
   contradictId?: string;
+  /** Repo files the observation is about. */
+  files?: string[];
 }
 
 export function brainDistillerProvider(
@@ -69,11 +72,12 @@ export function brainDistillerProvider(
 export function formatDistillPrompt(blob: string): string {
   return [
     "Extract durable observations from this coding session tail.",
-    'Return JSON only: {"observations":[{"text":"...","kind":"decision|gotcha|convention|note","ambient":true,"contradictId":null}]}',
+    'Return JSON only: {"observations":[{"text":"...","kind":"decision|gotcha|convention|note","ambient":true,"contradictId":null,"files":["src/app.ts"]}]}',
     "Rules:",
     "- Only keep decisions, gotchas, conventions, and durable notes.",
     "- Prefer short factual lines the next agent needs.",
     "- ambient=true only if it should appear in the orient doc.",
+    "- files: repo-relative files the line is about, only ones named in the session. Leave empty when unsure.",
     "- Never invent APIs or file paths.",
     '- If nothing durable, return {"observations":[]}.',
     "",
@@ -105,6 +109,12 @@ export function parseDistillerResponse(text: string): DistilledObservation[] {
         ambient: item.ambient === true || kind === "gotcha" || kind === "convention",
         source: "session",
         contradictId: typeof item.contradictId === "string" ? item.contradictId : undefined,
+        files: Array.isArray(item.files)
+          ? item.files
+              .filter((path): path is string => typeof path === "string")
+              .flatMap((path) => memoryFilePaths(path))
+              .slice(0, 6)
+          : undefined,
       });
     }
     return out.slice(0, 12);

@@ -1,19 +1,21 @@
-import { forwardRef, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { IconClose, IconSend } from "@/components/layout/Icons";
 
 export type InlineAiMode = "edit" | "ask";
 
-export const EditorInlineAi = forwardRef<
-  HTMLFormElement,
-  {
-    top: number;
-    hasSelection: boolean;
-    busy: boolean;
-    error: string | null;
-    onClose: () => void;
-    onSubmit: (prompt: string, mode: InlineAiMode) => void;
-  }
->(function EditorInlineAi({ top, hasSelection, busy, error, onClose, onSubmit }, ref) {
+export function EditorInlineAi({
+  hasSelection,
+  busy,
+  error,
+  onClose,
+  onSubmit,
+}: {
+  hasSelection: boolean;
+  busy: boolean;
+  error: string | null;
+  onClose: () => void;
+  onSubmit: (prompt: string, mode: InlineAiMode) => void;
+}) {
   const promptRef = useRef<HTMLTextAreaElement>(null);
   const [mode, setMode] = useState<InlineAiMode>("edit");
   const [modesOpen, setModesOpen] = useState(false);
@@ -67,16 +69,13 @@ export const EditorInlineAi = forwardRef<
 
   return (
     <form
-      ref={ref}
       className="workspace-inline-ai"
       data-editor-inline-ai=""
       data-testid="editor-inline-ai"
       aria-label="Inline AI"
       aria-busy={busy}
-      style={{ top }}
       onSubmit={submit}
       onKeyDown={onBoxKey}
-      onMouseDown={(event) => event.stopPropagation()}
     >
       <div className="workspace-inline-ai-head">
         <button
@@ -161,4 +160,59 @@ export const EditorInlineAi = forwardRef<
       </div>
     </form>
   );
-});
+}
+
+/** What the model wants to write, shown under the code it would replace. */
+export function EditorInlineProposal({
+  html,
+  removes,
+  error,
+  onAccept,
+  onReject,
+}: {
+  /** Highlighted text of the whole lines the edit would leave behind. */
+  html: string;
+  /** The edit only deletes code. */
+  removes: boolean;
+  error: string | null;
+  onAccept: () => void;
+  onReject: () => void;
+}) {
+  const accept = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    accept.current?.focus({ preventScroll: true });
+  }, []);
+  return (
+    <div
+      className="workspace-ai-proposal"
+      role="group"
+      aria-label="Suggested edit"
+      data-testid="editor-inline-proposal"
+      onKeyDown={(event) => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          onReject();
+        }
+      }}
+    >
+      {removes ? null : (
+        <pre className="workspace-ai-add" dangerouslySetInnerHTML={{ __html: html || " " }} />
+      )}
+      {error ? (
+        <p className="workspace-inline-ai-error" role="alert">
+          {error}
+        </p>
+      ) : null}
+      <div className="workspace-ai-proposal-actions">
+        {removes ? <span className="hint">Deletes the marked code.</span> : null}
+        <button ref={accept} type="button" className="btn small" onClick={onAccept}>
+          Accept
+        </button>
+        <button type="button" className="btn small ghost" onClick={onReject}>
+          Reject
+        </button>
+      </div>
+    </div>
+  );
+}

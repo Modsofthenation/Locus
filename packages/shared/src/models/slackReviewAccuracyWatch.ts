@@ -107,6 +107,10 @@ export function slackAccuracyWatchSignature(
     reviewer.guidelineFiles,
     reviewer.maxDiffChars,
     reviewer.crossRepoImpact,
+    // Only when set, so signatures saved before personas existed still match.
+    ...((reviewer.persona ?? "none") !== "none" || Object.keys(reviewer.authorPersonas ?? {}).length
+      ? [reviewer.persona, reviewer.authorPersonas]
+      : []),
   ]);
   // FNV-1a: short and stable; only equality matters.
   let hash = 0x811c9dc5;

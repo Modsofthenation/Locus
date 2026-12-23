@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-import type { AgentSession } from "@locus/shared";
+import { ASSET_BUILD_DEFAULTS, type AgentSession } from "@locus/shared";
 import { DesignCanvas } from "./designCanvas.js";
+import { tetrahedronGlb } from "./testGlb.js";
 
 const game: AgentSession = {
   id: "g1",
@@ -135,7 +136,8 @@ describe("asset packs", () => {
     expect(sessions.get("g1")?.assetRefs).toEqual([expect.objectContaining({ slug: "knight" })]);
   });
 
-  it("stores exported GLB bytes in the pack", async () => {
+  it("stores and measures exported GLB bytes in the pack", async () => {
+    const glb = tetrahedronGlb({ clips: ["swing"] });
     const sessions = new Map<string, AgentSession>([["a1", asset]]);
     const files = new Map<string, Buffer | string>([
       ["a1:index.html", "<html><canvas></canvas></html>"],
@@ -143,9 +145,45 @@ describe("asset packs", () => {
     const { canvas } = canvasFor(sessions, files);
     const pack = await canvas.ingestAssetExport("a1", {
       format: "glb",
-      contentBase64: Buffer.from("glb").toString("base64"),
+      contentBase64: glb.toString("base64"),
     });
-    expect(pack.kind).toBe("mesh");
-    expect(files.get("a1:.locus-asset/model.glb")).toEqual(Buffer.from("glb"));
+    expect(pack.kind).toBe("rigged");
+    expect(pack.clips).toEqual(["swing"]);
+    expect(pack.mesh).toMatchObject({ faces: 4, holes: 0 });
+    expect(sessions.get("a1")?.assetPack?.mesh?.faces).toBe(4);
+    expect(files.get("a1:.locus-asset/model.glb")).toEqual(glb);
+  });
+
+  it("refuses exports that are not the format they claim, and keeps the last good one", async () => {
+    const sessions = new Map<string, AgentSession>([["a1", asset]]);
+    const files = new Map<string, Buffer | string>([["a1:.locus-asset/model.glb", "good"]]);
+    const { canvas } = canvasFor(sessions, files);
+    for (const [format, error] of [
+      ["glb", "not a GLB"],
+      ["stl", "not an STL"],
+      ["png", "not a PNG"],
+      ["textures", "not a texture"],
+    ]) {
+      const contentBase64 = Buffer.from("console.log").toString("base64");
+      await expect(
+        canvas.ingestAssetExport("a1", { format: format!, contentBase64 }),
+      ).rejects.toThrow(error);
+    }
+    expect(files.get("a1:.locus-asset/model.glb")).toBe("good");
+  });
+
+  it("lands the 3D studio, Three.js, and the build settings", async () => {
+    const sessions = new Map<string, AgentSession>([
+      ["a1", { ...asset, assetBuild: { ...ASSET_BUILD_DEFAULTS, resolution: "4x" } }],
+    ]);
+    const files = new Map<string, Buffer | string>([["a1:source-side.png", Buffer.from("png")]]);
+    const { canvas } = canvasFor(sessions, files);
+    await canvas.landAssetKit("a1");
+    for (const file of ["studio3d.js", "reconstruct.js", "three.module.js", "three.core.js"]) {
+      expect(files.has(`a1:vendor/${file}`)).toBe(true);
+    }
+    const build = String(files.get("a1:vendor/asset-build.js"));
+    expect(build).toMatch(/"textureSize": 4096/);
+    expect(build).toMatch(/"side":"\.\/source-side\.png","back":null/);
   });
 });

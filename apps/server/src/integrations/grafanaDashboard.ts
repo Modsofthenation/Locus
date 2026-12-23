@@ -1,8 +1,13 @@
 import {
   formatGrafanaNumber,
+  formatGrafanaValue,
+  grafanaLastPoint,
   grafanaPanelIsStatic,
+  grafanaTone,
+  grafanaValueText,
   grafanaVariableValues,
   parseGrafanaAnnotations,
+  parseGrafanaTime,
   parseGrafanaVariables,
   parseLabelValuesQuery,
   substituteGrafanaDeep,
@@ -10,30 +15,36 @@ import {
   type GrafanaAnnotation,
   type GrafanaDashboardPanel,
   type GrafanaDashboardQueryResult,
+  type GrafanaDashboardSection,
   type GrafanaDashboardVariable,
   type GrafanaDashboardView,
   type GrafanaGridPos,
   type GrafanaLogHitLite,
+  type GrafanaPanelDisplay,
   type GrafanaPanelResult,
   type GrafanaPanelSeries,
   type GrafanaPanelTable,
+  type GrafanaStat,
+  type GrafanaThreshold,
+  type GrafanaTone,
   type IntegrationAccount,
 } from "@locus/shared";
 import {
   grafanaJson,
   grafanaUsesBackendEsQuery,
   grafanaVersion,
+  histogramInterval,
   listDatasources,
-  parseGrafanaTime,
   queryGrafanaLogs,
   shouldFallBackToProxy,
   type GrafanaDatasource,
 } from "./grafanaQuery.js";
+import { parseLogFrame } from "./grafanaFrames.js";
 
-const MAX_PANELS = 32;
+const MAX_PANELS = 60;
 const MAX_SERIES = 24;
 const MAX_POINTS = 400;
-const MAX_LOGS = 25;
+const MAX_LOGS = 50;
 const MAX_TABLE_ROWS = 50;
 const MAX_TABLE_COLS = 12;
 const QUERY_BATCH = 6;
@@ -62,17 +73,26 @@ export async function queryGrafanaDashboard(
   const from = input.from?.trim() || view.from;
   const to = input.to?.trim() || view.to;
   const dash = asRecord(asRecord(raw).dashboard);
+  const now = Date.now();
+  const fromMs = parseGrafanaTime(from, now);
+  const toMs = parseGrafanaTime(to, now, true);
   const datasources = await listDatasources(account, fetchFn).catch(() => []);
   const variables = await resolveQueryVariables(
     account,
-    applyVariableOverrides(view.variables ?? [], input.variables),
+    resolveLocalVariables(
+      applyVariableOverrides(view.variables ?? [], input.variables),
+      datasources,
+      histogramInterval(fromMs, toMs),
+    ),
     datasources,
     fetchFn,
   );
-  const values = grafanaVariableValues(variables, input.variables);
+  // Overrides are already in `current`; a datasource or interval has been resolved from there.
+  const values = grafanaVariableValues(variables);
   const withCurrent = variables.map((row) => ({
     ...row,
-    current: values[row.name] ?? row.current,
+    // "All" expands to every option for the query. The control still has to say "All".
+    current: row.current === "$__all" ? row.current : (values[row.name] ?? row.current),
   }));
   const wantedSource =
     input.panelId != null
@@ -80,11 +100,8 @@ export async function queryGrafanaDashboard(
       : view.panels.slice(0, MAX_PANELS);
   const wanted = wantedSource.map((meta) => substitutePanelMeta(meta, values));
   const version = await grafanaVersion(account, fetchFn);
-  const now = Date.now();
-  const fromMs = parseGrafanaTime(from, now);
-  const toMs = parseGrafanaTime(to, now);
   const intervalMs = Math.max(1_000, Math.round((toMs - fromMs) / MAX_POINTS));
-  const rawPanels = flattenGrafanaPanels(dashboardPanels(dash));
+  const rawPanels = placeGrafanaPanels(dash).panels.map((row) => row.panel);
   const [panels, annotations] = await Promise.all([
     mapPool(wanted, QUERY_BATCH, async (meta) => {
       const rec =
@@ -132,7 +149,7 @@ export function parseGrafanaDashboard(
   const tags = Array.isArray(dash.tags)
     ? dash.tags.filter((tag): tag is string => typeof tag === "string")
     : undefined;
-  const flattened = flattenGrafanaPanels(dashboardPanels(dash));
+  const { panels, sections } = placeGrafanaPanels(dash);
   return {
     uid,
     title: typeof dash.title === "string" && dash.title.trim() ? dash.title.trim() : uid,
@@ -142,8 +159,57 @@ export function parseGrafanaDashboard(
     from: typeof time.from === "string" && time.from.trim() ? time.from.trim() : "now-1h",
     to: typeof time.to === "string" && time.to.trim() ? time.to.trim() : "now",
     variables: parseGrafanaVariables(dash),
-    panels: flattened.slice(0, MAX_PANELS).map((row, index) => toDashboardPanel(row, index)),
+    sections: sections.length ? sections : undefined,
+    panelTotal: panels.length,
+    panels: panels.slice(0, MAX_PANELS).map((row, index) => ({
+      ...toDashboardPanel(row.panel, index),
+      ...(row.sectionId ? { sectionId: row.sectionId } : {}),
+    })),
   };
+}
+
+/** Panels in reading order with the row each one sits under. */
+function placeGrafanaPanels(dash: Record<string, unknown>): {
+  panels: Array<{ panel: Record<string, unknown>; sectionId?: string }>;
+  sections: GrafanaDashboardSection[];
+} {
+  const panels: Array<{ panel: Record<string, unknown>; sectionId?: string }> = [];
+  const sections: GrafanaDashboardSection[] = [];
+  const open = (title: unknown, collapsed: unknown): string => {
+    const id = `row-${sections.length + 1}`;
+    sections.push({
+      id,
+      title: typeof title === "string" ? title.trim() : "",
+      collapsed: collapsed === true,
+    });
+    return id;
+  };
+  const add = (rows: unknown[], sectionId?: string) => {
+    for (const panel of flattenGrafanaPanels(rows)) panels.push({ panel, sectionId });
+  };
+  if (!Array.isArray(dash.panels)) {
+    for (const row of (Array.isArray(dash.rows) ? dash.rows : []).map(asRecord)) {
+      const sectionId = row.showTitle === true ? open(row.title, row.collapse) : undefined;
+      add(Array.isArray(row.panels) ? row.panels : [], sectionId);
+    }
+    return { panels, sections };
+  }
+  let current: string | undefined;
+  for (const row of dash.panels.map(asRecord).sort(byGridPos)) {
+    if (row.type === "row") {
+      current = open(row.title, row.collapsed);
+      add(Array.isArray(row.panels) ? row.panels : [], current);
+    } else add([row], current);
+  }
+  return { panels, sections };
+}
+
+function byGridPos(a: Record<string, unknown>, b: Record<string, unknown>): number {
+  const left = asRecord(a.gridPos);
+  const right = asRecord(b.gridPos);
+  // Old dashboards have no positions. Their saved order is the reading order.
+  if (left.y == null || right.y == null) return 0;
+  return intOr(left.y, 0) - intOr(right.y, 0) || intOr(left.x, 0) - intOr(right.x, 0);
 }
 
 export function flattenGrafanaPanels(
@@ -167,7 +233,8 @@ export function flattenGrafanaPanels(
 export function parseGrafanaPanelFrames(
   body: unknown,
   panelType: string,
-): Pick<GrafanaPanelResult, "series" | "table" | "logs" | "stat" | "error"> {
+  panel: Record<string, unknown> = {},
+): Pick<GrafanaPanelResult, "series" | "table" | "logs" | "stat" | "stats" | "error"> {
   const root = asRecord(body);
   if (root.message && !root.results) return { error: String(root.message) };
   const results = asRecord(root.results);
@@ -180,7 +247,7 @@ export function parseGrafanaPanelFrames(
     if (typeof rec.error === "string" && rec.error.trim()) errors.push(rec.error.trim());
     const frames = Array.isArray(rec.frames) ? rec.frames : [];
     for (const frame of frames) {
-      const parsed = parseOneFrame(frame, panelType);
+      const parsed = parseOneFrame(frame, panelType, fieldOverrides(panel));
       if (parsed.series) series.push(...parsed.series);
       if (parsed.logs) logs.push(...parsed.logs);
       if (parsed.table && !table) table = parsed.table;
@@ -189,13 +256,90 @@ export function parseGrafanaPanelFrames(
   const trimmed = series
     .map((row) => ({ ...row, points: row.points.slice(-MAX_POINTS) }))
     .slice(0, MAX_SERIES);
+  const stats = panelStats(panelType, trimmed, table, panel);
   return {
     error: errors[0],
     series: trimmed.length ? trimmed : undefined,
     logs: logs.length ? logs.slice(0, MAX_LOGS) : undefined,
     table,
-    stat: pickStat(panelType, trimmed, table),
+    stat: stats[0],
+    stats: stats.length > 1 ? stats : undefined,
   };
+}
+
+/** Unit, thresholds, and draw style, from `fieldConfig` or the pre-7.4 graph options. */
+export function grafanaPanelDisplay(
+  panel: Record<string, unknown>,
+): GrafanaPanelDisplay | undefined {
+  const defaults = asRecord(asRecord(panel.fieldConfig).defaults);
+  const custom = asRecord(defaults.custom);
+  const legacyAxis = asRecord(Array.isArray(panel.yaxes) ? panel.yaxes[0] : undefined);
+  const steps = asRecord(defaults.thresholds).steps;
+  const absolute = asRecord(defaults.thresholds).mode !== "percentage";
+  const min = numberOr(defaults.min);
+  const max = numberOr(defaults.max);
+  let baseTone: GrafanaTone | undefined;
+  const thresholds: GrafanaThreshold[] = [];
+  for (const step of (Array.isArray(steps) ? steps : []).map(asRecord)) {
+    const tone = thresholdTone(step.color);
+    const at = numberOr(step.value);
+    if (at == null) baseTone = tone;
+    else if (absolute) thresholds.push({ value: at, tone });
+    else thresholds.push({ value: (min ?? 0) + (at / 100) * ((max ?? 100) - (min ?? 0)), tone });
+  }
+  const lineMode = asRecord(custom.thresholdsStyle).mode;
+  const stacking = asRecord(custom.stacking).mode;
+  const display: GrafanaPanelDisplay = {
+    unit: stringOr(defaults.unit) ?? stringOr(legacyAxis.format) ?? stringOr(panel.format),
+    decimals: numberOr(defaults.decimals) ?? numberOr(panel.decimals),
+    min,
+    max,
+    baseTone,
+    thresholds: thresholds.length ? thresholds : undefined,
+    thresholdLines: (typeof lineMode === "string" && lineMode !== "off") || undefined,
+    stacked:
+      (typeof stacking === "string" && stacking !== "none") || panel.stack === true || undefined,
+    bars: custom.drawStyle === "bars" || panel.bars === true || undefined,
+  };
+  const set = Object.entries(display).filter(([, value]) => value !== undefined);
+  return set.length ? (Object.fromEntries(set) as GrafanaPanelDisplay) : undefined;
+}
+
+function thresholdTone(color: unknown): GrafanaTone | undefined {
+  if (typeof color !== "string") return undefined;
+  if (/red/i.test(color)) return "danger";
+  if (/orange|yellow/i.test(color)) return "warn";
+  if (/green/i.test(color)) return "ok";
+  const hex = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})/i.exec(color);
+  if (!hex) return undefined;
+  const [red, green, blue] = hex.slice(1).map((part) => Number.parseInt(part, 16)) as [
+    number,
+    number,
+    number,
+  ];
+  if (blue > Math.max(red, green)) return undefined;
+  if (green > red) return "ok";
+  return green > red * 0.45 ? "warn" : "danger";
+}
+
+type FieldOverride = { unit?: string; decimals?: number; displayName?: string };
+
+/** `byName` overrides. Regex and query matchers are left alone. */
+function fieldOverrides(panel: Record<string, unknown>): Map<string, FieldOverride> {
+  const config = asRecord(panel.fieldConfig);
+  const out = new Map<string, FieldOverride>();
+  for (const row of (Array.isArray(config.overrides) ? config.overrides : []).map(asRecord)) {
+    const matcher = asRecord(row.matcher);
+    if (matcher.id !== "byName" || typeof matcher.options !== "string") continue;
+    const props = (Array.isArray(row.properties) ? row.properties : []).map(asRecord);
+    const value = (id: string) => props.find((prop) => prop.id === id)?.value;
+    out.set(matcher.options, {
+      unit: stringOr(value("unit")),
+      decimals: numberOr(value("decimals")),
+      displayName: stringOr(value("displayName")),
+    });
+  }
+  return out;
 }
 
 export function summarizeTargetQuery(target: Record<string, unknown>): string | undefined {
@@ -204,17 +348,6 @@ export function summarizeTargetQuery(target: Record<string, unknown>): string | 
     if (typeof value === "string" && value.trim()) return value.trim();
   }
   return undefined;
-}
-
-function dashboardPanels(dash: Record<string, unknown>): unknown[] {
-  if (Array.isArray(dash.panels)) return dash.panels;
-  if (Array.isArray(dash.rows)) {
-    return dash.rows.flatMap((row) => {
-      const rec = asRecord(row);
-      return Array.isArray(rec.panels) ? rec.panels : [];
-    });
-  }
-  return [];
 }
 
 function toDashboardPanel(rec: Record<string, unknown>, index: number): GrafanaDashboardPanel {
@@ -243,6 +376,7 @@ function toDashboardPanel(rec: Record<string, unknown>, index: number): GrafanaD
     datasource: datasourceLabel(rec.datasource ?? targets[0]?.datasource),
     queries,
     text,
+    display: grafanaPanelDisplay(rec),
   };
 }
 
@@ -280,8 +414,12 @@ async function queryOnePanel(input: {
     .filter((row) => row.hide !== true)
     .map((row) => substituteGrafanaDeep(row, input.values));
   if (!targets.length) return { ...base, text: input.meta.text };
+  const panelRef = substituteGrafanaDeep(
+    input.panel.datasource ?? input.dash.datasource,
+    input.values,
+  );
   const queries = targets.map((target) =>
-    buildQuery(target, input.panel, input.dash, input.datasources, input.intervalMs),
+    buildQuery(target, panelRef, input.datasources, input.intervalMs),
   );
   try {
     const body = await grafanaJson(input.account, input.fetchFn, "/api/ds/query", {
@@ -289,7 +427,7 @@ async function queryOnePanel(input: {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ from: input.from, to: input.to, queries }),
     });
-    return { ...base, ...parseGrafanaPanelFrames(body, input.meta.type) };
+    return { ...base, ...parseGrafanaPanelFrames(body, input.meta.type, input.panel) };
   } catch (err) {
     if (shouldFallBackToProxy(err) || !grafanaUsesBackendEsQuery(input.version)) {
       const fallback = await elasticsearchFallback(input, targets);
@@ -304,15 +442,15 @@ async function queryOnePanel(input: {
 
 function buildQuery(
   target: Record<string, unknown>,
-  panel: Record<string, unknown>,
-  dash: Record<string, unknown>,
+  panelRef: unknown,
   datasources: GrafanaDatasource[],
   intervalMs: number,
 ): Record<string, unknown> {
-  const ds = resolveDatasourceRef(
-    target.datasource ?? panel.datasource ?? dash.datasource,
-    datasources,
-  );
+  const ref = target.datasource ?? panelRef;
+  const ds =
+    resolveDatasourceRef(ref, datasources) ??
+    // A panel with no datasource, or "default", runs on the default one.
+    (ref == null || ref === "default" ? datasources.find((row) => row.isDefault) : undefined);
   const query: Record<string, unknown> = { ...target };
   delete query.hide;
   if (ds?.uid) query.datasource = { type: ds.type, uid: ds.uid };
@@ -370,7 +508,7 @@ async function elasticsearchFallback(
       stat:
         result.count != null
           ? { value: formatGrafanaNumber(result.count) }
-          : pickStat(input.meta.type, series ?? [], undefined),
+          : panelStats(input.meta.type, series ?? [], undefined)[0],
     };
   } catch {
     return undefined;
@@ -402,6 +540,7 @@ function matchesDatasource(needle: string): (row: GrafanaDatasource) => boolean 
 function parseOneFrame(
   frame: unknown,
   panelType: string,
+  overrides: Map<string, FieldOverride>,
 ): Pick<GrafanaPanelResult, "series" | "table" | "logs"> {
   const root = asRecord(frame);
   const schema = asRecord(root.schema);
@@ -421,34 +560,22 @@ function parseOneFrame(
   const isLogs =
     vis === "logs" || panelType === "logs" || (lineIdx >= 0 && (timeIdx >= 0 || vis === "logs"));
   if (isLogs) {
-    const times = asArray(values[timeIdx >= 0 ? timeIdx : 0]);
-    const lines = asArray(values[lineIdx >= 0 ? lineIdx : (numberIdxs[0] ?? 0)]);
-    const logs: GrafanaLogHitLite[] = [];
-    const count = Math.min(MAX_LOGS, Math.max(times.length, lines.length, n));
-    for (let i = 0; i < count; i++) {
-      const ts = times[i];
-      logs.push({
-        timestamp: formatTime(ts),
-        message: lines[i] != null ? String(lines[i]) : undefined,
-        source: Object.fromEntries(
-          fields.map((field, idx) => [String(field.name ?? idx), asArray(values[idx])[i]]),
-        ),
-      });
-    }
+    const logs = parseLogFrame(fields, values, MAX_LOGS);
     return { logs: logs.length ? logs : undefined };
   }
   if (timeIdx >= 0 && numberIdxs.length && panelType !== "table" && panelType !== "table-old") {
     const times = asArray(values[timeIdx]).map(Number);
     const series: GrafanaPanelSeries[] = [];
     for (const idx of numberIdxs) {
-      const points: Array<{ t: number; value: number }> = [];
+      const points: GrafanaPanelSeries["points"] = [];
       const col = asArray(values[idx]);
       for (let i = 0; i < times.length; i++) {
         const t = times[i]!;
-        const value = Number(col[i]);
-        if (Number.isFinite(t) && Number.isFinite(value)) points.push({ t, value });
+        // `null` is a gap, not a zero.
+        const value = col[i] == null ? Number.NaN : Number(col[i]);
+        if (Number.isFinite(t)) points.push({ t, value: Number.isFinite(value) ? value : null });
       }
-      if (points.length) {
+      if (points.some((point) => point.value != null)) {
         series.push({
           name: fieldName(fields[idx]!, schema.name),
           points: points.slice(-MAX_POINTS),
@@ -459,10 +586,16 @@ function parseOneFrame(
     if (series.length) return { series };
   }
   if (!n || !fields.length) return {};
-  const columns = fields.slice(0, MAX_TABLE_COLS).map((field) => String(field.name || "Value"));
+  const shown = fields.slice(0, MAX_TABLE_COLS);
+  const columnStyle = shown.map((field) => overrides.get(fieldName(field, undefined)));
+  const columns = shown.map(
+    (field, idx) => columnStyle[idx]?.displayName ?? fieldName(field, undefined),
+  );
   const rows: string[][] = [];
   for (let i = 0; i < Math.min(n, MAX_TABLE_ROWS); i++) {
-    rows.push(columns.map((_, col) => formatCell(fields[col], asArray(values[col])[i])));
+    rows.push(
+      columns.map((_, col) => formatCell(fields[col], asArray(values[col])[i], columnStyle[col])),
+    );
   }
   return { table: { columns, rows } };
 }
@@ -491,24 +624,46 @@ function numberFieldIndexes(
   return guessed;
 }
 
-function pickStat(
+const STAT_PANELS = new Set(["stat", "singlestat", "gauge", "bargauge", "piechart"]);
+
+/** The reduced value of each series, for panels that show numbers and not a graph. */
+function panelStats(
   panelType: string,
   series: GrafanaPanelSeries[],
   table: GrafanaPanelTable | undefined,
-): { value: string; unit?: string } | undefined {
-  const last = series[0]?.points.at(-1);
-  if (
-    last &&
-    (panelType === "stat" ||
-      panelType === "gauge" ||
-      panelType === "bargauge" ||
-      panelType === "piechart" ||
-      (series.length === 1 && series[0]!.points.length === 1))
-  ) {
-    return { value: formatGrafanaNumber(last.value) };
+  panel: Record<string, unknown> = {},
+): GrafanaStat[] {
+  const single = series.length === 1 && series[0]!.points.length === 1;
+  if (series.length && (STAT_PANELS.has(panelType) || single)) {
+    const display = grafanaPanelDisplay(panel);
+    const calcs = asRecord(asRecord(panel.options).reduceOptions).calcs;
+    const calc = Array.isArray(calcs) ? String(calcs[0]) : "";
+    return series.flatMap((row) => {
+      const raw = reducePoints(row.points, calc);
+      if (raw == null) return [];
+      return [
+        {
+          ...(series.length > 1 ? { name: row.name } : {}),
+          ...formatGrafanaValue(raw, display?.unit, display?.decimals),
+          raw,
+          tone: grafanaTone(raw, display),
+        },
+      ];
+    });
   }
-  if (panelType === "stat" && table?.rows[0]?.[0]) return { value: table.rows[0][0]! };
-  return undefined;
+  const cell = panelType === "stat" ? table?.rows[0]?.find(Boolean) : undefined;
+  return cell ? [{ value: cell }] : [];
+}
+
+function reducePoints(points: GrafanaPanelSeries["points"], calc: string): number | undefined {
+  const values = points.flatMap((point) => (point.value == null ? [] : [point.value]));
+  if (!values.length) return undefined;
+  if (calc === "mean") return values.reduce((sum, value) => sum + value, 0) / values.length;
+  if (calc === "sum" || calc === "total") return values.reduce((sum, value) => sum + value, 0);
+  if (calc === "max") return Math.max(...values);
+  if (calc === "min") return Math.min(...values);
+  if (calc === "first" || calc === "firstNotNull") return values[0];
+  return grafanaLastPoint(points)?.value;
 }
 
 function fieldName(field: Record<string, unknown>, schemaName: unknown): string {
@@ -527,10 +682,21 @@ function fieldName(field: Record<string, unknown>, schemaName: unknown): string 
   return typeof field.name === "string" ? field.name : "Value";
 }
 
-function formatCell(field: Record<string, unknown> | undefined, value: unknown): string {
+function formatCell(
+  field: Record<string, unknown> | undefined,
+  value: unknown,
+  style?: FieldOverride,
+): string {
   if (value == null) return "";
   if (field?.type === "time") return formatTime(value) ?? String(value);
-  if (typeof value === "number") return formatGrafanaNumber(value);
+  if (typeof value === "number") {
+    const config = asRecord(field?.config);
+    return grafanaValueText(
+      value,
+      style?.unit ?? stringOr(config.unit),
+      style?.decimals ?? numberOr(config.decimals),
+    );
+  }
   if (typeof value === "boolean") return value ? "true" : "false";
   return String(value);
 }
@@ -590,6 +756,32 @@ function applyVariableOverrides(
   );
 }
 
+/** Fill in the variables Grafana's own UI works out: `$datasource` pickers and auto intervals. */
+function resolveLocalVariables(
+  variables: GrafanaDashboardVariable[],
+  datasources: GrafanaDatasource[],
+  autoInterval: string,
+): GrafanaDashboardVariable[] {
+  return variables.map((row) => {
+    if (row.type === "interval") {
+      const options = row.options.filter((option) => !option.value.startsWith("$__auto"));
+      const current = row.current.startsWith("$__auto") ? autoInterval : row.current;
+      return { ...row, options, current };
+    }
+    if (row.type !== "datasource") return row;
+    const usable = datasources.filter((ds) => ds.uid && (!row.query || ds.type === row.query));
+    const picked =
+      usable.find((ds) => ds.uid === row.current || ds.name === row.current) ??
+      usable.find((ds) => ds.isDefault) ??
+      usable[0];
+    return {
+      ...row,
+      options: usable.map((ds) => ({ text: ds.name, value: ds.uid! })),
+      current: picked?.uid ?? row.current,
+    };
+  });
+}
+
 async function resolveQueryVariables(
   account: IntegrationAccount,
   variables: GrafanaDashboardVariable[],
@@ -604,12 +796,14 @@ async function resolveQueryVariables(
     }
     const known = grafanaVariableValues([...out, variable]);
     const query = substituteGrafanaVariables(variable.query, known);
+    const dsUid = substituteGrafanaVariables(variable.datasourceUid ?? "", known);
+    const dsName = substituteGrafanaVariables(variable.datasource ?? "", known);
     const parsed = parseLabelValuesQuery(query);
     const ds = datasources.find(
       (row) =>
-        row.uid === variable.datasourceUid ||
-        row.name === variable.datasource ||
-        row.uid === variable.datasource,
+        (row.uid && (row.uid === dsUid || row.uid === dsName)) ||
+        (dsName && row.name === dsName) ||
+        (!dsUid && !dsName && row.isDefault),
     );
     if (!parsed || !ds?.uid || (ds.type !== "prometheus" && ds.type !== "loki")) {
       out.push({ ...variable, query });
@@ -682,6 +876,14 @@ async function loadGrafanaAnnotations(
   } catch {
     return [];
   }
+}
+
+function numberOr(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+function stringOr(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }
 
 function intOr(value: unknown, fallback: number): number {

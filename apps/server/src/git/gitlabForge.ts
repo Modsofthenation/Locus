@@ -12,6 +12,7 @@ import {
   type PullComment,
   type PullFile,
   type PullListState,
+  type PullMergeMethod,
   type PullRequestDetail,
   type PullRequestRef,
   type RepoBranchList,
@@ -41,6 +42,14 @@ import {
 import { fetchGitlabCheckLog, listGitlabCheckRuns } from "./forgeCi.js";
 import { listGitlabCheckAttempts } from "./forgeCiAttempts.js";
 import { gitlabReviewHistory } from "./gitlabReviewHistory.js";
+import { gitlabRecentCommits, gitlabTree } from "./forgeBrowse.js";
+import {
+  createGitlabIssue,
+  gitlabMergeable,
+  gitlabReviews,
+  setGitlabIssueState,
+  updateGitlabPull,
+} from "./forgeManage.js";
 import { setGitlabCommitStatus } from "./forgeCommitStatus.js";
 
 function gitlabJson<T>(
@@ -148,7 +157,7 @@ export async function listGitlabPulls(
   >(
     fetchFn,
     account,
-    `/projects/${gitlabProject(owner, repo)}/merge_requests?state=${glState}&per_page=30`,
+    `/projects/${gitlabProject(owner, repo)}/merge_requests?state=${glState}&per_page=100`,
   );
   if (!ok || !Array.isArray(json)) throw fail({ status: 400 } as Response, text);
   return json.flatMap((row) => {
@@ -208,9 +217,12 @@ export async function getGitlabPull(
     sha?: string;
     diff_refs?: { base_sha?: string; start_sha?: string; head_sha?: string };
     labels?: string[];
+    detailed_merge_status?: string;
+    merge_status?: string;
+    has_conflicts?: boolean;
   }>(fetchFn, account, `/projects/${id}/merge_requests/${number}`);
   if (!mr.ok) throw fail({ status: mr.status } as Response, mr.text);
-  const [changes, notes, commits, pipelines] = await Promise.all([
+  const [changes, notes, commits, pipelines, reviews] = await Promise.all([
     gitlabJson<{ changes?: GitlabDiffRow[] }>(
       fetchFn,
       account,
@@ -239,6 +251,7 @@ export async function getGitlabPull(
       account,
       `/projects/${id}/merge_requests/${number}/pipelines`,
     ),
+    gitlabReviews(fetchFn, [account, owner, repo, number]),
   ]);
   const flags = pullFlags({
     state: mr.json.state,
@@ -294,6 +307,10 @@ export async function getGitlabPull(
       status: gitlabPipelineStatus(row.status),
       url: row.web_url,
     })),
+    reviews,
+    ...(flags.state === "open" || flags.state === "draft"
+      ? { mergeable: gitlabMergeable(mr.json) }
+      : {}),
   };
 }
 
@@ -336,6 +353,39 @@ export async function createGitlabPull(
   };
 }
 
+/** A thread on a line GitLab counts as added or removed. */
+async function commentGitlabLine(
+  fetchFn: ForgeFetcher,
+  account: GitForgeAccount,
+  owner: string,
+  repo: string,
+  number: number,
+  input: { body: string; path: string; line: number; side?: "LEFT" | "RIGHT" },
+): Promise<{ ok: boolean; output: string }> {
+  const base = `/projects/${gitlabProject(owner, repo)}/merge_requests/${number}`;
+  const mr = await gitlabJson<{
+    diff_refs?: { base_sha?: string; start_sha?: string; head_sha?: string };
+  }>(fetchFn, account, base);
+  const refs = mr.json.diff_refs;
+  if (!mr.ok || !refs?.base_sha || !refs.head_sha) return { ok: false, output: mr.text };
+  const { ok, text } = await gitlabJson(fetchFn, account, `${base}/discussions`, {
+    method: "POST",
+    body: JSON.stringify({
+      body: input.body,
+      position: {
+        position_type: "text",
+        base_sha: refs.base_sha,
+        start_sha: refs.start_sha ?? refs.base_sha,
+        head_sha: refs.head_sha,
+        new_path: input.path,
+        old_path: input.path,
+        ...(input.side === "LEFT" ? { old_line: input.line } : { new_line: input.line }),
+      },
+    }),
+  });
+  return { ok, output: text.slice(0, 4000) };
+}
+
 export async function commentGitlab(
   fetchFn: ForgeFetcher,
   account: GitForgeAccount,
@@ -344,6 +394,15 @@ export async function commentGitlab(
   number: number,
   input: PostCommentInput,
 ): Promise<{ ok: boolean; output: string }> {
+  if (input.path && input.line) {
+    const inline = await commentGitlabLine(fetchFn, account, owner, repo, number, {
+      ...input,
+      path: input.path,
+      line: input.line,
+    });
+    if (inline.ok) return inline;
+  }
+  // Lines GitLab won't take a thread on still get the comment, with the place named in it.
   const { ok, text } = await gitlabJson(
     fetchFn,
     account,
@@ -367,7 +426,9 @@ export async function reviewGitlab(
   number: number,
   input: PostReviewInput,
 ): Promise<{ ok: boolean; output: string }> {
-  const note = await commentGitlab(fetchFn, account, owner, repo, number, { body: input.body });
+  const note = input.body.trim()
+    ? await commentGitlab(fetchFn, account, owner, repo, number, { body: input.body })
+    : { ok: true, output: "" };
   if (input.event === "APPROVE") {
     const { ok, text } = await gitlabJson(
       fetchFn,
@@ -392,12 +453,17 @@ export async function mergeGitlab(
   owner: string,
   repo: string,
   number: number,
+  method?: PullMergeMethod,
 ): Promise<{ ok: boolean; output: string }> {
+  // The project's settings choose between a merge commit and a rebase; only squash is per merge.
+  if (method === "rebase") {
+    return { ok: false, output: "GitLab sets rebase merges in the project's settings" };
+  }
   const { ok, text } = await gitlabJson(
     fetchFn,
     account,
     `/projects/${gitlabProject(owner, repo)}/merge_requests/${number}/merge`,
-    { method: "PUT", body: "{}" },
+    { method: "PUT", body: JSON.stringify(method ? { squash: method === "squash" } : {}) },
   );
   return { ok, output: text.slice(0, 4000) };
 }
@@ -531,7 +597,7 @@ export async function listGitlabIssues(
   const { ok, status, json, text } = await gitlabJson<GitlabIssueRow[]>(
     fetchFn,
     account,
-    `/projects/${gitlabProject(owner, repo)}/issues?state=${glState}&per_page=30&order_by=updated_at`,
+    `/projects/${gitlabProject(owner, repo)}/issues?state=${glState}&per_page=100&order_by=updated_at`,
   );
   if (status === 404 || status === 410) return [];
   if (!ok || !Array.isArray(json)) throw fail({ status: 400 } as Response, text);
@@ -806,7 +872,17 @@ export function createGitlabForgeAdapter(fetchFn: ForgeFetcher): ForgeAdapter {
       commentGitlabIssue(fetchFn, account, owner, repo, number, input),
     postReview: (account, owner, repo, number, input) =>
       reviewGitlab(fetchFn, account, owner, repo, number, input),
-    merge: (account, owner, repo, number) => mergeGitlab(fetchFn, account, owner, repo, number),
+    merge: (account, owner, repo, number, method) =>
+      mergeGitlab(fetchFn, account, owner, repo, number, method),
+    updatePull: (account, owner, repo, number, input) =>
+      updateGitlabPull(fetchFn, [account, owner, repo, number], input),
+    createIssue: (account, owner, repo, input) =>
+      createGitlabIssue(fetchFn, [account, owner, repo], input),
+    setIssueState: (account, owner, repo, number, state) =>
+      setGitlabIssueState(fetchFn, [account, owner, repo, number], state),
+    listTree: (account, owner, repo, ref) => gitlabTree(fetchFn, [account, owner, repo], ref),
+    recentCommits: (account, owner, repo, input) =>
+      gitlabRecentCommits(fetchFn, [account, owner, repo], input),
     latestCommitSha: (account, owner, repo, ref) =>
       gitlabLatestCommitSha(fetchFn, account, owner, repo, ref),
     latestOpenPullCursor: (account, owner, repo) =>

@@ -70,7 +70,10 @@ export type ClientEvent =
       clear?: boolean;
     }
   | { type: "canvas.updated"; sessionId: string; html: string; mtime?: string }
-  | { type: "workspace.changed"; sessionId: string; paths?: string[] }
+  /** Someone sent a note or score through a play link. */
+  | { type: "game.feedback"; sessionId: string }
+  /** `agent` is set when an agent tool made the edit, not the person at the editor. */
+  | { type: "workspace.changed"; sessionId: string; paths?: string[]; agent?: boolean }
   | { type: "chat.message"; sessionId: string; message: ChatMessage }
   | { type: "chat.done"; sessionId: string; messageId: string }
   | { type: "tool.updated"; sessionId: string; toolCall: ToolCall }

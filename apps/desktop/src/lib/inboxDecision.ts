@@ -1,6 +1,7 @@
 import {
   canonicalToolCall,
   isAskUserToolName,
+  isBlenderScriptCall,
   isRequestIntegrationToolName,
   operatorVisibleText,
   patchFilesFromTool,
@@ -174,7 +175,11 @@ export function approvalPreview(
     where: whereLabel(session),
     risk,
     riskReason: reason,
-    batchable: !isAskUserToolName(call.name) && !isRequestIntegrationToolName(call.name),
+    // A Blender script is approved in its chat, where the whole script is on screen.
+    batchable:
+      !isAskUserToolName(call.name) &&
+      !isRequestIntegrationToolName(call.name) &&
+      !isBlenderScriptCall(call.name, call.arguments),
   };
 }
 

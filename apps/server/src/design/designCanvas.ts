@@ -1,4 +1,6 @@
-import { mkdir } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
+import { basename, join } from "node:path";
+import { latestBlenderPreview, type BlenderJob } from "../blender/runner.js";
 import { randomBytes, randomUUID } from "node:crypto";
 import type {
   AgentSession,
@@ -25,6 +27,9 @@ import {
   fallbackDesignCanvasHtml,
   fallbackGameCanvasHtml,
   fallbackAssetCanvasHtml,
+  formatMeshReport,
+  inspectGlb,
+  type AssetMeshReport,
   formatDesignComment,
   formatDesignCommentGroup,
   hashCanvasHtml,
@@ -42,7 +47,10 @@ import {
   isBuiltinDesignSystemId,
   isCanvasSession,
   isGameSession,
+  blenderPackDir,
   isAssetSession,
+  isBlenderProjectSession,
+  isLinkableAssetSession,
   formatPromoteGameBrief,
   formatPromoteAssetBrief,
   GAME_BRIEF_PATH,
@@ -50,8 +58,6 @@ import {
   ASSET_SOURCE_FILE,
   ASSET_SIDE_SOURCE_FILE,
   ASSET_BACK_SOURCE_FILE,
-  ASSET_RECONSTRUCT_FILE,
-  ASSET_RECONSTRUCT_JS,
   feelFromTune,
   tuneFromFeel,
   isKitGameBrief,
@@ -82,13 +88,11 @@ import {
   GAME_GDD_PATH,
   GAME_GENERATE_CHIPS,
   GAME_STUDIO_PATH,
-  emptyGameStudio,
-  formatGameStudio,
   parseBoothPayload,
+  type GameBoothNote,
   playLinkScores,
   parseGameStudio,
   splitLiveGameHtml,
-  withBoothNote,
   livingGameGdd,
   generateGameAssetPrompt,
   isGameGenerateKind,
@@ -99,7 +103,6 @@ import {
   upsertGameStyleSection,
   resolveGameStyle,
   ASSET_PACK_DIR,
-  ASSET_PACK_MANIFEST,
   ASSET_PACK_PREVIEW,
   LINKED_ASSETS_INDEX,
   MAX_ASSET_PACK_FILE_BYTES,
@@ -120,7 +123,14 @@ import type { JsonStore } from "../core/store.js";
 import { copyDesignKitToWorkspace } from "./designKits.js";
 import { addAssetStyle } from "./assetStyles.js";
 import { addGameStyle } from "./gameStyles.js";
-import { gameVendorDest, readGameVendorLib } from "./gameVendor.js";
+import { requestModel } from "./imageTo3d.js";
+import {
+  ASSET_BUILD_FILE,
+  assetBuildModule,
+  readGameVendorFiles,
+  readStudioHelpers,
+  readThreeVendor,
+} from "./studioVendor.js";
 import {
   formatPromoteBrief,
   parsePromoteScaffold,
@@ -145,6 +155,31 @@ import { hideHarvestedCanvasChat } from "../session/agentTurn.js";
 import { canvasAssetResponse, serveStaticPreview } from "../runtime/preview.js";
 import type { SessionWorkspace } from "../workspace/sessionWorkspace.js";
 import { collectStudioZipFiles, packStudioZip, studioZipKind } from "./studioZip.js";
+import {
+  gameBundleDigest,
+  isShippedGameFile,
+  readGameBundle,
+  readRemoteGameBundle,
+  writeGameBundle,
+  type GameBundle,
+  changedBundleFiles,
+  removeGameFiles,
+} from "./gameFiles.js";
+import {
+  addGameFeedback,
+  deletePinnedGame,
+  loadGameFeedback,
+  loadPinnedGame,
+  markGameFeedback,
+  publishGameBuild,
+  savePinnedGame,
+  sharedGameBuild,
+  sharedGameRoot,
+  unpublishGameBuild,
+  gameBeforeTurn,
+  saveGameTurn,
+  type SharedGameBuild,
+} from "./gameShareStore.js";
 
 export const EMPTY_CANVAS_NOTE =
   "The canvas is still empty — nothing was written to /workspace/index.html this turn. Send a follow-up to try again, or check the provider and model in Settings.";
@@ -179,6 +214,8 @@ export type DesignCanvasPorts = {
   dataDir: string;
   create: (input: CreateSessionInput) => Promise<AgentSession>;
   captureImage: (sessionId: string, name: string) => Promise<GoldenImage>;
+  /** Pack slugs other sessions already use. */
+  assetSlugs?: (exceptSessionId: string) => Promise<string[]>;
 };
 
 function lastUserMessageIndex(messages: ChatMessage[]): number {
@@ -201,12 +238,37 @@ async function retryOnce<T>(op: () => Promise<T>): Promise<T> {
   }
 }
 
+/** canvas-files/.locus-version/<version>/<path>: another version of the game, at its own root. */
+const GAME_VERSION_PATH = /^\/\.locus-version\/([a-z0-9-]+)(?:\/(.*))?$/;
+
+export type GamePlayLink = {
+  token: string;
+  url: string;
+  lanUrls: string[];
+  publishedAt: string;
+  /** The game has changed since the shared version. */
+  outdated: boolean;
+};
+
+export type GameFeedback = {
+  notes: GameBoothNote[];
+  /** The build people with the link are playing now. */
+  build?: string;
+};
+
 export class DesignCanvas {
   private paints = new Map<string, Promise<void>>();
   private canvasWrites = new Map<string, Promise<void>>();
   private paintLatest = new Map<string, string>();
   private paintTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private paintedHtml = new Map<string, string>();
+  private gameCompare?: {
+    sessionId: string;
+    before: Map<string, string>;
+    after: Map<string, string>;
+    /** Every file of the earlier version, when it was kept. */
+    art?: GameBundle;
+  };
   /** index.html hash when the current agent turn started, for pin auto-resolve. */
   private turnStartHash = new Map<string, string>();
 
@@ -259,7 +321,12 @@ export class DesignCanvas {
   ): Promise<Response> {
     await this.readCanvas(sessionId);
     const session = await this.ports.require(sessionId);
-    const rel = sanitizePreviewPath(urlPath);
+    let rel = sanitizePreviewPath(urlPath);
+    const version = GAME_VERSION_PATH.exec(rel);
+    if (version && isGameSession(session)) {
+      rel = `/${version[2] ?? ""}`;
+      proxyPrefix = `${proxyPrefix}.locus-version/${version[1]}/`;
+    }
     const htmlOpts = {
       ...decorate,
       guard: true as const,
@@ -268,6 +335,11 @@ export class DesignCanvas {
       tune: session.designTune,
       pins: session.designPins,
     };
+    if (version) {
+      const path = rel === "/" ? "index.html" : rel.slice(1);
+      const body = await this.gameVersionFile(session, version[1]!, path);
+      if (body) return canvasAssetResponse(`/${path}`, body, proxyPrefix, htmlOpts);
+    }
     if (!this.ports.isWorker(session)) {
       return serveStaticPreview(this.canvasDiskRoot(session), rel, proxyPrefix, htmlOpts);
     }
@@ -509,7 +581,9 @@ export class DesignCanvas {
   ): Promise<AgentSession> {
     const session = await this.ports.require(sessionId);
     if (!isCanvasSession(session)) throw new Error("Not a canvas session");
+    const bundle = isGameSession(session) ? await this.gameBundle(session) : undefined;
     const next = await snapshotDesignVariant(await this.designFiles(session), session, name, opts);
+    if (bundle) await savePinnedGame(this.ports.dataDir, sessionId, next.id, bundle);
     return this.ports.patch(sessionId, {
       designVariants: next.variants,
       activeVariantId: next.activeVariantId,
@@ -519,6 +593,14 @@ export class DesignCanvas {
   async activateDesignVariant(sessionId: string, variantId: string): Promise<AgentSession> {
     const session = await this.ports.require(sessionId);
     if (!isCanvasSession(session)) throw new Error("Not a canvas session");
+    if (isGameSession(session) && session.designVariants?.some((row) => row.id === variantId)) {
+      // index.html comes last, below, so the page never loads with the other build's scripts.
+      const pinned = await loadPinnedGame(this.ports.dataDir, sessionId, variantId);
+      if (pinned) {
+        const { "index.html": _page, ...rest } = pinned;
+        await this.restoreGameBundle(session, rest);
+      }
+    }
     const next = await applyDesignVariant(await this.designFiles(session), session, variantId);
     return this.ports.patch(sessionId, {
       designVariants: next.variants,
@@ -544,6 +626,7 @@ export class DesignCanvas {
     const session = await this.ports.require(sessionId);
     if (!isCanvasSession(session)) throw new Error("Not a canvas session");
     const next = await removeDesignVariantFile(await this.designFiles(session), session, variantId);
+    if (isGameSession(session)) await deletePinnedGame(this.ports.dataDir, sessionId, variantId);
     return this.ports.patch(sessionId, {
       designVariants: next.variants,
       activeVariantId: next.activeVariantId,
@@ -600,6 +683,7 @@ export class DesignCanvas {
       promoteBrief: () =>
         kind === "asset" ? this.assetPromoteBrief(session) : formatPromoteGameBrief(session),
       workspace: this.ports.workspace,
+      bundle: kind === "game" ? await this.gameBundle(session) : undefined,
     });
     return packStudioZip(files, session.title, kind);
   }
@@ -800,7 +884,10 @@ export class DesignCanvas {
       }
     }
     let activeVariantId = session.activeVariantId;
-    if (!activeVariantId || !variants.some((row) => row.id === activeVariantId)) {
+    // Pinning a build does not load it. Guessing one here would make Play skip it, and skip
+    // keeping the working version when another build is played. Only new directions need a guess.
+    const guess = !isGameSession(session) || changed;
+    if (guess && (!activeVariantId || !variants.some((row) => row.id === activeVariantId))) {
       const canvas = await files.read("index.html");
       activeVariantId = variants[0]?.id;
       if (canvas?.content.trim()) {
@@ -961,15 +1048,9 @@ export class DesignCanvas {
       await retryOnce(() => this.ports.workspace.writeWorkspace(sessionId, rel, content));
     }
     if (kit.vendorLib) {
-      const dest = gameVendorDest(kit.vendorLib);
-      if (!(await this.workspaceHas(sessionId, dest))) {
-        const bytes = await readGameVendorLib(kit.vendorLib);
-        if (bytes) {
-          await this.ports.workspace
-            .writeWorkspaceBytes(sessionId, dest, bytes)
-            .catch(() => undefined);
-        }
-      }
+      await this.landMissingFiles(sessionId, await readGameVendorFiles(kit.vendorLib)).catch(
+        () => undefined,
+      );
     }
     if (!(await this.workspaceHas(sessionId, GAME_BRIEF_PATH))) {
       await retryOnce(() =>
@@ -1020,9 +1101,34 @@ export class DesignCanvas {
     }
   }
 
-  async playLink(sessionId: string): Promise<{ token: string; url: string; lanUrls: string[] }> {
+  private async requireGame(sessionId: string): Promise<AgentSession> {
     const session = await this.ports.require(sessionId);
-    if (!isGameSession(session)) throw new Error("Play link is for Games sessions");
+    if (!isGameSession(session)) throw new Error("This is for Games sessions");
+    return session;
+  }
+
+  /** Every file the current version of the game needs, wherever its workspace is. */
+  private async gameBundle(session: AgentSession): Promise<GameBundle> {
+    return this.ports.isWorker(session)
+      ? readRemoteGameBundle(this.ports.workspace, session.id)
+      : readGameBundle(this.canvasDiskRoot(session));
+  }
+
+  private async restoreGameBundle(session: AgentSession, bundle: GameBundle): Promise<void> {
+    if (!this.ports.isWorker(session)) {
+      await writeGameBundle(this.canvasDiskRoot(session), bundle);
+      return;
+    }
+    for (const [rel, body] of Object.entries(bundle)) {
+      await this.ports.workspace.writeWorkspaceBytes(session.id, rel, body);
+    }
+  }
+
+  /** The play link. The first call shares the current version; later ones leave it alone. */
+  async playLink(sessionId: string): Promise<GamePlayLink> {
+    const session = await this.requireGame(sessionId);
+    const build =
+      (await sharedGameBuild(this.ports.dataDir, sessionId)) ?? (await this.shareBuild(session));
     let token = session.playToken?.trim();
     if (!token) {
       token = `pl_${randomBytes(16).toString("hex")}`;
@@ -1032,11 +1138,145 @@ export class DesignCanvas {
     const port = config.advanced.bindPort ?? 7420;
     const { listLanAddresses } = await import("../runtime/phoneRemote.js");
     const lan = config.phoneRemote?.enabled ? listLanAddresses() : [];
+    const current = await this.gameBundle(session).catch(() => undefined);
     return {
       token,
       url: `http://127.0.0.1:${port}/play/${token}/`,
       lanUrls: lan.map((address) => `http://${address}:${port}/play/${token}/`),
+      publishedAt: build.publishedAt,
+      outdated: Boolean(current && gameBundleDigest(current) !== build.digest),
     };
+  }
+
+  private async shareBuild(session: AgentSession): Promise<SharedGameBuild> {
+    if (session.status === "running") throw new Error("Wait for the current turn to finish");
+    const bundle = await this.gameBundle(session);
+    if (!bundle["index.html"]?.length) throw new Error("There is no game to share yet");
+    return publishGameBuild(this.ports.dataDir, session.id, bundle, session.designTune);
+  }
+
+  /** Give people with the link the current version. */
+  async updatePlayLink(sessionId: string): Promise<GamePlayLink> {
+    await this.shareBuild(await this.requireGame(sessionId));
+    return this.playLink(sessionId);
+  }
+
+  /** The old address stops working for good; sharing again makes a new one. */
+  async stopPlayLink(sessionId: string): Promise<void> {
+    await this.requireGame(sessionId);
+    await this.ports.patch(sessionId, { playToken: undefined });
+    await unpublishGameBuild(this.ports.dataDir, sessionId);
+  }
+
+  async servePlay(sessionId: string, token: string, urlPath: string, prefix: string) {
+    const session = await this.requireGame(sessionId);
+    // Links made before builds were kept have none yet.
+    const build =
+      (await sharedGameBuild(this.ports.dataDir, sessionId)) ??
+      (await this.shareBuild(session).catch(() => undefined));
+    if (!build) return new Response("This game is not ready to play yet.", { status: 404 });
+    const rel = sanitizePreviewPath(urlPath);
+    return serveStaticPreview(sharedGameRoot(this.ports.dataDir, sessionId, build), rel, prefix, {
+      playToken: token,
+      guard: true,
+      game: true,
+      tune: build.tune,
+    });
+  }
+
+  /** Two versions of the game's own files, served beside each other until the next compare. */
+  async setGameCompare(
+    sessionId: string,
+    raw: { before?: unknown; after?: unknown },
+  ): Promise<void> {
+    const side = (value: unknown): Map<string, string> => {
+      const files = Object.entries((value ?? {}) as Record<string, unknown>).filter(
+        (row): row is [string, string] => typeof row[1] === "string" && isShippedGameFile(row[0]),
+      );
+      return new Map(files);
+    };
+    const before = side(raw.before);
+    const after = side(raw.after);
+    if (!before.get("index.html") || !after.get("index.html")) {
+      throw new Error("Both versions need an index.html");
+    }
+    // One comparison is on screen at a time.
+    const turn = await this.gameTurn(await this.requireGame(sessionId)).catch(() => undefined);
+    this.gameCompare = { sessionId, before, after, art: turn?.bundle };
+  }
+
+  /** Files a version replaces; everything else (art, vendored engines) comes from the workspace. */
+  private async gameVersionFile(
+    session: AgentSession,
+    version: string,
+    rel: string,
+  ): Promise<Buffer | undefined> {
+    if ((version === "before" || version === "after") && this.gameCompare) {
+      const body =
+        this.gameCompare.sessionId === session.id ? this.gameCompare[version].get(rel) : undefined;
+      if (body != null) return Buffer.from(body, "utf8");
+      // Art and sound the change replaced, so the earlier side looks and sounds as it did.
+      if (version === "before" && this.gameCompare.sessionId === session.id) {
+        return this.gameCompare.art?.[rel];
+      }
+    }
+    if (rel === "index.html" && (EXPLORE_DIRECTION_IDS as readonly string[]).includes(version)) {
+      const file = await (await this.designFiles(session)).read(variantRel(version));
+      if (file) return Buffer.from(file.content, "utf8");
+    }
+    return undefined;
+  }
+
+  /**
+   * Called as a turn starts. Best effort: without a copy, Revert still puts the scripts back.
+   * A worker's files would each be a request, which would hold up every turn, so those are left.
+   */
+  async rememberGameTurn(session: AgentSession): Promise<void> {
+    if (!isGameSession(session) || this.ports.isWorker(session)) return;
+    try {
+      const bundle = await this.gameBundle(session);
+      if (bundle["index.html"]?.length) {
+        await saveGameTurn(this.ports.dataDir, session.id, bundle);
+      }
+    } catch {
+      /* too large, or not readable yet */
+    }
+  }
+
+  private async gameTurn(session: AgentSession) {
+    if (this.ports.isWorker(session)) return undefined;
+    const current = await this.gameBundle(session);
+    const before = await gameBeforeTurn(this.ports.dataDir, session.id, current);
+    return before ? { ...before, current } : undefined;
+  }
+
+  /** Every file the last turn changed, art and sound included. */
+  async gameTurnChange(sessionId: string): Promise<{ saved: boolean; paths: string[] }> {
+    const turn = await this.gameTurn(await this.requireGame(sessionId));
+    return turn
+      ? { saved: true, paths: turn.latest ? changedBundleFiles(turn.bundle, turn.current) : [] }
+      : { saved: false, paths: [] };
+  }
+
+  /** Put the version before the last change back, and keep the current one so this can be undone. */
+  async revertGameTurn(sessionId: string): Promise<{ html: string; paths: string[] }> {
+    const session = await this.requireGame(sessionId);
+    if (session.status === "running") throw new Error("Wait for the current turn to finish");
+    const turn = await this.gameTurn(session);
+    if (!turn) throw new Error("There is no earlier version of this game");
+    await saveGameTurn(this.ports.dataDir, sessionId, turn.current);
+    const root = this.canvasDiskRoot(session);
+    // index.html comes last, so the page never loads with the other version's scripts.
+    const { "index.html": page, ...rest } = turn.bundle;
+    await writeGameBundle(root, rest);
+    await removeGameFiles(
+      root,
+      Object.keys(turn.current).filter((rel) => !turn.bundle[rel]),
+    );
+    await this.enqueueIndexWrite(sessionId, () => writeGameBundle(root, { "index.html": page! }));
+    const html = page!.toString("utf8");
+    this.ports.hub.broadcast({ type: "canvas.updated", sessionId, html });
+    return { html, paths: changedBundleFiles(turn.bundle, turn.current) };
   }
 
   async splitLiveGame(sessionId: string): Promise<AgentSession> {
@@ -1057,36 +1297,53 @@ export class DesignCanvas {
     return this.ports.require(sessionId);
   }
 
+  /** Notes that versions before the feedback file kept in the workspace. */
+  private async legacyBooth(sessionId: string): Promise<GameBoothNote[]> {
+    try {
+      const file = await this.ports.workspace.readWorkspace(sessionId, GAME_STUDIO_PATH);
+      return parseGameStudio(JSON.parse(file.content)).booth;
+    } catch {
+      return [];
+    }
+  }
+
+  async gameFeedback(sessionId: string): Promise<GameFeedback> {
+    await this.requireGame(sessionId);
+    const [notes, build] = await Promise.all([
+      loadGameFeedback(this.ports.dataDir, sessionId, await this.legacyBooth(sessionId)),
+      sharedGameBuild(this.ports.dataDir, sessionId),
+    ]);
+    return { notes, build: build?.id };
+  }
+
+  async markGameFeedback(sessionId: string, noteId: string, done: boolean): Promise<GameFeedback> {
+    await this.requireGame(sessionId);
+    const legacy = await this.legacyBooth(sessionId);
+    await markGameFeedback(this.ports.dataDir, sessionId, noteId, done, legacy);
+    return this.gameFeedback(sessionId);
+  }
+
   async playScores(token: string): Promise<{ scores: ReturnType<typeof playLinkScores> }> {
     const sessionId = await this.sessionIdForPlayToken(token);
     if (!sessionId) throw new Error("Play link not found");
-    let studio = emptyGameStudio();
-    try {
-      const file = await this.ports.workspace.readWorkspace(sessionId, GAME_STUDIO_PATH);
-      if (file.content?.trim()) studio = parseGameStudio(JSON.parse(file.content));
-    } catch {
-      /* empty board until someone posts */
-    }
-    return { scores: playLinkScores(studio.booth) };
+    return { scores: playLinkScores((await this.gameFeedback(sessionId)).notes) };
   }
 
   async appendPlayBooth(sessionId: string, raw: unknown) {
-    const session = await this.ports.require(sessionId);
-    if (!isGameSession(session)) throw new Error("Play booth is for Games sessions");
+    await this.requireGame(sessionId);
+    const build = await sharedGameBuild(this.ports.dataDir, sessionId);
+    // Only what a player can know comes from the request.
     const note = parseBoothPayload({
       ...(raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {}),
+      id: `f${randomBytes(8).toString("hex")}`,
       at: new Date().toISOString(),
+      build: build?.id,
+      done: false,
     });
     if (!note) throw new Error("Add a note, a tape, or a score");
-    let studio = emptyGameStudio();
-    try {
-      const file = await this.ports.workspace.readWorkspace(sessionId, GAME_STUDIO_PATH);
-      if (file.content?.trim()) studio = parseGameStudio(JSON.parse(file.content));
-    } catch {
-      /* first booth note creates the studio file */
-    }
-    const next = withBoothNote(studio, note);
-    await this.ports.workspace.writeWorkspace(sessionId, GAME_STUDIO_PATH, formatGameStudio(next));
+    const legacy = await this.legacyBooth(sessionId);
+    await addGameFeedback(this.ports.dataDir, sessionId, note, legacy);
+    this.ports.hub.broadcast({ type: "game.feedback", sessionId });
     return note;
   }
 
@@ -1229,9 +1486,32 @@ export class DesignCanvas {
     const kit = resolveAssetKit(kitId);
     const files: Record<string, string> = {
       ...(kit?.files ?? {}),
-      [ASSET_RECONSTRUCT_FILE]: ASSET_RECONSTRUCT_JS,
+      ...(await readStudioHelpers()),
     };
     for (const [rel, content] of Object.entries(files)) {
+      await retryOnce(() => this.ports.workspace.writeWorkspace(sessionId, rel, content));
+    }
+    await this.landMissingFiles(sessionId, await readThreeVendor());
+    await this.landAssetBuild(sessionId);
+  }
+
+  /** Write the build settings and attached views where the studio helpers read them. */
+  async landAssetBuild(sessionId: string): Promise<void> {
+    const session = await this.ports.get(sessionId);
+    if (!session || !isAssetSession(session)) return;
+    const [side, back] = await Promise.all([
+      this.workspaceHas(sessionId, ASSET_SIDE_SOURCE_FILE),
+      this.workspaceHas(sessionId, ASSET_BACK_SOURCE_FILE),
+    ]);
+    const content = assetBuildModule(resolveAssetBuild(session.assetBuild), { side, back });
+    await retryOnce(() =>
+      this.ports.workspace.writeWorkspace(sessionId, ASSET_BUILD_FILE, content),
+    );
+  }
+
+  private async landMissingFiles(sessionId: string, files: Record<string, string>): Promise<void> {
+    for (const [rel, content] of Object.entries(files)) {
+      if (await this.workspaceHas(sessionId, rel)) continue;
       await retryOnce(() => this.ports.workspace.writeWorkspace(sessionId, rel, content));
     }
   }
@@ -1367,6 +1647,7 @@ export class DesignCanvas {
         existing ? upsertAssetBuildSection(base, resolved) : base,
       )
       .catch(() => undefined);
+    await this.landAssetBuild(sessionId).catch(() => undefined);
   }
 
   async applyAssetStyleBrief(sessionId: string, styleId: string): Promise<void> {
@@ -1429,6 +1710,14 @@ export class DesignCanvas {
 
   async buildAssetPack(sessionId: string): Promise<AssetPackManifest | null> {
     const session = await this.ports.require(sessionId);
+    if (isBlenderProjectSession(session) && session.assetPack) {
+      return this.persistAssetPack(
+        session,
+        session.assetPack.slug,
+        null,
+        session.assetPack.updatedAt,
+      );
+    }
     if (!isAssetSession(session)) return null;
     const html = (await this.readCanvas(sessionId).catch(() => ({ html: null }))).html;
     const taken = new Set<string>();
@@ -1463,6 +1752,8 @@ export class DesignCanvas {
     if (!bytes.length) throw new Error("Empty export");
     if (bytes.length > MAX_ASSET_PACK_FILE_BYTES) throw new Error("Export is too large");
     const format = input.format.trim().toLowerCase();
+    const problem = exportProblem(format, bytes);
+    if (problem) throw new Error(problem);
     const dest =
       format === "glb"
         ? `${ASSET_PACK_DIR}/model.glb`
@@ -1481,6 +1772,60 @@ export class DesignCanvas {
     const manifest = await this.persistAssetPack(session, slug, html);
     if (!manifest) throw new Error("Could not save asset pack");
     return manifest;
+  }
+
+  /** Send the front photo to the operator's image-to-3D server and save the GLB it returns. */
+  async generateModelFromPhoto(
+    sessionId: string,
+    signal?: AbortSignal,
+  ): Promise<{ mesh: AssetMeshReport; measured: string }> {
+    const session = await this.ports.require(sessionId);
+    if (!isAssetSession(session)) throw new Error("Not an assets session");
+    const photo = await this.ports.workspace
+      .readWorkspaceRaw(sessionId, ASSET_SOURCE_FILE)
+      .catch(() => undefined);
+    if (!photo?.bytes?.length) throw new Error("Attach a front photo first");
+    const build = resolveAssetBuild(session.assetBuild);
+    const { glb, report } = await requestModel(Buffer.from(photo.bytes), build, signal);
+    await this.ports.workspace.writeWorkspaceBytes(sessionId, "model.glb", glb);
+    return { mesh: report, measured: formatMeshReport(report) };
+  }
+
+  /** Make a Blender GLB export linkable from Games and Design. Returns a line for the job. */
+  async publishBlenderExport(
+    sessionId: string,
+    job: BlenderJob,
+    folder: string,
+  ): Promise<string | undefined> {
+    if (job.action !== "export" || !job.file) return undefined;
+    if ((job.data as { format?: unknown } | undefined)?.format !== "glb") return undefined;
+    const session = await this.ports.require(sessionId);
+    if (!isBlenderProjectSession(session)) return undefined;
+    const bytes = await readFile(join(folder, "asset.glb"));
+    if (bytes.length > MAX_ASSET_PACK_FILE_BYTES)
+      return "This GLB is over 25 MB, so Games cannot link it";
+    const mesh = inspectGlb(bytes);
+    if (!mesh.ok) return `Games cannot link this GLB: ${mesh.error}`;
+    const dir = blenderPackDir(sessionId);
+    await this.ports.workspace.writeWorkspaceBytes(sessionId, `${dir}/model.glb`, bytes);
+    const preview = await latestBlenderPreview(sessionId, job.file);
+    if (preview)
+      await this.ports.workspace.writeWorkspaceBytes(sessionId, `${dir}/preview.png`, preview);
+    const name = basename(job.file, ".blend");
+    const others = (await this.ports.assetSlugs?.(sessionId)) ?? [];
+    const slug = session.assetPack?.slug || uniqueAssetSlug(name, session.id, others);
+    const manifest = await this.persistAssetPack(session, slug, null);
+    if (!manifest) return undefined;
+    return `Link it in Games with @asset:${manifest.slug} (${formatMeshReport(mesh.report)})`;
+  }
+
+  async readBlenderPreview(sessionId: string): Promise<Buffer | undefined> {
+    const session = await this.ports.require(sessionId);
+    if (!isBlenderProjectSession(session)) return undefined;
+    const raw = await this.ports.workspace
+      .readWorkspaceRaw(sessionId, `${blenderPackDir(sessionId)}/preview.png`)
+      .catch(() => undefined);
+    return raw?.bytes?.length ? Buffer.from(raw.bytes) : undefined;
   }
 
   async linkAssetPacks(
@@ -1502,7 +1847,7 @@ export class DesignCanvas {
       const id = row.sessionId.trim();
       if (!id || seen.has(id) || id === sessionId) continue;
       const asset = await this.ports.get(id);
-      if (!asset || !isAssetSession(asset) || asset.archived) continue;
+      if (!asset || !isLinkableAssetSession(asset)) continue;
       seen.add(id);
       merged.push({
         sessionId: id,
@@ -1518,7 +1863,7 @@ export class DesignCanvas {
     const images: ChatImage[] = [];
     for (const row of merged) {
       const asset = await this.ports.get(row.sessionId);
-      if (!asset || !isAssetSession(asset) || asset.archived) {
+      if (!asset || !isLinkableAssetSession(asset)) {
         keepLinkedAssetSlug(refs, taken, row);
         continue;
       }
@@ -1537,7 +1882,7 @@ export class DesignCanvas {
         for (const file of pack.files) {
           await this.copyWorkspaceFile(
             asset.id,
-            `${ASSET_PACK_DIR}/${file.name}`,
+            `${packDir(asset)}/${file.name}`,
             sessionId,
             `${dir}/${file.name}`,
           );
@@ -1570,7 +1915,7 @@ export class DesignCanvas {
       if (preview) {
         const image = await this.readPackImage(
           asset.id,
-          `${ASSET_PACK_DIR}/${preview.name}`,
+          `${packDir(asset)}/${preview.name}`,
           preview.mime,
         );
         if (image) images.push(image);
@@ -1586,9 +1931,12 @@ export class DesignCanvas {
     session: AgentSession,
     slug: string,
     html?: string | null,
+    updatedAt = now(),
   ): Promise<AssetPackManifest | null> {
-    const files = await this.listPackFiles(session.id);
-    const clips = inferAssetClips(html);
+    const dir = packDir(session);
+    const files = await this.listPackFiles(session.id, dir);
+    const mesh = await this.measurePackModel(session.id, dir, files);
+    const clips = mesh ? mesh.clips : inferAssetClips(html);
     const kind = inferAssetPackKind({ html, files, clips });
     const style = await this.resolvedAssetStyle(session);
     const manifest: AssetPackManifest = {
@@ -1600,10 +1948,12 @@ export class DesignCanvas {
       clips,
       files,
       styleName: style?.name,
-      updatedAt: now(),
+      ...(isBlenderProjectSession(session) ? { source: "blender" as const } : {}),
+      ...(mesh ? { mesh } : {}),
+      updatedAt,
     };
     await this.ports.workspace
-      .writeWorkspace(session.id, ASSET_PACK_MANIFEST, `${JSON.stringify(manifest, null, 2)}\n`)
+      .writeWorkspace(session.id, `${dir}/manifest.json`, `${JSON.stringify(manifest, null, 2)}\n`)
       .catch(() => undefined);
     await this.ports
       .patch(session.id, { assetPack: summarizeAssetPack(manifest) })
@@ -1611,17 +1961,28 @@ export class DesignCanvas {
     return manifest;
   }
 
-  private async listPackFiles(sessionId: string): Promise<AssetPackFile[]> {
+  private async measurePackModel(
+    sessionId: string,
+    dir: string,
+    files: AssetPackFile[],
+  ): Promise<AssetMeshReport | undefined> {
+    if (!files.some((file) => file.name === "model.glb")) return undefined;
+    const raw = await this.ports.workspace
+      .readWorkspaceRaw(sessionId, `${dir}/model.glb`)
+      .catch(() => undefined);
+    const found = raw?.bytes?.length ? inspectGlb(raw.bytes) : undefined;
+    return found?.ok ? found.report : undefined;
+  }
+
+  private async listPackFiles(sessionId: string, dir: string): Promise<AssetPackFile[]> {
     const files: AssetPackFile[] = [];
     const seen = new Set<string>();
     try {
-      const listed = await this.ports.workspace.listWorkspace(sessionId, ASSET_PACK_DIR, "2");
+      const listed = await this.ports.workspace.listWorkspace(sessionId, dir, "2");
       for (const row of listed.entries) {
         if (row.type === "dir") continue;
         const rel = row.path.replace(/^\.\//, "");
-        const name = rel.startsWith(`${ASSET_PACK_DIR}/`)
-          ? rel.slice(ASSET_PACK_DIR.length + 1)
-          : row.name;
+        const name = rel.startsWith(`${dir}/`) ? rel.slice(dir.length + 1) : row.name;
         if (!name || name === "manifest.json" || seen.has(name)) continue;
         const role = assetPackRoleForName(name);
         if (!role) continue;
@@ -1720,6 +2081,30 @@ export class DesignCanvas {
       assetBuild: resolveAssetBuild(session.assetBuild),
     });
   }
+}
+
+/** Why exported bytes are not the format they claim, or undefined when they are. */
+function exportProblem(format: string, bytes: Buffer): string | undefined {
+  if (bytes.length < 4) return "The export is empty.";
+  if (format === "glb") {
+    const found = inspectGlb(bytes);
+    return found.ok ? undefined : found.error;
+  }
+  if (format === "stl") {
+    const binary = bytes.length >= 84 && bytes.length === 84 + bytes.readUInt32LE(80) * 50;
+    const text = /^\s*solid\b[\s\S]*\bfacet\b/.test(bytes.subarray(0, 2000).toString("latin1"));
+    return (binary && bytes.length > 84) || text ? undefined : "This is not an STL mesh.";
+  }
+  if (format === "textures") {
+    // A studio with one texture may hand over the image itself.
+    const known = bytes.readUInt16BE(0);
+    return [0x504b, 0x8950, 0xffd8].includes(known) ? undefined : "This is not a texture export.";
+  }
+  return bytes.readUInt16BE(0) === 0x8950 ? undefined : "This is not a PNG image.";
+}
+
+function packDir(session: AgentSession): string {
+  return isBlenderProjectSession(session) ? blenderPackDir(session.id) : ASSET_PACK_DIR;
 }
 
 function keepLinkedAssetSlug(

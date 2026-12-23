@@ -1,11 +1,7 @@
-import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 import {
   ASSET_PHOTO_RECONSTRUCT_PROMPT,
   ASSET_RECONSTRUCT_FILE,
-  ASSET_RECONSTRUCT_JS,
-  assetPhotoContourCount,
-  buildAssetPhotoHull,
   cutoutAssetRgba,
   enhanceAssetRgba,
 } from "./assetReconstruct.js";
@@ -48,12 +44,10 @@ function paintRect(
 describe("asset photo reconstruct", () => {
   it("names the vendor helper and photo contract", () => {
     expect(ASSET_RECONSTRUCT_FILE).toBe("vendor/reconstruct.js");
-    expect(ASSET_PHOTO_RECONSTRUCT_PROMPT).toMatch(/punch out the backdrop/);
+    expect(ASSET_PHOTO_RECONSTRUCT_PROMPT).toMatch(/punches out the backdrop/);
     expect(ASSET_PHOTO_RECONSTRUCT_PROMPT).toMatch(/vendor\/reconstruct\.js/);
     expect(ASSET_PHOTO_RECONSTRUCT_PROMPT).toMatch(/Do not billboard/);
-    expect(ASSET_PHOTO_RECONSTRUCT_PROMPT).toMatch(/source-mask\.png/);
-    expect(assetPhotoContourCount({ quality: "flagship", topology: "high-detail" })).toBe(144);
-    expect(assetPhotoContourCount({ quality: "standard", topology: "smart" })).toBe(48);
+    expect(ASSET_PHOTO_RECONSTRUCT_PROMPT).toMatch(/source-side\.png/);
   });
 
   it("punches a white backdrop around a colored subject", () => {
@@ -95,62 +89,5 @@ describe("asset photo reconstruct", () => {
     enhanceAssetRgba(data, width, height);
     expect(Math.max(data[0]!, data[4]!)).toBeGreaterThan(200);
     expect(Math.min(data[0]!, data[4]!)).toBeLessThan(40);
-  });
-
-  it("builds a silhouette hull that matches the subject, not the full frame", () => {
-    const width = 40;
-    const height = 40;
-    const data = rgba(width, height, [255, 255, 255, 255]);
-    paintRect(data, width, 12, 6, 28, 34, [40, 90, 210, 255]);
-    enhanceAssetRgba(data, width, height);
-    const hull = buildAssetPhotoHull(data, width, height, { maxContour: 32 });
-    expect(hull.confidence).toBe("high");
-    expect(hull.verts.length).toBeGreaterThanOrEqual(6);
-    expect(hull.faces.length).toBeGreaterThanOrEqual(4);
-    expect(hull.contour.length).toBeGreaterThanOrEqual(4);
-    const xs = hull.contour.map((p) => p.x);
-    const ys = hull.contour.map((p) => p.y);
-    expect(Math.min(...xs)).toBeGreaterThanOrEqual(10);
-    expect(Math.max(...xs)).toBeLessThanOrEqual(30);
-    expect(Math.min(...ys)).toBeGreaterThanOrEqual(4);
-    expect(Math.max(...ys)).toBeLessThanOrEqual(36);
-    const fullFrame =
-      hull.contour.length === 4 && Math.min(...xs) <= 1 && Math.max(...xs) >= width - 1;
-    expect(fullFrame).toBe(false);
-  });
-
-  it("ships a vendor module that cutouts the same subject", () => {
-    expect(ASSET_RECONSTRUCT_JS).toMatch(/export function enhanceRgba/);
-    expect(ASSET_RECONSTRUCT_JS).toMatch(/export async function reconstructFromPhoto/);
-    expect(ASSET_RECONSTRUCT_JS).toMatch(/export function paintPhotoHull/);
-    expect(ASSET_RECONSTRUCT_JS).toMatch(/crossOrigin/);
-    const src = ASSET_RECONSTRUCT_JS.replaceAll(
-      "export async function",
-      "async function",
-    ).replaceAll("export function", "function");
-    const sandbox: Record<string, unknown> = {
-      Uint8ClampedArray,
-      Uint8Array,
-      Uint32Array,
-      Int32Array,
-      Math,
-    };
-    runInNewContext(
-      `${src}\nthis.enhanceRgba = enhanceRgba; this.cutoutRgba = cutoutRgba; this.buildPhotoHull = buildPhotoHull;`,
-      sandbox,
-    );
-    const width = 24;
-    const height = 24;
-    const data = rgba(width, height, [248, 248, 248, 255]);
-    paintRect(data, width, 7, 5, 17, 19, [30, 160, 70, 255]);
-    const cutoutRgba = sandbox.cutoutRgba as (
-      pixels: Uint8ClampedArray,
-      w: number,
-      h: number,
-    ) => { confidence: string; subjectRatio: number };
-    const cut = cutoutRgba(data, width, height);
-    expect(cut.confidence).toBe("high");
-    expect(data[(2 * width + 2) * 4 + 3]).toBe(0);
-    expect(data[(12 * width + 12) * 4 + 3]).toBeGreaterThan(200);
   });
 });

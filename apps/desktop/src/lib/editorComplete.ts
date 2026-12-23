@@ -568,34 +568,3 @@ export function applyCompletion(
   if (!shifted.length) return { text: next, start: at, end: at };
   return applyOffsetEdits(next, shifted, at);
 }
-
-export function caretOffset(
-  text: string,
-  offset: number,
-  metrics: {
-    pad: number;
-    lineHeight: number;
-    charWidth: number;
-    scrollTop: number;
-    scrollLeft: number;
-  },
-): { left: number; top: number } {
-  const { line, col } = offsetToLineColLocal(text, offset);
-  return {
-    left: metrics.pad + (col - 1) * metrics.charWidth - metrics.scrollLeft,
-    top: metrics.pad + line * metrics.lineHeight - metrics.scrollTop,
-  };
-}
-
-function offsetToLineColLocal(text: string, offset: number): { line: number; col: number } {
-  const clamped = Math.max(0, Math.min(offset, text.length));
-  let line = 1;
-  let last = 0;
-  for (let i = 0; i < clamped; i += 1) {
-    if (text[i] === "\n") {
-      line += 1;
-      last = i + 1;
-    }
-  }
-  return { line, col: clamped - last + 1 };
-}

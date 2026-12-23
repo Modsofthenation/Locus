@@ -17,6 +17,8 @@ import {
   fixFromPlaytestPrompt,
   formatGameLastRun,
   formatGameTapeEvent,
+  gameTapeRows,
+  readableTapeEvent,
   gameKeyFromCode,
   generateGameAssetPrompt,
   iterateGamePrompt,
@@ -52,6 +54,7 @@ import {
   parseCanvasFeelAttrs,
   parseGameControls,
   resolveGameKit,
+  stripHostStudioChrome,
   withGameChromeHook,
   withGameFeelCss,
   defaultGameScaffold,
@@ -114,6 +117,10 @@ describe("game canvas", () => {
     expect(GAME_BALANCE_RUNS).toBe(3);
     expect(GAME_PWA_FILES["manifest.webmanifest"]).toContain("standalone");
     expect(GAME_PWA_FILES[".itch.toml"]).toContain("[itch]");
+    const worker = gamePwaFiles({ build: "abc" })["sw.js"]!;
+    expect(() => new Function(worker)).not.toThrow();
+    expect(worker).toContain('"abc"');
+    expect(worker).not.toBe(gamePwaFiles({ build: "abd" })["sw.js"]);
     expect(gamePwaFiles({ title: "Neon crawl" })["manifest.webmanifest"]).toContain("Neon crawl");
     expect(withGamePwaShell("<html><head></head><body></body></html>")).toContain(
       "data-locus-game-pwa",
@@ -506,21 +513,149 @@ describe("game chrome hook", () => {
     expect(studio.held).toEqual(["ArrowRight"]);
     studio.releaseTouch();
     expect(studio.held).toEqual([]);
-    const downsBeforeReplay = studio.downs.length;
-    studio.post({ type: "locus-game-replay", tape: ["ArrowRight@0+40"] });
-    expect(studio.replayCalls).toEqual([["ArrowRight"]]);
-    expect(studio.replayEvents).toEqual([[{ code: "ArrowRight", t: 0, hold: 40 }]]);
-    expect(studio.downs.length).toBe(downsBeforeReplay);
-    studio.post({ type: "locus-game-replay", tape: [{ code: "ArrowLeft", t: 0, hold: 16 }] });
-    expect(studio.replayEvents.at(-1)).toEqual([{ code: "ArrowLeft", t: 0, hold: 16 }]);
     studio.post({ type: "locus-game-input", code: "KeyR", down: true });
     studio.post({ type: "locus-game-input", code: "Digit1", down: true });
     expect(studio.downs.slice(-2)).toEqual(["r", "1"]);
     expect(withGameChromeHook("<html></html>")).toContain("^([^@]+)@([0-9]+)(?:[+]([0-9]+))?$");
   });
+
+  it("replays overlapping keys on their original timeline", () => {
+    const studio = runGameChromeHook("<html><body></body></html>");
+    studio.post({
+      type: "locus-game-replay",
+      seed: 7,
+      reset: true,
+      tape: ["Space@300+100", "ArrowRight@0+700"],
+    });
+    expect(studio.resets()).toBe(1);
+    studio.tick(350);
+    expect(studio.held).toEqual(["ArrowRight", "Space"]);
+    studio.tick(100);
+    expect(studio.held).toEqual(["ArrowRight"]);
+    expect(studio.posted("locus-game-replay-done")).toHaveLength(0);
+    studio.tick(400);
+    expect(studio.held).toEqual([]);
+    expect(studio.posted("locus-game-replay-done")).toHaveLength(1);
+    // Replayed keys are not a new run.
+    expect(studio.tape).toEqual([]);
+  });
+
+  it("releases held keys when the player takes over a replay", () => {
+    const studio = runGameChromeHook("<html><body></body></html>");
+    studio.post({ type: "locus-game-replay", tape: ["ArrowRight@0+5000"] });
+    studio.tick(10);
+    expect(studio.held).toEqual(["ArrowRight"]);
+    studio.post({ type: "locus-game-input", code: "ArrowLeft", down: true });
+    expect(studio.held).toEqual(["ArrowLeft"]);
+  });
+
+  it("times each run from its own reset and keeps more than 32 inputs", () => {
+    const studio = runGameChromeHook("<html><body></body></html>");
+    studio.tick(5000);
+    studio.post({ type: "locus-game-reset" });
+    studio.tick(250);
+    for (let i = 0; i < 40; i++) {
+      studio.post({ type: "locus-game-input", code: "Space", down: true });
+      studio.tick(20);
+      studio.post({ type: "locus-game-input", code: "Space", down: false });
+    }
+    expect(studio.tape).toHaveLength(40);
+    expect(studio.tape[0]).toBe("Space@250+20");
+    studio.post({ type: "locus-game-reset" });
+    studio.post({ type: "locus-game-input", code: "KeyA", down: true });
+    studio.post({ type: "locus-game-input", code: "KeyA", down: false });
+    expect(studio.tape).toEqual(["KeyA@0+16"]);
+  });
+
+  it("starts a new tape when the game restarts itself", () => {
+    const studio = runGameChromeHook("<html><body></body></html>");
+    const tap = (code: string) => {
+      studio.post({ type: "locus-game-input", code, down: true });
+      studio.tick(20);
+      studio.post({ type: "locus-game-input", code, down: false });
+    };
+    studio.setStats({ time: 9 });
+    tap("Space");
+    studio.setStats({ time: 0.1 });
+    studio.tick(100);
+    tap("KeyA");
+    expect(studio.tape).toHaveLength(1);
+    expect(studio.tape[0]).toMatch(/^KeyA@/);
+  });
+
+  it("does not record sampler keys and answers a capture with the run", () => {
+    const studio = runGameChromeHook("<html><body></body></html>");
+    studio.post({ type: "locus-game-input", code: "Space", down: true, silent: true });
+    studio.post({ type: "locus-game-input", code: "Space", down: false, silent: true });
+    expect(studio.tape).toEqual([]);
+    studio.post({ type: "locus-game-seed", seed: 3 });
+    studio.post({ type: "locus-game-input", code: "KeyA", down: true });
+    studio.post({ type: "locus-game-input", code: "KeyA", down: false });
+    studio.post({ type: "locus-game-capture", id: "c1" });
+    studio.tick(400);
+    expect(studio.posted("locus-game-captured")).toEqual([
+      expect.objectContaining({ id: "c1", seed: 3, tape: ["KeyA@0+16"], stats: { score: 4 } }),
+    ]);
+  });
+
+  it("records a drag with its turns and plays it back along the same path", () => {
+    const studio = runGameChromeHook("<html><body></body></html>");
+    studio.pointer("down", 100, 100);
+    for (let i = 1; i <= 10; i++) {
+      studio.tick(20);
+      studio.pointer("move", 100 + i * 40, 100);
+    }
+    for (let i = 1; i <= 10; i++) {
+      studio.tick(20);
+      studio.pointer("move", 500, 100 + i * 30);
+    }
+    studio.pointer("up", 500, 400);
+    expect(studio.tape).toHaveLength(1);
+    expect(studio.tape[0]).toMatch(/^Pointer:0\.100,0\.100>\d+:.*>\d+:0\.500,0\.400@\d+\+400$/);
+    expect(readableTapeEvent(studio.tape[0]!)).toContain("Drag:0.100,0.100>0.500,0.400");
+    const tape = studio.tape;
+    studio.post({ type: "locus-game-replay", tape, seed: 0, reset: true });
+    studio.tick(1000);
+    const played = studio.played.filter((row) => row.type.startsWith("pointer"));
+    expect(played[0]).toMatchObject({ type: "pointerdown", x: 100, y: 100 });
+    expect(played.at(-1)).toMatchObject({ type: "pointerup", x: 500, y: 400 });
+    const corner = Math.min(...played.map((row) => Math.hypot(row.x - 500, row.y - 100)));
+    expect(corner).toBeLessThan(45);
+  });
+
+  it("drops oversized rows from an untrusted tape", () => {
+    expect(gameTapeRows(["Space@0+16", `Pointer:${"1,".repeat(4000)}`, 7])).toEqual(["Space@0+16"]);
+  });
+
+  it("holds a gamepad direction while the stick rests", () => {
+    const studio = runGameChromeHook("<html><body></body></html>");
+    studio.post({ type: "locus-game-gamepad", on: true });
+    studio.pad([14]);
+    for (let i = 0; i < 6; i++) studio.poll();
+    expect(studio.downs).toEqual(["ArrowLeft"]);
+    expect(studio.ups).toEqual([]);
+    studio.pad([]);
+    studio.poll();
+    expect(studio.ups).toEqual(["ArrowLeft"]);
+  });
+
+  it("listens for errors before any game script runs", () => {
+    const html = withGameChromeHook(
+      "<!doctype html><html><head><script>boot()</script></head><body></body></html>",
+    );
+    expect(html.indexOf('data-locus-game-chrome="errors"')).toBeLessThan(html.indexOf("boot()"));
+    expect(html.startsWith("<!doctype html>")).toBe(true);
+    expect(stripHostStudioChrome(html)).not.toContain("locus-game-errors");
+  });
 });
 
 function runGameChromeHook(html: string) {
+  let now = 1;
+  let timerId = 0;
+  let resets = 0;
+  let stats: Record<string, unknown> = { score: 4 };
+  let timers: Array<{ id: number; at: number; fn: () => void }> = [];
+  const messages: Array<{ type?: string }> = [];
   const script = withGameChromeHook(html).match(
     /<script data-locus-game-chrome>([\s\S]*?)<\/script>/,
   )?.[1];
@@ -534,11 +669,25 @@ function runGameChromeHook(html: string) {
   const ups: string[] = [];
   const held = new Set<string>();
   const store: Record<string, string> = {};
+  const played: Array<{ type: string; x: number; y: number }> = [];
+  let pressed: number[] = [];
+  let poll = () => undefined as void;
+  class FakePointer {
+    constructor(
+      readonly type: string,
+      readonly init: { clientX: number; clientY: number },
+    ) {}
+  }
+  const element = {
+    dispatchEvent(ev: FakePointer) {
+      played.push({ type: ev.type, x: ev.init.clientX, y: ev.init.clientY });
+      return true;
+    },
+    closest: () => null,
+  };
   function add(type: string, fn: (ev: Record<string, unknown>) => void) {
     (listeners[type] ??= []).push(fn);
   }
-  const replayCalls: string[][] = [];
-  const replayEvents: Array<Array<{ code?: string; t?: number; hold?: number }>> = [];
   const documentElement = {
     style: {
       setProperty(name: string, value: string) {
@@ -567,14 +716,25 @@ function runGameChromeHook(html: string) {
     },
   };
   runInNewContext(script, {
+    PointerEvent: FakePointer,
+    MouseEvent: FakePointer,
+    navigator: {
+      getGamepads: () => [
+        {
+          buttons: Array.from({ length: 16 }, (_, n) => ({ pressed: pressed.includes(n) })),
+          axes: [0, 0],
+        },
+      ],
+    },
     window: {
+      innerWidth: 1000,
+      innerHeight: 1000,
       __locusGame: {
-        replay(codes: string[], events?: Array<{ code?: string; t?: number; hold?: number }>) {
-          replayCalls.push(codes);
-          replayEvents.push(events ?? []);
+        reset() {
+          resets += 1;
         },
         stats() {
-          return { score: 4 };
+          return stats;
         },
       },
       addEventListener(type: string, fn: (ev: Record<string, unknown>) => void) {
@@ -607,6 +767,7 @@ function runGameChromeHook(html: string) {
     document: {
       documentElement,
       body,
+      elementFromPoint: () => element,
       querySelector(sel: string) {
         const attr = sel.match(/^\[([^\]]+)\]$/)?.[1];
         if (attr) {
@@ -643,7 +804,9 @@ function runGameChromeHook(html: string) {
       },
     },
     parent: {
-      postMessage() {},
+      postMessage(data: { type?: string }) {
+        messages.push(data);
+      },
     },
     localStorage: {
       getItem(key: string) {
@@ -656,12 +819,17 @@ function runGameChromeHook(html: string) {
         delete store[key];
       },
     },
-    performance: { now: () => 1 },
-    setTimeout(fn: () => void) {
-      fn();
-      return 0;
+    performance: { now: () => now },
+    setTimeout(fn: () => void, ms = 0) {
+      timerId += 1;
+      timers.push({ id: timerId, at: now + ms, fn });
+      return timerId;
     },
-    setInterval() {
+    clearTimeout(id: number) {
+      timers = timers.filter((row) => row.id !== id);
+    },
+    setInterval(fn: () => void) {
+      if (fn.name === "pollPad") poll = fn;
       return 0;
     },
     requestAnimationFrame() {
@@ -671,8 +839,33 @@ function runGameChromeHook(html: string) {
   return {
     downs,
     ups,
-    replayCalls,
-    replayEvents,
+    resets: () => resets,
+    setStats(next: Record<string, unknown>) {
+      stats = next;
+    },
+    played,
+    pad(next: number[]) {
+      pressed = next;
+    },
+    poll: () => poll(),
+    pointer(phase: "down" | "move" | "up", x: number, y: number) {
+      for (const fn of listeners[`pointer${phase}`] ?? []) {
+        const at = { clientX: x, clientY: y, pointerId: 7 };
+        fn({ type: `pointer${phase}`, isTrusted: true, target: element, ...at });
+      }
+    },
+    posted: (type: string) => messages.filter((row) => row.type === type),
+    tick(ms: number) {
+      const end = now + ms;
+      for (;;) {
+        const next = timers.filter((row) => row.at <= end).sort((a, b) => a.at - b.at)[0];
+        if (!next) break;
+        timers = timers.filter((row) => row !== next);
+        now = next.at;
+        next.fn();
+      }
+      now = end;
+    },
     get tape(): string[] {
       try {
         const raw = store["locus-game"];
