@@ -50,6 +50,7 @@ import { api } from "@/lib/api";
 import { useStore } from "@/state/store";
 import { CodexReasoningPicker, ModelPicker } from "@/components/settings/ModelPicker";
 import { Select } from "@/components/layout/Select";
+import { ToolPermissions } from "./ToolPermissions";
 import { SubagentPicker } from "./SubagentPicker";
 import { DesignPalettePicker } from "@/components/design/DesignPalettePicker";
 import { DesignSystemPicker } from "@/components/design/DesignSystemPicker";
@@ -69,7 +70,7 @@ export function SessionSettings() {
   const [model, setModel] = useState("");
   const [reasoningEffort, setReasoningEffort] = useState<CodexReasoningEffort | undefined>();
   const [instructions, setInstructions] = useState("");
-  const [allowedTools, setAllowedTools] = useState("");
+  const [allowedTools, setAllowedTools] = useState<string[]>([]);
   const [network, setNetwork] = useState<NetworkJail>("restricted");
   const [vision, setVision] = useState<VisionMode>("latest");
   const [webSearch, setWebSearch] = useState(false);
@@ -104,14 +105,6 @@ export function SessionSettings() {
   const toolCatalog = session
     ? configuredToolsForRuntime(session.os, sessionRuntime(session), state.config?.integrations)
     : [];
-  const allowedSet = new Set(
-    allowedTools
-      .split(",")
-      .map((name) => name.trim())
-      .filter(Boolean),
-  );
-  const allToolsAllowed = allowedSet.size === 0;
-
   useEffect(() => {
     if (!state.sessionSettingsOpen || !session) return;
     setSettingsTab("agent");
@@ -119,7 +112,7 @@ export function SessionSettings() {
     setModel(session.model);
     setReasoningEffort(session.reasoningEffort);
     setInstructions(session.instructions ?? "");
-    setAllowedTools((session.allowedTools ?? []).join(", "));
+    setAllowedTools(session.allowedTools ?? []);
     setNetwork(session.network ?? "restricted");
     setVision(sessionVision(session));
     setWebSearch(sessionWebSearch(session));
@@ -162,10 +155,6 @@ export function SessionSettings() {
 
   async function save() {
     setError(null);
-    const names = allowedTools
-      .split(",")
-      .map((name) => name.trim())
-      .filter(Boolean);
     setBusy(true);
     try {
       const provider = providers.find((p) => p.id === providerId);
@@ -182,7 +171,7 @@ export function SessionSettings() {
           ? { title: displayName.trim() }
           : {}),
         instructions: instructions.trim() ? instructions : null,
-        allowedTools: names,
+        allowedTools,
         network,
         vision,
         webSearch,
@@ -479,85 +468,62 @@ export function SessionSettings() {
           ) : null}
           {settingsTab === "tools" ? (
             <>
-              <div className="field">
-                <label>Web search</label>
-                <Select
-                  ariaLabel="Web search"
-                  value={webSearch ? "on" : "off"}
-                  options={[
-                    {
-                      value: "off",
-                      label: formatWebSearch(false),
-                      hint: "Model cannot query the public web from the host",
-                    },
-                    {
-                      value: "on",
-                      label: formatWebSearch(true),
-                      hint: "Model can call websearch on the host",
-                    },
-                  ]}
-                  onChange={(value) => setWebSearch(value === "on")}
-                />
-              </div>
-              {sessionRuntime(current) === "host" ? (
+              <div className="permission-access">
                 <div className="field">
-                  <label>Use my Chrome</label>
+                  <label>Web search</label>
                   <Select
-                    ariaLabel="Use my Chrome"
-                    value={liveChrome ? "on" : "off"}
-                    disabled={!policyAllowsLiveChrome(state.config?.managedPolicy)}
+                    ariaLabel="Web search"
+                    value={webSearch ? "on" : "off"}
                     options={[
                       {
                         value: "off",
-                        label: formatLiveChrome(false),
-                        hint: "Isolated host-chrome profile",
+                        label: formatWebSearch(false),
+                        hint: "Model cannot query the public web from the host",
                       },
                       {
                         value: "on",
-                        label: formatLiveChrome(true),
-                        hint: "Drive the Chrome tabs already open on this machine",
+                        label: formatWebSearch(true),
+                        hint: "Model can call websearch on the host",
                       },
                     ]}
-                    onChange={(value) => setLiveChrome(value === "on")}
+                    onChange={(value) => setWebSearch(value === "on")}
                   />
                 </div>
-              ) : null}
+                {sessionRuntime(current) === "host" ? (
+                  <div className="field">
+                    <label>Use my Chrome</label>
+                    <Select
+                      ariaLabel="Use my Chrome"
+                      value={liveChrome ? "on" : "off"}
+                      disabled={!policyAllowsLiveChrome(state.config?.managedPolicy)}
+                      options={[
+                        {
+                          value: "off",
+                          label: formatLiveChrome(false),
+                          hint: "Isolated host-chrome profile",
+                        },
+                        {
+                          value: "on",
+                          label: formatLiveChrome(true),
+                          hint: "Drive the Chrome tabs already open on this machine",
+                        },
+                      ]}
+                      onChange={(value) => setLiveChrome(value === "on")}
+                    />
+                  </div>
+                ) : null}
+              </div>
               {isCanvasSession(current) ? null : (
                 <div className="field">
                   <label>Default subagent</label>
                   <SubagentPicker value={defaultSubagent} onChange={setDefaultSubagent} />
                 </div>
               )}
-              <div className="field">
-                <label>Allowed tools</label>
-                <p className="hint">
-                  {allToolsAllowed
-                    ? "All tools for this runtime. Uncheck to limit the next turn."
-                    : `${allowedSet.size} of ${toolCatalog.length} tools.`}
-                </p>
-                <div className="tool-checklist">
-                  {toolCatalog.map((tool) => {
-                    const on = allToolsAllowed || allowedSet.has(tool.name);
-                    return (
-                      <label key={tool.name} className="check-row">
-                        <input
-                          type="checkbox"
-                          checked={on}
-                          onChange={() => {
-                            const catalog = toolCatalog.map((row) => row.name);
-                            const currentNames = allToolsAllowed ? catalog : [...allowedSet];
-                            const next = currentNames.includes(tool.name)
-                              ? currentNames.filter((name) => name !== tool.name)
-                              : [...currentNames, tool.name];
-                            setAllowedTools(next.length === catalog.length ? "" : next.join(", "));
-                          }}
-                        />
-                        {tool.name}
-                      </label>
-                    );
-                  })}
-                </div>
-              </div>
+              <ToolPermissions
+                catalog={toolCatalog}
+                value={allowedTools}
+                onChange={setAllowedTools}
+              />
               {isCanvasSession(current) ? null : (
                 <div className="field">
                   <label>Subscriptions</label>

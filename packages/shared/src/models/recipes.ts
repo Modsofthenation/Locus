@@ -41,7 +41,33 @@ export const DESIGN_REPO_CONTEXT_DIR = "_repo";
 export const DESIGN_REPO_CONTEXT_PATH = `/workspace/${DESIGN_REPO_CONTEXT_DIR}`;
 export const DESIGN_DOCKER_IMAGE = "locus/design";
 
-export const DESIGN_TOOLS: ComputerUseToolName[] = [
+const GIT_TOOLS: ComputerUseToolName[] = [
+  "git_clone",
+  "git_fetch",
+  "git_status",
+  "git_diff",
+  "git_log",
+  "git_commit",
+  "git_branch",
+  "git_push",
+  "git_pr",
+  "git_pr_review",
+  "git_pr_list",
+  "git_pr_get",
+  "git_pr_loadpath",
+  "git_pr_comment",
+  "git_pr_checks",
+  "git_pr_comments",
+  "git_ci_logs",
+  "git_pr_merge",
+  "git_issue_list",
+  "git_issue_get",
+  "git_issue_comment",
+  "git_stash",
+  "git_revert",
+];
+
+const CANVAS_BASE_TOOLS: ComputerUseToolName[] = [
   "exec",
   "file_read",
   "file_write",
@@ -57,9 +83,10 @@ export const DESIGN_TOOLS: ComputerUseToolName[] = [
   "figma_comment",
 ];
 
+export const DESIGN_TOOLS: ComputerUseToolName[] = [...CANVAS_BASE_TOOLS, ...GIT_TOOLS];
 export const GAME_TOOLS: ComputerUseToolName[] = [...DESIGN_TOOLS, "record_screen"];
 export const GAME_DOCKER_IMAGE = DESIGN_DOCKER_IMAGE;
-export const ASSET_TOOLS: ComputerUseToolName[] = [...DESIGN_TOOLS];
+export const ASSET_TOOLS: ComputerUseToolName[] = [...CANVAS_BASE_TOOLS];
 export const ASSET_DOCKER_IMAGE = DESIGN_DOCKER_IMAGE;
 
 /**
@@ -164,29 +191,7 @@ const REPO_FIX_TOOLS: ComputerUseToolName[] = [
   "grep",
   "glob",
   "apply_patch",
-  "git_clone",
-  "git_fetch",
-  "git_status",
-  "git_diff",
-  "git_log",
-  "git_commit",
-  "git_branch",
-  "git_push",
-  "git_pr",
-  "git_pr_review",
-  "git_pr_list",
-  "git_pr_get",
-  "git_pr_loadpath",
-  "git_pr_comment",
-  "git_pr_checks",
-  "git_pr_comments",
-  "git_ci_logs",
-  "git_pr_merge",
-  "git_issue_list",
-  "git_issue_get",
-  "git_issue_comment",
-  "git_stash",
-  "git_revert",
+  ...GIT_TOOLS,
   "start_process",
   ...CANVAS_RECIPE_TOOLS,
 ];
