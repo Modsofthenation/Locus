@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+**Agent settings.** Search tools or toggle all Git commands, Jira comments, or all Jira tools in one click. New Design and Game agents start with Git enabled. Existing sessions keep their saved permissions.
+
 ## 0.50.0 — 2026-12-23
 
 Codebase, Board, Grafana, Brain, IDE, Games, Assets, Design studio, occasion themes, and Slack reviewer personas. Settings → About is **0.50.0**.
